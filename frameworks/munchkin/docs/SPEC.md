@@ -238,3 +238,68 @@ abstract class MunchkinCommand {
 4. **Entity & Prefab Blueprint Table**: コンポーネント装着定義、初期変数定義
 5. **Event & When Trigger Table**: イベントハンドラ・条件トリガーのエントリーPC
 6. **Bytecode Section**: 固定長オペコード＆オペランド配列 (`PUSH_INT`, `PUSH_STR`, `LOAD_PROP`, `STORE_PROP`, `ADD`..`MOD`, `EQ`..`GE`, `JMP`, `JMP_IF_FALSE`, `EMIT`, `EXEC_CMD`, `CALL_FN`, `HALT`)
+
+---
+
+## 7. Munchkin × Glinda Framework 全体構成図（アーキテクチャ）
+
+```mermaid
+flowchart TB
+    subgraph Assets["1. スクリプトアセット層"]
+        MCK["開発用テキストスクリプト<br/>(*.mck: ui / scenario / entity / prefab)"]
+        MCKB["リリース用高速バイナリ<br/>(*.mckb: Header 'MCKB' + Pools + Bytecode)"]
+    end
+
+    subgraph Compiler["2. Munchkin コンパイラ＆シリアライザ層 (munchkin.dorothy)"]
+        LEX["MunchkinLexer<br/>(トークナイザ)"]
+        CMP["MunchkinCompiler<br/>(UIツリー / Blueprint / Bytecode 生成)"]
+        BIO["MunchkinBinaryIO<br/>(saveToFile / loadFromFile)"]
+        IMG["MunchkinProgramImage<br/>(StringPool, FloatPool, UIDefs, Blueprints, Bytecode)"]
+    end
+
+    subgraph Runtime["3. Munchkin ランタイムエンジン層 (MunchkinRuntime)"]
+        VM["Coroutine Fiber VM<br/>(MunchkinFiber / stepFiber)"]
+        UIL["Declarative UI Layout Engine<br/>(vstack / hstack 座標計算・リアクティブ式評価)"]
+        EVB["Event Bus & Reactive Watcher<br/>(on start / on update / on event / when 条件監視)"]
+        REG["Extensible Registry<br/>(registerCommand / registerFunction)"]
+    end
+
+    subgraph Plugin["4. Glinda 外部注入コマンド＆関数パック"]
+        CMDS["MunchkinCommand 群<br/>(@wait, @wait_event, @wait_until, @tween,<br/>@show_ui, @hide_ui, @spawn, @destroy, カスタムコマンド)"]
+        FNS["MunchkinFunction 群<br/>(key_down, collides, count_tag, clamp, abs, emit, カスタム関数)"]
+    end
+
+    subgraph Glinda["5. Glinda ECS Framework & SDL2 層 (glinda.dorothy)"]
+        APP["GlindaApp<br/>(メインループ・ウィンドウ・イベント処理)"]
+        SCN["Scene<br/>(Entity リンクリスト管理)"]
+        BRG["MunchkinBridgeComponent<br/>(SDL入力同期・stepFrame駆動・UI矩形描画)"]
+        ENT["Entity 群<br/>(paddle, ball, brick_1..N, player 等)"]
+        CMP_T["TransformComponent<br/>(x, y)"]
+        CMP_R["RectRenderComponent<br/>(width, height, r, g, b, a)"]
+        SDL["SDL2 Native API<br/>(SDL_RenderFillRect / SDL_GetKeyboardState)"]
+    end
+
+    MCK -->|"開発時ロード (loadSource)"| LEX --> CMP --> IMG
+    IMG -->|"事前ビルド (compileToFile)"| BIO --> MCKB
+    MCKB -->|"リリース時高速ロード (loadBinary)"| BIO --> IMG
+
+    IMG --> VM
+    IMG --> UIL
+    IMG --> EVB
+
+    CMDS -->|"registerCommand()"| REG
+    FNS -->|"registerFunction()"| REG
+    REG <-->|"OP_EXEC_CMD / OP_CALL_FN"| VM
+
+    APP -->|"update() / render()"| SCN
+    SCN --> BRG
+    BRG -->|"stepFrame(dt) / setKeyDown()"| EVB
+    EVB --> VM
+    VM <-->|"ドットパス直接参照・算術演算<br/>(ball.Transform.x += vx * dt)"| ENT
+    ENT --> CMP_T
+    ENT --> CMP_R
+    UIL -->|"UI描画"| BRG
+    BRG --> SDL
+    CMP_R --> SDL
+```
+

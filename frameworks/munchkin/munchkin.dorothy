@@ -3563,12 +3563,18 @@ func registerGlindaStandardPack(rt: MunchkinRuntime) {
 class MunchkinBridgeComponent : Component {
     var runtime: MunchkinRuntime;
     var stepDt: double;
+    var syncSDLInput: int;
 
     constructor(rt: MunchkinRuntime) {
         this.entity = null;
         this.next = null;
         this.runtime = rt;
         this.stepDt = 0.016;
+        this.syncSDLInput = 0;
+    }
+
+    func enableSDLInput() {
+        this.syncSDLInput = 1;
     }
 
     override func getName() -> string {
@@ -3578,8 +3584,62 @@ class MunchkinBridgeComponent : Component {
     override func init() {}
 
     override func update() {
+        if (this.syncSDLInput == 1) {
+            var state: pointer = SDL_GetKeyboardState(pointer.null);
+            if (state != pointer.null) {
+                var leftDown: int = 0;
+                if (glinda_key_down(state, 80) != 0) { leftDown = 1; }
+                if (glinda_key_down(state, 4) != 0) { leftDown = 1; }
+                this.runtime.setKeyDown("Left", leftDown);
+
+                var rightDown: int = 0;
+                if (glinda_key_down(state, 79) != 0) { rightDown = 1; }
+                if (glinda_key_down(state, 7) != 0) { rightDown = 1; }
+                this.runtime.setKeyDown("Right", rightDown);
+
+                var spaceDown: int = 0;
+                if (glinda_key_down(state, 44) != 0) { spaceDown = 1; }
+                this.runtime.setKeyDown("Space", spaceDown);
+            }
+        }
         this.runtime.stepFrame(this.stepDt);
     }
 
-    override func render(ren: pointer) {}
+    override func render(ren: pointer) {
+        if (ren == pointer.null) {
+            return 0;
+        }
+        var u: int = 0;
+        while (u < this.runtime.prog.uis.length) {
+            var ui: MunchkinUIDef = this.runtime.prog.uis[u];
+            if (ui.isShown == 1) {
+                var n: int = 0;
+                while (n < ui.nodes.length) {
+                    var nd: MunchkinUINodeDef = ui.nodes[n];
+                    if (nd.visible == 1) {
+                        var nx: int = nd.x;
+                        var ny: int = nd.y;
+                        var nw: int = nd.width;
+                        var nh: int = nd.height;
+                        if (mck_or(mck_str_eq(nd.widgetType, "panel"), mck_or(mck_str_eq(nd.widgetType, "box"), mck_str_eq(nd.widgetType, "button"))) == 1) {
+                            glinda_draw_rect(ren, nx, ny, nw, nh, nd.colorR, nd.colorG, nd.colorB, nd.colorA);
+                        }
+                        if (mck_str_eq(nd.widgetType, "progress_bar") == 1) {
+                            glinda_draw_rect(ren, nx, ny, nw, nh, 60, 60, 80, 255);
+                            var ratio: double = 0.0;
+                            if (nd.maxValue > 0.0) {
+                                ratio = nd.value / nd.maxValue;
+                            }
+                            if (ratio < 0.0) { ratio = 0.0; }
+                            if (ratio > 1.0) { ratio = 1.0; }
+                            var fillW: int = nd.width * ratio;
+                            glinda_draw_rect(ren, nx, ny, fillW, nh, 80, 220, 120, 255);
+                        }
+                    }
+                    n = n + 1;
+                }
+            }
+            u = u + 1;
+        }
+    }
 }
