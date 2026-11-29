@@ -469,3 +469,239 @@ func main() -> int {
 )";
   EXPECT_EQ(run_munchkin_dorothy(src), 0);
 }
+
+// Writes a Munchkin script to a temporary .mck file and returns its path.
+static std::string write_temp_mck(const std::string &script) {
+  char tmp[] = "/tmp/dorothy_test_script_XXXXXX.mck";
+  int fd = mkstemps(tmp, 4);
+  if (fd >= 0)
+    close(fd);
+  std::ofstream ofs(tmp);
+  ofs << script;
+  return tmp;
+}
+
+// 7. Finished fibers are dropped instead of piling up in rt.fibers (#109)
+TEST(MunchkinTest, FinishedFibersAreRemoved) {
+  std::string src = R"(
+func main() -> int {
+    var scene: Scene = Scene();
+    var rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+
+    var script: string = "scenario game { var t: int = 0; var done: int = 0; on tick(n) { game.t += 1; } on update(dt) { emit(\"tick\"); } on start { @wait 0.5; game.done = 1; } }";
+    rt.loadSource(script);
+
+    // Frame 1: only the `on start` fiber waiting on @wait is still alive.
+    rt.stepFrame(0.1);
+    if (rt.fiberCount() != 1) { return 1; }
+
+    var f: int = 0;
+    while (f < 200) {
+        rt.stepFrame(0.1);
+        f = f + 1;
+    }
+    var t: MunchkinValue = rt.getPathValue("game.t", null);
+    if (t.asInt() != 201) { return 2; }
+    var done: MunchkinValue = rt.getPathValue("game.done", null);
+    if (done.asInt() != 1) { return 3; }
+    if (rt.fiberCount() != 0) { return 4; }
+
+    // Events emitted by the host outside stepFrame are cleaned up too.
+    rt.emit("tick");
+    rt.emit("tick");
+    if (rt.fiberCount() != 0) { return 5; }
+    return 0;
+}
+)";
+  EXPECT_EQ(run_munchkin_dorothy(src), 0);
+}
+
+// 8. Path lookups reuse the cached split instead of allocating per call (#110)
+TEST(MunchkinTest, PathSplitIsCached) {
+  std::string src = R"(
+func main() -> int {
+    var scene: Scene = Scene();
+    var rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+
+    var script: string = "entity hero { component Transform { x: 3.0 y: 4.0 } var hp: int = 7; } scenario game { var x: int = 5; when (game.x > 100) { game.x = 0; } }";
+    rt.loadSource(script);
+    rt.stepFrame(0.016);
+    var before: int = rt.pathKeys.length;
+
+    var i: int = 0;
+    var sum: int = 0;
+    while (i < 500) {
+        var gx: MunchkinValue = rt.getPathValue("game.x", null);
+        var hx: MunchkinValue = rt.getPathValue("hero.Transform.x", null);
+        sum = sum + gx.asInt() + hx.asInt();
+        rt.setPathValue("hero.hp", null, gx);
+        rt.stepFrame(0.016);
+        i = i + 1;
+    }
+    if (sum != 4000) { return 1; }
+    // Three distinct host paths -> at most three new cache entries.
+    if (rt.pathKeys.length - before > 3) { return 2; }
+
+    var hp: MunchkinValue = rt.getPathValue("hero.hp", null);
+    if (hp.asInt() != 5) { return 3; }
+
+    // Direct instance-variable API (no path parsing)
+    var v: MunchkinValue = rt.getInstanceVar("game", "x");
+    if (v.asInt() != 5) { return 4; }
+    var nv: MunchkinValue = MunchkinValue();
+    nv.setInt(42);
+    if (rt.setInstanceVar("game", "x", nv) != 1) { return 5; }
+    var gx2: MunchkinValue = rt.getPathValue("game.x", null);
+    if (gx2.asInt() != 42) { return 6; }
+    if (rt.setInstanceVar("nobody", "x", nv) != 0) { return 7; }
+    return 0;
+}
+)";
+  EXPECT_EQ(run_munchkin_dorothy(src), 0);
+}
+
+// 9. String literal escape sequences (#111)
+TEST(MunchkinTest, StringLiteralEscapes) {
+  std::string path = write_temp_mck(R"(scenario game {
+    var s: string = "a\"b\\c\nd\te";
+    var q: string = "say \"hi\"";
+    var odd: string = "\q";
+    var after: int = 1;
+}
+)");
+  std::string src = R"(
+func main() -> int {
+    var scene: Scene = Scene();
+    var rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+    if (rt.load(")" + path + R"(") != 1) { return 1; }
+
+    var s: MunchkinValue = rt.getPathValue("game.s", null);
+    var str: string = s.asString();
+    if (mck_str_len(str) != 9) { return 2; }
+    if (mck_char_at(str, 0) != 97) { return 3; }
+    if (mck_char_at(str, 1) != 34) { return 4; }
+    if (mck_char_at(str, 3) != 92) { return 5; }
+    if (mck_char_at(str, 5) != 10) { return 6; }
+    if (mck_char_at(str, 7) != 9) { return 7; }
+    if (mck_char_at(str, 8) != 101) { return 8; }
+
+    var q: MunchkinValue = rt.getPathValue("game.q", null);
+    var qs: string = q.asString();
+    if (mck_str_len(qs) != 8) { return 9; }
+    if (mck_char_at(qs, 4) != 34) { return 10; }
+    if (mck_char_at(qs, 7) != 34) { return 11; }
+
+    // Unknown escapes are kept verbatim
+    var odd: MunchkinValue = rt.getPathValue("game.odd", null);
+    var os: string = odd.asString();
+    if (mck_str_len(os) != 2) { return 12; }
+    if (mck_char_at(os, 0) != 92) { return 13; }
+
+    // Tokens after the escaped quotes are still parsed
+    var after: MunchkinValue = rt.getPathValue("game.after", null);
+    if (after.asInt() != 1) { return 14; }
+
+    // Escaped strings survive a .mckb round trip
+    var binPath: string = "/tmp/dorothy_escape_test.mckb";
+    if (rt.saveBinary(binPath) != 1) { return 15; }
+    var scene2: Scene = Scene();
+    var rt2: MunchkinRuntime = MunchkinRuntime(scene2);
+    if (rt2.load(binPath) != 1) { return 16; }
+    var q2: MunchkinValue = rt2.getPathValue("game.q", null);
+    if (mck_str_eq(q2.asString(), qs) != 1) { return 17; }
+    remove(binPath);
+    return 0;
+}
+)";
+  int rc = run_munchkin_dorothy(src);
+  remove(path.c_str());
+  EXPECT_EQ(rc, 0);
+}
+
+// 10. Undefined names warn (with file and line) and evaluate to empty (#112)
+TEST(MunchkinTest, UndefinedNamesWarn) {
+  std::string path = write_temp_mck(R"(scenario game {
+    var state: string = "play";
+    var r1: int = 0;
+    var r2: int = 0;
+    var r3: int = 0;
+    on start {
+        if (game.stat == "play") { game.r1 = 1; }
+        if (stat == "stat") { game.r2 = 1; }
+        game.r3 = nope(1);
+        @show_ui some_hud;
+    }
+}
+)");
+  std::string src = R"(
+func main() -> int {
+    var scene: Scene = Scene();
+    var rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+    var p: string = ")" + path + R"(";
+    if (rt.load(p) != 1) { return 1; }
+
+    // Compile-time: the two bad references
+    if (rt.warningCount() != 2) { return 2; }
+    var w0: string = "[munchkin] warning: " + p + ":7: undefined variable 'stat' in 'game.stat'";
+    var w1: string = "[munchkin] warning: " + p + ":8: undefined name 'stat'";
+    if (mck_str_eq(rt.warnings[0], w0) != 1) { return 3; }
+    if (mck_str_eq(rt.warnings[1], w1) != 1) { return 4; }
+
+    rt.stepFrame(0.016);
+    rt.stepFrame(0.016);
+
+    // Undefined names no longer evaluate to their own text
+    var r1: MunchkinValue = rt.getPathValue("game.r1", null);
+    if (r1.asInt() != 0) { return 5; }
+    var r2: MunchkinValue = rt.getPathValue("game.r2", null);
+    if (r2.asInt() != 0) { return 6; }
+
+    // Runtime: unknown function reported once; the already-reported
+    // references and the bare command argument are not reported again.
+    if (rt.warningCount() != 3) { return 7; }
+    var w2: string = "[munchkin] warning: " + p + ":9: unknown function 'nope'";
+    if (mck_str_eq(rt.warnings[2], w2) != 1) { return 8; }
+
+    // Host reads of undefined single names are empty too
+    var miss: MunchkinValue = rt.getPathValue("stat", null);
+    if (miss.kind != 0) { return 9; }
+    return 0;
+}
+)";
+  int rc = run_munchkin_dorothy(src);
+  remove(path.c_str());
+  EXPECT_EQ(rc, 0);
+}
+
+// 11. The bundled examples reference only defined names
+TEST(MunchkinTest, ExamplesHaveNoWarnings) {
+  std::string src = R"(
+func main() -> int {
+    var scene: Scene = Scene();
+    var rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+    if (rt.load("example/tutorial.mck") != 1) { return 1; }
+    rt.stepFrame(0.016);
+    rt.clickUIButton("tutorial_hud", "next_btn");
+    rt.stepFrame(0.016);
+    if (rt.warningCount() != 0) { return 2; }
+
+    var scene2: Scene = Scene();
+    var rt2: MunchkinRuntime = MunchkinRuntime(scene2);
+    registerGlindaStandardPack(rt2);
+    if (rt2.load("example/breakout.mck") != 1) { return 3; }
+    var f: int = 0;
+    while (f < 30) {
+        rt2.stepFrame(0.016);
+        f = f + 1;
+    }
+    if (rt2.warningCount() != 0) { return 4; }
+    return 0;
+}
+)";
+  EXPECT_EQ(run_munchkin_dorothy(src), 0);
+}
