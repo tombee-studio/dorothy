@@ -1,0 +1,171 @@
+// ============================================================================
+// example/tutorial.mck — Interactive UI Tutorial written in Munchkin (.mck)
+// ============================================================================
+
+ui tutorial_hud {
+    panel dialog_box {
+        pos: [140.0, 420.0]
+        size: [520.0, 150.0]
+        padding: 16.0
+        bg: [20, 24, 38, 230]
+
+        vstack content_col {
+            spacing: 10.0
+
+            label step_badge {
+                height: 22.0
+                text: "STEP " + tutorial.step + " / 3"
+                color: [100, 200, 255, 255]
+            }
+
+            label message_label {
+                height: 36.0
+                text: tutorial.message
+                color: [255, 255, 255, 255]
+            }
+
+            progress_bar move_progress {
+                height: 14.0
+                visible: tutorial.show_progress
+                value: (player.Transform.x - 100.0) / 400.0
+                max: 1.0
+            }
+
+            hstack action_row {
+                spacing: 12.0
+
+                button next_btn {
+                    width: 120.0
+                    height: 32.0
+                    text: "次へ ▶"
+                    visible: tutorial.can_click_next
+                    on click {
+                        emit("tutorial_next_clicked");
+                    }
+                }
+
+                button skip_btn {
+                    width: 120.0
+                    height: 32.0
+                    text: "スキップ"
+                    on click {
+                        emit("skip_tutorial");
+                    }
+                }
+            }
+        }
+    }
+
+    box highlight_frame {
+        pos: [0.0, 0.0]
+        size: [64.0, 64.0]
+        visible: tutorial.show_highlight
+        border_color: [255, 215, 0, 255]
+    }
+}
+
+entity player {
+    component Transform {
+        x: 100.0
+        y: 300.0
+    }
+    component RectRenderer {
+        w: 32
+        h: 32
+        color: [80, 180, 255, 255]
+    }
+
+    var speed: float = 250.0;
+
+    on update(dt) {
+        if (key_down("Right")) {
+            this.Transform.x += this.speed * dt;
+        }
+        if (key_down("Left")) {
+            this.Transform.x -= this.speed * dt;
+        }
+    }
+}
+
+entity target_orb {
+    component Transform {
+        x: 680.0
+        y: 300.0
+    }
+    component RectRenderer {
+        w: 32
+        h: 32
+        color: [255, 215, 0, 255]
+    }
+}
+
+scenario tutorial {
+    var step: int = 1;
+    var message: string = "";
+    var can_click_next: bool = false;
+    var show_progress: bool = false;
+    var show_highlight: bool = false;
+    var completed: bool = false;
+
+    on start {
+        @show_ui tutorial_hud;
+
+        // --- STEP 1: Welcome Dialog & Button Click ---
+        tutorial.step = 1;
+        tutorial.message = "Glindaの世界へようこそ！『次へ』を押してください。";
+        tutorial.can_click_next = true;
+
+        @wait_event "tutorial_next_clicked";
+        tutorial.can_click_next = false;
+
+        // --- STEP 2: Move Player to X >= 500 ---
+        tutorial.step = 2;
+        tutorial.message = "右キーで青いプレイヤーを X=500 まで移動させましょう！";
+        tutorial.show_progress = true;
+
+        @wait_until (player.Transform.x >= 500.0);
+
+        tutorial.show_progress = false;
+        tutorial.message = "素晴らしい！移動クリアです！";
+        @wait 0.5;
+
+        // --- STEP 3: Highlight Target Orb & Wait for Inspection ---
+        tutorial.step = 3;
+        tutorial.message = "光っているオーブを調べてみましょう。";
+
+        @tween target_orb.Transform.x, 520.0, 0.4, ease_out_back;
+
+        ui.tutorial_hud.highlight_frame.pos = [
+            target_orb.Transform.x - 16.0,
+            target_orb.Transform.y - 16.0
+        ];
+        tutorial.show_highlight = true;
+
+        emit("orb_pulse");
+
+        @wait_event "target_inspected";
+
+        @stop_timeline orb_pulse;
+        tutorial.show_highlight = false;
+        tutorial.message = "チュートリアル完了！冒険を始めましょう！";
+        @wait 0.5;
+
+        @hide_ui tutorial_hud;
+        tutorial.completed = true;
+    }
+
+    on "orb_pulse" {
+        while (true) {
+            @tween target_orb.RectRenderer.w, 40.0, 0.25, ease_in_out;
+            @tween target_orb.RectRenderer.w, 32.0, 0.25, ease_in_out;
+        }
+    }
+
+    on "skip_tutorial" {
+        @stop_timeline orb_pulse;
+        tutorial.show_highlight = false;
+        tutorial.show_progress = false;
+        @hide_ui tutorial_hud;
+        tutorial.completed = true;
+    }
+}
