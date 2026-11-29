@@ -1,0 +1,162 @@
+// ============================================================================
+// example/breakout.mck — Full 2D Breakout Game Implemented 100% in Munchkin
+// ============================================================================
+
+ui game_hud {
+    hstack top_bar {
+        pos: [20.0, 16.0]
+        spacing: 24.0
+
+        label score_label {
+            width: 180.0
+            height: 28.0
+            text: "SCORE: " + game.score
+            color: [255, 255, 255, 255]
+        }
+
+        label lives_label {
+            width: 160.0
+            height: 28.0
+            text: "LIVES: " + game.lives
+            color: [255, 100, 120, 255]
+        }
+
+        label state_label {
+            width: 240.0
+            height: 28.0
+            text: game.status_text
+            color: [255, 215, 0, 255]
+        }
+    }
+}
+
+entity paddle {
+    component Transform {
+        x: 350.0
+        y: 540.0
+    }
+    component RectRenderer {
+        w: 100
+        h: 16
+        color: [80, 200, 255, 255]
+    }
+
+    var speed: float = 420.0;
+
+    on update(dt) {
+        if (key_down("Left")) {
+            this.Transform.x -= this.speed * dt;
+        }
+        if (key_down("Right")) {
+            this.Transform.x += this.speed * dt;
+        }
+        this.Transform.x = clamp(this.Transform.x, 20.0, 680.0);
+    }
+}
+
+entity ball {
+    component Transform {
+        x: 390.0
+        y: 500.0
+    }
+    component RectRenderer {
+        w: 14
+        h: 14
+        color: [255, 230, 80, 255]
+    }
+
+    var vx: float = 220.0;
+    var vy: float = -260.0;
+
+    on update(dt) {
+        if (game.playing) {
+            this.Transform.x += this.vx * dt;
+            this.Transform.y += this.vy * dt;
+
+            if (this.Transform.x <= 20.0 || this.Transform.x >= 766.0) {
+                this.vx *= -1.0;
+            }
+            if (this.Transform.y <= 20.0) {
+                this.vy *= -1.0;
+            }
+
+            if (collides(this, paddle)) {
+                this.vy = -abs(this.vy);
+            }
+
+            if (this.Transform.y >= 600.0) {
+                emit("ball_lost");
+            }
+        }
+    }
+}
+
+prefab brick {
+    tag: "brick"
+
+    component Transform {
+        x: 0.0
+        y: 0.0
+    }
+    component RectRenderer {
+        w: 64
+        h: 22
+        color: [255, 110, 90, 255]
+    }
+
+    on update(dt) {
+        if (collides(this, ball)) {
+            ball.vy *= -1.0;
+            game.score += 100;
+            @destroy this;
+        }
+    }
+}
+
+scenario game {
+    var score: int = 0;
+    var lives: int = 3;
+    var playing: bool = false;
+    var cleared: bool = false;
+    var status_text: string = "READY";
+
+    on start {
+        @show_ui game_hud;
+
+        var row: int = 0;
+        while (row < 2) {
+            var col: int = 0;
+            while (col < 3) {
+                var bx: float = 120.0 + col * 80.0;
+                var by: float = 90.0 + row * 36.0;
+                @spawn brick, [bx, by];
+                col += 1;
+            }
+            row += 1;
+        }
+
+        game.playing = true;
+        game.status_text = "PLAYING";
+    }
+
+    on "ball_lost" {
+        game.lives -= 1;
+        game.playing = false;
+
+        if (game.lives > 0) {
+            ball.Transform.x = 390.0;
+            ball.Transform.y = 500.0;
+            ball.vy = -260.0;
+            @wait 0.5;
+            game.playing = true;
+        } else {
+            game.status_text = "GAME OVER";
+        }
+    }
+
+    when (count_tag("brick") == 0 && game.playing) {
+        game.playing = false;
+        game.cleared = true;
+        game.status_text = "STAGE CLEAR!";
+    }
+}

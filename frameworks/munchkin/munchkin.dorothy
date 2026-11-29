@@ -1,0 +1,4125 @@
+import "../glinda/glinda.dorothy";
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+
+// ============================================================================
+// Munchkin Scripting Language & Runtime Engine for Glinda Framework
+// Supports:
+//  1. Text-based Declarative UI Layout (`ui` blocks, hierarchy, reactive bindings, `on click`)
+//  2. Event-driven & Coroutine Scenario Progression (`scenario`, `on`, `when`, `@` commands)
+//  3. Object Manipulation via Arithmetic (`entity`, `prefab`, dot-paths, `+=`, `-=`, `*=`, `/=`)
+//  4. Extensible Command & Function Registry from Glinda (`registerCommand`, `registerFunction`)
+//  5. Full Game Implementation in Munchkin (`@spawn`, `@destroy`, `key_down`, `collides`, `count_tag`)
+//  6. Precompiled Binary Format (`.mckb`) for Fast Release Loading
+// ============================================================================
+
+// --- Standard Glinda ECS Components for Munchkin Entities ---
+
+class TransformComponent : Component {
+    var x: double;
+    var y: double;
+
+    constructor(ix: double, iy: double) {
+        this.entity = null;
+        this.next = null;
+        this.x = ix;
+        this.y = iy;
+    }
+
+    override func getName() -> string {
+        return "Transform";
+    }
+
+    override func init() {}
+    override func update() {}
+    override func render(ren: pointer) {}
+}
+
+class RectRenderComponent : Component {
+    var width: int;
+    var height: int;
+    var r: int;
+    var g: int;
+    var b: int;
+    var a: int;
+
+    constructor(w: int, h: int, cr: int, cg: int, cb: int, ca: int) {
+        this.entity = null;
+        this.next = null;
+        this.width = w;
+        this.height = h;
+        this.r = cr;
+        this.g = cg;
+        this.b = cb;
+        this.a = ca;
+    }
+
+    override func getName() -> string {
+        return "RectRenderer";
+    }
+
+    override func init() {}
+    override func update() {}
+
+    override func render(ren: pointer) {
+        if (ren == pointer.null) {
+            return 0;
+        }
+        var ent: Entity? = this.entity;
+        if (ent != null) {
+            var tName: string = "Transform";
+            var tc: TransformComponent? = ent.getComponent(tName);
+            if (tc != null) {
+                var ix: int = tc.x;
+                var iy: int = tc.y;
+                glinda_draw_rect(ren, ix, iy, this.width, this.height, this.r, this.g, this.b, this.a);
+            }
+        }
+    }
+}
+
+// --- Boolean & String Helpers (Dorothy-compatible) ---
+
+func mck_and(a: int, b: int) -> int {
+    if (a != 0) {
+        if (b != 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+func mck_or(a: int, b: int) -> int {
+    if (a != 0) {
+        return 1;
+    }
+    if (b != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+func mck_str_eq(a: string, b: string) -> int {
+    if (a == b) {
+        return 1;
+    }
+    return 0;
+}
+
+func mck_str_len(s: string) -> int {
+    return strlen(s);
+}
+
+func mck_char_at(s: string, idx: int) -> int {
+    var c: int = s[idx];
+    if (c < 0) {
+        c = c + 256;
+    }
+    return c;
+}
+
+func mck_substr(s: string, start: int, len: int) -> string {
+    var buf: long = calloc(len + 1, 1);
+    var i: int = 0;
+    while (i < len) {
+        buf[i] = s[start + i];
+        i = i + 1;
+    }
+    buf[len] = 0;
+    var res: string = "" + buf;
+    free(buf);
+    return res;
+}
+
+// Maps the character after a backslash in a string literal to the character
+// it stands for, or -1 if it is not a recognised escape.
+func mck_unescape_char(c: int) -> int {
+    if (c == 34) { return 34; }   // \"
+    if (c == 92) { return 92; }   // \\
+    if (c == 110) { return 10; }  // \n
+    if (c == 116) { return 9; }   // \t
+    if (c == 114) { return 13; }  // \r
+    return 0 - 1;
+}
+
+func mck_str_concat(a: string, b: string) -> string {
+    return a + b;
+}
+
+func mck_str_in(list: Array<string>, s: string) -> int {
+    var i: int = 0;
+    while (i < list.length) {
+        if (mck_str_eq(list[i], s) == 1) {
+            return 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Splits `a.b.c` into ["a", "b", "c"]. Allocates one string per part, so the
+// runtime goes through MunchkinRuntime.pathEntry() (cached) instead.
+func mck_split_path(path: string, parts: Array<string>) {
+    var len: int = mck_str_len(path);
+    var start: int = 0;
+    var i: int = 0;
+    while (i < len) {
+        if (mck_char_at(path, i) == 46) {
+            parts.push(mck_substr(path, start, i - start));
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    parts.push(mck_substr(path, start, len - start));
+}
+
+func mck_last_path_part(path: string) -> string {
+    var len: int = mck_str_len(path);
+    var i: int = len - 1;
+    while (i >= 0) {
+        if (mck_char_at(path, i) == 46) {
+            return mck_substr(path, i + 1, len - i - 1);
+        }
+        i = i - 1;
+    }
+    return path;
+}
+
+// 1 if `name` is `<prefix>_<digits>`.
+func mck_is_numbered_name(name: string, prefix: string) -> int {
+    var nlen: int = mck_str_len(name);
+    var plen: int = mck_str_len(prefix);
+    if (nlen < plen + 2) {
+        return 0;
+    }
+    var i: int = 0;
+    while (i < plen) {
+        if (mck_char_at(name, i) != mck_char_at(prefix, i)) {
+            return 0;
+        }
+        i = i + 1;
+    }
+    if (mck_char_at(name, plen) != 95) {
+        return 0;
+    }
+    i = plen + 1;
+    while (i < nlen) {
+        if (mck_is_digit(mck_char_at(name, i)) == 0) {
+            return 0;
+        }
+        i = i + 1;
+    }
+    return 1;
+}
+
+func mck_format_warning(source: string, line: int, msg: string) -> string {
+    if (line > 0) {
+        return "[munchkin] warning: " + source + ":" + mck_int_to_str(line) + ": " + msg;
+    }
+    return "[munchkin] warning: " + source + ": " + msg;
+}
+
+func mck_print_warning(text: string) {
+    var fmt: string = "%s\n";
+    printf(fmt, text);
+}
+
+func mck_int_to_str(val: int) -> string {
+    if (val == 0) {
+        return "0";
+    }
+    var neg: int = 0;
+    var v: int = val;
+    if (v < 0) {
+        neg = 1;
+        v = 0 - v;
+    }
+    var tmp: long = calloc(32, 1);
+    var pos: int = 30;
+    tmp[31] = 0;
+    while (v > 0) {
+        var digit: int = v % 10;
+        tmp[pos] = 48 + digit;
+        pos = pos - 1;
+        v = v / 10;
+    }
+    if (neg == 1) {
+        tmp[pos] = 45;
+        pos = pos - 1;
+    }
+    var start: int = pos + 1;
+    var len: int = 31 - start;
+    var out: long = calloc(len + 1, 1);
+    var i: int = 0;
+    while (i < len) {
+        out[i] = tmp[start + i];
+        i = i + 1;
+    }
+    out[len] = 0;
+    free(tmp);
+    var res: string = "" + out;
+    free(out);
+    return res;
+}
+
+func mck_read_file_text(path: string) -> string {
+    var mode: string = "rb";
+    var fp: long = fopen(path, mode);
+    if (fp == 0) {
+        return "";
+    }
+    fseek(fp, 0, 2);
+    var fsize: int = ftell(fp);
+    fseek(fp, 0, 0);
+    if (fsize <= 0) {
+        fclose(fp);
+        return "";
+    }
+    var buf: long = calloc(fsize + 1, 1);
+    fread(buf, 1, fsize, fp);
+    buf[fsize] = 0;
+    fclose(fp);
+    var res: string = "" + buf;
+    free(buf);
+    return res;
+}
+
+func mck_has_suffix(s: string, suffix: string) -> int {
+    var slen: int = mck_str_len(s);
+    var suflen: int = mck_str_len(suffix);
+    if (slen < suflen) {
+        return 0;
+    }
+    var tail: string = mck_substr(s, slen - suflen, suflen);
+    return mck_str_eq(tail, suffix);
+}
+
+// ============================================================================
+// 1. Lexer & Token Definitions
+// ============================================================================
+
+class MunchkinToken {
+    var kind: int;
+    var text: string;
+    var intVal: int;
+    var floatVal: double;
+    var line: int;
+
+    constructor(k: int, t: string, iv: int, fv: double, ln: int) {
+        this.kind = k;
+        this.text = t;
+        this.intVal = iv;
+        this.floatVal = fv;
+        this.line = ln;
+    }
+}
+
+func mck_is_alpha(ch: int) -> int {
+    if (ch >= 65) {
+        if (ch <= 90) {
+            return 1;
+        }
+    }
+    if (ch >= 97) {
+        if (ch <= 122) {
+            return 1;
+        }
+    }
+    if (ch == 95) {
+        return 1;
+    }
+    return 0;
+}
+
+func mck_is_digit(ch: int) -> int {
+    if (ch >= 48) {
+        if (ch <= 57) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+func mck_is_alnum(ch: int) -> int {
+    if (mck_is_alpha(ch) == 1) {
+        return 1;
+    }
+    if (mck_is_digit(ch) == 1) {
+        return 1;
+    }
+    return 0;
+}
+
+class MunchkinLexer {
+    var tokens: Array<MunchkinToken>;
+
+    constructor() {
+        this.tokens = [];
+    }
+
+    func tokenize(src: string) {
+        this.tokens = [];
+        var len: int = mck_str_len(src);
+        var pos: int = 0;
+        var line: int = 1;
+
+        while (pos < len) {
+            var ch: int = mck_char_at(src, pos);
+
+            // Whitespace
+            if (mck_or(mck_or(ch == 32, ch == 9), mck_or(ch == 13, ch == 10)) == 1) {
+                if (ch == 10) {
+                    line = line + 1;
+                }
+                pos = pos + 1;
+            } else {
+                // Single-line comment // or #
+                var isComment: int = 0;
+                if (ch == 35) {
+                    isComment = 1;
+                }
+                if (ch == 47) {
+                    if (pos + 1 < len) {
+                        if (mck_char_at(src, pos + 1) == 47) {
+                            isComment = 1;
+                        }
+                    }
+                }
+
+                if (isComment == 1) {
+                    var skipping: int = 1;
+                    while (mck_and(pos < len, skipping == 1) == 1) {
+                        if (mck_char_at(src, pos) == 10) {
+                            skipping = 0;
+                        } else {
+                            pos = pos + 1;
+                        }
+                    }
+                } else {
+                    // @command
+                    if (ch == 64) {
+                        pos = pos + 1;
+                        var start: int = pos;
+                        while (mck_and(pos < len, mck_is_alnum(mck_char_at(src, pos))) == 1) {
+                            pos = pos + 1;
+                        }
+                        var cmdName: string = mck_substr(src, start, pos - start);
+                        this.tokens.push(MunchkinToken(5, cmdName, 0, 0.0, line));
+                    } else {
+                        // Identifier
+                        if (mck_is_alpha(ch) == 1) {
+                            var idStart: int = pos;
+                            while (mck_and(pos < len, mck_is_alnum(mck_char_at(src, pos))) == 1) {
+                                pos = pos + 1;
+                            }
+                            var ident: string = mck_substr(src, idStart, pos - idStart);
+                            if (mck_str_eq(ident, "true") == 1) {
+                                this.tokens.push(MunchkinToken(2, ident, 1, 1.0, line));
+                            } else {
+                                if (mck_str_eq(ident, "false") == 1) {
+                                    this.tokens.push(MunchkinToken(2, ident, 0, 0.0, line));
+                                } else {
+                                    this.tokens.push(MunchkinToken(1, ident, 0, 0.0, line));
+                                }
+                            }
+                        } else {
+                            // Number literal
+                            if (mck_is_digit(ch) == 1) {
+                                var numStart: int = pos;
+                                var isFloat: int = 0;
+                                while (mck_and(pos < len, mck_is_digit(mck_char_at(src, pos))) == 1) {
+                                    pos = pos + 1;
+                                }
+                                if (pos < len) {
+                                    if (mck_char_at(src, pos) == 46) {
+                                        if (pos + 1 < len) {
+                                            if (mck_is_digit(mck_char_at(src, pos + 1)) == 1) {
+                                                isFloat = 1;
+                                                pos = pos + 1;
+                                                while (mck_and(pos < len, mck_is_digit(mck_char_at(src, pos))) == 1) {
+                                                    pos = pos + 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                var numStr: string = mck_substr(src, numStart, pos - numStart);
+                                if (isFloat == 1) {
+                                    var fv: double = this.parseDouble(numStr);
+                                    var ivf: int = fv;
+                                    this.tokens.push(MunchkinToken(3, numStr, ivf, fv, line));
+                                } else {
+                                    var iv: int = atoi(numStr);
+                                    var fvi: double = iv;
+                                    this.tokens.push(MunchkinToken(2, numStr, iv, fvi, line));
+                                }
+                            } else {
+                                // String literal "..."
+                                // Escapes: \" \\ \n \t \r (#111). Any other `\x` is kept as-is.
+                                if (ch == 34) {
+                                    var strLine: int = line;
+                                    pos = pos + 1;
+                                    var strBuf: long = calloc(len - pos + 1, 1);
+                                    var outLen: int = 0;
+                                    var inStr: int = 1;
+                                    while (mck_and(pos < len, inStr == 1) == 1) {
+                                        var sc: int = mck_char_at(src, pos);
+                                        if (sc == 34) {
+                                            inStr = 0;
+                                        } else {
+                                            var escCh: int = 0 - 1;
+                                            if (mck_and(sc == 92, pos + 1 < len) == 1) {
+                                                escCh = mck_unescape_char(mck_char_at(src, pos + 1));
+                                            }
+                                            if (escCh >= 0) {
+                                                strBuf[outLen] = escCh;
+                                                pos = pos + 2;
+                                            } else {
+                                                if (sc == 10) {
+                                                    line = line + 1;
+                                                }
+                                                strBuf[outLen] = sc;
+                                                pos = pos + 1;
+                                            }
+                                            outLen = outLen + 1;
+                                        }
+                                    }
+                                    strBuf[outLen] = 0;
+                                    var strVal: string = "" + strBuf;
+                                    free(strBuf);
+                                    if (pos < len) {
+                                        pos = pos + 1;
+                                    }
+                                    this.tokens.push(MunchkinToken(4, strVal, 0, 0.0, strLine));
+                                } else {
+                                    // Operators and Punctuation
+                                    var nextCh: int = 0;
+                                    if (pos + 1 < len) {
+                                        nextCh = mck_char_at(src, pos + 1);
+                                    }
+
+                                    if (mck_and(ch == 43, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(21, "+=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 45, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(22, "-=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 42, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(23, "*=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 47, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(24, "/=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 61, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(30, "==", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 33, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(31, "!=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 60, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(33, "<=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 62, nextCh == 61) == 1) {
+                                        this.tokens.push(MunchkinToken(35, ">=", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 38, nextCh == 38) == 1) {
+                                        this.tokens.push(MunchkinToken(36, "&&", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                    if (mck_and(ch == 124, nextCh == 124) == 1) {
+                                        this.tokens.push(MunchkinToken(37, "||", 0, 0.0, line));
+                                        pos = pos + 2;
+                                    } else {
+                                        if (ch == 123) { this.tokens.push(MunchkinToken(10, "{", 0, 0.0, line)); }
+                                        if (ch == 125) { this.tokens.push(MunchkinToken(11, "}", 0, 0.0, line)); }
+                                        if (ch == 40)  { this.tokens.push(MunchkinToken(12, "(", 0, 0.0, line)); }
+                                        if (ch == 41)  { this.tokens.push(MunchkinToken(13, ")", 0, 0.0, line)); }
+                                        if (ch == 91)  { this.tokens.push(MunchkinToken(14, "[", 0, 0.0, line)); }
+                                        if (ch == 93)  { this.tokens.push(MunchkinToken(15, "]", 0, 0.0, line)); }
+                                        if (ch == 58)  { this.tokens.push(MunchkinToken(16, ":", 0, 0.0, line)); }
+                                        if (ch == 59)  { this.tokens.push(MunchkinToken(17, ";", 0, 0.0, line)); }
+                                        if (ch == 44)  { this.tokens.push(MunchkinToken(18, ",", 0, 0.0, line)); }
+                                        if (ch == 46)  { this.tokens.push(MunchkinToken(19, ".", 0, 0.0, line)); }
+                                        if (ch == 61)  { this.tokens.push(MunchkinToken(20, "=", 0, 0.0, line)); }
+                                        if (ch == 43)  { this.tokens.push(MunchkinToken(25, "+", 0, 0.0, line)); }
+                                        if (ch == 45)  { this.tokens.push(MunchkinToken(26, "-", 0, 0.0, line)); }
+                                        if (ch == 42)  { this.tokens.push(MunchkinToken(27, "*", 0, 0.0, line)); }
+                                        if (ch == 47)  { this.tokens.push(MunchkinToken(28, "/", 0, 0.0, line)); }
+                                        if (ch == 37)  { this.tokens.push(MunchkinToken(29, "%", 0, 0.0, line)); }
+                                        if (ch == 60)  { this.tokens.push(MunchkinToken(32, "<", 0, 0.0, line)); }
+                                        if (ch == 62)  { this.tokens.push(MunchkinToken(34, ">", 0, 0.0, line)); }
+                                        if (ch == 33)  { this.tokens.push(MunchkinToken(38, "!", 0, 0.0, line)); }
+                                        pos = pos + 1;
+                                    }
+                                    }
+                                    }
+                                    }
+                                    }
+                                    }
+                                    }
+                                    }
+                                    }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        this.tokens.push(MunchkinToken(0, "", 0, 0.0, line));
+    }
+
+    func parseDouble(s: string) -> double {
+        var len: int = mck_str_len(s);
+        var i: int = 0;
+        var intPart: double = 0.0;
+        var fracPart: double = 0.0;
+        var fracDiv: double = 1.0;
+        var inFrac: int = 0;
+        while (i < len) {
+            var c: int = mck_char_at(s, i);
+            if (c == 46) {
+                inFrac = 1;
+            } else {
+                var d: double = c - 48;
+                if (inFrac == 0) {
+                    intPart = intPart * 10.0 + d;
+                } else {
+                    fracPart = fracPart * 10.0 + d;
+                    fracDiv = fracDiv * 10.0;
+                }
+            }
+            i = i + 1;
+        }
+        return intPart + (fracPart / fracDiv);
+    }
+}
+
+// ============================================================================
+// 2. Runtime Value & Program Image Definitions (Bytecode + Metadata)
+// ============================================================================
+
+class MunchkinValue {
+    var kind: int;
+    var intVal: int;
+    var floatVal: double;
+    var strVal: string;
+    var listVal: Array<double>;
+
+    constructor() {
+        this.kind = 0;
+        this.intVal = 0;
+        this.floatVal = 0.0;
+        this.strVal = "";
+        this.listVal = [];
+    }
+
+    func setInt(v: int) {
+        this.kind = 1;
+        this.intVal = v;
+        this.floatVal = v;
+    }
+
+    func setFloat(v: double) {
+        this.kind = 2;
+        this.floatVal = v;
+        var iv: int = v;
+        this.intVal = iv;
+    }
+
+    func setString(v: string) {
+        this.kind = 3;
+        this.strVal = v;
+    }
+
+    func setList(items: Array<double>) {
+        this.kind = 4;
+        this.listVal = items;
+    }
+
+    func asNumber() -> double {
+        if (this.kind == 1) {
+            var d: double = this.intVal;
+            return d;
+        }
+        if (this.kind == 2) {
+            return this.floatVal;
+        }
+        if (this.kind == 3) {
+            var iv: int = atoi(this.strVal);
+            var dv: double = iv;
+            return dv;
+        }
+        return 0.0;
+    }
+
+    func asInt() -> int {
+        if (this.kind == 1) {
+            return this.intVal;
+        }
+        if (this.kind == 2) {
+            var iv: int = this.floatVal;
+            return iv;
+        }
+        if (this.kind == 3) {
+            return atoi(this.strVal);
+        }
+        return 0;
+    }
+
+    func asBool() -> int {
+        if (this.kind == 1) {
+            if (this.intVal != 0) { return 1; }
+            return 0;
+        }
+        if (this.kind == 2) {
+            if (this.floatVal != 0.0) { return 1; }
+            return 0;
+        }
+        if (this.kind == 3) {
+            if (mck_str_len(this.strVal) > 0) { return 1; }
+            return 0;
+        }
+        if (this.kind == 4) {
+            if (this.listVal.length > 0) { return 1; }
+            return 0;
+        }
+        return 0;
+    }
+
+    func asString() -> string {
+        if (mck_str_len(this.strVal) > 0) {
+            return this.strVal;
+        }
+        if (this.kind == 3) {
+            return this.strVal;
+        }
+        if (this.kind == 1) {
+            return mck_int_to_str(this.intVal);
+        }
+        if (this.kind == 2) {
+            var iv: int = this.floatVal;
+            return mck_int_to_str(iv);
+        }
+        return "";
+    }
+
+    func clone() -> MunchkinValue {
+        var c: MunchkinValue = MunchkinValue();
+        c.kind = this.kind;
+        c.intVal = this.intVal;
+        c.floatVal = this.floatVal;
+        c.strVal = this.strVal;
+        var i: int = 0;
+        while (i < this.listVal.length) {
+            c.listVal.push(this.listVal[i]);
+            i = i + 1;
+        }
+        return c;
+    }
+}
+
+class MunchkinUINodeDef {
+    var id: string;
+    var widgetType: string;
+    var parentIdx: int;
+    var propNames: Array<string>;
+    var propExprStarts: Array<int>;
+    var clickHandlerStart: int;
+
+    // Runtime computed layout & state
+    var x: double;
+    var y: double;
+    var width: double;
+    var height: double;
+    var padding: double;
+    var spacing: double;
+    var visible: int;
+    var text: string;
+    var colorR: int;
+    var colorG: int;
+    var colorB: int;
+    var colorA: int;
+    var value: double;
+    var maxValue: double;
+
+    constructor(nodeId: string, wtype: string, pIdx: int) {
+        this.id = nodeId;
+        this.widgetType = wtype;
+        this.parentIdx = pIdx;
+        this.propNames = [];
+        this.propExprStarts = [];
+        this.clickHandlerStart = 0 - 1;
+        this.x = 0.0;
+        this.y = 0.0;
+        this.width = 100.0;
+        this.height = 30.0;
+        this.padding = 0.0;
+        this.spacing = 0.0;
+        this.visible = 1;
+        this.text = "";
+        this.colorR = 255;
+        this.colorG = 255;
+        this.colorB = 255;
+        this.colorA = 255;
+        this.value = 0.0;
+        this.maxValue = 1.0;
+    }
+}
+
+class MunchkinUIDef {
+    var name: string;
+    var isShown: int;
+    var nodes: Array<MunchkinUINodeDef>;
+
+    constructor(n: string) {
+        this.name = n;
+        this.isShown = 0;
+        this.nodes = [];
+    }
+
+    func findNode(nodeId: string) -> MunchkinUINodeDef? {
+        var i: int = 0;
+        while (i < this.nodes.length) {
+            var nd: MunchkinUINodeDef = this.nodes[i];
+            if (mck_str_eq(nd.id, nodeId) == 1) {
+                return nd;
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+}
+
+class MunchkinEventHandlerDef {
+    var eventName: string;
+    var paramName: string;
+    var codeStart: int;
+
+    constructor(ev: string, pm: string, cs: int) {
+        this.eventName = ev;
+        this.paramName = pm;
+        this.codeStart = cs;
+    }
+}
+
+class MunchkinWhenDef {
+    var condStart: int;
+    var bodyStart: int;
+    var hasTriggered: int;
+
+    constructor(cs: int, bs: int) {
+        this.condStart = cs;
+        this.bodyStart = bs;
+        this.hasTriggered = 0;
+    }
+}
+
+class MunchkinComponentInitDef {
+    var compName: string;
+    var propNames: Array<string>;
+    var propExprStarts: Array<int>;
+
+    constructor(cn: string) {
+        this.compName = cn;
+        this.propNames = [];
+        this.propExprStarts = [];
+    }
+}
+
+// kind: 0 = scenario, 1 = entity, 2 = prefab
+class MunchkinBlueprintDef {
+    var kind: int;
+    var name: string;
+    var tag: string;
+    var initCodeStart: int;
+    var components: Array<MunchkinComponentInitDef>;
+    var handlers: Array<MunchkinEventHandlerDef>;
+    var whens: Array<MunchkinWhenDef>;
+
+    constructor(k: int, n: string) {
+        this.kind = k;
+        this.name = n;
+        this.tag = "";
+        this.initCodeStart = 0 - 1;
+        this.components = [];
+        this.handlers = [];
+        this.whens = [];
+    }
+}
+
+class MunchkinProgramImage {
+    var stringPool: Array<string>;
+    var floatPool: Array<double>;
+    var codeOp: Array<int>;
+    var codeArg1: Array<int>;
+    var codeArg2: Array<int>;
+    var uis: Array<MunchkinUIDef>;
+    var blueprints: Array<MunchkinBlueprintDef>;
+    // Source line of each instruction. Only filled when compiling `.mck`
+    // source; `.mckb` images leave it empty (line reported as unknown).
+    var codeLine: Array<int>;
+    var curLine: int;
+
+    constructor() {
+        this.stringPool = [];
+        this.floatPool = [];
+        this.codeOp = [];
+        this.codeArg1 = [];
+        this.codeArg2 = [];
+        this.uis = [];
+        this.blueprints = [];
+        this.codeLine = [];
+        this.curLine = 0;
+    }
+
+    func lineAt(addr: int) -> int {
+        if (mck_and(addr >= 0, addr < this.codeLine.length) == 1) {
+            return this.codeLine[addr];
+        }
+        return 0;
+    }
+
+    func internString(s: string) -> int {
+        var i: int = 0;
+        while (i < this.stringPool.length) {
+            if (mck_str_eq(this.stringPool[i], s) == 1) {
+                return i;
+            }
+            i = i + 1;
+        }
+        var idx: int = this.stringPool.length;
+        this.stringPool.push(s);
+        return idx;
+    }
+
+    func internFloat(f: double) -> int {
+        var idx: int = this.floatPool.length;
+        this.floatPool.push(f);
+        return idx;
+    }
+
+    func emit(op: int, a1: int, a2: int) -> int {
+        var addr: int = this.codeOp.length;
+        this.codeOp.push(op);
+        this.codeArg1.push(a1);
+        this.codeArg2.push(a2);
+        this.codeLine.push(this.curLine);
+        return addr;
+    }
+
+    func currentAddr() -> int {
+        return this.codeOp.length;
+    }
+
+    func patchArg1(addr: int, val: int) {
+        this.codeArg1[addr] = val;
+    }
+}
+
+// ============================================================================
+// 3. Munchkin Parser & Bytecode Compiler (.mck -> MunchkinProgramImage)
+// ============================================================================
+
+class MunchkinCompiler {
+    var tokens: Array<MunchkinToken>;
+    var pos: int;
+    var prog: MunchkinProgramImage;
+    var sourceName: string;
+    var warnings: Array<string>;
+    // Collected for the undefined-name check run after parsing (#112).
+    var refPaths: Array<string>;
+    var refLines: Array<int>;
+    var refAddrs: Array<int>;
+    var knownVars: Array<string>;
+    // Instruction addresses already reported here, so the runtime does not
+    // report the same reference a second time.
+    var warnedAddrs: Array<int>;
+
+    constructor() {
+        this.tokens = [];
+        this.pos = 0;
+        this.prog = MunchkinProgramImage();
+        this.sourceName = "<source>";
+        this.warnings = [];
+        this.refPaths = [];
+        this.refLines = [];
+        this.refAddrs = [];
+        this.knownVars = [];
+        this.warnedAddrs = [];
+    }
+
+    func compileSource(src: string) -> MunchkinProgramImage {
+        var lexer: MunchkinLexer = MunchkinLexer();
+        lexer.tokenize(src);
+        this.tokens = lexer.tokens;
+        this.pos = 0;
+        this.prog = MunchkinProgramImage();
+
+        var running: int = 1;
+        while (mck_and(running == 1, this.peekKind() != 0) == 1) {
+            if (this.peekIdent("ui") == 1) {
+                this.parseUIBlock();
+            } else {
+                if (this.peekIdent("scenario") == 1) {
+                    this.parseBlueprintBlock(0);
+                } else {
+                    if (this.peekIdent("entity") == 1) {
+                        this.parseBlueprintBlock(1);
+                    } else {
+                        if (this.peekIdent("prefab") == 1) {
+                            this.parseBlueprintBlock(2);
+                        } else {
+                            this.advance();
+                        }
+                    }
+                }
+            }
+        }
+        this.checkReferences();
+        return this.prog;
+    }
+
+    // --- Undefined-name check (#112) ---
+
+    func addKnownVar(name: string) {
+        if (mck_str_in(this.knownVars, name) == 0) {
+            this.knownVars.push(name);
+        }
+    }
+
+    func warnAt(addr: int, line: int, msg: string) {
+        this.warnedAddrs.push(addr);
+        var text: string = mck_format_warning(this.sourceName, line, msg);
+        this.warnings.push(text);
+        mck_print_warning(text);
+    }
+
+    func isBlueprintName(name: string) -> int {
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            if (mck_str_eq(bp.name, name) == 1) {
+                return 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // `brick_3` style names given to instances spawned from a prefab.
+    func isSpawnedPrefabName(name: string) -> int {
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            if (bp.kind == 2) {
+                if (mck_is_numbered_name(name, bp.name) == 1) {
+                    return 1;
+                }
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    func isComponentName(name: string) -> int {
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            var c: int = 0;
+            while (c < bp.components.length) {
+                var cd: MunchkinComponentInitDef = bp.components[c];
+                if (mck_str_eq(cd.compName, name) == 1) {
+                    return 1;
+                }
+                c = c + 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    func checkReferences() {
+        var r: int = 0;
+        while (r < this.refPaths.length) {
+            var path: string = this.refPaths[r];
+            var line: int = this.refLines[r];
+            var addr: int = this.refAddrs[r];
+            var parts: Array<string> = [];
+            mck_split_path(path, parts);
+            var root: string = parts[0];
+            if (mck_str_eq(root, "ui") == 0) {
+                if (parts.length == 1) {
+                    var known: int = mck_or(mck_str_in(this.knownVars, root), this.isBlueprintName(root));
+                    if (mck_or(known, mck_str_eq(root, "this")) == 0) {
+                        this.warnAt(addr, line, "undefined name '" + root + "'");
+                    }
+                } else {
+                    var rootKnown: int = mck_or(mck_str_eq(root, "this"), this.isBlueprintName(root));
+                    rootKnown = mck_or(rootKnown, this.isSpawnedPrefabName(root));
+                    if (rootKnown == 0) {
+                        this.warnAt(addr, line, "undefined name '" + root + "' in '" + path + "'");
+                    } else {
+                        if (parts.length == 2) {
+                            if (mck_str_in(this.knownVars, parts[1]) == 0) {
+                                this.warnAt(addr, line, "undefined variable '" + parts[1] + "' in '" + path + "'");
+                            }
+                        } else {
+                            if (parts.length == 3) {
+                                if (this.isComponentName(parts[1]) == 0) {
+                                    this.warnAt(addr, line, "undefined component '" + parts[1] + "' in '" + path + "'");
+                                }
+                            } else {
+                                this.warnAt(addr, line, "unsupported path '" + path + "'");
+                            }
+                        }
+                    }
+                }
+            }
+            r = r + 1;
+        }
+    }
+
+    func curToken() -> MunchkinToken {
+        if (this.pos < this.tokens.length) {
+            return this.tokens[this.pos];
+        }
+        return MunchkinToken(0, "", 0, 0.0, 0);
+    }
+
+    func peekKind() -> int {
+        var t: MunchkinToken = this.curToken();
+        return t.kind;
+    }
+
+    func peekText() -> string {
+        var t: MunchkinToken = this.curToken();
+        return t.text;
+    }
+
+    func peekIdent(name: string) -> int {
+        var t: MunchkinToken = this.curToken();
+        if (t.kind == 1) {
+            if (mck_str_eq(t.text, name) == 1) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    func advance() -> MunchkinToken {
+        var t: MunchkinToken = this.curToken();
+        if (this.pos < this.tokens.length) {
+            this.pos = this.pos + 1;
+            this.prog.curLine = t.line;
+        }
+        return t;
+    }
+
+    func matchKind(k: int) -> int {
+        if (this.peekKind() == k) {
+            this.advance();
+            return 1;
+        }
+        return 0;
+    }
+
+    func expectKind(k: int) -> MunchkinToken {
+        var t: MunchkinToken = this.curToken();
+        if (t.kind == k) {
+            this.advance();
+        } else {
+            this.advance();
+        }
+        return t;
+    }
+
+    // --- UI Block Parsing ---
+    func parseUIBlock() {
+        this.advance(); // consume 'ui'
+        var nameTok: MunchkinToken = this.advance();
+        var uiDef: MunchkinUIDef = MunchkinUIDef(nameTok.text);
+        this.expectKind(10); // {
+
+        while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+            this.parseUINode(uiDef, 0 - 1);
+        }
+        this.expectKind(11); // }
+        this.prog.uis.push(uiDef);
+    }
+
+    func parseUINode(uiDef: MunchkinUIDef, parentIdx: int) {
+        var wtypeTok: MunchkinToken = this.advance();
+        var nodeId: string = wtypeTok.text + "_" + mck_int_to_str(uiDef.nodes.length);
+        if (this.peekKind() == 1) {
+            var idTok: MunchkinToken = this.advance();
+            nodeId = idTok.text;
+        }
+
+        var nodeIdx: int = uiDef.nodes.length;
+        var nodeDef: MunchkinUINodeDef = MunchkinUINodeDef(nodeId, wtypeTok.text, parentIdx);
+        uiDef.nodes.push(nodeDef);
+
+        this.expectKind(10); // {
+        while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+            if (this.peekIdent("on") == 1) {
+                this.advance(); // 'on'
+                var evTok: MunchkinToken = this.advance(); // 'click'
+                this.expectKind(10); // {
+                var handlerAddr: int = this.prog.currentAddr();
+                nodeDef.clickHandlerStart = handlerAddr;
+                while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                    this.parseStatement();
+                }
+                this.expectKind(11); // }
+                this.prog.emit(50, 0, 0); // OP_HALT
+            } else {
+                var nextK: int = 0;
+                if (this.pos + 1 < this.tokens.length) {
+                    var nt: MunchkinToken = this.tokens[this.pos + 1];
+                    nextK = nt.kind;
+                }
+                if (nextK == 16) {
+                    var propTok: MunchkinToken = this.advance();
+                    this.expectKind(16); // :
+                    var exprStart: int = this.prog.currentAddr();
+                    this.parseExpression();
+                    this.prog.emit(50, 0, 0); // OP_HALT
+                    nodeDef.propNames.push(propTok.text);
+                    nodeDef.propExprStarts.push(exprStart);
+                    this.matchKind(17); // optional ;
+                } else {
+                    this.parseUINode(uiDef, nodeIdx);
+                }
+            }
+        }
+        this.expectKind(11); // }
+    }
+
+    // --- Scenario / Entity / Prefab Parsing ---
+    func parseBlueprintBlock(kind: int) {
+        this.advance(); // consume 'scenario' | 'entity' | 'prefab'
+        var nameTok: MunchkinToken = this.advance();
+        var bp: MunchkinBlueprintDef = MunchkinBlueprintDef(kind, nameTok.text);
+        this.expectKind(10); // {
+
+        var initStmtsPos: Array<int> = [];
+        var initStmtsEnd: Array<int> = [];
+
+        while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+            if (this.peekIdent("tag") == 1) {
+                this.advance(); // 'tag'
+                this.expectKind(16); // :
+                var tagTok: MunchkinToken = this.advance();
+                bp.tag = tagTok.text;
+                this.matchKind(17);
+            } else {
+                if (this.peekIdent("component") == 1) {
+                    this.advance(); // 'component'
+                    var compTok: MunchkinToken = this.advance();
+                    var compDef: MunchkinComponentInitDef = MunchkinComponentInitDef(compTok.text);
+                    this.expectKind(10); // {
+                    while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                        var pTok: MunchkinToken = this.advance();
+                        this.expectKind(16); // :
+                        var pStart: int = this.prog.currentAddr();
+                        this.parseExpression();
+                        this.prog.emit(50, 0, 0);
+                        compDef.propNames.push(pTok.text);
+                        compDef.propExprStarts.push(pStart);
+                        this.matchKind(17);
+                    }
+                    this.expectKind(11); // }
+                    bp.components.push(compDef);
+                } else {
+                    if (this.peekIdent("var") == 1) {
+                        var savedStart: int = this.pos;
+                        while (mck_and(this.peekKind() != 17, mck_and(this.peekKind() != 11, this.peekKind() != 0)) == 1) {
+                            this.advance();
+                        }
+                        this.matchKind(17);
+                        initStmtsPos.push(savedStart);
+                        initStmtsEnd.push(this.pos);
+                    } else {
+                        if (this.peekIdent("on") == 1) {
+                            this.advance(); // 'on'
+                            var evTok: MunchkinToken = this.advance();
+                            var evName: string = evTok.text;
+                            var paramName: string = "";
+                            if (this.matchKind(12) == 1) {
+                                if (this.peekKind() == 1) {
+                                    var pmTok: MunchkinToken = this.advance();
+                                    paramName = pmTok.text;
+                                    this.addKnownVar(paramName);
+                                }
+                                this.expectKind(13); // )
+                            }
+                            this.expectKind(10); // {
+                            var codeAddr: int = this.prog.currentAddr();
+                            while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                                this.parseStatement();
+                            }
+                            this.expectKind(11); // }
+                            this.prog.emit(50, 0, 0); // OP_HALT
+                            bp.handlers.push(MunchkinEventHandlerDef(evName, paramName, codeAddr));
+                        } else {
+                            if (this.peekIdent("when") == 1) {
+                                this.advance(); // 'when'
+                                this.expectKind(12); // (
+                                var condAddr: int = this.prog.currentAddr();
+                                this.parseExpression();
+                                this.prog.emit(50, 0, 0); // OP_HALT
+                                this.expectKind(13); // )
+                                this.expectKind(10); // {
+                                var bodyAddr: int = this.prog.currentAddr();
+                                while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                                    this.parseStatement();
+                                }
+                                this.expectKind(11); // }
+                                this.prog.emit(50, 0, 0); // OP_HALT
+                                bp.whens.push(MunchkinWhenDef(condAddr, bodyAddr));
+                            } else {
+                                this.advance();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        this.expectKind(11); // }
+
+        if (initStmtsPos.length > 0) {
+            var endPos: int = this.pos;
+            bp.initCodeStart = this.prog.currentAddr();
+            var idx: int = 0;
+            while (idx < initStmtsPos.length) {
+                this.pos = initStmtsPos[idx];
+                var limit: int = initStmtsEnd[idx];
+                while (this.pos < limit) {
+                    this.parseStatement();
+                }
+                idx = idx + 1;
+            }
+            this.prog.emit(50, 0, 0); // OP_HALT
+            this.pos = endPos;
+        }
+
+        this.prog.blueprints.push(bp);
+    }
+
+    // --- Statement Parsing ---
+    func parseStatement() {
+        if (this.peekIdent("var") == 1) {
+            this.advance(); // 'var'
+            var vTok: MunchkinToken = this.advance();
+            this.addKnownVar(vTok.text);
+            if (this.matchKind(16) == 1) {
+                this.advance();
+            }
+            if (this.matchKind(20) == 1) {
+                this.parseExpression();
+            } else {
+                this.prog.emit(1, 0, 0);
+            }
+            var sIdx: int = this.prog.internString(vTok.text);
+            this.prog.emit(7, sIdx, 0); // OP_DECL_VAR
+            this.matchKind(17);
+            return 0;
+        }
+
+        if (this.peekIdent("if") == 1) {
+            this.advance(); // 'if'
+            this.expectKind(12); // (
+            this.parseExpression();
+            this.expectKind(13); // )
+            var jmpFalseAddr: int = this.prog.emit(31, 0, 0); // OP_JMP_FALSE
+            this.expectKind(10); // {
+            while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                this.parseStatement();
+            }
+            this.expectKind(11); // }
+
+            if (this.peekIdent("else") == 1) {
+                this.advance(); // 'else'
+                var jmpEndAddr: int = this.prog.emit(30, 0, 0); // OP_JMP
+                this.prog.patchArg1(jmpFalseAddr, this.prog.currentAddr());
+                if (this.peekIdent("if") == 1) {
+                    this.parseStatement();
+                } else {
+                    this.expectKind(10); // {
+                    while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                        this.parseStatement();
+                    }
+                    this.expectKind(11); // }
+                }
+                this.prog.patchArg1(jmpEndAddr, this.prog.currentAddr());
+            } else {
+                this.prog.patchArg1(jmpFalseAddr, this.prog.currentAddr());
+            }
+            return 0;
+        }
+
+        if (this.peekIdent("while") == 1) {
+            this.advance(); // 'while'
+            var loopStart: int = this.prog.currentAddr();
+            this.expectKind(12); // (
+            this.parseExpression();
+            this.expectKind(13); // )
+            var exitJmp: int = this.prog.emit(31, 0, 0); // OP_JMP_FALSE
+            this.expectKind(10); // {
+            while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                this.parseStatement();
+            }
+            this.expectKind(11); // }
+            this.prog.emit(30, loopStart, 0);
+            this.prog.patchArg1(exitJmp, this.prog.currentAddr());
+            return 0;
+        }
+
+        if (this.peekIdent("for") == 1) {
+            this.advance(); // 'for'
+            this.expectKind(12); // (
+            this.parseStatement();
+            var condAddr: int = this.prog.currentAddr();
+            this.parseExpression();
+            this.expectKind(17); // ;
+            var exitForJmp: int = this.prog.emit(31, 0, 0);
+            var bodyJmp: int = this.prog.emit(30, 0, 0);
+            var stepAddr: int = this.prog.currentAddr();
+            this.parseStatement();
+            this.prog.emit(30, condAddr, 0);
+            this.expectKind(13); // )
+            this.prog.patchArg1(bodyJmp, this.prog.currentAddr());
+            this.expectKind(10); // {
+            while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+                this.parseStatement();
+            }
+            this.expectKind(11); // }
+            this.prog.emit(30, stepAddr, 0);
+            this.prog.patchArg1(exitForJmp, this.prog.currentAddr());
+            return 0;
+        }
+
+        if (this.peekKind() == 5) {
+            var cmdTok: MunchkinToken = this.advance();
+            this.prog.emit(42, 0, 0); // OP_CMD_BEGIN
+            var argc: int = 0;
+            if (mck_and(this.peekKind() != 17, mck_and(this.peekKind() != 11, this.peekKind() != 0)) == 1) {
+                this.parseCmdArg();
+                argc = argc + 1;
+                while (this.matchKind(18) == 1) {
+                    this.parseCmdArg();
+                    argc = argc + 1;
+                }
+            }
+            this.matchKind(17); // ;
+            var cmdIdx: int = this.prog.internString(cmdTok.text);
+            this.prog.emit(41, cmdIdx, argc); // OP_EXEC_CMD
+            return 0;
+        }
+
+        if (this.peekKind() == 1) {
+            var path: string = this.parseDotPath();
+            var opKind: int = this.peekKind();
+            if (mck_and(opKind >= 20, opKind <= 24) == 1) {
+                this.addKnownVar(mck_last_path_part(path));
+                this.advance();
+                this.parseExpression();
+                var pathIdx: int = this.prog.internString(path);
+                this.prog.emit(6, pathIdx, opKind - 20); // OP_SET_VAR
+                this.matchKind(17);
+                return 0;
+            }
+            if (this.matchKind(12) == 1) {
+                var fnArgc: int = 0;
+                if (this.peekKind() != 13) {
+                    this.parseExpression();
+                    fnArgc = fnArgc + 1;
+                    while (this.matchKind(18) == 1) {
+                        this.parseExpression();
+                        fnArgc = fnArgc + 1;
+                    }
+                }
+                this.expectKind(13); // )
+                var fnIdx: int = this.prog.internString(path);
+                this.prog.emit(40, fnIdx, fnArgc);
+                this.matchKind(17);
+                return 0;
+            }
+            this.matchKind(17);
+            return 0;
+        }
+
+        this.advance();
+    }
+
+    func parseDotPath() -> string {
+        var firstTok: MunchkinToken = this.advance();
+        var path: string = firstTok.text;
+        while (this.matchKind(19) == 1) {
+            var partTok: MunchkinToken = this.advance();
+            path = path + "." + partTok.text;
+        }
+        return path;
+    }
+
+    func parseCmdArg() {
+        if (this.peekKind() == 1) {
+            var savedPos: int = this.pos;
+            var path: string = this.parseDotPath();
+            var nextK: int = this.peekKind();
+            if (mck_or(nextK == 18, mck_or(nextK == 17, nextK == 11)) == 1) {
+                var sIdx: int = this.prog.internString(path);
+                this.prog.emit(8, sIdx, 0);
+                return 0;
+            }
+            this.pos = savedPos;
+        }
+        this.parseExpression();
+    }
+
+    func parseExpression() {
+        this.parseOr();
+    }
+
+    func parseOr() {
+        this.parseAnd();
+        while (this.matchKind(37) == 1) {
+            this.parseAnd();
+            this.prog.emit(27, 0, 0);
+        }
+    }
+
+    func parseAnd() {
+        this.parseEquality();
+        while (this.matchKind(36) == 1) {
+            this.parseEquality();
+            this.prog.emit(26, 0, 0);
+        }
+    }
+
+    func parseEquality() {
+        this.parseComparison();
+        var running: int = 1;
+        while (running == 1) {
+            if (this.matchKind(30) == 1) {
+                this.parseComparison();
+                this.prog.emit(20, 0, 0);
+            } else {
+                if (this.matchKind(31) == 1) {
+                    this.parseComparison();
+                    this.prog.emit(21, 0, 0);
+                } else {
+                    running = 0;
+                }
+            }
+        }
+    }
+
+    func parseComparison() {
+        this.parseTerm();
+        var running: int = 1;
+        while (running == 1) {
+            if (this.matchKind(32) == 1) {
+                this.parseTerm();
+                this.prog.emit(22, 0, 0);
+            } else {
+                if (this.matchKind(33) == 1) {
+                    this.parseTerm();
+                    this.prog.emit(23, 0, 0);
+                } else {
+                    if (this.matchKind(34) == 1) {
+                        this.parseTerm();
+                        this.prog.emit(24, 0, 0);
+                    } else {
+                        if (this.matchKind(35) == 1) {
+                            this.parseTerm();
+                            this.prog.emit(25, 0, 0);
+                        } else {
+                            running = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func parseTerm() {
+        this.parseFactor();
+        var running: int = 1;
+        while (running == 1) {
+            if (this.matchKind(25) == 1) {
+                this.parseFactor();
+                this.prog.emit(10, 0, 0);
+            } else {
+                if (this.matchKind(26) == 1) {
+                    this.parseFactor();
+                    this.prog.emit(11, 0, 0);
+                } else {
+                    running = 0;
+                }
+            }
+        }
+    }
+
+    func parseFactor() {
+        this.parseUnary();
+        var running: int = 1;
+        while (running == 1) {
+            if (this.matchKind(27) == 1) {
+                this.parseUnary();
+                this.prog.emit(12, 0, 0);
+            } else {
+                if (this.matchKind(28) == 1) {
+                    this.parseUnary();
+                    this.prog.emit(13, 0, 0);
+                } else {
+                    if (this.matchKind(29) == 1) {
+                        this.parseUnary();
+                        this.prog.emit(14, 0, 0);
+                    } else {
+                        running = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    func parseUnary() {
+        if (this.matchKind(26) == 1) {
+            this.parseUnary();
+            this.prog.emit(15, 0, 0);
+            return 0;
+        }
+        if (this.matchKind(38) == 1) {
+            this.parseUnary();
+            this.prog.emit(16, 0, 0);
+            return 0;
+        }
+        this.parsePrimary();
+    }
+
+    func parsePrimary() {
+        var k: int = this.peekKind();
+
+        if (k == 2) {
+            var itok: MunchkinToken = this.advance();
+            this.prog.emit(1, itok.intVal, 0);
+            return 0;
+        }
+
+        if (k == 3) {
+            var ftok: MunchkinToken = this.advance();
+            var fIdx: int = this.prog.internFloat(ftok.floatVal);
+            this.prog.emit(2, fIdx, 0);
+            return 0;
+        }
+
+        if (k == 4) {
+            var stok: MunchkinToken = this.advance();
+            var sIdx: int = this.prog.internString(stok.text);
+            this.prog.emit(3, sIdx, 0);
+            return 0;
+        }
+
+        if (this.matchKind(14) == 1) {
+            var count: int = 0;
+            if (this.peekKind() != 15) {
+                this.parseExpression();
+                count = count + 1;
+                while (this.matchKind(18) == 1) {
+                    this.parseExpression();
+                    count = count + 1;
+                }
+            }
+            this.expectKind(15); // ]
+            this.prog.emit(4, count, 0);
+            return 0;
+        }
+
+        if (this.matchKind(12) == 1) {
+            this.parseExpression();
+            this.expectKind(13); // )
+            return 0;
+        }
+
+        if (k == 1) {
+            var path: string = this.parseDotPath();
+            if (this.matchKind(12) == 1) {
+                var argc: int = 0;
+                if (this.peekKind() != 13) {
+                    this.parseExpression();
+                    argc = argc + 1;
+                    while (this.matchKind(18) == 1) {
+                        this.parseExpression();
+                        argc = argc + 1;
+                    }
+                }
+                this.expectKind(13); // )
+                var fnIdx: int = this.prog.internString(path);
+                this.prog.emit(40, fnIdx, argc);
+                return 0;
+            }
+            this.refPaths.push(path);
+            this.refLines.push(this.prog.curLine);
+            this.refAddrs.push(this.prog.currentAddr());
+            var vIdx: int = this.prog.internString(path);
+            this.prog.emit(5, vIdx, 0);
+            return 0;
+        }
+
+        this.advance();
+        this.prog.emit(1, 0, 0);
+    }
+}
+
+// ============================================================================
+// 4. Munchkin Binary Format (.mckb) Serializer & Loader
+// ============================================================================
+
+class MunchkinBinaryIO {
+    constructor() {}
+
+    func saveToFile(prog: MunchkinProgramImage, outPath: string) -> int {
+        var mode: string = "wb";
+        var fp: long = fopen(outPath, mode);
+        if (fp == 0) {
+            return 0;
+        }
+
+        this.writeInt(fp, 1296255810);
+        this.writeInt(fp, 1);
+
+        // 1. String Pool
+        this.writeInt(fp, prog.stringPool.length);
+        var i: int = 0;
+        while (i < prog.stringPool.length) {
+            this.writeString(fp, prog.stringPool[i]);
+            i = i + 1;
+        }
+
+        // 2. Float Pool
+        this.writeInt(fp, prog.floatPool.length);
+        i = 0;
+        while (i < prog.floatPool.length) {
+            var scaled: int = prog.floatPool[i] * 1000000.0;
+            this.writeInt(fp, scaled);
+            i = i + 1;
+        }
+
+        // 3. Bytecode Instructions
+        this.writeInt(fp, prog.codeOp.length);
+        i = 0;
+        while (i < prog.codeOp.length) {
+            this.writeInt(fp, prog.codeOp[i]);
+            this.writeInt(fp, prog.codeArg1[i]);
+            this.writeInt(fp, prog.codeArg2[i]);
+            i = i + 1;
+        }
+
+        // 4. UI Definitions
+        this.writeInt(fp, prog.uis.length);
+        i = 0;
+        while (i < prog.uis.length) {
+            var ui: MunchkinUIDef = prog.uis[i];
+            this.writeString(fp, ui.name);
+            this.writeInt(fp, ui.nodes.length);
+            var j: int = 0;
+            while (j < ui.nodes.length) {
+                var nd: MunchkinUINodeDef = ui.nodes[j];
+                this.writeString(fp, nd.id);
+                this.writeString(fp, nd.widgetType);
+                this.writeInt(fp, nd.parentIdx);
+                this.writeInt(fp, nd.clickHandlerStart);
+                this.writeInt(fp, nd.propNames.length);
+                var p: int = 0;
+                while (p < nd.propNames.length) {
+                    this.writeString(fp, nd.propNames[p]);
+                    this.writeInt(fp, nd.propExprStarts[p]);
+                    p = p + 1;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+
+        // 5. Blueprint Definitions
+        this.writeInt(fp, prog.blueprints.length);
+        i = 0;
+        while (i < prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = prog.blueprints[i];
+            this.writeInt(fp, bp.kind);
+            this.writeString(fp, bp.name);
+            this.writeString(fp, bp.tag);
+            this.writeInt(fp, bp.initCodeStart);
+
+            this.writeInt(fp, bp.components.length);
+            var c: int = 0;
+            while (c < bp.components.length) {
+                var cd: MunchkinComponentInitDef = bp.components[c];
+                this.writeString(fp, cd.compName);
+                this.writeInt(fp, cd.propNames.length);
+                var cp: int = 0;
+                while (cp < cd.propNames.length) {
+                    this.writeString(fp, cd.propNames[cp]);
+                    this.writeInt(fp, cd.propExprStarts[cp]);
+                    cp = cp + 1;
+                }
+                c = c + 1;
+            }
+
+            this.writeInt(fp, bp.handlers.length);
+            var h: int = 0;
+            while (h < bp.handlers.length) {
+                var hd: MunchkinEventHandlerDef = bp.handlers[h];
+                this.writeString(fp, hd.eventName);
+                this.writeString(fp, hd.paramName);
+                this.writeInt(fp, hd.codeStart);
+                h = h + 1;
+            }
+
+            this.writeInt(fp, bp.whens.length);
+            var w: int = 0;
+            while (w < bp.whens.length) {
+                var wd: MunchkinWhenDef = bp.whens[w];
+                this.writeInt(fp, wd.condStart);
+                this.writeInt(fp, wd.bodyStart);
+                w = w + 1;
+            }
+
+            i = i + 1;
+        }
+
+        fclose(fp);
+        return 1;
+    }
+
+    func loadFromFile(inPath: string) -> MunchkinProgramImage? {
+        var mode: string = "rb";
+        var fp: long = fopen(inPath, mode);
+        if (fp == 0) {
+            return null;
+        }
+
+        var magic: int = this.readInt(fp);
+        var ver: int = this.readInt(fp);
+        if (mck_or(magic != 1296255810, ver != 1) == 1) {
+            fclose(fp);
+            return null;
+        }
+
+        var prog: MunchkinProgramImage = MunchkinProgramImage();
+
+        var strCount: int = this.readInt(fp);
+        var i: int = 0;
+        while (i < strCount) {
+            prog.stringPool.push(this.readString(fp));
+            i = i + 1;
+        }
+
+        var fltCount: int = this.readInt(fp);
+        i = 0;
+        while (i < fltCount) {
+            var scaled: int = this.readInt(fp);
+            var dval: double = scaled;
+            prog.floatPool.push(dval / 1000000.0);
+            i = i + 1;
+        }
+
+        var codeCount: int = this.readInt(fp);
+        i = 0;
+        while (i < codeCount) {
+            prog.codeOp.push(this.readInt(fp));
+            prog.codeArg1.push(this.readInt(fp));
+            prog.codeArg2.push(this.readInt(fp));
+            i = i + 1;
+        }
+
+        var uiCount: int = this.readInt(fp);
+        i = 0;
+        while (i < uiCount) {
+            var uiName: string = this.readString(fp);
+            var uiDef: MunchkinUIDef = MunchkinUIDef(uiName);
+            var nodeCount: int = this.readInt(fp);
+            var j: int = 0;
+            while (j < nodeCount) {
+                var nid: string = this.readString(fp);
+                var nwtype: string = this.readString(fp);
+                var nparent: int = this.readInt(fp);
+                var nclick: int = this.readInt(fp);
+                var nd: MunchkinUINodeDef = MunchkinUINodeDef(nid, nwtype, nparent);
+                nd.clickHandlerStart = nclick;
+                var pCount: int = this.readInt(fp);
+                var p: int = 0;
+                while (p < pCount) {
+                    nd.propNames.push(this.readString(fp));
+                    nd.propExprStarts.push(this.readInt(fp));
+                    p = p + 1;
+                }
+                uiDef.nodes.push(nd);
+                j = j + 1;
+            }
+            prog.uis.push(uiDef);
+            i = i + 1;
+        }
+
+        var bpCount: int = this.readInt(fp);
+        i = 0;
+        while (i < bpCount) {
+            var bkind: int = this.readInt(fp);
+            var bname: string = this.readString(fp);
+            var bp: MunchkinBlueprintDef = MunchkinBlueprintDef(bkind, bname);
+            bp.tag = this.readString(fp);
+            bp.initCodeStart = this.readInt(fp);
+
+            var cCount: int = this.readInt(fp);
+            var c: int = 0;
+            while (c < cCount) {
+                var cname: string = this.readString(fp);
+                var cd: MunchkinComponentInitDef = MunchkinComponentInitDef(cname);
+                var cpCount: int = this.readInt(fp);
+                var cp: int = 0;
+                while (cp < cpCount) {
+                    cd.propNames.push(this.readString(fp));
+                    cd.propExprStarts.push(this.readInt(fp));
+                    cp = cp + 1;
+                }
+                bp.components.push(cd);
+                c = c + 1;
+            }
+
+            var hCount: int = this.readInt(fp);
+            var h: int = 0;
+            while (h < hCount) {
+                var evName: string = this.readString(fp);
+                var pmName: string = this.readString(fp);
+                var cs: int = this.readInt(fp);
+                bp.handlers.push(MunchkinEventHandlerDef(evName, pmName, cs));
+                h = h + 1;
+            }
+
+            var wCount: int = this.readInt(fp);
+            var w: int = 0;
+            while (w < wCount) {
+                var condS: int = this.readInt(fp);
+                var bodyS: int = this.readInt(fp);
+                bp.whens.push(MunchkinWhenDef(condS, bodyS));
+                w = w + 1;
+            }
+
+            prog.blueprints.push(bp);
+            i = i + 1;
+        }
+
+        fclose(fp);
+        return prog;
+    }
+
+    func writeInt(fp: long, val: int) {
+        var buf: long = calloc(4, 1);
+        var v: int = val;
+        buf[0] = v % 256;
+        buf[1] = (v / 256) % 256;
+        buf[2] = (v / 65536) % 256;
+        buf[3] = (v / 16777216) % 256;
+        if (v < 0) {
+            if (v == 0 - 1) {
+                buf[0] = 255;
+                buf[1] = 255;
+                buf[2] = 255;
+                buf[3] = 255;
+            }
+        }
+        fwrite(buf, 1, 4, fp);
+        free(buf);
+    }
+
+    func readInt(fp: long) -> int {
+        var buf: long = calloc(4, 1);
+        fread(buf, 1, 4, fp);
+        var b0: int = buf[0];
+        var b1: int = buf[1];
+        var b2: int = buf[2];
+        var b3: int = buf[3];
+        if (b0 < 0) { b0 = b0 + 256; }
+        if (b1 < 0) { b1 = b1 + 256; }
+        if (b2 < 0) { b2 = b2 + 256; }
+        if (b3 < 0) { b3 = b3 + 256; }
+        free(buf);
+        if (mck_and(mck_and(b0 == 255, b1 == 255), mck_and(b2 == 255, b3 == 255)) == 1) {
+            return 0 - 1;
+        }
+        return b0 + (b1 * 256) + (b2 * 65536) + (b3 * 16777216);
+    }
+
+    func writeString(fp: long, s: string) {
+        var len: int = mck_str_len(s);
+        this.writeInt(fp, len);
+        if (len > 0) {
+            fwrite(s, 1, len, fp);
+        }
+    }
+
+    func readString(fp: long) -> string {
+        var len: int = this.readInt(fp);
+        if (len <= 0) {
+            return "";
+        }
+        var buf: long = calloc(len + 1, 1);
+        fread(buf, 1, len, fp);
+        buf[len] = 0;
+        var res: string = "" + buf;
+        free(buf);
+        return res;
+    }
+}
+
+// ============================================================================
+// 5. Runtime Instances, Coroutine Fibers & Extensible Command/Function API
+// ============================================================================
+
+class MunchkinInstance {
+    var name: string;
+    var tag: string;
+    var blueprint: MunchkinBlueprintDef;
+    var entity: Entity?;
+    var varNames: Array<string>;
+    var varValues: Array<MunchkinValue>;
+    var alive: int;
+
+    constructor(n: string, bp: MunchkinBlueprintDef, ent: Entity?) {
+        this.name = n;
+        this.tag = bp.tag;
+        this.blueprint = bp;
+        this.entity = ent;
+        this.varNames = [];
+        this.varValues = [];
+        this.alive = 1;
+    }
+
+    func setVar(k: string, v: MunchkinValue) {
+        var i: int = 0;
+        while (i < this.varNames.length) {
+            if (mck_str_eq(this.varNames[i], k) == 1) {
+                this.varValues[i] = v.clone();
+                return 0;
+            }
+            i = i + 1;
+        }
+        this.varNames.push(k);
+        this.varValues.push(v.clone());
+    }
+
+    func getVar(k: string) -> MunchkinValue? {
+        var i: int = 0;
+        while (i < this.varNames.length) {
+            if (mck_str_eq(this.varNames[i], k) == 1) {
+                return this.varValues[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+}
+
+class CommandContext {
+    var args: Array<MunchkinValue>;
+    var caller: MunchkinInstance?;
+    var elapsed: double;
+    var duration: double;
+    var completed: int;
+    var stateInt: int;
+    var stateFloat: double;
+    var stateStr: string;
+    var startVal: double;
+    var endVal: double;
+
+    constructor(a: Array<MunchkinValue>, inst: MunchkinInstance?) {
+        this.args = a;
+        this.caller = inst;
+        this.elapsed = 0.0;
+        this.duration = 0.0;
+        this.completed = 0;
+        this.stateInt = 0;
+        this.stateFloat = 0.0;
+        this.stateStr = "";
+        this.startVal = 0.0;
+        this.endVal = 0.0;
+    }
+
+    func argCount() -> int {
+        return this.args.length;
+    }
+
+    func argInt(idx: int) -> int {
+        if (idx < this.args.length) {
+            var v: MunchkinValue = this.args[idx];
+            return v.asInt();
+        }
+        return 0;
+    }
+
+    func argFloat(idx: int) -> double {
+        if (idx < this.args.length) {
+            var v: MunchkinValue = this.args[idx];
+            return v.asNumber();
+        }
+        return 0.0;
+    }
+
+    func argString(idx: int) -> string {
+        if (idx < this.args.length) {
+            var v: MunchkinValue = this.args[idx];
+            return v.asString();
+        }
+        return "";
+    }
+
+    func argValue(idx: int) -> MunchkinValue {
+        if (idx < this.args.length) {
+            return this.args[idx];
+        }
+        return MunchkinValue();
+    }
+
+    func complete() {
+        this.completed = 1;
+    }
+}
+
+class MunchkinCommand {
+    constructor() {}
+
+    func onStart(ctx: CommandContext) -> int {
+        ctx.complete();
+        return 0;
+    }
+
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
+        ctx.complete();
+        return 0;
+    }
+}
+
+class MunchkinFunction {
+    constructor() {}
+
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        return MunchkinValue();
+    }
+}
+
+class MunchkinFiber {
+    var ownerName: string;
+    var eventName: string;
+    var instance: MunchkinInstance?;
+    var pc: int;
+    var cmdEntryPc: int;
+    var active: int;
+    var steppedInFrame: int;
+    var stack: Array<MunchkinValue>;
+    var localNames: Array<string>;
+    var localVals: Array<MunchkinValue>;
+    var activeCmd: MunchkinCommand?;
+    var activeCtx: CommandContext?;
+
+    constructor(owner: string, inst: MunchkinInstance?, startPc: int) {
+        this.ownerName = owner;
+        this.eventName = "";
+        this.instance = inst;
+        this.pc = startPc;
+        this.cmdEntryPc = startPc;
+        this.active = 1;
+        this.steppedInFrame = 0;
+        this.stack = [];
+        this.localNames = [];
+        this.localVals = [];
+        this.activeCmd = null;
+        this.activeCtx = null;
+    }
+
+    func setLocal(k: string, v: MunchkinValue) {
+        var i: int = 0;
+        while (i < this.localNames.length) {
+            if (mck_str_eq(this.localNames[i], k) == 1) {
+                this.localVals[i] = v.clone();
+                return 0;
+            }
+            i = i + 1;
+        }
+        this.localNames.push(k);
+        this.localVals.push(v.clone());
+    }
+
+    func getLocal(k: string) -> MunchkinValue? {
+        var i: int = 0;
+        while (i < this.localNames.length) {
+            if (mck_str_eq(this.localNames[i], k) == 1) {
+                return this.localVals[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func clearYielded() {
+        this.activeCmd = null;
+        this.activeCtx = null;
+    }
+}
+
+// ============================================================================
+// 6. MunchkinRuntime — VM, UI Layout Engine, Event Bus & Glinda ECS Bridge
+// ============================================================================
+
+class MunchkinRuntime {
+    var scene: Scene;
+    var prog: MunchkinProgramImage;
+    var instances: Array<MunchkinInstance>;
+    var fibers: Array<MunchkinFiber>;
+    var cmdNames: Array<string>;
+    var cmdHandlers: Array<MunchkinCommand>;
+    var fnNames: Array<string>;
+    var fnHandlers: Array<MunchkinFunction>;
+    var emittedEvents: Array<string>;
+    var pressedKeys: Array<string>;
+    var spawnedCounter: int;
+    var started: int;
+    var inStepFrame: int;
+    // Name of the loaded script, used in warnings.
+    var sourceName: string;
+    // Compile-time and runtime warnings (undefined names, unknown functions...).
+    var warnings: Array<string>;
+    // Instruction addresses that already produced a runtime warning, so a
+    // `when` condition or UI binding evaluated every frame warns only once.
+    var warnedPcs: Array<int>;
+    // Cache of split dot-paths (#110). Entry e covers
+    // pathParts[pathFirst[e] .. pathFirst[e] + pathCount[e]). Lookup goes through
+    // a hash table (pathBuckets heads, pathNext chains) so a cached path is
+    // resolved without allocating.
+    var pathKeys: Array<string>;
+    var pathHashes: Array<int>;
+    var pathNext: Array<int>;
+    var pathFirst: Array<int>;
+    var pathCount: Array<int>;
+    var pathParts: Array<string>;
+    var pathBuckets: Array<int>;
+
+    constructor(s: Scene) {
+        this.scene = s;
+        this.prog = MunchkinProgramImage();
+        this.instances = [];
+        this.fibers = [];
+        this.cmdNames = [];
+        this.cmdHandlers = [];
+        this.fnNames = [];
+        this.fnHandlers = [];
+        this.emittedEvents = [];
+        this.pressedKeys = [];
+        this.spawnedCounter = 0;
+        this.started = 0;
+        this.inStepFrame = 0;
+        this.sourceName = "<source>";
+        this.warnings = [];
+        this.warnedPcs = [];
+        this.pathKeys = [];
+        this.pathHashes = [];
+        this.pathNext = [];
+        this.pathFirst = [];
+        this.pathCount = [];
+        this.pathParts = [];
+        this.pathBuckets = [];
+        var b: int = 0;
+        while (b < 1024) {
+            this.pathBuckets.push(0 - 1);
+            b = b + 1;
+        }
+    }
+
+    func registerCommand(name: string, cmd: MunchkinCommand) {
+        var i: int = 0;
+        while (i < this.cmdNames.length) {
+            if (mck_str_eq(this.cmdNames[i], name) == 1) {
+                this.cmdHandlers[i] = cmd;
+                return 0;
+            }
+            i = i + 1;
+        }
+        this.cmdNames.push(name);
+        this.cmdHandlers.push(cmd);
+    }
+
+    func registerFunction(name: string, fn: MunchkinFunction) {
+        var i: int = 0;
+        while (i < this.fnNames.length) {
+            if (mck_str_eq(this.fnNames[i], name) == 1) {
+                this.fnHandlers[i] = fn;
+                return 0;
+            }
+            i = i + 1;
+        }
+        this.fnNames.push(name);
+        this.fnHandlers.push(fn);
+    }
+
+    func findCommand(name: string) -> MunchkinCommand? {
+        var i: int = 0;
+        while (i < this.cmdNames.length) {
+            if (mck_str_eq(this.cmdNames[i], name) == 1) {
+                return this.cmdHandlers[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func findFunction(name: string) -> MunchkinFunction? {
+        var i: int = 0;
+        while (i < this.fnNames.length) {
+            if (mck_str_eq(this.fnNames[i], name) == 1) {
+                return this.fnHandlers[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func loadSource(src: string) {
+        this.loadSourceNamed(src, "<source>");
+    }
+
+    func loadSourceNamed(src: string, name: string) {
+        this.sourceName = name;
+        this.warnings = [];
+        this.warnedPcs = [];
+        var compiler: MunchkinCompiler = MunchkinCompiler();
+        compiler.sourceName = name;
+        this.prog = compiler.compileSource(src);
+        var w: int = 0;
+        while (w < compiler.warnings.length) {
+            this.warnings.push(compiler.warnings[w]);
+            w = w + 1;
+        }
+        w = 0;
+        while (w < compiler.warnedAddrs.length) {
+            this.warnedPcs.push(compiler.warnedAddrs[w]);
+            w = w + 1;
+        }
+        this.initializeProgram();
+    }
+
+    func compileToFile(mckPath: string, mckbPath: string) -> int {
+        var src: string = mck_read_file_text(mckPath);
+        if (mck_str_len(src) == 0) {
+            return 0;
+        }
+        var compiler: MunchkinCompiler = MunchkinCompiler();
+        compiler.sourceName = mckPath;
+        var img: MunchkinProgramImage = compiler.compileSource(src);
+        var bio: MunchkinBinaryIO = MunchkinBinaryIO();
+        return bio.saveToFile(img, mckbPath);
+    }
+
+    func saveBinary(mckbPath: string) -> int {
+        var bio: MunchkinBinaryIO = MunchkinBinaryIO();
+        return bio.saveToFile(this.prog, mckbPath);
+    }
+
+    func loadBinary(mckbPath: string) -> int {
+        var bio: MunchkinBinaryIO = MunchkinBinaryIO();
+        var loaded: MunchkinProgramImage? = bio.loadFromFile(mckbPath);
+        if (loaded != null) {
+            this.sourceName = mckbPath;
+            this.warnings = [];
+            this.warnedPcs = [];
+            this.prog = loaded;
+            this.initializeProgram();
+            return 1;
+        }
+        return 0;
+    }
+
+    func load(path: string) -> int {
+        if (mck_has_suffix(path, ".mckb") == 1) {
+            return this.loadBinary(path);
+        }
+        var src: string = mck_read_file_text(path);
+        if (mck_str_len(src) == 0) {
+            return 0;
+        }
+        this.loadSourceNamed(src, path);
+        return 1;
+    }
+
+    func initializeProgram() {
+        this.instances = [];
+        this.fibers = [];
+        this.emittedEvents = [];
+        this.started = 0;
+
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            if (bp.kind == 0) {
+                var scInst: MunchkinInstance = MunchkinInstance(bp.name, bp, null);
+                this.instances.push(scInst);
+                if (bp.initCodeStart >= 0) {
+                    this.runSync(scInst, bp.initCodeStart);
+                }
+            } else {
+                if (bp.kind == 1) {
+                    this.instantiateBlueprint(bp, bp.name, 0.0, 0.0, 0);
+                }
+            }
+            i = i + 1;
+        }
+
+        this.updateUILayouts();
+    }
+
+    func instantiateBlueprint(bp: MunchkinBlueprintDef, instName: string, overrideX: double, overrideY: double, useOverridePos: int) -> MunchkinInstance {
+        var s: Scene = this.scene;
+        var ent: Entity = Entity();
+        s.addEntity(ent);
+        var inst: MunchkinInstance = MunchkinInstance(instName, bp, ent);
+        this.instances.push(inst);
+
+        var c: int = 0;
+        while (c < bp.components.length) {
+            var cd: MunchkinComponentInitDef = bp.components[c];
+            if (mck_str_eq(cd.compName, "Transform") == 1) {
+                var tx: double = 0.0;
+                var ty: double = 0.0;
+                var p: int = 0;
+                while (p < cd.propNames.length) {
+                    var val: MunchkinValue = this.evalExpr(inst, cd.propExprStarts[p]);
+                    if (mck_str_eq(cd.propNames[p], "x") == 1) { tx = val.asNumber(); }
+                    if (mck_str_eq(cd.propNames[p], "y") == 1) { ty = val.asNumber(); }
+                    p = p + 1;
+                }
+                if (useOverridePos == 1) {
+                    tx = overrideX;
+                    ty = overrideY;
+                }
+                ent.addComponent(TransformComponent(tx, ty));
+            } else {
+                if (mck_str_eq(cd.compName, "RectRenderer") == 1) {
+                    var rw: int = 32;
+                    var rh: int = 32;
+                    var rr: int = 255;
+                    var rg: int = 255;
+                    var rb: int = 255;
+                    var ra: int = 255;
+                    var p2: int = 0;
+                    while (p2 < cd.propNames.length) {
+                        var pname: string = cd.propNames[p2];
+                        var val2: MunchkinValue = this.evalExpr(inst, cd.propExprStarts[p2]);
+                        if (mck_str_eq(pname, "w") == 1) { rw = val2.asInt(); }
+                        if (mck_str_eq(pname, "width") == 1) { rw = val2.asInt(); }
+                        if (mck_str_eq(pname, "h") == 1) { rh = val2.asInt(); }
+                        if (mck_str_eq(pname, "height") == 1) { rh = val2.asInt(); }
+                        if (mck_str_eq(pname, "color") == 1) {
+                            if (val2.listVal.length >= 3) {
+                                var cr: int = val2.listVal[0];
+                                var cg: int = val2.listVal[1];
+                                var cb: int = val2.listVal[2];
+                                rr = cr;
+                                rg = cg;
+                                rb = cb;
+                                if (val2.listVal.length >= 4) {
+                                    var ca: int = val2.listVal[3];
+                                    ra = ca;
+                                }
+                            }
+                        }
+                        p2 = p2 + 1;
+                    }
+                    ent.addComponent(RectRenderComponent(rw, rh, rr, rg, rb, ra));
+                }
+            }
+            c = c + 1;
+        }
+
+        if (bp.initCodeStart >= 0) {
+            this.runSync(inst, bp.initCodeStart);
+        }
+
+        return inst;
+    }
+
+    func stepFrame(dt: double) {
+        this.inStepFrame = 1;
+        if (this.started == 0) {
+            this.started = 1;
+            this.triggerHandlers("start", MunchkinValue());
+        }
+
+        var eventsBefore: int = this.emittedEvents.length;
+
+        // 1. Evaluate `when (cond)` reactive triggers on active instances
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.alive == 1) {
+                var w: int = 0;
+                while (w < inst.blueprint.whens.length) {
+                    var wd: MunchkinWhenDef = inst.blueprint.whens[w];
+                    var condVal: MunchkinValue = this.evalExpr(inst, wd.condStart);
+                    if (condVal.asBool() == 1) {
+                        if (wd.hasTriggered == 0) {
+                            wd.hasTriggered = 1;
+                            this.spawnFiberWithEvent(inst, wd.bodyStart, "when", "", MunchkinValue());
+                        }
+                    } else {
+                        wd.hasTriggered = 0;
+                    }
+                    w = w + 1;
+                }
+            }
+            i = i + 1;
+        }
+
+        // 2. Run `on update(dt)` handlers
+        var dtVal: MunchkinValue = MunchkinValue();
+        dtVal.setFloat(dt);
+        this.triggerUpdateHandlers(dtVal);
+
+        // 3. Step active coroutine fibers
+        var fIdx: int = 0;
+        var fCount: int = this.fibers.length;
+        while (fIdx < fCount) {
+            var fb: MunchkinFiber = this.fibers[fIdx];
+            if (fb.steppedInFrame == 1) {
+                fb.steppedInFrame = 0;
+            } else {
+                if (fb.active == 1) {
+                    this.stepFiber(fb, dt);
+                }
+            }
+            fIdx = fIdx + 1;
+        }
+        this.removeFinishedFibers();
+
+        // 4. Recompute reactive UI expressions & layouts
+        this.updateUILayouts();
+
+        if (eventsBefore > 0) {
+            var remEvents: Array<string> = [];
+            var eIdx: int = eventsBefore;
+            while (eIdx < this.emittedEvents.length) {
+                remEvents.push(this.emittedEvents[eIdx]);
+                eIdx = eIdx + 1;
+            }
+            this.emittedEvents = remEvents;
+        }
+        this.inStepFrame = 0;
+    }
+
+    func triggerHandlers(eventName: string, argVal: MunchkinValue) {
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.alive == 1) {
+                var h: int = 0;
+                while (h < inst.blueprint.handlers.length) {
+                    var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
+                    if (mck_str_eq(hd.eventName, eventName) == 1) {
+                        this.spawnFiberWithEvent(inst, hd.codeStart, eventName, hd.paramName, argVal);
+                    }
+                    h = h + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    func triggerUpdateHandlers(dtVal: MunchkinValue) {
+        var i: int = 0;
+        var count: int = this.instances.length;
+        while (i < count) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.alive == 1) {
+                var h: int = 0;
+                while (h < inst.blueprint.handlers.length) {
+                    var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
+                    if (mck_str_eq(hd.eventName, "update") == 1) {
+                        var fb: MunchkinFiber = MunchkinFiber(inst.name, inst, hd.codeStart);
+                        fb.eventName = "update";
+                        if (mck_str_len(hd.paramName) > 0) {
+                            fb.setLocal(hd.paramName, dtVal);
+                        }
+                        this.stepFiber(fb, dtVal.asNumber());
+                        if (fb.active == 1) {
+                            this.fibers.push(fb);
+                        }
+                    }
+                    h = h + 1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    func spawnFiber(inst: MunchkinInstance?, startPc: int, paramName: string, paramVal: MunchkinValue) {
+        this.spawnFiberWithEvent(inst, startPc, "", paramName, paramVal);
+    }
+
+    func spawnFiberWithEvent(inst: MunchkinInstance?, startPc: int, evName: string, paramName: string, paramVal: MunchkinValue) {
+        var owner: string = "";
+        if (inst != null) {
+            owner = inst.name;
+        }
+        var fb: MunchkinFiber = MunchkinFiber(owner, inst, startPc);
+        fb.eventName = evName;
+        fb.steppedInFrame = this.inStepFrame;
+        if (mck_str_len(paramName) > 0) {
+            fb.setLocal(paramName, paramVal);
+        }
+        // Push before stepping so @stop_timeline issued from inside this fiber
+        // (or from a nested emit) can still reach it.
+        this.fibers.push(fb);
+        this.stepFiber(fb, 0.0);
+        if (fb.active == 0) {
+            // Ran to completion synchronously: don't keep it around (#109).
+            this.fibers.remove(fb);
+        }
+    }
+
+    // Drop fibers that have finished (active == 0) so `fibers` does not grow
+    // without bound as events and handlers keep firing (#109).
+    func removeFinishedFibers() {
+        var i: int = 0;
+        while (i < this.fibers.length) {
+            var fb: MunchkinFiber = this.fibers[i];
+            if (fb.active == 0) {
+                this.fibers.remove(fb);
+            } else {
+                i = i + 1;
+            }
+        }
+    }
+
+    func fiberCount() -> int {
+        return this.fibers.length;
+    }
+
+    func emit(eventName: string) {
+        this.emittedEvents.push(eventName);
+        this.triggerHandlers(eventName, MunchkinValue());
+    }
+
+    func hasEmittedEvent(eventName: string) -> int {
+        var i: int = 0;
+        while (i < this.emittedEvents.length) {
+            if (mck_str_eq(this.emittedEvents[i], eventName) == 1) {
+                return 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    func clickUIButton(uiName: string, nodeId: string) -> int {
+        var u: int = 0;
+        while (u < this.prog.uis.length) {
+            var uiDef: MunchkinUIDef = this.prog.uis[u];
+            if (mck_str_eq(uiDef.name, uiName) == 1) {
+                var nd: MunchkinUINodeDef? = uiDef.findNode(nodeId);
+                if (nd != null) {
+                    if (mck_and(nd.visible == 1, nd.clickHandlerStart >= 0) == 1) {
+                        var defaultInst: MunchkinInstance? = this.firstScenarioInstance();
+                        this.spawnFiber(defaultInst, nd.clickHandlerStart, "", MunchkinValue());
+                        this.updateUILayouts();
+                        return 1;
+                    }
+                }
+            }
+            u = u + 1;
+        }
+        return 0;
+    }
+
+    func firstScenarioInstance() -> MunchkinInstance? {
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.blueprint.kind == 0) {
+                return inst;
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func runSync(inst: MunchkinInstance?, startPc: int) {
+        var fb: MunchkinFiber = MunchkinFiber("", inst, startPc);
+        this.stepFiber(fb, 0.0);
+    }
+
+    func evalExpr(inst: MunchkinInstance?, startPc: int) -> MunchkinValue {
+        var fb: MunchkinFiber = MunchkinFiber("", inst, startPc);
+        this.stepFiber(fb, 0.0);
+        if (fb.stack.length > 0) {
+            return fb.stack[fb.stack.length - 1];
+        }
+        return MunchkinValue();
+    }
+
+    func stepFiber(fb: MunchkinFiber, dt: double) {
+        if (fb.active == 0) {
+            return 0;
+        }
+
+        var waitingCmd: MunchkinCommand? = fb.activeCmd;
+        var waitingCtx: CommandContext? = fb.activeCtx;
+        if (waitingCmd != null) {
+            if (waitingCtx != null) {
+                var stillWaiting: int = waitingCmd.onUpdate(waitingCtx, dt);
+                if (stillWaiting == 2) {
+                    fb.clearYielded();
+                    fb.pc = fb.cmdEntryPc;
+                } else {
+                    if (mck_and(stillWaiting == 1, waitingCtx.completed == 0) == 1) {
+                        return 0;
+                    }
+                    fb.clearYielded();
+                }
+            }
+        }
+
+        var running: int = 1;
+        while (mck_and(running == 1, fb.active == 1) == 1) {
+            if (fb.pc >= this.prog.codeOp.length) {
+                fb.active = 0;
+                return 0;
+            }
+
+            var op: int = this.prog.codeOp[fb.pc];
+            var a1: int = this.prog.codeArg1[fb.pc];
+            var a2: int = this.prog.codeArg2[fb.pc];
+            fb.pc = fb.pc + 1;
+
+            if (op == 1) {
+                var vInt: MunchkinValue = MunchkinValue();
+                vInt.setInt(a1);
+                fb.stack.push(vInt);
+            } else {
+            if (op == 2) {
+                var vFlt: MunchkinValue = MunchkinValue();
+                vFlt.setFloat(this.prog.floatPool[a1]);
+                fb.stack.push(vFlt);
+            } else {
+            if (op == 3) {
+                var vStr: MunchkinValue = MunchkinValue();
+                vStr.setString(this.prog.stringPool[a1]);
+                fb.stack.push(vStr);
+            } else {
+            if (op == 4) {
+                var items: Array<double> = [];
+                var baseIdx: int = fb.stack.length - a1;
+                var li: int = 0;
+                while (li < a1) {
+                    var elem: MunchkinValue = fb.stack[baseIdx + li];
+                    items.push(elem.asNumber());
+                    li = li + 1;
+                }
+                this.popCount(fb, a1);
+                var vList: MunchkinValue = MunchkinValue();
+                vList.setList(items);
+                fb.stack.push(vList);
+            } else {
+            if (op == 5) {
+                var pathStr: string = this.prog.stringPool[a1];
+                var found: MunchkinValue? = this.lookupVar(fb, pathStr);
+                if (found != null) {
+                    fb.stack.push(found);
+                } else {
+                    this.warnRuntime(fb.pc - 1, "undefined name '" + pathStr + "'");
+                    fb.stack.push(MunchkinValue());
+                }
+            } else {
+            if (op == 6) {
+                var targetPath: string = this.prog.stringPool[a1];
+                var rhs: MunchkinValue = this.popVal(fb);
+                this.assignVar(fb, targetPath, a2, rhs);
+            } else {
+            if (op == 7) {
+                var varName: string = this.prog.stringPool[a1];
+                var initVal: MunchkinValue = this.popVal(fb);
+                var instRef: MunchkinInstance? = fb.instance;
+                if (instRef != null) {
+                    if (fb.localNames.length == 0) {
+                        instRef.setVar(varName, initVal);
+                    } else {
+                        fb.setLocal(varName, initVal);
+                    }
+                } else {
+                    fb.setLocal(varName, initVal);
+                }
+            } else {
+            if (mck_and(op >= 10, op <= 14) == 1) {
+                var r: MunchkinValue = this.popVal(fb);
+                var l: MunchkinValue = this.popVal(fb);
+                var res: MunchkinValue = this.evalBinaryArith(op, l, r);
+                fb.stack.push(res);
+            } else {
+            if (op == 15) {
+                var nv: MunchkinValue = this.popVal(fb);
+                var negOut: MunchkinValue = MunchkinValue();
+                if (nv.kind == 2) {
+                    negOut.setFloat(0.0 - nv.floatVal);
+                } else {
+                    negOut.setInt(0 - nv.asInt());
+                }
+                fb.stack.push(negOut);
+            } else {
+            if (op == 16) {
+                var bv: MunchkinValue = this.popVal(fb);
+                var notOut: MunchkinValue = MunchkinValue();
+                if (bv.asBool() == 1) {
+                    notOut.setInt(0);
+                } else {
+                    notOut.setInt(1);
+                }
+                fb.stack.push(notOut);
+            } else {
+            if (mck_and(op >= 20, op <= 27) == 1) {
+                var cr: MunchkinValue = this.popVal(fb);
+                var cl: MunchkinValue = this.popVal(fb);
+                var cOut: MunchkinValue = this.evalBinaryCmp(op, cl, cr);
+                fb.stack.push(cOut);
+            } else {
+            if (op == 30) {
+                fb.pc = a1;
+            } else {
+            if (op == 31) {
+                var condV: MunchkinValue = this.popVal(fb);
+                if (condV.asBool() == 0) {
+                    fb.pc = a1;
+                }
+            } else {
+            if (op == 40) {
+                var fnName: string = this.prog.stringPool[a1];
+                var fnArgs: Array<MunchkinValue> = [];
+                this.popArgs(fb, a2, fnArgs);
+                var fnObj: MunchkinFunction? = this.findFunction(fnName);
+                if (fnObj != null) {
+                    var fnRet: MunchkinValue = fnObj.call(fnArgs, fb.instance);
+                    fb.stack.push(fnRet);
+                } else {
+                    this.warnRuntime(fb.pc - 1, "unknown function '" + fnName + "'");
+                    fb.stack.push(MunchkinValue());
+                }
+            } else {
+            if (op == 41) {
+                var cmdName: string = this.prog.stringPool[a1];
+                var cmdArgs: Array<MunchkinValue> = [];
+                this.popArgs(fb, a2, cmdArgs);
+                var cmdObj: MunchkinCommand? = this.findCommand(cmdName);
+                if (cmdObj != null) {
+                    var ctx: CommandContext = CommandContext(cmdArgs, fb.instance);
+                    var shouldYield: int = cmdObj.onStart(ctx);
+                    if (mck_and(shouldYield == 1, ctx.completed == 0) == 1) {
+                        fb.activeCmd = cmdObj;
+                        fb.activeCtx = ctx;
+                        running = 0;
+                    }
+                } else {
+                    this.warnRuntime(fb.pc - 1, "unknown command '@" + cmdName + "'");
+                }
+            } else {
+            if (op == 42) {
+                fb.cmdEntryPc = fb.pc - 1;
+            } else {
+            if (op == 8) {
+                // Command arguments may be bare names (`@show_ui hud`), so an
+                // unresolved name is passed through as its own text, silently.
+                var cmdPathStr: string = this.prog.stringPool[a1];
+                var cmdResolved: MunchkinValue = MunchkinValue();
+                var cmdFound: MunchkinValue? = this.lookupVar(fb, cmdPathStr);
+                if (cmdFound != null) {
+                    cmdResolved = cmdFound;
+                } else {
+                    var cmdEntry: int = this.pathEntry(cmdPathStr);
+                    if (this.pathCount[cmdEntry] == 1) {
+                        cmdResolved.setString(cmdPathStr);
+                    }
+                }
+                if (cmdResolved.kind != 3) {
+                    cmdResolved.strVal = cmdPathStr;
+                }
+                fb.stack.push(cmdResolved);
+            } else {
+            if (op == 50) {
+                fb.active = 0;
+                running = 0;
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+            }
+        }
+    }
+
+    func popVal(fb: MunchkinFiber) -> MunchkinValue {
+        var len: int = fb.stack.length;
+        if (len == 0) {
+            return MunchkinValue();
+        }
+        var v: MunchkinValue = fb.stack[len - 1];
+        this.popCount(fb, 1);
+        return v;
+    }
+
+    func popCount(fb: MunchkinFiber, count: int) {
+        var newLen: int = fb.stack.length - count;
+        if (newLen < 0) { newLen = 0; }
+        var nextStack: Array<MunchkinValue> = [];
+        var i: int = 0;
+        while (i < newLen) {
+            nextStack.push(fb.stack[i]);
+            i = i + 1;
+        }
+        fb.stack = nextStack;
+    }
+
+    func popArgs(fb: MunchkinFiber, argc: int, args: Array<MunchkinValue>) {
+        var baseIdx: int = fb.stack.length - argc;
+        if (baseIdx < 0) { baseIdx = 0; }
+        var i: int = 0;
+        while (i < argc) {
+            if (baseIdx + i < fb.stack.length) {
+                args.push(fb.stack[baseIdx + i]);
+            }
+            i = i + 1;
+        }
+        this.popCount(fb, argc);
+    }
+
+    func evalBinaryArith(op: int, l: MunchkinValue, r: MunchkinValue) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (op == 10) {
+            if (mck_or(l.kind == 3, r.kind == 3) == 1) {
+                out.setString(mck_str_concat(l.asString(), r.asString()));
+                return out;
+            }
+        }
+        var isFlt: int = mck_or(l.kind == 2, r.kind == 2);
+        if (isFlt == 1) {
+            var lf: double = l.asNumber();
+            var rf: double = r.asNumber();
+            if (op == 10) { out.setFloat(lf + rf); }
+            if (op == 11) { out.setFloat(lf - rf); }
+            if (op == 12) { out.setFloat(lf * rf); }
+            if (op == 13) {
+                if (rf != 0.0) { out.setFloat(lf / rf); }
+                else { out.setFloat(0.0); }
+            }
+            if (op == 14) {
+                var li: int = lf;
+                var ri: int = rf;
+                if (ri != 0) { out.setInt(li % ri); }
+                else { out.setInt(0); }
+            }
+            return out;
+        }
+        var li2: int = l.asInt();
+        var ri2: int = r.asInt();
+        if (op == 10) { out.setInt(li2 + ri2); }
+        if (op == 11) { out.setInt(li2 - ri2); }
+        if (op == 12) { out.setInt(li2 * ri2); }
+        if (op == 13) {
+            if (ri2 != 0) { out.setInt(li2 / ri2); }
+            else { out.setInt(0); }
+        }
+        if (op == 14) {
+            if (ri2 != 0) { out.setInt(li2 % ri2); }
+            else { out.setInt(0); }
+        }
+        return out;
+    }
+
+    func evalBinaryCmp(op: int, l: MunchkinValue, r: MunchkinValue) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (op == 26) {
+            out.setInt(mck_and(l.asBool(), r.asBool()));
+            return out;
+        }
+        if (op == 27) {
+            out.setInt(mck_or(l.asBool(), r.asBool()));
+            return out;
+        }
+        // `==` / `!=` with a string on either side compare as text, so an
+        // empty value is not equal to "play" (atoi would make both 0).
+        if (mck_or(l.kind == 3, r.kind == 3) == 1) {
+            var eq: int = mck_str_eq(l.asString(), r.asString());
+            if (op == 20) { out.setInt(eq); return out; }
+            if (op == 21) {
+                if (eq == 1) { out.setInt(0); } else { out.setInt(1); }
+                return out;
+            }
+        }
+        var ln: double = l.asNumber();
+        var rn: double = r.asNumber();
+        var res: int = 0;
+        if (op == 20) { if (ln == rn) { res = 1; } }
+        if (op == 21) { if (ln != rn) { res = 1; } }
+        if (op == 22) { if (ln < rn)  { res = 1; } }
+        if (op == 23) { if (ln <= rn) { res = 1; } }
+        if (op == 24) { if (ln > rn)  { res = 1; } }
+        if (op == 25) { if (ln >= rn) { res = 1; } }
+        out.setInt(res);
+        return out;
+    }
+
+    // --- Dot-path cache (#110) ---
+
+    func pathHash(path: string) -> int {
+        var h: int = 5381;
+        var len: int = mck_str_len(path);
+        var i: int = 0;
+        while (i < len) {
+            h = (h * 33 + mck_char_at(path, i)) % 1000003;
+            i = i + 1;
+        }
+        return h;
+    }
+
+    // Returns the cache entry for `path`, splitting and storing it the first
+    // time a given path text is seen. Later calls allocate nothing.
+    func pathEntry(path: string) -> int {
+        var h: int = this.pathHash(path);
+        var bucket: int = h % 1024;
+        var e: int = this.pathBuckets[bucket];
+        while (e >= 0) {
+            if (this.pathHashes[e] == h) {
+                if (mck_str_eq(this.pathKeys[e], path) == 1) {
+                    return e;
+                }
+            }
+            e = this.pathNext[e];
+        }
+        var entry: int = this.pathKeys.length;
+        var parts: Array<string> = [];
+        mck_split_path(path, parts);
+        this.pathKeys.push(mck_substr(path, 0, mck_str_len(path)));
+        this.pathHashes.push(h);
+        this.pathNext.push(this.pathBuckets[bucket]);
+        this.pathFirst.push(this.pathParts.length);
+        this.pathCount.push(parts.length);
+        var i: int = 0;
+        while (i < parts.length) {
+            this.pathParts.push(parts[i]);
+            i = i + 1;
+        }
+        this.pathBuckets[bucket] = entry;
+        return entry;
+    }
+
+    func pathPart(entry: int, idx: int) -> string {
+        return this.pathParts[this.pathFirst[entry] + idx];
+    }
+
+    func pathPartCount(path: string) -> int {
+        return this.pathCount[this.pathEntry(path)];
+    }
+
+    func splitPath(path: string, parts: Array<string>) {
+        var e: int = this.pathEntry(path);
+        var i: int = 0;
+        while (i < this.pathCount[e]) {
+            parts.push(this.pathPart(e, i));
+            i = i + 1;
+        }
+    }
+
+    // --- Warnings (#112) ---
+
+    func warnRuntime(pc: int, msg: string) {
+        var i: int = 0;
+        while (i < this.warnedPcs.length) {
+            if (this.warnedPcs[i] == pc) {
+                return 0;
+            }
+            i = i + 1;
+        }
+        this.warnedPcs.push(pc);
+        var text: string = mck_format_warning(this.sourceName, this.prog.lineAt(pc), msg);
+        this.warnings.push(text);
+        mck_print_warning(text);
+    }
+
+    func warningCount() -> int {
+        return this.warnings.length;
+    }
+
+    // A declared entity/prefab/scenario name, or a live instance name.
+    func isObjectName(name: string) -> int {
+        if (this.findInstance(name) != null) {
+            return 1;
+        }
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            if (mck_str_eq(bp.name, name) == 1) {
+                return 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    func findInstance(name: string) -> MunchkinInstance? {
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.alive == 1) {
+                if (mck_str_eq(inst.name, name) == 1) {
+                    return inst;
+                }
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    // Resolves a name for script code: fiber locals, then the running
+    // instance, then dot-paths. Returns null if nothing matches.
+    func lookupVar(fb: MunchkinFiber, path: string) -> MunchkinValue? {
+        var loc: MunchkinValue? = fb.getLocal(path);
+        if (loc != null) {
+            return loc.clone();
+        }
+        var curInst: MunchkinInstance? = fb.instance;
+        if (curInst != null) {
+            var iv: MunchkinValue? = curInst.getVar(path);
+            if (iv != null) {
+                return iv.clone();
+            }
+        }
+        return this.lookupPathValue(path, curInst);
+    }
+
+    func resolveVar(fb: MunchkinFiber, path: string) -> MunchkinValue {
+        var v: MunchkinValue? = this.lookupVar(fb, path);
+        if (v != null) {
+            return v;
+        }
+        return MunchkinValue();
+    }
+
+    func getPathValue(path: string, caller: MunchkinInstance?) -> MunchkinValue {
+        var v: MunchkinValue? = this.lookupPathValue(path, caller);
+        if (v != null) {
+            return v;
+        }
+        return MunchkinValue();
+    }
+
+    // Host API: read/write an instance variable without parsing a path.
+    func getInstanceVar(instName: string, key: string) -> MunchkinValue {
+        var inst: MunchkinInstance? = this.findInstance(instName);
+        if (inst != null) {
+            var v: MunchkinValue? = inst.getVar(key);
+            if (v != null) {
+                return v.clone();
+            }
+        }
+        return MunchkinValue();
+    }
+
+    func setInstanceVar(instName: string, key: string, val: MunchkinValue) -> int {
+        var inst: MunchkinInstance? = this.findInstance(instName);
+        if (inst != null) {
+            inst.setVar(key, val);
+            return 1;
+        }
+        return 0;
+    }
+
+    // Returns null when the path does not name anything (#112).
+    func lookupPathValue(path: string, caller: MunchkinInstance?) -> MunchkinValue? {
+        var e: int = this.pathEntry(path);
+        var n: int = this.pathCount[e];
+        var root: string = this.pathPart(e, 0);
+        if (n == 1) {
+            if (caller != null) {
+                var v: MunchkinValue? = caller.getVar(root);
+                if (v != null) { return v.clone(); }
+            }
+            var sc: MunchkinInstance? = this.firstScenarioInstance();
+            if (sc != null) {
+                var sv: MunchkinValue? = sc.getVar(root);
+                if (sv != null) { return sv.clone(); }
+            }
+            if (mck_str_eq(root, "this") == 1) {
+                if (caller != null) {
+                    var tv: MunchkinValue = MunchkinValue();
+                    tv.setString(caller.name);
+                    return tv;
+                }
+            }
+            // A bare object name evaluates to the name, e.g. `collides(this, paddle)`.
+            if (this.isObjectName(root) == 1) {
+                var nv: MunchkinValue = MunchkinValue();
+                nv.setString(root);
+                return nv;
+            }
+            return null;
+        }
+
+        if (mck_str_eq(root, "ui") == 1) {
+            if (n >= 4) {
+                var nd: MunchkinUINodeDef? = this.findUINode(this.pathPart(e, 1), this.pathPart(e, 2));
+                if (nd != null) {
+                    return this.getUINodeProp(nd, this.pathPart(e, 3));
+                }
+            }
+            return null;
+        }
+
+        var targetInst: MunchkinInstance? = null;
+        if (mck_str_eq(root, "this") == 1) {
+            targetInst = caller;
+        } else {
+            targetInst = this.findInstance(root);
+        }
+
+        if (targetInst != null) {
+            if (n == 2) {
+                var propV: MunchkinValue? = targetInst.getVar(this.pathPart(e, 1));
+                if (propV != null) {
+                    return propV.clone();
+                }
+            }
+            if (n == 3) {
+                var ent: Entity? = targetInst.entity;
+                if (ent != null) {
+                    var cv: MunchkinValue = this.getEntityCompProp(ent, this.pathPart(e, 1), this.pathPart(e, 2));
+                    if (cv.kind != 0) {
+                        return cv;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    func assignVar(fb: MunchkinFiber, path: string, opMode: int, rhs: MunchkinValue) {
+        var finalVal: MunchkinValue = rhs.clone();
+        if (opMode != 0) {
+            var curVal: MunchkinValue = MunchkinValue();
+            var curFound: MunchkinValue? = this.lookupVar(fb, path);
+            if (curFound != null) {
+                curVal = curFound;
+            } else {
+                this.warnRuntime(fb.pc - 1, "undefined name '" + path + "'");
+            }
+            if (opMode == 1) { finalVal = this.evalBinaryArith(10, curVal, rhs); }
+            if (opMode == 2) { finalVal = this.evalBinaryArith(11, curVal, rhs); }
+            if (opMode == 3) { finalVal = this.evalBinaryArith(12, curVal, rhs); }
+            if (opMode == 4) { finalVal = this.evalBinaryArith(13, curVal, rhs); }
+        }
+
+        var existingLoc: MunchkinValue? = fb.getLocal(path);
+        if (existingLoc != null) {
+            fb.setLocal(path, finalVal);
+            return 0;
+        }
+
+        this.setPathValue(path, fb.instance, finalVal);
+    }
+
+    func setPathValue(path: string, caller: MunchkinInstance?, val: MunchkinValue) {
+        var e: int = this.pathEntry(path);
+        var n: int = this.pathCount[e];
+        var root: string = this.pathPart(e, 0);
+        if (n == 1) {
+            if (caller != null) {
+                caller.setVar(root, val);
+                return 0;
+            }
+            var sc: MunchkinInstance? = this.firstScenarioInstance();
+            if (sc != null) {
+                sc.setVar(root, val);
+            }
+            return 0;
+        }
+
+        if (mck_str_eq(root, "ui") == 1) {
+            if (n >= 4) {
+                var nd: MunchkinUINodeDef? = this.findUINode(this.pathPart(e, 1), this.pathPart(e, 2));
+                var prop: string = this.pathPart(e, 3);
+                if (nd != null) {
+                    var pi: int = 0;
+                    while (pi < nd.propNames.length) {
+                        if (mck_str_eq(nd.propNames[pi], prop) == 1) {
+                            nd.propNames[pi] = "";
+                        }
+                        if (mck_or(mck_str_eq(prop, "x"), mck_str_eq(prop, "y")) == 1) {
+                            if (mck_str_eq(nd.propNames[pi], "pos") == 1) {
+                                nd.propNames[pi] = "";
+                            }
+                        }
+                        pi = pi + 1;
+                    }
+                    this.setUINodeProp(nd, prop, val);
+                }
+            }
+            return 0;
+        }
+
+        var targetInst: MunchkinInstance? = null;
+        if (mck_str_eq(root, "this") == 1) {
+            targetInst = caller;
+        } else {
+            targetInst = this.findInstance(root);
+        }
+
+        if (targetInst != null) {
+            if (n == 2) {
+                targetInst.setVar(this.pathPart(e, 1), val);
+                return 0;
+            }
+            if (n == 3) {
+                var ent: Entity? = targetInst.entity;
+                if (ent != null) {
+                    this.setEntityCompProp(ent, this.pathPart(e, 1), this.pathPart(e, 2), val);
+                    return 0;
+                }
+            }
+        }
+    }
+
+    func getEntityCompProp(ent: Entity, compName: string, propName: string) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (mck_str_eq(compName, "Transform") == 1) {
+            var tName: string = "Transform";
+            var tc: TransformComponent? = ent.getComponent(tName);
+            if (tc != null) {
+                if (mck_str_eq(propName, "x") == 1) { out.setFloat(tc.x); return out; }
+                if (mck_str_eq(propName, "y") == 1) { out.setFloat(tc.y); return out; }
+                if (mck_str_eq(propName, "pos") == 1) {
+                    var posArr: Array<double> = [tc.x, tc.y];
+                    out.setList(posArr);
+                    return out;
+                }
+            }
+        }
+        if (mck_str_eq(compName, "RectRenderer") == 1) {
+            var rName: string = "RectRenderer";
+            var rc: RectRenderComponent? = ent.getComponent(rName);
+            if (rc != null) {
+                if (mck_or(mck_str_eq(propName, "w"), mck_str_eq(propName, "width")) == 1) { out.setInt(rc.width); return out; }
+                if (mck_or(mck_str_eq(propName, "h"), mck_str_eq(propName, "height")) == 1) { out.setInt(rc.height); return out; }
+                if (mck_str_eq(propName, "r") == 1) { out.setInt(rc.r); return out; }
+                if (mck_str_eq(propName, "g") == 1) { out.setInt(rc.g); return out; }
+                if (mck_str_eq(propName, "b") == 1) { out.setInt(rc.b); return out; }
+                if (mck_str_eq(propName, "a") == 1) { out.setInt(rc.a); return out; }
+            }
+        }
+        return out;
+    }
+
+    func setEntityCompProp(ent: Entity, compName: string, propName: string, val: MunchkinValue) {
+        if (mck_str_eq(compName, "Transform") == 1) {
+            var tName: string = "Transform";
+            var tc: TransformComponent? = ent.getComponent(tName);
+            if (tc != null) {
+                if (mck_str_eq(propName, "x") == 1) { tc.x = val.asNumber(); }
+                if (mck_str_eq(propName, "y") == 1) { tc.y = val.asNumber(); }
+                if (mck_str_eq(propName, "pos") == 1) {
+                    if (val.listVal.length >= 2) {
+                        tc.x = val.listVal[0];
+                        tc.y = val.listVal[1];
+                    }
+                }
+            }
+        }
+        if (mck_str_eq(compName, "RectRenderer") == 1) {
+            var rName: string = "RectRenderer";
+            var rc: RectRenderComponent? = ent.getComponent(rName);
+            if (rc != null) {
+                if (mck_or(mck_str_eq(propName, "w"), mck_str_eq(propName, "width")) == 1) { rc.width = val.asInt(); }
+                if (mck_or(mck_str_eq(propName, "h"), mck_str_eq(propName, "height")) == 1) { rc.height = val.asInt(); }
+                if (mck_str_eq(propName, "r") == 1) { rc.r = val.asInt(); }
+                if (mck_str_eq(propName, "g") == 1) { rc.g = val.asInt(); }
+                if (mck_str_eq(propName, "b") == 1) { rc.b = val.asInt(); }
+                if (mck_str_eq(propName, "a") == 1) { rc.a = val.asInt(); }
+                if (mck_str_eq(propName, "color") == 1) {
+                    if (val.listVal.length >= 3) {
+                        var cr: int = val.listVal[0];
+                        var cg: int = val.listVal[1];
+                        var cb: int = val.listVal[2];
+                        rc.r = cr;
+                        rc.g = cg;
+                        rc.b = cb;
+                        if (val.listVal.length >= 4) {
+                            var ca: int = val.listVal[3];
+                            rc.a = ca;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func findUI(uiName: string) -> MunchkinUIDef? {
+        var i: int = 0;
+        while (i < this.prog.uis.length) {
+            var ui: MunchkinUIDef = this.prog.uis[i];
+            if (mck_str_eq(ui.name, uiName) == 1) {
+                return ui;
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func findUINode(uiName: string, nodeId: string) -> MunchkinUINodeDef? {
+        var ui: MunchkinUIDef? = this.findUI(uiName);
+        if (ui != null) {
+            return ui.findNode(nodeId);
+        }
+        return null;
+    }
+
+    func showUI(uiName: string) {
+        var ui: MunchkinUIDef? = this.findUI(uiName);
+        if (ui != null) {
+            ui.isShown = 1;
+            this.updateUILayouts();
+        }
+    }
+
+    func hideUI(uiName: string) {
+        var ui: MunchkinUIDef? = this.findUI(uiName);
+        if (ui != null) {
+            ui.isShown = 0;
+        }
+    }
+
+    func isUIShown(uiName: string) -> int {
+        var ui: MunchkinUIDef? = this.findUI(uiName);
+        if (ui != null) {
+            return ui.isShown;
+        }
+        return 0;
+    }
+
+    func getUINodeProp(nd: MunchkinUINodeDef, propName: string) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (mck_str_eq(propName, "x") == 1) { out.setFloat(nd.x); return out; }
+        if (mck_str_eq(propName, "y") == 1) { out.setFloat(nd.y); return out; }
+        if (mck_or(mck_str_eq(propName, "w"), mck_str_eq(propName, "width")) == 1) { out.setFloat(nd.width); return out; }
+        if (mck_or(mck_str_eq(propName, "h"), mck_str_eq(propName, "height")) == 1) { out.setFloat(nd.height); return out; }
+        if (mck_str_eq(propName, "visible") == 1) { out.setInt(nd.visible); return out; }
+        if (mck_str_eq(propName, "text") == 1) { out.setString(nd.text); return out; }
+        if (mck_str_eq(propName, "pos") == 1) {
+            var p: Array<double> = [nd.x, nd.y];
+            out.setList(p);
+            return out;
+        }
+        if (mck_str_eq(propName, "size") == 1) {
+            var sz: Array<double> = [nd.width, nd.height];
+            out.setList(sz);
+            return out;
+        }
+        return out;
+    }
+
+    func setUINodeProp(nd: MunchkinUINodeDef, propName: string, val: MunchkinValue) {
+        if (mck_str_eq(propName, "x") == 1) { nd.x = val.asNumber(); }
+        if (mck_str_eq(propName, "y") == 1) { nd.y = val.asNumber(); }
+        if (mck_or(mck_str_eq(propName, "w"), mck_str_eq(propName, "width")) == 1) { nd.width = val.asNumber(); }
+        if (mck_or(mck_str_eq(propName, "h"), mck_str_eq(propName, "height")) == 1) { nd.height = val.asNumber(); }
+        if (mck_str_eq(propName, "padding") == 1) { nd.padding = val.asNumber(); }
+        if (mck_str_eq(propName, "spacing") == 1) { nd.spacing = val.asNumber(); }
+        if (mck_str_eq(propName, "visible") == 1) { nd.visible = val.asBool(); }
+        if (mck_str_eq(propName, "text") == 1) { nd.text = val.asString(); }
+        if (mck_str_eq(propName, "value") == 1) { nd.value = val.asNumber(); }
+        if (mck_str_eq(propName, "max") == 1) { nd.maxValue = val.asNumber(); }
+        if (mck_str_eq(propName, "pos") == 1) {
+            if (val.listVal.length >= 2) {
+                nd.x = val.listVal[0];
+                nd.y = val.listVal[1];
+            }
+        }
+        if (mck_str_eq(propName, "size") == 1) {
+            if (val.listVal.length >= 2) {
+                nd.width = val.listVal[0];
+                nd.height = val.listVal[1];
+            }
+        }
+        if (mck_or(mck_str_eq(propName, "bg"), mck_or(mck_str_eq(propName, "color"), mck_str_eq(propName, "border_color"))) == 1) {
+            if (val.listVal.length >= 3) {
+                var cr: int = val.listVal[0];
+                var cg: int = val.listVal[1];
+                var cb: int = val.listVal[2];
+                nd.colorR = cr;
+                nd.colorG = cg;
+                nd.colorB = cb;
+                if (val.listVal.length >= 4) {
+                    var ca: int = val.listVal[3];
+                    nd.colorA = ca;
+                }
+            }
+        }
+    }
+
+    func updateUILayouts() {
+        var defaultInst: MunchkinInstance? = this.firstScenarioInstance();
+        var u: int = 0;
+        while (u < this.prog.uis.length) {
+            var ui: MunchkinUIDef = this.prog.uis[u];
+            var n: int = 0;
+            while (n < ui.nodes.length) {
+                var nd: MunchkinUINodeDef = ui.nodes[n];
+                var p: int = 0;
+                while (p < nd.propNames.length) {
+                    var val: MunchkinValue = this.evalExpr(defaultInst, nd.propExprStarts[p]);
+                    this.setUINodeProp(nd, nd.propNames[p], val);
+                    p = p + 1;
+                }
+                n = n + 1;
+            }
+            n = 0;
+            while (n < ui.nodes.length) {
+                var parentNode: MunchkinUINodeDef = ui.nodes[n];
+                var curX: double = parentNode.x + parentNode.padding;
+                var curY: double = parentNode.y + parentNode.padding;
+                var isVStack: int = mck_str_eq(parentNode.widgetType, "vstack");
+                var isHStack: int = mck_str_eq(parentNode.widgetType, "hstack");
+
+                if (mck_or(isVStack, isHStack) == 1) {
+                    var c: int = 0;
+                    while (c < ui.nodes.length) {
+                        var childNode: MunchkinUINodeDef = ui.nodes[c];
+                        if (childNode.parentIdx == n) {
+                            childNode.x = curX;
+                            childNode.y = curY;
+                            if (isVStack == 1) {
+                                curY = curY + childNode.height + parentNode.spacing;
+                            } else {
+                                curX = curX + childNode.width + parentNode.spacing;
+                            }
+                        }
+                        c = c + 1;
+                    }
+                } else {
+                    if (mck_str_eq(parentNode.widgetType, "panel") == 1) {
+                        var c2: int = 0;
+                        while (c2 < ui.nodes.length) {
+                            var child2: MunchkinUINodeDef = ui.nodes[c2];
+                            if (child2.parentIdx == n) {
+                                if (mck_or(mck_str_eq(child2.widgetType, "vstack"), mck_str_eq(child2.widgetType, "hstack")) == 1) {
+                                    child2.x = curX;
+                                    child2.y = curY;
+                                }
+                            }
+                            c2 = c2 + 1;
+                        }
+                    }
+                }
+                n = n + 1;
+            }
+            u = u + 1;
+        }
+    }
+
+    func stopTimeline(targetName: string) {
+        var i: int = 0;
+        while (i < this.fibers.length) {
+            var fb: MunchkinFiber = this.fibers[i];
+            if (mck_or(mck_str_eq(fb.ownerName, targetName), mck_str_eq(fb.eventName, targetName)) == 1) {
+                fb.active = 0;
+            }
+            i = i + 1;
+        }
+    }
+
+    func spawnPrefab(prefabName: string, x: double, y: double) -> MunchkinInstance? {
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            if (mck_and(bp.kind == 2, mck_str_eq(bp.name, prefabName)) == 1) {
+                this.spawnedCounter = this.spawnedCounter + 1;
+                var instName: string = prefabName + "_" + mck_int_to_str(this.spawnedCounter);
+                var inst: MunchkinInstance = this.instantiateBlueprint(bp, instName, x, y, 1);
+                var h: int = 0;
+                while (h < bp.handlers.length) {
+                    var hd: MunchkinEventHandlerDef = bp.handlers[h];
+                    if (mck_str_eq(hd.eventName, "start") == 1) {
+                        this.spawnFiber(inst, hd.codeStart, "", MunchkinValue());
+                    }
+                    h = h + 1;
+                }
+                return inst;
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func destroyTarget(targetName: string, caller: MunchkinInstance?) {
+        var nameToDestroy: string = targetName;
+        if (mck_str_eq(targetName, "this") == 1) {
+            if (caller != null) {
+                nameToDestroy = caller.name;
+            }
+        }
+        var inst: MunchkinInstance? = this.findInstance(nameToDestroy);
+        if (inst != null) {
+            inst.alive = 0;
+            var ent: Entity? = inst.entity;
+            if (ent != null) {
+                ent.active = 0;
+            }
+            this.stopTimeline(nameToDestroy);
+        }
+    }
+
+    func setKeyDown(keyName: string, isDown: int) {
+        var i: int = 0;
+        while (i < this.pressedKeys.length) {
+            if (mck_str_eq(this.pressedKeys[i], keyName) == 1) {
+                if (isDown == 0) {
+                    this.pressedKeys[i] = "";
+                }
+                return 0;
+            }
+            i = i + 1;
+        }
+        if (isDown == 1) {
+            this.pressedKeys.push(keyName);
+        }
+    }
+
+    func isKeyDown(keyName: string) -> int {
+        var i: int = 0;
+        while (i < this.pressedKeys.length) {
+            if (mck_str_eq(this.pressedKeys[i], keyName) == 1) {
+                return 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    func checkCollides(nameA: string, nameB: string, caller: MunchkinInstance?) -> int {
+        var instA: MunchkinInstance? = null;
+        if (mck_str_eq(nameA, "this") == 1) { instA = caller; }
+        else { instA = this.findInstance(nameA); }
+
+        var instB: MunchkinInstance? = null;
+        if (mck_str_eq(nameB, "this") == 1) { instB = caller; }
+        else { instB = this.findInstance(nameB); }
+
+        if (mck_or(instA == null, instB == null) == 1) {
+            return 0;
+        }
+        if (instA != null) {
+            if (instB != null) {
+                if (mck_or(instA.alive == 0, instB.alive == 0) == 1) {
+                    return 0;
+                }
+                var entA: Entity? = instA.entity;
+                var entB: Entity? = instB.entity;
+                if (entA != null) {
+                    if (entB != null) {
+                        var tName: string = "Transform";
+                        var rName: string = "RectRenderer";
+                        var ta: TransformComponent? = entA.getComponent(tName);
+                        var tb: TransformComponent? = entB.getComponent(tName);
+                        var ra: RectRenderComponent? = entA.getComponent(rName);
+                        var rb: RectRenderComponent? = entB.getComponent(rName);
+                        if (ta != null) {
+                            if (tb != null) {
+                                var wa: double = 16.0;
+                                var ha: double = 16.0;
+                                var wb: double = 16.0;
+                                var hb: double = 16.0;
+                                if (ra != null) { wa = ra.width; ha = ra.height; }
+                                if (rb != null) { wb = rb.width; hb = rb.height; }
+                                if (ta.x < tb.x + wb) {
+                                    if (ta.x + wa > tb.x) {
+                                        if (ta.y < tb.y + hb) {
+                                            if (ta.y + ha > tb.y) {
+                                                return 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    func countTag(tagName: string) -> int {
+        var cnt: int = 0;
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.alive == 1) {
+                if (mck_str_eq(inst.tag, tagName) == 1) {
+                    cnt = cnt + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return cnt;
+    }
+}
+
+// ============================================================================
+// 7. Standard Glinda Command & Function Pack (Externally Registered)
+// ============================================================================
+
+class CmdWait : MunchkinCommand {
+    constructor() {}
+
+    override func onStart(ctx: CommandContext) -> int {
+        ctx.duration = ctx.argFloat(0);
+        ctx.elapsed = 0.0;
+        if (ctx.duration <= 0.0) {
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        ctx.elapsed = ctx.elapsed + dt;
+        if (ctx.elapsed >= ctx.duration) {
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+}
+
+class CmdWaitEvent : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        ctx.stateStr = ctx.argString(0);
+        if (this.runtime.hasEmittedEvent(ctx.stateStr) == 1) {
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        if (this.runtime.hasEmittedEvent(ctx.stateStr) == 1) {
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+}
+
+class CmdWaitUntil : MunchkinCommand {
+    constructor() {}
+
+    override func onStart(ctx: CommandContext) -> int {
+        if (ctx.argInt(0) != 0) {
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        return 2;
+    }
+}
+
+class CmdTween : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        ctx.stateStr = ctx.argString(0);
+        var cur: MunchkinValue = this.runtime.getPathValue(ctx.stateStr, ctx.caller);
+        ctx.startVal = cur.asNumber();
+        ctx.endVal = ctx.argFloat(1);
+        ctx.duration = ctx.argFloat(2);
+        ctx.elapsed = 0.0;
+        if (ctx.duration <= 0.0) {
+            var endV: MunchkinValue = MunchkinValue();
+            endV.setFloat(ctx.endVal);
+            this.runtime.setPathValue(ctx.stateStr, ctx.caller, endV);
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        ctx.elapsed = ctx.elapsed + dt;
+        var t: double = ctx.elapsed / ctx.duration;
+        if (t >= 1.0) {
+            t = 1.0;
+        }
+        var interp: double = ctx.startVal + (ctx.endVal - ctx.startVal) * t;
+        var v: MunchkinValue = MunchkinValue();
+        v.setFloat(interp);
+        this.runtime.setPathValue(ctx.stateStr, ctx.caller, v);
+        if (t >= 1.0) {
+            ctx.complete();
+            return 0;
+        }
+        return 1;
+    }
+}
+
+class CmdShowUI : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        this.runtime.showUI(ctx.argString(0));
+        ctx.complete();
+        return 0;
+    }
+}
+
+class CmdHideUI : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        this.runtime.hideUI(ctx.argString(0));
+        ctx.complete();
+        return 0;
+    }
+}
+
+class CmdStopTimeline : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        this.runtime.stopTimeline(ctx.argString(0));
+        ctx.complete();
+        return 0;
+    }
+}
+
+class CmdEmit : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        this.runtime.emit(ctx.argString(0));
+        ctx.complete();
+        return 0;
+    }
+}
+
+class CmdSpawn : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        var prefabName: string = ctx.argString(0);
+        var posVal: MunchkinValue = ctx.argValue(1);
+        var sx: double = 0.0;
+        var sy: double = 0.0;
+        if (posVal.listVal.length >= 2) {
+            sx = posVal.listVal[0];
+            sy = posVal.listVal[1];
+        } else {
+            sx = ctx.argFloat(1);
+            sy = ctx.argFloat(2);
+        }
+        this.runtime.spawnPrefab(prefabName, sx, sy);
+        ctx.complete();
+        return 0;
+    }
+}
+
+class CmdDestroy : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        var target: string = "this";
+        if (ctx.argCount() > 0) {
+            target = ctx.argString(0);
+        }
+        this.runtime.destroyTarget(target, ctx.caller);
+        ctx.complete();
+        return 0;
+    }
+}
+
+class FnKeyDown : MunchkinFunction {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (args.length > 0) {
+            var k: MunchkinValue = args[0];
+            out.setInt(this.runtime.isKeyDown(k.asString()));
+        } else {
+            out.setInt(0);
+        }
+        return out;
+    }
+}
+
+class FnCollides : MunchkinFunction {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (args.length >= 2) {
+            var a: MunchkinValue = args[0];
+            var b: MunchkinValue = args[1];
+            out.setInt(this.runtime.checkCollides(a.asString(), b.asString(), caller));
+        } else {
+            out.setInt(0);
+        }
+        return out;
+    }
+}
+
+class FnCountTag : MunchkinFunction {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (args.length > 0) {
+            var t: MunchkinValue = args[0];
+            out.setInt(this.runtime.countTag(t.asString()));
+        } else {
+            out.setInt(0);
+        }
+        return out;
+    }
+}
+
+class FnClamp : MunchkinFunction {
+    constructor() {}
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (args.length >= 3) {
+            var v0: MunchkinValue = args[0];
+            var v1: MunchkinValue = args[1];
+            var v2: MunchkinValue = args[2];
+            var v: double = v0.asNumber();
+            var lo: double = v1.asNumber();
+            var hi: double = v2.asNumber();
+            if (v < lo) { v = lo; }
+            if (v > hi) { v = hi; }
+            out.setFloat(v);
+        }
+        return out;
+    }
+}
+
+class FnAbs : MunchkinFunction {
+    constructor() {}
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (args.length >= 1) {
+            var v0: MunchkinValue = args[0];
+            var v: double = v0.asNumber();
+            if (v < 0.0) { v = 0.0 - v; }
+            out.setFloat(v);
+        }
+        return out;
+    }
+}
+
+class FnEmit : MunchkinFunction {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (args.length > 0) {
+            var ev: MunchkinValue = args[0];
+            this.runtime.emit(ev.asString());
+            out.setInt(1);
+        }
+        return out;
+    }
+}
+
+func registerGlindaStandardPack(rt: MunchkinRuntime) {
+    rt.registerCommand("wait", CmdWait());
+    rt.registerCommand("wait_event", CmdWaitEvent(rt));
+    rt.registerCommand("wait_until", CmdWaitUntil());
+    rt.registerCommand("tween", CmdTween(rt));
+    rt.registerCommand("show_ui", CmdShowUI(rt));
+    rt.registerCommand("hide_ui", CmdHideUI(rt));
+    rt.registerCommand("stop_timeline", CmdStopTimeline(rt));
+    rt.registerCommand("emit", CmdEmit(rt));
+    rt.registerCommand("spawn", CmdSpawn(rt));
+    rt.registerCommand("destroy", CmdDestroy(rt));
+
+    rt.registerFunction("emit", FnEmit(rt));
+    rt.registerFunction("key_down", FnKeyDown(rt));
+    rt.registerFunction("collides", FnCollides(rt));
+    rt.registerFunction("count_tag", FnCountTag(rt));
+    rt.registerFunction("clamp", FnClamp());
+    rt.registerFunction("abs", FnAbs());
+}
+
+class MunchkinBridgeComponent : Component {
+    var runtime: MunchkinRuntime;
+    var stepDt: double;
+    var syncSDLInput: int;
+
+    constructor(rt: MunchkinRuntime) {
+        this.entity = null;
+        this.next = null;
+        this.runtime = rt;
+        this.stepDt = 0.016;
+        this.syncSDLInput = 0;
+    }
+
+    func enableSDLInput() {
+        this.syncSDLInput = 1;
+    }
+
+    override func getName() -> string {
+        return "MunchkinBridge";
+    }
+
+    override func init() {}
+
+    override func update() {
+        if (this.syncSDLInput == 1) {
+            var state: pointer = SDL_GetKeyboardState(pointer.null);
+            if (state != pointer.null) {
+                var leftDown: int = 0;
+                if (glinda_key_down(state, 80) != 0) { leftDown = 1; }
+                if (glinda_key_down(state, 4) != 0) { leftDown = 1; }
+                this.runtime.setKeyDown("Left", leftDown);
+
+                var rightDown: int = 0;
+                if (glinda_key_down(state, 79) != 0) { rightDown = 1; }
+                if (glinda_key_down(state, 7) != 0) { rightDown = 1; }
+                this.runtime.setKeyDown("Right", rightDown);
+
+                var spaceDown: int = 0;
+                if (glinda_key_down(state, 44) != 0) { spaceDown = 1; }
+                this.runtime.setKeyDown("Space", spaceDown);
+            }
+        }
+        this.runtime.stepFrame(this.stepDt);
+    }
+
+    override func render(ren: pointer) {
+        if (ren == pointer.null) {
+            return 0;
+        }
+        var u: int = 0;
+        while (u < this.runtime.prog.uis.length) {
+            var ui: MunchkinUIDef = this.runtime.prog.uis[u];
+            if (ui.isShown == 1) {
+                var n: int = 0;
+                while (n < ui.nodes.length) {
+                    var nd: MunchkinUINodeDef = ui.nodes[n];
+                    if (nd.visible == 1) {
+                        var nx: int = nd.x;
+                        var ny: int = nd.y;
+                        var nw: int = nd.width;
+                        var nh: int = nd.height;
+                        if (mck_or(mck_str_eq(nd.widgetType, "panel"), mck_or(mck_str_eq(nd.widgetType, "box"), mck_str_eq(nd.widgetType, "button"))) == 1) {
+                            glinda_draw_rect(ren, nx, ny, nw, nh, nd.colorR, nd.colorG, nd.colorB, nd.colorA);
+                        }
+                        if (mck_str_eq(nd.widgetType, "progress_bar") == 1) {
+                            glinda_draw_rect(ren, nx, ny, nw, nh, 60, 60, 80, 255);
+                            var ratio: double = 0.0;
+                            if (nd.maxValue > 0.0) {
+                                ratio = nd.value / nd.maxValue;
+                            }
+                            if (ratio < 0.0) { ratio = 0.0; }
+                            if (ratio > 1.0) { ratio = 1.0; }
+                            var fillW: int = nd.width * ratio;
+                            glinda_draw_rect(ren, nx, ny, fillW, nh, 80, 220, 120, 255);
+                        }
+                    }
+                    n = n + 1;
+                }
+            }
+            u = u + 1;
+        }
+    }
+}

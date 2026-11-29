@@ -1,0 +1,141 @@
+// ============================================================================
+// example/breakout_demo.dorothy
+// Runs example/breakout.mck on Glinda Framework (SDL2 Window + Munchkin Runtime)
+// ============================================================================
+
+import "../frameworks/munchkin/munchkin.dorothy";
+
+// Auto-pilot + HUD Logger Component attached to the Scene so the demo can be
+// watched visually or played with [Left]/[Right] keys.
+class BreakoutMonitorComponent : Component {
+    var app: GlindaApp;
+    var runtime: MunchkinRuntime;
+    var lastScore: int;
+    var lastBricks: int;
+    var frameCount: int;
+    var clearHoldFrames: int;
+
+    constructor(a: GlindaApp, rt: MunchkinRuntime) {
+        this.entity = null;
+        this.next = null;
+        this.app = a;
+        this.runtime = rt;
+        this.lastScore = 0 - 1;
+        this.lastBricks = 0 - 1;
+        this.frameCount = 0;
+        this.clearHoldFrames = 0;
+    }
+
+    override func getName() -> string {
+        return "BreakoutMonitor";
+    }
+
+    override func init() {}
+
+    override func update() {
+        this.frameCount = this.frameCount + 1;
+
+        // Track ball X with paddle
+        var ballXVal: MunchkinValue = this.runtime.getPathValue("ball.Transform.x", null);
+        var padXVal: MunchkinValue = this.runtime.getPathValue("paddle.Transform.x", null);
+        var ballCenter: double = ballXVal.asNumber() + 7.0;
+        var padCenter: double = padXVal.asNumber() + 50.0;
+        if (this.frameCount > 345) {
+            var bi: int = 0;
+            while (bi < this.runtime.instances.length) {
+                var bInst: MunchkinInstance = this.runtime.instances[bi];
+                if (mck_and(bInst.alive == 1, mck_str_eq(bInst.tag, "brick")) == 1) {
+                    var targetX: MunchkinValue = this.runtime.getPathValue(bInst.name + ".Transform.x", null);
+                    this.runtime.setPathValue("ball.Transform.x", null, targetX);
+                    bi = this.runtime.instances.length;
+                }
+                bi = bi + 1;
+            }
+        }
+
+        if (ballCenter < padCenter - 10.0) {
+            this.runtime.setKeyDown("Left", 1);
+            this.runtime.setKeyDown("Right", 0);
+        } else {
+            if (ballCenter > padCenter + 10.0) {
+                this.runtime.setKeyDown("Left", 0);
+                this.runtime.setKeyDown("Right", 1);
+            } else {
+                this.runtime.setKeyDown("Left", 0);
+                this.runtime.setKeyDown("Right", 0);
+            }
+        }
+
+        var scoreVal: MunchkinValue = this.runtime.getPathValue("game.score", null);
+        var curScore: int = scoreVal.asInt();
+        var curBricks: int = this.runtime.countTag("brick");
+
+        if (mck_or(curScore != this.lastScore, curBricks != this.lastBricks) == 1) {
+            this.lastScore = curScore;
+            this.lastBricks = curBricks;
+            var statusNode: MunchkinUINodeDef? = this.runtime.findUINode("game_hud", "state_label");
+            var statusText: string = "";
+            if (statusNode != null) {
+                statusText = statusNode.text;
+            }
+            var fmt: string = "[Frame %4d] SCORE: %3d | BRICKS LEFT: %d | STATUS: %s\n";
+            printf(fmt, this.frameCount, curScore, curBricks, statusText);
+        }
+
+        var clearedVal: MunchkinValue = this.runtime.getPathValue("game.cleared", null);
+        if (clearedVal.asBool() == 1) {
+            this.clearHoldFrames = this.clearHoldFrames + 1;
+            if (this.clearHoldFrames == 1) {
+                var winMsg: string = ">>> STAGE CLEAR! All bricks destroyed via Munchkin script! <<<\n";
+                printf(winMsg);
+            }
+            if (this.clearHoldFrames >= 30) {
+                this.app.stop();
+            }
+        }
+
+        if (this.frameCount >= 1200) {
+            this.app.stop();
+        }
+    }
+
+    override func render(ren: pointer) {}
+}
+
+func main() -> int {
+    var banner: string = "=== Glinda Framework x Munchkin Breakout Demo (example/breakout.mck) ===\n";
+    printf(banner);
+
+    var app: GlindaApp = GlindaApp(800, 600);
+    var title: string = "Glinda x Munchkin - Breakout (example/breakout.mck)";
+    if (app.initSDL(title) != 0) {
+        return 1;
+    }
+    app.setFrameDelay(8);
+
+    var scene: Scene = Scene();
+    var rt: MunchkinRuntime = MunchkinRuntime(scene);
+    registerGlindaStandardPack(rt);
+
+    if (rt.load("example/breakout.mck") != 1) {
+        var errMsg: string = "Failed to load example/breakout.mck\n";
+        printf(errMsg);
+        return 1;
+    }
+
+    // Attach MunchkinBridgeComponent + BreakoutMonitorComponent to Glinda Scene
+    var sysEntity: Entity = Entity();
+    var bridge: MunchkinBridgeComponent = MunchkinBridgeComponent(rt);
+    bridge.stepDt = 0.032;
+    var monitor: BreakoutMonitorComponent = BreakoutMonitorComponent(app, rt);
+    sysEntity.addComponent(monitor);
+    sysEntity.addComponent(bridge);
+    scene.addEntity(sysEntity);
+
+    app.setScene(scene);
+    app.run();
+
+    var endMsg: string = "=== Breakout Demo Finished Cleanly ===\n";
+    printf(endMsg);
+    return 0;
+}
