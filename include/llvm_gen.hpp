@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -43,6 +44,7 @@ struct LLVMGenCtx {
     std::string current_ret_struct;            // struct name if current func returns struct
     VarType current_method_ret_type = VarType::LONG; // canonical class method return ABI
     std::set<std::string> func_return_pointer;
+    std::set<std::string> func_return_float;   // free functions returning float/double
     bool current_ret_is_pointer = false;
     bool current_ret_is_class = false;         // true if current func returns class
     // nested struct support: var -> (dotted-path -> struct_name)
@@ -73,6 +75,11 @@ struct LLVMGenCtx {
         std::vector<std::string> class_var_ptrs;
     };
     std::vector<Scope> scopes;
+
+    // While a function body is being emitted, allocas go here so they can be
+    // placed at the top of the entry block (see FunctionBodyBuffer).
+    std::ostringstream* alloca_out = nullptr;
+    std::ostream& allocas() { return alloca_out ? *alloca_out : out; }
 
     void push_scope() {
         scopes.emplace_back();

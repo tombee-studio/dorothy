@@ -1,0 +1,227 @@
+// Regression tests for LLVM code generation bugs (#115-#118).
+#include <gtest/gtest.h>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "../include/lexer.hpp"
+#include "../include/parser.hpp"
+
+static string emit_ir(const string &source) {
+    Lexer lexer;
+    Parser parser;
+    auto tokens = lexer.lex(source);
+    auto program = parser.parse(tokens);
+    std::ostringstream out;
+    LLVMGenCtx ctx(out);
+    for (auto function : program)
+        if (!function->isImport()) ctx.defined_funcs.insert(function->getName());
+    for (auto function : program) function->llvm_pre_register(ctx);
+    for (auto function : program) function->llvm_emit(ctx);
+    return out.str();
+}
+
+static int run_native(const string &source) {
+    string ir = emit_ir(source);
+    char ir_path[] = "/tmp/dorothy_regress_XXXXXX.ll";
+    char binary[] = "/tmp/dorothy_regress_XXXXXX";
+    close(mkstemps(ir_path, 3));
+    close(mkstemp(binary));
+    {
+        std::ofstream file(ir_path);
+        file << ir;
+    }
+    string errors = string(binary) + ".err";
+    int compiled = system(("clang -w -x ir " + string(ir_path) + " -o " + binary + " 2>" + errors).c_str());
+    if (compiled) {
+        std::ifstream input(errors);
+        std::stringstream log;
+        log << input.rdbuf();
+        remove(ir_path); remove(binary); remove(errors.c_str());
+        throw std::runtime_error(log.str());
+    }
+    int status = system(binary);
+    remove(ir_path); remove(binary); remove(errors.c_str());
+    if (!WIFEXITED(status)) throw std::runtime_error("program terminated abnormally");
+    return WEXITSTATUS(status);
+}
+
+// Returns the IR of one function, from "define ... @name(" to its closing brace.
+static string function_ir(const string &ir, const string &name) {
+    size_t start = ir.find("@" + name + "(");
+    if (start == string::npos) return "";
+    start = ir.rfind("define", start);
+    size_t end = ir.find("\n}\n", start);
+    return ir.substr(start, end - start);
+}
+
+// #115
+TEST(CodegenRegressionTest, FreeFunctionsReturnDouble) {
+    string source =
+        "func half() -> double { var s: double = 1.5; return s; }\n"
+        "func lit() -> double { return 2.5; }\n"
+        "func twice(x: double) -> double { return x * 2.0; }\n"
+        "func main() -> int {\n"
+        "    var a: double = half() + lit();\n"   // 4.0
+        "    var b: double = twice(half());\n"     // 3.0
+        "    var r: int = (a + b) * 10.0;\n"
+        "    return r;\n"
+        "}\n";
+    string ir = emit_ir(source);
+    EXPECT_NE(ir.find("define double @half("), string::npos);
+    EXPECT_NE(ir.find("call double @half("), string::npos);
+    EXPECT_EQ(run_native(source), 70);
+}
+
+// #115: integer free functions keep the i64 ABI.
+TEST(CodegenRegressionTest, IntFreeFunctionsStillReturnI64) {
+    string source =
+        "func three() -> int { return 3; }\n"
+        "func main() -> int { return three() + 1; }\n";
+    EXPECT_NE(emit_ir(source).find("define i64 @three("), string::npos);
+    EXPECT_EQ(run_native(source), 4);
+}
+
+// #116
+TEST(CodegenRegressionTest, MethodsCanReturnArrays) {
+    string source =
+        "class Box {\n"
+        "    constructor() {}\n"
+        "    func names() -> Array<string> {\n"
+        "        var out: Array<string> = [];\n"
+        "        out.push(\"a\");\n"
+        "        out.push(\"b\");\n"
+        "        return out;\n"
+        "    }\n"
+        "    func nums() -> int[] {\n"
+        "        var out: Array<int> = [];\n"
+        "        out.push(7);\n"
+        "        out.push(9);\n"
+        "        out.push(11);\n"
+        "        return out;\n"
+        "    }\n"
+        "}\n"
+        "func main() -> int {\n"
+        "    let b: Box = Box();\n"
+        "    let xs: Array<string> = b.names();\n"
+        "    let ys: Array<int> = b.nums();\n"
+        "    return xs.length * 10 + ys[2];\n"
+        "}\n";
+    EXPECT_EQ(run_native(source), 31);
+}
+
+// #117
+TEST(CodegenRegressionTest, ArrayElementTypesDoNotLeakBetweenFunctions) {
+    string source =
+        "class Point {\n"
+        "    var x: double;\n"
+        "    var y: double;\n"
+        "    constructor() { this.x = 1.0; this.y = 2.0; }\n"
+        "    func sum() -> int {\n"
+        "        var p: Array<double> = [this.x, this.y];\n"
+        "        var s: double = p[0] + p[1];\n"
+        "        var r: int = s;\n"
+        "        return r;\n"
+        "    }\n"
+        "}\n"
+        "func first_char(p: string) -> int {\n"
+        "    var c: int = p[0];\n"
+        "    return c;\n"
+        "}\n"
+        "func main() -> int {\n"
+        "    let pt: Point = Point();\n"
+        "    return first_char(\"A\") + pt.sum();\n"
+        "}\n";
+    string ir = emit_ir(source);
+    EXPECT_EQ(function_ir(ir, "first_char").find("getelementptr double"), string::npos);
+    EXPECT_EQ(run_native(source), 68);
+}
+
+// #117: a later declaration of the same name in one function replaces the array type.
+TEST(CodegenRegressionTest, RedeclaredNameDropsArrayElementType) {
+    string source =
+        "func pick(flag: int) -> int {\n"
+        "    if (flag == 1) {\n"
+        "        var p: Array<double> = [1.5, 2.5];\n"
+        "        var d: int = p[1];\n"
+        "        return d;\n"
+        "    }\n"
+        "    var p: string = \"B\";\n"
+        "    var c: int = p[0];\n"
+        "    return c;\n"
+        "}\n"
+        "func main() -> int { return pick(0) + pick(1); }\n";
+    EXPECT_EQ(run_native(source), 68);
+}
+
+// #118
+TEST(CodegenRegressionTest, LoopLocalsAreAllocatedInEntryBlock) {
+    string source =
+        "func main() -> int {\n"
+        "    var i: int = 0;\n"
+        "    var total: int = 0;\n"
+        "    while (i < 5000000) {\n"
+        "        var a: int = i;\n"
+        "        var b: int = a + 1;\n"
+        "        total = total + (b % 7);\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    return total % 256;\n"
+        "}\n";
+    string body = function_ir(emit_ir(source), "main");
+    size_t first_label = body.find(":\n", body.find("entry:\n") + 7);
+    ASSERT_NE(first_label, string::npos);
+    EXPECT_EQ(body.find("alloca", first_label), string::npos) << body;
+    // 15000000 % 256
+    EXPECT_EQ(run_native(source), 15000000 % 256);
+}
+
+// #118: allocas in methods and constructors are hoisted too, and declarations
+// inside the loop are still re-initialized on every iteration.
+TEST(CodegenRegressionTest, MethodLoopLocalsAreHoistedAndReinitialized) {
+    string source =
+        "class Acc {\n"
+        "    var n: int;\n"
+        "    constructor(k: int) {\n"
+        "        var j: int = 0;\n"
+        "        while (j < k) { var step: int = 2; this.n = this.n + step; j = j + 1; }\n"
+        "    }\n"
+        "    func run(k: int) -> int {\n"
+        "        var j: int = 0;\n"
+        "        var sum: int = 0;\n"
+        "        while (j < k) {\n"
+        "            var fresh: int;\n"
+        "            sum = sum + fresh;\n"
+        "            fresh = 100;\n"
+        "            j = j + 1;\n"
+        "        }\n"
+        "        return sum + this.n;\n"
+        "    }\n"
+        "}\n"
+        "func main() -> int { let a: Acc = Acc(3); return a.run(4); }\n";
+    string ir = emit_ir(source);
+    for (string name : {"Acc.constructor", "Acc.run"}) {
+        string body = function_ir(ir, name);
+        size_t first_label = body.find(":\n", body.find("entry:\n") + 7);
+        ASSERT_NE(first_label, string::npos) << name;
+        EXPECT_EQ(body.find("alloca", first_label), string::npos) << body;
+    }
+    EXPECT_EQ(run_native(source), 6);
+}
+
+// A compile error inside a function body must not leave the output redirected.
+TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
+    Lexer lexer;
+    Parser parser;
+    auto tokens = lexer.lex("func main() -> int { var a: int = 1; undefined_var = 2; return a; }");
+    auto program = parser.parse(tokens);
+    std::ostringstream out;
+    LLVMGenCtx ctx(out);
+    for (auto function : program) ctx.defined_funcs.insert(function->getName());
+    for (auto function : program) function->llvm_pre_register(ctx);
+    EXPECT_ANY_THROW(for (auto function : program) function->llvm_emit(ctx));
+    ctx.out << "after";
+    EXPECT_NE(out.str().find("after"), string::npos);
+    EXPECT_EQ(ctx.alloca_out, nullptr);
+}

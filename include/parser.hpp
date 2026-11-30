@@ -75,6 +75,10 @@ private:
   Expression *parse_integer(vector<Token> &);
   Expression *parse_call(vector<Token> &);
   TypeInfo parse_type(vector<Token> &);
+  // Parses the type after ':' / '->' of a function or method. ret_name is the
+  // class/struct name, or "Array<elem>" for arrays.
+  TypeInfo parse_return_type(vector<Token> &, VarType &ret_type, string &ret_name,
+                             bool &is_nullable);
   Expression *parse_array_literal(vector<Token> &);
   Expression *parse_struct_init(vector<Token> &);
   Expression *parse_class_init(vector<Token> &);
