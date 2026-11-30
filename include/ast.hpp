@@ -67,7 +67,8 @@ struct MethodInfo {
   string name;
   vector<DeclVar *> params;
   VarType ret_type;
-  string ret_type_name; // struct or class name
+  string ret_type_name; // struct or class name, or "Array<elem>"
+  TypeInfo ret_type_info; // full return type (element type for arrays)
   bool is_ret_nullable = false;
   Statement *body = nullptr;
   bool is_abstract = false;
@@ -969,6 +970,7 @@ public:
                 int) override;
   string llvm_rval(LLVMGenCtx &) override;
   VarType llvm_declared_type(LLVMGenCtx &) const override;
+  VarType llvm_etype(LLVMGenCtx &) const override;
   VarType
   static_type(const map<string, VarType> &,
               const map<string, VarType> &func_ret_types) const override {

@@ -292,6 +292,7 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
             method->name = name.id; method->params = params; method->body = body;
             method->ret_type = result.base_type; method->ret_type_name = result.type_name;
             method->is_ret_nullable = result.is_nullable; method->class_name = struct_name;
+            method->ret_type_info = result;
             sdef.methods[name.id] = method;
             auto function = new Function(struct_name + "." + name.id, params, body,
                                          result.base_type, result.type_name, true, result.is_nullable);
@@ -423,26 +424,10 @@ void Parser::parse_class_def(vector<Token> &tokens) {
             VarType ret_type = VarType::LONG;
             string ret_type_name = "";
             bool is_ret_nullable = false;
+            TypeInfo ret_type_info;
             if (consume(tokens, (Token::Type)':').type != Token::NONE ||
                 consume(tokens, Token::TK_ARROW).type != Token::NONE) {
-                if (is_type_keyword(tokens[_pos].type)) {
-                    ret_type = token_to_vartype(tokens[_pos].type);
-                    _pos++;
-                } else if (tokens[_pos].type == Token::TK_ID && _class_defs.count(tokens[_pos].id)) {
-                    ret_type = VarType::CLASS;
-                    ret_type_name = tokens[_pos].id;
-                    _pos++;
-                    if (tokens[_pos].type == (Token::Type)'?') {
-                        is_ret_nullable = true;
-                        _pos++;
-                    }
-                } else if (tokens[_pos].type == Token::TK_ID && _struct_defs.count(tokens[_pos].id)) {
-                    ret_type = VarType::STRUCT;
-                    ret_type_name = tokens[_pos].id;
-                    _pos++;
-                } else {
-                    throw ParseError("expected return type after ':' or '->'", tokens[_pos]);
-                }
+                ret_type_info = parse_return_type(tokens, ret_type, ret_type_name, is_ret_nullable);
             }
             if (consume(tokens, (Token::Type)';').type == Token::NONE)
                 throw ParseError("expected ';' after abstract method declaration", tokens[_pos]);
@@ -452,6 +437,7 @@ void Parser::parse_class_def(vector<Token> &tokens) {
             minfo->params = params_decl;
             minfo->ret_type = ret_type;
             minfo->ret_type_name = ret_type_name;
+            minfo->ret_type_info = ret_type_info;
             minfo->is_ret_nullable = is_ret_nullable || ret_type == VarType::POINTER;
             minfo->body = nullptr;
             minfo->is_abstract = true;
@@ -487,26 +473,10 @@ void Parser::parse_class_def(vector<Token> &tokens) {
             VarType ret_type = VarType::LONG;
             string ret_type_name = "";
             bool is_ret_nullable = false;
+            TypeInfo ret_type_info;
             if (consume(tokens, (Token::Type)':').type != Token::NONE ||
                 consume(tokens, Token::TK_ARROW).type != Token::NONE) {
-                if (is_type_keyword(tokens[_pos].type)) {
-                    ret_type = token_to_vartype(tokens[_pos].type);
-                    _pos++;
-                } else if (tokens[_pos].type == Token::TK_ID && _class_defs.count(tokens[_pos].id)) {
-                    ret_type = VarType::CLASS;
-                    ret_type_name = tokens[_pos].id;
-                    _pos++;
-                    if (tokens[_pos].type == (Token::Type)'?') {
-                        is_ret_nullable = true;
-                        _pos++;
-                    }
-                } else if (tokens[_pos].type == Token::TK_ID && _struct_defs.count(tokens[_pos].id)) {
-                    ret_type = VarType::STRUCT;
-                    ret_type_name = tokens[_pos].id;
-                    _pos++;
-                } else {
-                    throw ParseError("expected return type after ':' or '->'", tokens[_pos]);
-                }
+                ret_type_info = parse_return_type(tokens, ret_type, ret_type_name, is_ret_nullable);
             }
             auto body = parse_block(tokens);
 
@@ -532,6 +502,7 @@ void Parser::parse_class_def(vector<Token> &tokens) {
             minfo->params = params_decl;
             minfo->ret_type = ret_type;
             minfo->ret_type_name = ret_type_name;
+            minfo->ret_type_info = ret_type_info;
             minfo->is_ret_nullable = is_ret_nullable || ret_type == VarType::POINTER;
             minfo->body = body;
             minfo->is_abstract = false;
@@ -607,22 +578,7 @@ Function *Parser::parse_function(vector<Token> &tokens) {
     if (consume(tokens, (Token::Type)':').type != Token::NONE ||
         consume(tokens, Token::TK_ARROW).type != Token::NONE) {
         has_explicit_ret_type = true;
-        TypeInfo ret_ti = parse_type(tokens);
-        return_ti = ret_ti;
-        ret_type = ret_ti.base_type;
-        is_ret_nullable = ret_ti.is_nullable;
-        if (ret_ti.is_array()) {
-            ret_type = VarType::ARRAY;
-            string elem_name = ret_ti.get_element_type().type_name.empty() ?
-                (ret_ti.get_element_type().base_type == VarType::POINTER ? "pointer" :
-                 ret_ti.get_element_type().base_type == VarType::STRING ? "string" :
-                 ret_ti.get_element_type().base_type == VarType::INT ? "int" :
-                 ret_ti.get_element_type().base_type == VarType::DOUBLE ? "double" : "long")
-                : ret_ti.get_element_type().type_name;
-            ret_struct_name = "Array<" + elem_name + ">";
-        } else if (ret_type == VarType::CLASS || ret_type == VarType::STRUCT) {
-            ret_struct_name = ret_ti.type_name;
-        }
+        return_ti = parse_return_type(tokens, ret_type, ret_struct_name, is_ret_nullable);
     }
     auto block = parse_block(tokens);
     if (id_token.id == "main" && ret_type == VarType::POINTER)
@@ -1159,6 +1115,28 @@ Expression *Parser::parse_class_init(vector<Token> &tokens) {
     }
     consume(tokens, (Token::Type)')');
     return new ClassInit(class_name, std::move(args));
+}
+
+TypeInfo Parser::parse_return_type(vector<Token> &tokens, VarType &ret_type,
+                                   string &ret_name, bool &is_nullable) {
+    TypeInfo ret_ti = parse_type(tokens);
+    ret_type = ret_ti.base_type;
+    is_nullable = ret_ti.is_nullable;
+    ret_name.clear();
+    if (ret_ti.is_array()) {
+        ret_type = VarType::ARRAY;
+        const TypeInfo elem = ret_ti.get_element_type();
+        string elem_name = elem.type_name.empty() ?
+            (elem.base_type == VarType::POINTER ? "pointer" :
+             elem.base_type == VarType::STRING ? "string" :
+             elem.base_type == VarType::INT ? "int" :
+             elem.base_type == VarType::DOUBLE ? "double" : "long")
+            : elem.type_name;
+        ret_name = "Array<" + elem_name + ">";
+    } else if (ret_type == VarType::CLASS || ret_type == VarType::STRUCT) {
+        ret_name = ret_ti.type_name;
+    }
+    return ret_ti;
 }
 
 TypeInfo Parser::parse_type(vector<Token> &tokens) {
