@@ -317,3 +317,215 @@ TEST(StringTest, LLVMStringEmptyString) {
         "}\n";
     EXPECT_EQ(run_llvm(src), 99);
 }
+
+// =======================================================
+// 5. Reference counting of runtime strings (issue #120)
+// =======================================================
+
+// Freed memory is overwritten on macOS, so a string used after it was freed
+// changes value instead of silently keeping its old contents.
+class ScribbleFreedMemory {
+ public:
+    ScribbleFreedMemory() { setenv("MallocScribble", "1", 1); }
+    ~ScribbleFreedMemory() { unsetenv("MallocScribble"); }
+};
+
+TEST(StringTest, LLVMStringTemporariesAndLocalsAreReleased) {
+    std::string ir = llvm_emit_ir(
+        "func main(): int {\n"
+        "    var s: string = \"a\" + \"b\";\n"
+        "    return 0;\n"
+        "}\n");
+    // The concatenation result is released when the statement ends ...
+    EXPECT_NE(ir.find("call void @_dorothy_str_release(ptr %str.concat"), std::string::npos);
+    // ... after the variable took its own reference ...
+    EXPECT_NE(ir.find("call void @_dorothy_str_retain(ptr %init.str"), std::string::npos);
+    // ... which is released when the variable goes out of scope.
+    EXPECT_NE(ir.find("call void @_dorothy_str_release(ptr %rel.str"), std::string::npos);
+}
+
+TEST(StringTest, LLVMClassDestructorReleasesStringFields) {
+    std::string ir = llvm_emit_ir(
+        "class Person {\n"
+        "    var name: string;\n"
+        "    var age: int;\n"
+        "    constructor(n: string) {\n"
+        "        this.name = n;\n"
+        "    }\n"
+        "}\n"
+        "func main(): int {\n"
+        "    return 0;\n"
+        "}\n");
+    size_t dtor = ir.find("define void @Person.destructor");
+    ASSERT_NE(dtor, std::string::npos);
+    size_t end = ir.find("}", dtor);
+    EXPECT_NE(ir.substr(dtor, end - dtor).find("@_dorothy_str_release"), std::string::npos);
+}
+
+// A freed string's memory is handed out again by malloc, so the address of a
+// string that is dropped every iteration keeps repeating. When strings leak,
+// every iteration gets a new address.
+TEST(StringTest, LLVMDroppedStringsAreFreed) {
+    std::string src =
+        "import \"string.h\";\n"
+        "class Holder {\n"
+        "    var name: string;\n"
+        "    constructor(n: string) {\n"
+        "        this.name = n;\n"
+        "    }\n"
+        "}\n"
+        "func label(n: int): string {\n"
+        "    var s: string = \"item-\" + \"x\";\n"
+        "    return s;\n"
+        "}\n"
+        "func main(): int {\n"
+        "    var ok: int = 0;\n"
+        "    var i: int = 0;\n"
+        "    var reuse: int = 0;\n"
+        "    var prev1: long = 0;\n"
+        "    var prev2: long = 0;\n"
+        "    var addr: long = 0;\n"
+        // A local variable declared in the loop body.
+        "    while (i < 1000) {\n"
+        "        var s: string = \"abcdef\" + \"ghijkl\";\n"
+        "        addr = strchr(s, 97);\n"
+        "        if (addr == prev1) { reuse = reuse + 1; }\n"
+        "        if (addr == prev2) { reuse = reuse + 1; }\n"
+        "        prev2 = prev1;\n"
+        "        prev1 = addr;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    if (reuse > 500) { ok = ok + 1; }\n"
+        // A temporary that is only passed to a C function.
+        "    i = 0; reuse = 0; prev1 = 0; prev2 = 0;\n"
+        "    while (i < 1000) {\n"
+        "        addr = strchr(\"abc\" + \"def\", 97);\n"
+        "        if (addr == prev1) { reuse = reuse + 1; }\n"
+        "        if (addr == prev2) { reuse = reuse + 1; }\n"
+        "        prev2 = prev1;\n"
+        "        prev1 = addr;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    if (reuse > 500) { ok = ok + 2; }\n"
+        // A string returned from a function and then dropped.
+        "    i = 0; reuse = 0; prev1 = 0; prev2 = 0;\n"
+        "    while (i < 1000) {\n"
+        "        addr = strchr(label(i), 105);\n"
+        "        if (addr == prev1) { reuse = reuse + 1; }\n"
+        "        if (addr == prev2) { reuse = reuse + 1; }\n"
+        "        prev2 = prev1;\n"
+        "        prev1 = addr;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    if (reuse > 500) { ok = ok + 4; }\n"
+        // A class field that is overwritten.
+        "    var h: Holder = Holder(\"start\");\n"
+        "    i = 0; reuse = 0; prev1 = 0; prev2 = 0;\n"
+        "    while (i < 1000) {\n"
+        "        h.name = \"field-\" + \"value\";\n"
+        "        addr = strchr(h.name, 102);\n"
+        "        if (addr == prev1) { reuse = reuse + 1; }\n"
+        "        if (addr == prev2) { reuse = reuse + 1; }\n"
+        "        prev2 = prev1;\n"
+        "        prev1 = addr;\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    if (reuse > 500) { ok = ok + 8; }\n"
+        "    return ok;\n"
+        "}\n";
+    EXPECT_EQ(run_llvm(src), 15);
+}
+
+TEST(StringTest, LLVMStringsSharedBetweenOwnersStayAlive) {
+    ScribbleFreedMemory scribble;
+    std::string src =
+        "class Person {\n"
+        "    var name: string;\n"
+        "    constructor(n: string) {\n"
+        "        this.name = n;\n"
+        "    }\n"
+        "    func getName(): string {\n"
+        "        return this.name;\n"
+        "    }\n"
+        "}\n"
+        "func ident(s: string): string {\n"
+        "    return s;\n"
+        "}\n"
+        "func pick(c: int, a: string, b: string): string {\n"
+        "    if (c == 1) {\n"
+        "        var x: string = a + \"1\";\n"
+        "        return x;\n"
+        "    }\n"
+        "    return b + \"2\";\n"
+        "}\n"
+        "func main(): int {\n"
+        "    var ok: int = 0;\n"
+        "    var a: string = \"he\" + \"llo\";\n"
+        "    var b: string = a;\n"
+        "    a = \"other\" + \"\";\n"
+        "    if (b == \"hello\") { ok = ok + 1; }\n"
+        "    var p: Person = Person(b + \"!\");\n"
+        "    var n: string = p.getName();\n"
+        "    p.name = \"changed\" + \"\";\n"
+        "    if (n == \"hello!\") { ok = ok + 2; }\n"
+        "    p = Person(\"x\");\n"
+        "    if (n == \"hello!\") { ok = ok + 4; }\n"
+        "    var c: string = ident(ident(b + \"?\"));\n"
+        "    c = c + c;\n"
+        "    if (c == \"hello?hello?\") { ok = ok + 8; }\n"
+        "    if (pick(1, b, c) == \"hello1\") { ok = ok + 16; }\n"
+        "    if (pick(0, b, c) == \"hello?hello?2\") { ok = ok + 32; }\n"
+        "    return ok;\n"
+        "}\n";
+    EXPECT_EQ(run_llvm(src), 63);
+}
+
+// Struct fields, array elements and non-string variables do not track
+// references, so a string stored there must never be freed.
+TEST(StringTest, LLVMStringsInUntrackedStorageStayAlive) {
+    ScribbleFreedMemory scribble;
+    std::string src =
+        "import \"string.h\";\n"
+        "struct Box {\n"
+        "    var label: string;\n"
+        "    var n: int;\n"
+        "    constructor(l: string, n: int) {\n"
+        "        this.label = l;\n"
+        "        this.n = n;\n"
+        "    }\n"
+        "}\n"
+        "func makeBox(s: string) -> Box {\n"
+        "    var b: Box = Box(s + \"!\", 1);\n"
+        "    return b;\n"
+        "}\n"
+        "func inferred(s: string) {\n"
+        "    var t: string = s + \"?\";\n"
+        "    return t;\n"
+        "}\n"
+        "func main(): int {\n"
+        "    var ok: int = 0;\n"
+        "    var list: Array<string> = [\"a\" + \"b\", \"c\"];\n"
+        "    list.push(\"d\" + \"e\");\n"
+        "    list[1] = \"f\" + \"g\";\n"
+        "    var raw: long = \"h\" + \"i\";\n"
+        "    var box: Box = makeBox(\"j\");\n"
+        "    var copy: Box = box;\n"
+        "    box.label = \"k\" + \"l\";\n"
+        "    var inf = inferred(\"m\");\n"
+        "    var filler: string = \"\";\n"
+        "    var i: int = 0;\n"
+        "    while (i < 100) {\n"
+        "        filler = \"xxxxxxxxxxxxxxxx\" + \"yy\";\n"
+        "        i = i + 1;\n"
+        "    }\n"
+        "    if (list[0] == \"ab\") { ok = ok + 1; }\n"
+        "    if (list[1] == \"fg\") { ok = ok + 2; }\n"
+        "    if (list[2] == \"de\") { ok = ok + 4; }\n"
+        "    if (strcmp(raw, \"hi\") == 0) { ok = ok + 8; }\n"
+        "    if (copy.label == \"j!\") { ok = ok + 16; }\n"
+        "    if (box.label == \"kl\") { ok = ok + 32; }\n"
+        "    if (strcmp(inf, \"m?\") == 0) { ok = ok + 64; }\n"
+        "    return ok;\n"
+        "}\n";
+    EXPECT_EQ(run_llvm(src), 127);
+}

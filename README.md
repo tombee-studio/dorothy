@@ -172,6 +172,22 @@ func main() {
 }
 ```
 
+On the LLVM target, strings created at runtime (by `+`) are reference counted
+and freed when nothing uses them any more:
+
+- String variables, parameters and class fields own their value. Assigning a new
+  value releases the old one, and the value is released when the variable goes out
+  of scope or the object is destroyed.
+- A concatenation or a string returned from a function that is not stored anywhere
+  is freed at the end of the statement, after it has been passed to any call in that
+  statement. A C function must therefore not keep a string pointer it was given.
+- String literals and `char*` values from C are never freed.
+- A string stored in a struct field, an array element, or a non-string variable,
+  field or parameter (such as `long`) is kept alive for the rest of the program, as
+  before.
+
+A `string` is still a plain `char*`, so it can be passed to C functions directly.
+
 #### Floating-Point & Mixed Arithmetic
 Mixed integer and float arithmetic automatically widens to `double`:
 
