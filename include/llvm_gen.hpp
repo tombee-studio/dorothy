@@ -45,8 +45,10 @@ struct LLVMGenCtx {
     VarType current_method_ret_type = VarType::LONG; // canonical class method return ABI
     std::set<std::string> func_return_pointer;
     std::set<std::string> func_return_float;   // free functions returning float/double
+    std::set<std::string> func_return_string;  // Dorothy functions returning string (+1)
     bool current_ret_is_pointer = false;
     bool current_ret_is_class = false;         // true if current func returns class
+    bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;
     // C header import: function name -> signature (populated by ImportCHeader::llvm_emit)
@@ -70,11 +72,17 @@ struct LLVMGenCtx {
     bool array_runtime_emitted = false;
     bool null_check_emitted = false;
 
-    // Scope management for class reference counting (ARC)
+    // Scope management for reference counting (ARC) of classes and strings
     struct Scope {
         std::vector<std::string> class_var_ptrs;
+        std::vector<std::string> string_var_ptrs;
     };
     std::vector<Scope> scopes;
+
+    // Strings that an expression created with a reference the current
+    // statement owns (concatenations, string-returning calls). They are
+    // released when the statement ends (see flush_str_temps in llvm_gen.cpp).
+    std::vector<std::string> str_temps;
 
     // While a function body is being emitted, allocas go here so they can be
     // placed at the top of the entry block (see FunctionBodyBuffer).
@@ -90,6 +98,13 @@ struct LLVMGenCtx {
             push_scope();
         }
         scopes.back().class_var_ptrs.push_back(addr_ptr);
+    }
+
+    void register_string_var(const std::string& addr_ptr) {
+        if (scopes.empty()) {
+            push_scope();
+        }
+        scopes.back().string_var_ptrs.push_back(addr_ptr);
     }
 
     void emit_release_scope(const Scope& scope);
