@@ -632,6 +632,53 @@ static string resolve_path_struct_name(const string& struct_name, const string& 
     return resolve_path_struct_name(sdef.fields[idx].struct_name, tail);
 }
 
+// Emits a function body with every alloca placed at the top of the entry block.
+// An alloca inside a loop body would otherwise grow the stack on each iteration
+// (LLVM only frees allocas when the function returns). Construct it right after
+// writing "entry:"; finish() writes the allocas followed by the body. If code
+// generation throws, the destructor restores the original output stream.
+class FunctionBodyBuffer {
+    LLVMGenCtx& _ctx;
+    std::ostringstream _body;
+    std::ostringstream _allocas;
+    std::streambuf* _saved_buf;
+    std::ostringstream* _saved_allocas;
+    bool _restored = false;
+
+    void restore() {
+        if (_restored) return;
+        _ctx.out.rdbuf(_saved_buf);
+        _ctx.alloca_out = _saved_allocas;
+        _restored = true;
+    }
+
+public:
+    explicit FunctionBodyBuffer(LLVMGenCtx& ctx)
+        : _ctx(ctx), _saved_buf(ctx.out.rdbuf(_body.rdbuf())), _saved_allocas(ctx.alloca_out) {
+        _ctx.alloca_out = &_allocas;
+    }
+    ~FunctionBodyBuffer() { restore(); }
+
+    void finish() {
+        restore();
+        _ctx.out << _allocas.str() << _body.str();
+    }
+};
+
+// Array element-type tables are keyed by variable name, so a new declaration of
+// a name (or a new function) must drop whatever an earlier array used.
+static void forget_array_var(LLVMGenCtx& ctx, const string& id) {
+    ctx.array_var_typeinfo.erase(id);
+    ctx.array_elem_types.erase(id);
+    ctx.array_data_ptrs.erase(id);
+}
+
+static void clear_array_vars(LLVMGenCtx& ctx) {
+    ctx.array_var_typeinfo.clear();
+    ctx.array_elem_types.clear();
+    ctx.array_data_ptrs.clear();
+}
+
 // Allocate all leaf allocas for a struct variable (recursive).
 static void alloc_struct_fields(LLVMGenCtx& ctx, const string& var_id,
                                  const string& struct_name, const string& prefix) {
@@ -645,7 +692,7 @@ static void alloc_struct_fields(LLVMGenCtx& ctx, const string& var_id,
             int n = ctx.counter++;
             string tstr = llvm_type_str(field.type);
             string ptr = "%" + var_id + "." + full + ".addr." + to_string(n);
-            ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+            ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
             if (is_float_type(field.type))
                 ctx.out << "  store " << tstr << " 0.0, ptr " << ptr << "\n";
             else if (field.type == VarType::CLASS || field.type == VarType::STRING || field.type == VarType::ARRAY || field.type == VarType::POINTER)
@@ -760,6 +807,14 @@ void LLVMGenCtx::emit_release_all_scopes() {
 
 // ===== Class resolution helpers =====
 
+static TypeInfo method_return_type(const MethodInfo *method) {
+    TypeInfo result = method->ret_type_info;
+    result.base_type = method->ret_type;
+    result.type_name = method->ret_type == VarType::ARRAY ? "Array" : method->ret_type_name;
+    result.is_nullable = method->is_ret_nullable;
+    return result;
+}
+
 // Resolve the complete receiver expression, including mixed struct/class paths.
 // Looking up only getVarName() loses the type of every nested field.
 static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
@@ -815,19 +870,11 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         if (receiver.base_type == VarType::STRUCT && g_struct_defs.count(receiver.type_name)) {
             const auto &methods = g_struct_defs.at(receiver.type_name).methods;
             auto method = methods.find(call->getMethodName());
-            if (method != methods.end()) {
-                auto result = make_type(method->second->ret_type, method->second->ret_type_name);
-                result.is_nullable = method->second->is_ret_nullable;
-                return result;
-            }
+            if (method != methods.end()) return method_return_type(method->second);
         }
         if (receiver.base_type == VarType::CLASS && g_class_defs.count(receiver.type_name)) {
             auto method = g_class_defs.at(receiver.type_name).getMethod(call->getMethodName());
-            if (method) {
-                auto result = make_type(method->ret_type, method->ret_type_name);
-                result.is_nullable = method->is_ret_nullable;
-                return result;
-            }
+            if (method) return method_return_type(method);
         }
     }
     if (auto init = dynamic_cast<const ClassInit *>(expr)) return make_type(VarType::CLASS, init->getClassName());
@@ -998,6 +1045,7 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
     ctx.vars.clear();
     ctx.var_types.clear();
     ctx.const_vars.clear();
+    clear_array_vars(ctx);
     ctx.struct_field_ptrs.clear();
     ctx.struct_var_types.clear();
     ctx.struct_subfield_types.clear();
@@ -1028,6 +1076,7 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
         ctx.out << fn_params[i].first << " " << fn_params[i].second;
     }
     ctx.out << ") {\nentry:\n";
+    FunctionBodyBuffer body_buffer(ctx);
 
     // Allocate and store parameters
     flat_idx = 0;
@@ -1036,7 +1085,7 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
         string tstr = llvm_type_str(p.second);
         string ptr = "%" + p.first + ".addr." + to_string(n);
         string param_reg = "%param." + to_string(flat_idx++);
-        ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+        ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
         ctx.out << "  store " << tstr << " " << param_reg << ", ptr " << ptr << "\n";
         ctx.vars[p.first] = ptr;
         ctx.var_types[p.first] = p.second;
@@ -1061,6 +1110,7 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
         ctx.pop_scope();
         ctx.out << "  ret void\n";
     }
+    body_buffer.finish();
     ctx.out << "}\n\n";
 }
 
@@ -1069,6 +1119,7 @@ static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* 
     ctx.vars.clear();
     ctx.var_types.clear();
     ctx.const_vars.clear();
+    clear_array_vars(ctx);
     ctx.struct_field_ptrs.clear();
     ctx.struct_var_types.clear();
     ctx.struct_subfield_types.clear();
@@ -1103,6 +1154,7 @@ static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* 
         ctx.out << fn_params[i].first << " " << fn_params[i].second;
     }
     ctx.out << ") {\nentry:\n";
+    FunctionBodyBuffer body_buffer(ctx);
 
     // Allocate and store parameters
     flat_idx = 0;
@@ -1121,6 +1173,7 @@ static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* 
                 (is_float_type(m->ret_type) ? " 0.0\n" : " 0\n"));
         }
     }
+    body_buffer.finish();
     ctx.out << "}\n\n";
 }
 
@@ -1260,12 +1313,13 @@ string Expression::llvm_lval(LLVMGenCtx& ctx) {
 // ===== DeclVar =====
 
 void DeclVar::llvm_emit(LLVMGenCtx& ctx) {
+    forget_array_var(ctx, _id);
     if (_type == VarType::CLASS) {
         if (!g_class_defs.count(_struct_name))
             throw CompileError(("undefined class type: " + _struct_name).c_str());
         int n = ctx.counter++;
         string ptr = "%" + _id + ".addr." + to_string(n);
-        ctx.out << "  " << ptr << " = alloca ptr\n";
+        ctx.allocas() << "  " << ptr << " = alloca ptr\n";
         ctx.out << "  store ptr null, ptr " << ptr << "\n";
         ctx.vars[_id] = ptr;
         ctx.var_types[_id] = VarType::CLASS;
@@ -1278,7 +1332,7 @@ void DeclVar::llvm_emit(LLVMGenCtx& ctx) {
     if (_type == VarType::STRING || _type == VarType::POINTER) {
         int n = ctx.counter++;
         string ptr = "%" + _id + ".addr." + to_string(n);
-        ctx.out << "  " << ptr << " = alloca ptr\n";
+        ctx.allocas() << "  " << ptr << " = alloca ptr\n";
         ctx.out << "  store ptr null, ptr " << ptr << "\n";
         ctx.vars[_id] = ptr;
         ctx.var_types[_id] = _type;
@@ -1288,7 +1342,7 @@ void DeclVar::llvm_emit(LLVMGenCtx& ctx) {
     if (_type == VarType::ARRAY) {
         int n = ctx.counter++;
         string ptr = "%" + _id + ".addr." + to_string(n);
-        ctx.out << "  " << ptr << " = alloca ptr\n";
+        ctx.allocas() << "  " << ptr << " = alloca ptr\n";
         ctx.out << "  store ptr null, ptr " << ptr << "\n";
         ctx.vars[_id] = ptr;
         ctx.var_types[_id] = VarType::ARRAY;
@@ -1307,7 +1361,7 @@ void DeclVar::llvm_emit(LLVMGenCtx& ctx) {
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
     string ptr = "%" + _id + ".addr." + to_string(n);
-    ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+    ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
     if (is_float_type(_type)) {
         ctx.out << "  store " << tstr << " 0.0, ptr " << ptr << "\n";
     } else {
@@ -1506,10 +1560,11 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
 }
 
 void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
+    forget_array_var(ctx, _id);
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
     string ptr = "%" + _id + ".addr." + to_string(n);
-    ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+    ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
     ctx.out << "  store " << tstr << " " << param_reg << ", ptr " << ptr << "\n";
     ctx.vars[_id] = ptr;
     ctx.var_types[_id] = _type;
@@ -1525,15 +1580,16 @@ void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
 // ===== DeclArrayVar =====
 
 void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
+    forget_array_var(ctx, _id);
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
     string data = "%" + _id + ".data." + to_string(n);
     string base = "%" + _id + ".base." + to_string(n);
     string ptr = "%" + _id + ".addr." + to_string(n);
     // Use typed array alloca [N x T] for correct AArch64 ABI handling.
-    ctx.out << "  " << data << " = alloca [" << _num << " x " << tstr << "]\n";
+    ctx.allocas() << "  " << data << " = alloca [" << _num << " x " << tstr << "]\n";
     ctx.out << "  " << base << " = ptrtoint ptr " << data << " to i64\n";
-    ctx.out << "  " << ptr << " = alloca i64\n";
+    ctx.allocas() << "  " << ptr << " = alloca i64\n";
     ctx.out << "  store i64 " << base << ", ptr " << ptr << "\n";
     ctx.vars[_id] = ptr;
     ctx.var_types[_id] = VarType::LONG;  // pointer (address) is i64
@@ -1803,7 +1859,8 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
     string reg = ctx.fresh("call");
-    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" : "i64";
+    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
+                         (ctx.func_return_float.count(_id) ? "double" : "i64");
     bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
     if (is_imported) {
         ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
@@ -1843,6 +1900,8 @@ void Function::llvm_pre_register(LLVMGenCtx& ctx) {
         ctx.func_return_class.insert(_id);
     if (_ret_type == VarType::POINTER)
         ctx.func_return_pointer.insert(_id);
+    if (_id != "main" && _receiver_struct.empty() && is_float_type(_ret_type))
+        ctx.func_return_float.insert(_id);
     vector<ParamInfo> pinfo;
     vector<VarType> flat_types;
     for (auto* arg : _args) {
@@ -1865,6 +1924,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     ctx.vars.clear();
     ctx.var_types.clear();
     ctx.const_vars.clear();
+    clear_array_vars(ctx);
     ctx.struct_field_ptrs.clear();
     ctx.struct_var_types.clear();
     ctx.struct_subfield_types.clear();
@@ -1876,7 +1936,13 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     ctx.current_ret_struct = (_ret_type == VarType::STRUCT) ? _ret_struct_name : "";
     ctx.current_ret_is_class = (_ret_type == VarType::CLASS);
     ctx.current_ret_is_pointer = (_ret_type == VarType::POINTER);
-    ctx.current_method_ret_type = _receiver_struct.empty() ? VarType::LONG : canonical_type(_ret_type);
+    // Free functions return i64 unless declared float/double (main always returns i32).
+    if (!_receiver_struct.empty())
+        ctx.current_method_ret_type = canonical_type(_ret_type);
+    else if (_id != "main" && is_float_type(_ret_type))
+        ctx.current_method_ret_type = VarType::DOUBLE;
+    else
+        ctx.current_method_ret_type = VarType::LONG;
     ctx.terminated = false;
     ctx.current_function = _id;
     ctx.scopes.clear();
@@ -1934,6 +2000,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
         ctx.out << llvm_params[i].first << " " << llvm_params[i].second;
     }
     ctx.out << ") {\nentry:\n";
+    FunctionBodyBuffer body_buffer(ctx);
 
     // Allocate and initialize parameters
     flat_idx = 0;
@@ -1966,6 +2033,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
         else
             ctx.out << "  ret " << ret_llvm << (ret_llvm == "ptr" ? " null\n" : (ret_llvm == "double" ? " 0.0\n" : " 0\n"));
     }
+    body_buffer.finish();
     ctx.out << "}\n\n";
 }
 
@@ -2432,6 +2500,9 @@ string Variable::llvm_lval(LLVMGenCtx& ctx) {
 VarType ArrayIndex::llvm_declared_type(LLVMGenCtx& ctx) const {
     if (_pointer->llvm_declared_type(ctx) == VarType::POINTER) return VarType::LONG;
     const string& varname = _pointer->getVarName();
+    // Indexing a string reads a byte, whatever an array of the same name held.
+    auto current = ctx.var_types.find(varname);
+    if (current != ctx.var_types.end() && current->second == VarType::STRING) return VarType::CHAR;
     if (ctx.array_var_typeinfo.count(varname)) {
         return ctx.array_var_typeinfo[varname].get_element_type().base_type;
     }
@@ -2605,7 +2676,8 @@ string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
     string reg = ctx.fresh("call");
-    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" : "i64";
+    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
+                         (ctx.func_return_float.count(_id) ? "double" : "i64");
     bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
     if (is_imported) {
         ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
@@ -3179,5 +3251,11 @@ void SuperConstructorExp::collect_strings(LLVMGenCtx &ctx) {
 }
 
 VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
-    return ctx.func_return_pointer.count(_id) ? VarType::POINTER : VarType::LONG;
+    if (ctx.func_return_pointer.count(_id)) return VarType::POINTER;
+    if (ctx.func_return_float.count(_id)) return VarType::DOUBLE;
+    return VarType::LONG;
+}
+
+VarType CallFuncExp::llvm_etype(LLVMGenCtx &ctx) const {
+    return ctx.func_return_float.count(_id) ? VarType::DOUBLE : VarType::LONG;
 }
