@@ -72,17 +72,29 @@ struct LLVMGenCtx {
     bool array_runtime_emitted = false;
     bool null_check_emitted = false;
 
-    // Scope management for reference counting (ARC) of classes and strings
+    std::set<std::string> func_return_array;   // Dorothy functions returning Array (+1)
+    bool current_ret_is_array = false;         // true if current func returns Array
+
+    // A slot that owns a reference: its address and the kind of reference it
+    // holds (STRING, CLASS or ARRAY).
+    struct OwnedSlot {
+        std::string addr;
+        VarType type;
+    };
+
+    // Scope management for reference counting (ARC). Every slot registered
+    // here (variables, parameters and the reference leaves of struct
+    // variables) is released when the scope ends.
     struct Scope {
-        std::vector<std::string> class_var_ptrs;
-        std::vector<std::string> string_var_ptrs;
+        std::vector<OwnedSlot> owned;
     };
     std::vector<Scope> scopes;
 
-    // Strings that an expression created with a reference the current
-    // statement owns (concatenations, string-returning calls). They are
-    // released when the statement ends (see flush_str_temps in llvm_gen.cpp).
-    std::vector<std::string> str_temps;
+    // References that an expression created and the current statement owns
+    // (concatenations, array literals, calls returning a string or an
+    // array). They are released when the statement ends (see
+    // flush_ref_temps in llvm_gen.cpp).
+    std::vector<OwnedSlot> ref_temps;
 
     // While a function body is being emitted, allocas go here so they can be
     // placed at the top of the entry block (see FunctionBodyBuffer).
@@ -93,18 +105,24 @@ struct LLVMGenCtx {
         scopes.emplace_back();
     }
 
-    void register_class_var(const std::string& addr_ptr) {
+    // Register a slot holding a STRING, CLASS or ARRAY reference.
+    void register_owned(const std::string& addr_ptr, VarType type) {
         if (scopes.empty()) {
             push_scope();
         }
-        scopes.back().class_var_ptrs.push_back(addr_ptr);
+        scopes.back().owned.push_back({addr_ptr, type});
+    }
+
+    void register_class_var(const std::string& addr_ptr) {
+        register_owned(addr_ptr, VarType::CLASS);
     }
 
     void register_string_var(const std::string& addr_ptr) {
-        if (scopes.empty()) {
-            push_scope();
-        }
-        scopes.back().string_var_ptrs.push_back(addr_ptr);
+        register_owned(addr_ptr, VarType::STRING);
+    }
+
+    void register_array_var(const std::string& addr_ptr) {
+        register_owned(addr_ptr, VarType::ARRAY);
     }
 
     void emit_release_scope(const Scope& scope);

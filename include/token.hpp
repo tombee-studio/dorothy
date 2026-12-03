@@ -44,6 +44,7 @@ struct Token {
         KW_POINTER,
         TK_ARROW,     // ->
         TK_RAWSTRING, // "string literal" (raw content, not expanded to char array)
+        KW_WEAK,
     } type;
 
     int int_val;

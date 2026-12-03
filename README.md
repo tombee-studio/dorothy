@@ -175,16 +175,19 @@ func main() {
 On the LLVM target, strings created at runtime (by `+`) are reference counted
 and freed when nothing uses them any more:
 
-- String variables, parameters and class fields own their value. Assigning a new
-  value releases the old one, and the value is released when the variable goes out
-  of scope or the object is destroyed.
+- String variables, parameters, class fields, struct fields and the elements of an
+  `Array<string>` own their value. Assigning a new value releases the old one, and the
+  value is released when the variable goes out of scope, the object is destroyed, or
+  the array is freed.
 - A concatenation or a string returned from a function that is not stored anywhere
   is freed at the end of the statement, after it has been passed to any call in that
   statement. A C function must therefore not keep a string pointer it was given.
 - String literals and `char*` values from C are never freed.
-- A string stored in a struct field, an array element, or a non-string variable,
-  field or parameter (such as `long`) is kept alive for the rest of the program, as
-  before.
+- A string stored in a non-string variable, field or parameter (such as `long` or
+  `pointer`) is kept alive for the rest of the program.
+
+See [Memory management](#memory-management-arc-and-weak) for the rules shared by
+strings, classes, structs and arrays.
 
 A `string` is still a plain `char*`, so it can be passed to C functions directly.
 
@@ -299,6 +302,49 @@ func main() {
 }
 ```
 
+#### Memory management (ARC and `weak`)
+
+On the LLVM target, class instances, runtime strings and arrays are reference
+counted and freed as soon as nothing refers to them:
+
+- **Owners**: variables, parameters, class fields, struct fields and array elements
+  own the references they hold. Storing a new value retains it and releases the old
+  one; a variable releases its value when it goes out of scope (also on `return`), and
+  an object releases its fields when it is destroyed.
+- **Structs** are values. Copying a struct (`var b: P = a;`, passing it as an argument,
+  returning it) gives the copy its own reference to every string, class and array it
+  contains, and a struct variable releases them when it goes out of scope. A struct
+  field of a class is released with the object.
+- **Arrays** are shared by reference, like classes: `var b = a;` makes `a` and `b`
+  refer to the same array. An array owns its string, class and array elements:
+  `push`, `arr[i] = x` and array literals retain them; overwriting, `remove` and
+  freeing the array release them (`Array<Array<T>>` is released recursively).
+- **Temporaries**: a concatenation, an array literal, or a string or array returned by
+  a function is owned by the statement and freed at its end unless something stored
+  it. A function returning a class, a string or an array hands the caller its own
+  reference.
+
+Reference counting cannot free objects that refer to each other (a reference
+cycle). Break cycles with a `weak` field: a weak field does not keep its object
+alive, and reads `null` once the object has been destroyed. It must have a nullable
+class type.
+
+```dorothy
+class Entity {
+    var firstComponent: Component?;   // the entity owns its components
+}
+class Component {
+    weak var entity: Entity?;          // back reference: weak
+}
+```
+
+Without `weak`, an `Entity` and its `Component`s would keep each other alive
+forever. The memory of a destroyed object stays allocated (but unusable) until its
+last weak reference goes away, so that weak fields can detect its destruction.
+
+`weak` is only allowed on class fields. Pointers (`pointer`) and values stored in
+untracked slots (such as a class instance stored in a `long`) are not counted.
+
 ---
 
 ### Structures (`struct`)
@@ -374,6 +420,9 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
   - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise.
   - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+- **Memory**: On the LLVM target an array is freed together with the strings, objects
+  and arrays it holds when its last reference goes away (see
+  [Memory management](#memory-management-arc-and-weak)).
 
 ```dorothy
 import "stdio.h";

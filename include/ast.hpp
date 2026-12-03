@@ -35,6 +35,9 @@ struct FieldInfo {
   string struct_name; // non-empty when type == STRUCT
   bool is_nullable = false;
   TypeInfo type_info;
+  // `weak var`: a class field that does not keep its object alive and reads
+  // null once the object has been destroyed.
+  bool is_weak = false;
 };
 
 struct ConstructorInfo {
