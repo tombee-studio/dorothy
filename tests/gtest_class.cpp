@@ -307,7 +307,7 @@ TEST(ClassTest, LLVMEmitClassAndVTable) {
     EXPECT_NE(ir.find("declare void @free(ptr)"), std::string::npos);
     EXPECT_NE(ir.find("define void @_dorothy_retain(ptr %obj)"), std::string::npos);
     EXPECT_NE(ir.find("define void @_dorothy_release(ptr %obj)"), std::string::npos);
-    EXPECT_NE(ir.find("%class.Animal = type { ptr, i64, i32 }"), std::string::npos);
+    EXPECT_NE(ir.find("%class.Animal = type { ptr, i64, i64, i32 }"), std::string::npos);
     EXPECT_NE(ir.find("@vtable.Animal = global [2 x ptr] [ptr @Animal.destructor, ptr @Animal.speak]"), std::string::npos);
     EXPECT_NE(ir.find("define void @Animal.destructor(ptr %this)"), std::string::npos);
     EXPECT_NE(ir.find("define void @Animal.constructor(ptr %this"), std::string::npos);

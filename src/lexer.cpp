@@ -14,6 +14,7 @@ void Lexer::tokenize(string p, int* ppos) {
         if (tokenize_keyword(p, ppos, "if", Token::KW_IF)) continue;
         if (tokenize_keyword(p, ppos, "else", Token::KW_ELSE)) continue;
         if (tokenize_keyword(p, ppos, "var", Token::KW_VAR)) continue;
+        if (tokenize_keyword(p, ppos, "weak", Token::KW_WEAK)) continue;
         if (tokenize_keyword(p, ppos, "let", Token::KW_LET)) continue;
         if (tokenize_keyword(p, ppos, "struct", Token::KW_STRUCT)) continue;
         if (tokenize_keyword(p, ppos, "class", Token::KW_CLASS)) continue;

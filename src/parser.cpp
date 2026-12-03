@@ -363,6 +363,14 @@ void Parser::parse_class_def(vector<Token> &tokens) {
     _current_class = class_name;
 
     while (tokens[_pos].type != (Token::Type)'}' && tokens[_pos].type != Token::TK_EOF) {
+        bool is_weak = false;
+        if (tokens[_pos].type == Token::KW_WEAK) {
+            // weak var fname: Class?;
+            is_weak = true;
+            _pos++;
+            if (tokens[_pos].type != Token::KW_VAR)
+                throw ParseError("expected 'var' after 'weak'", tokens[_pos]);
+        }
         if (tokens[_pos].type == Token::KW_VAR) {
             // var fname: type;
             _pos++;
@@ -377,6 +385,8 @@ void Parser::parse_class_def(vector<Token> &tokens) {
                 throw ParseError("expected ';' after field declaration", tokens[_pos]);
             if (cdef.fieldIndex(fname.id) >= 0)
                 throw ParseError("duplicate field '" + fname.id + "' in class " + class_name, fname);
+            if (is_weak && (ti.base_type != VarType::CLASS || !ti.is_nullable))
+                throw ParseError("weak field '" + fname.id + "' must have a nullable class type", fname);
 
             if (ti.is_array()) {
                 string elem_name = ti.get_element_type().type_name.empty() ?
@@ -388,7 +398,7 @@ void Parser::parse_class_def(vector<Token> &tokens) {
                 string arr_type_name = "Array<" + elem_name + ">";
                 cdef.fields.push_back({fname.id, VarType::ARRAY, arr_type_name, ti.is_nullable, ti});
             } else if (ti.base_type == VarType::CLASS) {
-                cdef.fields.push_back({fname.id, VarType::CLASS, ti.type_name, ti.is_nullable, ti});
+                cdef.fields.push_back({fname.id, VarType::CLASS, ti.type_name, ti.is_nullable, ti, is_weak});
             } else if (ti.base_type == VarType::STRUCT) {
                 cdef.fields.push_back({fname.id, VarType::STRUCT, ti.type_name, false, ti});
             } else {
