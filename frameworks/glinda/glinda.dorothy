@@ -4,7 +4,9 @@ import "string.h";
 import "SDL2/SDL.h";
 
 abstract class Component {
-    var entity: Entity?;
+    // The entity owns its components; the back reference is weak so that an
+    // entity and its components are freed together.
+    weak var entity: Entity?;
     var next: Component?;
 
     abstract func getName() -> string;
@@ -88,6 +90,30 @@ class Scene {
             }
             curr.next = e;
         }
+    }
+
+    // Removes e from the scene. Returns 1 if it was found.
+    func removeEntity(e: Entity) -> int {
+        if (this.firstEntity == null) {
+            return 0;
+        }
+        var head: Entity = this.firstEntity;
+        if (head == e) {
+            this.firstEntity = head.next;
+            e.next = null;
+            return 1;
+        }
+        var prev: Entity = head;
+        while (prev.next != null) {
+            var curr: Entity = prev.next;
+            if (curr == e) {
+                prev.next = curr.next;
+                e.next = null;
+                return 1;
+            }
+            prev = curr;
+        }
+        return 0;
     }
 
     func update() {
