@@ -45,6 +45,7 @@ test: | obj dist
 			tests/gtest_constants.cpp \
 			tests/gtest_array.cpp \
 			tests/gtest_codegen_regressions.cpp \
+			tests/gtest_arc.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
 
