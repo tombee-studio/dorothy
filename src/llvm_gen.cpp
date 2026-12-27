@@ -184,6 +184,9 @@ static void emit_string_runtime(LLVMGenCtx& ctx) {
     // sit at 8 mod 16; anything else is skipped without reading memory. For a
     // pointer at 8 mod 16, chars - 8 is in the same page as chars, so checking
     // the magic number never touches an unmapped page.
+    // For a literal that read is still out of bounds, which the optimizer may
+    // treat as undefined and then free the literal. The empty asm hides where
+    // the pointer came from.
     ctx.out << "define ptr @_dorothy_str_concat(ptr %s1, ptr %s2) {\n"
             << "entry:\n"
             << "  %s1_null = icmp eq ptr %s1, null\n"
@@ -213,7 +216,8 @@ static void emit_string_runtime(LLVMGenCtx& ctx) {
             << "  %aligned = icmp eq i64 %low, 8\n"
             << "  br i1 %aligned, label %check, label %no\n"
             << "check:\n"
-            << "  %magic_slot = getelementptr i8, ptr %s, i64 -8\n"
+            << "  %opaque = call ptr asm \"\", \"=r,0\"(ptr %s)\n"
+            << "  %magic_slot = getelementptr i8, ptr %opaque, i64 -8\n"
             << "  %magic = load i64, ptr %magic_slot\n"
             << "  %ours = icmp eq i64 %magic, " << kStrMagic << "\n"
             << "  ret i1 %ours\n"
