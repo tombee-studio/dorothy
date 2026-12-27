@@ -1,11 +1,11 @@
 {
   "name": "dorothy-vscode",
-  "displayName": "Dorothy Language Support",
-  "description": "Rich syntax highlighting, bracket matching, and language configuration for the Dorothy programming language.",
+  "displayName": "Dorothy & Munchkin Language Support",
+  "description": "Rich syntax highlighting, bracket matching, and language configuration for the Dorothy programming language and the Munchkin scripting language.",
   "version": "0.1.0",
   "publisher": "tombee-studio",
   "engines": {
-    "vscode": "^1.60.0"
+    "vscode": "^1.75.0"
   },
   "categories": [
     "Programming Languages"
@@ -14,8 +14,17 @@
     "dorothy",
     "compiler",
     "glinda",
-    "language"
+    "language",
+    "munchkin",
+    "mck"
   ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:munchkin"
+  ],
+  "scripts": {
+    "test": "node --test sequence/test.js"
+  },
   "contributes": {
     "languages": [
       {
@@ -28,6 +37,17 @@
           ".dorothy"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "munchkin",
+        "aliases": [
+          "Munchkin",
+          "munchkin"
+        ],
+        "extensions": [
+          ".mck"
+        ],
+        "configuration": "./language-configuration-munchkin.json"
       }
     ],
     "grammars": [
@@ -35,6 +55,11 @@
         "language": "dorothy",
         "scopeName": "source.dorothy",
         "path": "./syntaxes/dorothy.tmLanguage.json"
+      },
+      {
+        "language": "munchkin",
+        "scopeName": "source.munchkin",
+        "path": "./syntaxes/munchkin.tmLanguage.json"
       }
     ],
     "snippets": [
@@ -42,6 +67,41 @@
         "language": "dorothy",
         "path": "./snippets/dorothy.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "mckSequence.openPanel",
+        "title": "シーケンス図を横に表示",
+        "category": "mck",
+        "icon": "$(type-hierarchy)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "mckSequence.openPanel",
+          "when": "resourceExtname == .mck",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "mckSequence.openPanel",
+          "when": "resourceExtname == .mck"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Munchkin",
+      "properties": {
+        "mckSequence.depth": {
+          "type": "integer",
+          "default": 1,
+          "minimum": 0,
+          "maximum": 5,
+          "description": "on command_… で定義した命令の中身を、何段まで図に展開するか。0 なら呼び出しの矢印だけにする"
+        }
+      }
+    }
   }
 }
