@@ -70,11 +70,11 @@ string read_file(const string &path) {
     return string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
-RunResult run(const string &source) {
+RunResult run(const string &source, const string &flags = "-fsanitize=address") {
     string ir = emit_ir(source);
     for (const char *name : {"malloc", "realloc", "free"})
         replace_all(ir, string("@") + name + "(", string("@test_") + name + "(");
-    replace_all(ir, ") {\n", ") sanitize_address {\n");
+    if (flags == "-fsanitize=address") replace_all(ir, ") {\n", ") sanitize_address {\n");
 
     char dir_template[] = "./_tmp_array_ownership_XXXXXX";
     const string dir = mkdtemp(dir_template);
@@ -82,7 +82,7 @@ RunResult run(const string &source) {
     std::ofstream(dir + "/alloc.c") << kCountingAllocator;
 
     RunResult result;
-    string compile = "clang -Wno-override-module -fsanitize=address -o " + dir + "/program " +
+    string compile = "clang -Wno-override-module " + flags + " -o " + dir + "/program " +
                      dir + "/program.ll " + dir + "/alloc.c > " + dir + "/log 2>&1";
     if (system(compile.c_str()) == 0) {
         // The live count is the leak check; LeakSanitizer is not available everywhere.
@@ -452,4 +452,19 @@ TEST(InstanceOwnershipTest, TemporaryReceiversAndOperands) {
             return t + kept.id + tags[0] + list.length;
         }
     )", 27);
+}
+
+// The optimizer must not turn the release of a literal into a real free. That
+// depended on the literal's address, so these 17-byte literals cover every
+// offset within 16 bytes. AddressSanitizer would realign them.
+TEST(InstanceOwnershipTest, LiteralArgumentsAreNotFreedWhenOptimized) {
+    string calls;
+    for (char c = 'a'; c < 'a' + 16; ++c)
+        calls += string("r.add(\"") + string(16, c) + "\", Item(1));\n";
+    auto result = run(kItem +
+        "class Names { var last: string; var total: int; constructor() { this.last = \"\"; this.total = 0; }\n"
+        "  func add(name: string, item: Item) -> int { this.last = name; this.total = this.total + item.id; return 0; } }\n"
+        "func main() -> int { var r: Names = Names();\n" + calls + "return r.total; }\n", "-O2");
+    EXPECT_EQ(result.value, 16) << result.log;
+    EXPECT_EQ(result.live, 0) << result.log;
 }
