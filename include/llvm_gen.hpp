@@ -72,7 +72,7 @@ struct LLVMGenCtx {
     bool array_runtime_emitted = false;
     bool null_check_emitted = false;
 
-    std::set<std::string> func_return_array;   // Dorothy functions returning Array (+1)
+    std::map<std::string, TypeInfo> func_return_array;  // Dorothy functions returning Array (+1)
     bool current_ret_is_array = false;         // true if current func returns Array
 
     // A slot that owns a reference: its address and the kind of reference it
