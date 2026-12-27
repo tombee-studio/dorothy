@@ -3,8 +3,10 @@
 #include <cstring>
 #include <map>
 #include <cstdint>
+#include <cstdlib>
 #include <iomanip>
 #include <sstream>
+#include <unistd.h>
 #include "../include/ast.hpp"
 
 using std::to_string;
@@ -603,11 +605,14 @@ static string strip_ansi(const string& s) {
 static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header_path) {
     std::map<string, CImportedFunc> result;
 
-    // Write a small C file that includes the header
-    const char* tmp_c = "/tmp/_dorothy_hdr_import.c";
+    // Write a small C file that includes the header. The name is unique so
+    // that several compilers can run at the same time.
+    char tmp_c[] = "/tmp/_dorothy_hdr_import_XXXXXX.c";
     {
-        FILE* f = fopen(tmp_c, "w");
-        if (!f) return result;
+        int fd = mkstemps(tmp_c, 2);
+        if (fd < 0) return result;
+        FILE* f = fdopen(fd, "w");
+        if (!f) { close(fd); remove(tmp_c); return result; }
         if (header_path.rfind("./", 0) == 0 || header_path.rfind("../", 0) == 0 || header_path[0] == '/')
             fprintf(f, "#include \"%s\"\n", header_path.c_str());
         else

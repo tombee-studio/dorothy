@@ -216,6 +216,48 @@ scenario tutorial {
 
 ---
 
+### 4.4 コルーチンとしてのハンドラ
+
+`on …` の中身は、一回の呼び出しが一本の流れ（コルーチン）です。`@wait` などで止まっている間も、ほかの流れは進みます。
+
+- ハンドラの中で宣言した `var` は、その流れだけの変数です。同じハンドラが重なって動いても混ざりません。流れをまたいで使う値は `scenario` の直下に宣言します。
+- 続けて並べた `@wait` と `@tween` は、フレームの端数を次へ引き継ぎます。繰り返しても遅れがたまりません。
+- `while` で `@wait_until` などの待つ命令を繰り返しても、条件が成り立ったままなら 1 フレームに 1 周しか進みません。
+
+| 命令 | 進む時 |
+| :--- | :--- |
+| `@wait_event 名前` | 待っている間にイベントが起きた時 |
+| `@wait_signal 名前` | 上に加え、その流れがほかの命令で止まっている間に起きていた時も、すぐ進む。何度起きていても届くのは 1 回 |
+| `@wait_until 条件` | 条件が成り立った時 |
+
+### 4.5 `on command_<名前>`（スクリプトで定義する命令）
+
+```munchkin
+scenario captions {
+    var seconds: float = 4.0;
+
+    // @say "文", 秒;
+    on command_say {
+        hud.caption = arg_text(0);
+        @wait arg_number(1, seconds);
+    }
+}
+
+scenario main {
+    on start {
+        @say "聞こえるか";
+        @say "こっちだ", 1.5;
+    }
+}
+```
+
+- `on command_say { … }` を書くと、どの流れからも `@say` で呼べます。中で待てば、呼んだ側もそこで待ちます。
+- 引数は 0 番から数えます。2 つ目の値は省略時の値です。`arg(i)` はそのまま、`arg_text(i)` は文字列、`arg_number(i)` は数、`arg_count()` は個数です。
+- ホストが登録した同じ名前の命令があれば、そちらを使い、警告を出します。定義が 2 つあれば先のものを使います。
+- 呼び出しの入れ子は 32 段までです。
+
+---
+
 ## 5. Glinda Framework からの外部コマンド・関数設定仕様
 
 コマンド（`@<name>`）および関数（`<name>(...)`）は言語仕様に固定されず、`MunchkinRuntime` に対して外的に登録されます。
@@ -241,6 +283,14 @@ abstract class MunchkinCommand {
 | `getPathValue(path, caller)` / `setPathValue(path, caller, val)` | ドットパスで読み書きします。パスの分解結果はパス文字列ごとにキャッシュされるので、毎フレーム呼んでもメモリは増えません。 |
 | `getInstanceVar(inst, key)` / `setInstanceVar(inst, key, val)` | パスを分解せず、インスタンス名と変数名で直接読み書きします。 |
 | `warnings` / `warningCount()` | コンパイル時・実行時の警告一覧。 |
+| `syncInstance(name, from)` | 別のランタイムのインスタンス `from` から、同じ名前の変数を写します。変わった数を返します。 |
+| `importCommands(from)` | 別のランタイムのスクリプトが `on command_…` で定義した命令を、このランタイムから呼べるようにします。中身は元のランタイムで動きます。 |
+| `emitWith(name, value)` / `recordEvent(name)` | イベントを値つきで起こす / ハンドラを動かさず、`@wait_event`・`@wait_signal`・`event_count()` にだけ伝える。 |
+| `stepFibers(dt)` | 待っている流れだけを進めます。`on start` や UI を自分で動かすホスト用です。 |
+| `paused`、`focusOwner` | 1 なら全体を止める / 空でなければ、その `scenario`（または entity）の流れだけを進める。 |
+| `pendingScript`、`hostSwitchesScripts` | `@next_script` で頼まれた名前 / 1 ならランタイムは切り替えず、ホストに任せる。 |
+
+`load` し直すと、前のスクリプトが作った Entity は Scene から外れます。
 
 ### 5.3 Glinda 標準コマンド・関数セット (`registerStandardGlindaPlugin`)
 
@@ -252,15 +302,36 @@ abstract class MunchkinCommand {
 | **Command** | `@destroy(target)` | 指定 Entity（または `this`）を非アクティブ化・破棄 |
 | **Command** | `@wait(frames)` | 指定フレーム数の間タイムラインをサスペンド |
 | **Command** | `@wait_event(event_name)` | 指定イベントが `emit` されるまでタイムラインをサスペンド |
+| **Command** | `@wait_signal(event_name)` | `@wait_event` と同じ。ほかの命令を待つ間に起きたイベントも届く（4.4） |
+| **Command** | `@emit(event_name, value)` | イベントを起こす。`value` は省略でき、`on 名前(引数)` で受け取る |
+| **Command** | `@focus()` / `@unfocus()` | この流れの `scenario` 以外を止める / 再開する |
+| **Command** | `@next_script(name)` | フレームの終わりに `<scriptDir><name>.mck` へ切り替える |
 | **Command** | `@wait_until(cond_expr)` | 条件式が真（非0）になるまで毎フレーム評価してサスペンド |
 | **Command** | `@tween(target_prop, to: val, duration: frames)` | 対象プロパティを指定フレームかけて目標値へ線形補間 |
 | **Command** | `@stop_timeline()` | 現在進行中の非同期タイムラインを中断 |
 | **Command** | `@quit_app()` | アプリケーションループを終了 |
 | **Function** | `key_down(key_name)` | キー入力状態を取得 (`"LEFT"`, `"RIGHT"`, `"A"`, `"D"`, `"SPACE"` 等) |
+| **Function** | `event_count(event_name)` | スクリプトを読んでから、イベントが起きた回数 |
+| **Function** | `arg(i, 省略時)`, `arg_text`, `arg_number`, `arg_count()` | スクリプトで定義した命令の引数（4.5） |
 | **Function** | `collides(ent_a, ent_b)` | 2つの Entity の `Transform` 矩形間の衝突判定 (AABB) |
 | **Function** | `count_tag(tag_name)` | 指定 `Tag` を持つアクティブな Entity 数を取得 |
 | **Function** | `abs(x)`, `min(a, b)`, `max(a, b)`, `clamp(v, lo, hi)` | 数学ユーティリティ関数 |
 | **Function** | `rgb(r, g, b)`, `rgba(r, g, b, a)` | パック済みカラー整数値を生成 |
+
+コルーチンに関するものだけを使うなら `registerMunchkinCoroutinePack(rt)` を呼びます（`registerGlindaStandardPack` に含まれています）。
+
+### 5.4 スクリプトの検査 (`check.dorothy`)
+
+コンパイラは理解できない部分を読み飛ばします。`MunchkinScriptChecker` は動かす前に厳密に読み、最初の間違いを `ファイル:行: 説明` で表示します。
+
+- `MunchkinCommandTable` に使える命令を登録します。標準のものは `declareStandard()`、ホストのものは `declare(名前, 最小, 最大, 待つか)`、スクリプトで定義したものは `collect(source, path)` と `settle()` です。
+- `MunchkinScriptChecker` を継承すると、使えるイベント名や引数の決まりを足せます。
+- 説明の文章は `MunchkinMessages` を継承して差し替えられます。
+
+### 5.5 文字つきの画面 (`screen.dorothy`)
+
+SDL2_ttf が必要です。`MunchkinTextBridgeComponent` は `MunchkinBridgeComponent` の代わりに使い、`label` と `button` の文字も描きます。
+`MunchkinScreen` は、ファイルと同じ名前の `scenario`（変数）と `ui`（配置）を持つ `.mck` を一画面として扱います。標準の部品に加えて `fade` が使え、`label` には `font:` と `align:` を指定できます。
 
 ---
 

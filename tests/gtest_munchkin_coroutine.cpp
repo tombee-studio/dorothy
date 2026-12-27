@@ -1,0 +1,309 @@
+/* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
+// Coroutine features of the Munchkin runtime: scripted commands, drift-free
+// waits, event delivery, focus and script switching.
+#include <gtest/gtest.h>
+
+#include <fstream>
+#include <string>
+
+#include "dorothy_runner.hpp"
+
+static int run_script(const std::string &script, const std::string &body) {
+  std::string escaped;
+  for (char c : script) {
+    if (c == '"' || c == '\\')
+      escaped += '\\';
+    if (c == '\n')
+      escaped += ' ';
+    else
+      escaped += c;
+  }
+  return run_dorothy("import \"frameworks/munchkin/munchkin.dorothy\";\n"
+                     "func num(rt: MunchkinRuntime, path: string) -> int {\n"
+                     "    let v: MunchkinValue = rt.getPathValue(path, null);\n"
+                     "    return v.asInt();\n"
+                     "}\n"
+                     "func main() -> int {\n"
+                     "    var rt: MunchkinRuntime = MunchkinRuntime(Scene());\n"
+                     "    registerGlindaStandardPack(rt);\n"
+                     "    rt.loadSource(\"" +
+                     escaped + "\");\n    var i: int = 0;\n" + body +
+                     "\n    return 0;\n}\n");
+}
+
+TEST(MunchkinCoroutineTest, ScriptedCommandWaitsAndReadsArguments) {
+  EXPECT_EQ(run_script(R"(
+scenario lib {
+    var said: string = "";
+    var pause: float = 0.3;
+    on command_say {
+        said = arg_text(0);
+        @wait arg_number(1, pause);
+    }
+    on command_twice { @say arg_text(0), 0.2; @say arg_text(0) + "!", 0.2; }
+}
+scenario main {
+    var step: int = 0;
+    var count: int = 0;
+    on start {
+        @say "a";
+        step = 1;
+        @twice "b";
+        step = 2;
+        @count_args 1, 2, 3;
+    }
+    on command_count_args { count = arg_count() * 10 + arg(1); }
+})",
+                       R"(
+    rt.stepFrame(0.1);
+    if (num(rt, "main.step") != 0) { return 1; }
+    while (i < 3) { rt.stepFrame(0.1); i = i + 1; }
+    if (num(rt, "main.step") != 1) { return 2; }
+    let first: MunchkinValue = rt.getPathValue("lib.said", null);
+    if (first.asString() != "b") { return 3; }
+    i = 0;
+    while (i < 5) { rt.stepFrame(0.1); i = i + 1; }
+    let second: MunchkinValue = rt.getPathValue("lib.said", null);
+    if (second.asString() != "b!") { return 4; }
+    if (num(rt, "main.step") != 2) { return 5; }
+    if (num(rt, "main.count") != 32) { return 6; }
+    if (rt.fiberCount() != 0) { return 7; }
+    if (rt.warningCount() != 0) { return 8; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, HostCommandWinsAndRecursionStops) {
+  EXPECT_EQ(run_script(R"(
+scenario main {
+    var ran: int = 0;
+    var depth: int = 0;
+    on command_wait { ran = 1; }
+    on command_again { depth += 1; @again; }
+    on start { @wait 0.1; @again; }
+})",
+                       R"(
+    if (rt.warningCount() != 1) { return 1; }
+    while (i < 5) { rt.stepFrame(0.1); i = i + 1; }
+    if (num(rt, "main.ran") != 0) { return 2; }
+    if (num(rt, "main.depth") < 10) { return 3; }
+    if (num(rt, "main.depth") > 40) { return 4; }
+    if (rt.warningCount() != 2) { return 5; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, HandlerVariablesBelongToOneCoroutine) {
+  EXPECT_EQ(run_script(R"(
+scenario main {
+    var total: int = 0;
+    var next: int = 1;
+    on tap {
+        var mine: int = next;
+        next = next * 10;
+        @wait 0.2;
+        total += mine;
+    }
+})",
+                       R"(
+    rt.stepFrame(0.1);
+    rt.emit("tap");
+    rt.stepFrame(0.1);
+    rt.emit("tap");
+    while (i < 6) { rt.stepFrame(0.1); i = i + 1; }
+    return num(rt, "main.total") != 11;
+)"),
+            0);
+}
+
+// 10 waits of 0.25 s at 0.1 s per frame: 2.5 s, not 10 * 0.3 s.
+TEST(MunchkinCoroutineTest, RepeatedWaitsDoNotDrift) {
+  EXPECT_EQ(run_script(R"(
+scenario main {
+    var ticks: int = 0;
+    var short: int = 0;
+    on start { while (true) { @pause; ticks += 1; } }
+    on start { while (true) { @wait 0.01; short += 1; } }
+    on command_pause { @wait 0.25; }
+})",
+                       R"(
+    rt.stepFrame(0.0);
+    while (i < 101) { rt.stepFrame(0.1); i = i + 1; }
+    if (num(rt, "main.ticks") != 40) { return 1; }
+    // A wait always takes at least one frame.
+    if (num(rt, "main.short") != 101) { return 2; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, ConditionLoopsAdvanceOncePerFrame) {
+  EXPECT_EQ(run_script(R"(
+scenario main {
+    var open: int = 1;
+    var direct: int = 0;
+    var nested: int = 0;
+    var both: int = 0;
+    on start { while (true) { @wait_until open == 1; direct += 1; } }
+    on start { while (true) { @ready; nested += 1; } }
+    on start { @wait_until open == 1; @wait_until open == 1; both = 1; }
+    on command_ready { @wait_until open == 1; }
+})",
+                       R"(
+    rt.stepFrame(0.1);
+    // Different waits in a row still pass in the same frame.
+    if (num(rt, "main.both") != 1) { return 1; }
+    while (i < 9) { rt.stepFrame(0.1); i = i + 1; }
+    if (num(rt, "main.direct") != 10) { return 2; }
+    if (num(rt, "main.nested") != 10) { return 3; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, EventsAreDeliveredOnceAndNotLost) {
+  EXPECT_EQ(run_script(R"(
+scenario main {
+    var events: int = 0;
+    var signals: int = 0;
+    var late: int = 0;
+    var missed: int = 0;
+    var got: int = 0;
+    var counted: int = 0;
+    on start { while (true) { @wait_event ring; events += 1; } }
+    on start { while (true) { @wait_signal ring; signals += 1; } }
+    on start { @wait 0.5; @wait_signal ring; late = 1; }
+    on start { @wait 0.5; @wait_event ring; missed = 1; }
+    on ring(value) { got = value; counted = event_count("ring"); }
+})",
+                       R"(
+    rt.stepFrame(0.1);
+    rt.stepFrame(0.1);
+    let v: MunchkinValue = MunchkinValue();
+    v.setInt(7);
+    rt.emitWith("ring", v);
+    while (i < 8) { rt.stepFrame(0.1); i = i + 1; }
+    if (num(rt, "main.events") != 1) { return 1; }
+    if (num(rt, "main.signals") != 1) { return 2; }
+    if (num(rt, "main.late") != 1) { return 3; }
+    if (num(rt, "main.missed") != 0) { return 4; }
+    if (num(rt, "main.got") != 7) { return 5; }
+    rt.emit("ring");
+    rt.stepFrame(0.1);
+    if (num(rt, "main.events") != 2) { return 6; }
+    if (num(rt, "main.signals") != 2) { return 7; }
+    if (num(rt, "main.missed") != 1) { return 8; }
+    if (num(rt, "main.counted") != 2) { return 9; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, FocusAndPauseStopOtherFlows) {
+  EXPECT_EQ(run_script(R"(
+scenario world {
+    var ticks: int = 0;
+    var updates: int = 0;
+    on start { while (true) { @wait 0.1; ticks += 1; } }
+    on update(dt) { updates += 1; }
+}
+scenario dialog {
+    var lines: int = 0;
+    on start {
+        @wait 0.3;
+        @open;
+        while (lines < 3) { @wait 0.1; lines += 1; }
+        @unfocus;
+    }
+}
+scenario commands { on command_open { @focus; } })",
+                       R"(
+    rt.stepFrame(0.0);
+    while (i < 3) { rt.stepFrame(0.1); i = i + 1; }
+    let before: int = num(rt, "world.ticks");
+    let updates: int = num(rt, "world.updates");
+    if (rt.focusOwner != "dialog") { return 1; }
+    rt.stepFrame(0.1);
+    rt.stepFrame(0.1);
+    if (num(rt, "world.ticks") != before) { return 2; }
+    if (num(rt, "world.updates") != updates) { return 3; }
+    if (num(rt, "dialog.lines") != 2) { return 4; }
+    rt.paused = 1;
+    rt.stepFrame(0.1);
+    if (num(rt, "dialog.lines") != 2) { return 5; }
+    rt.paused = 0;
+    rt.stepFrame(0.1);
+    rt.stepFrame(0.1);
+    if (num(rt, "world.ticks") <= before) { return 6; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, StopTimelineReachesScriptedCommands) {
+  EXPECT_EQ(run_script(R"(
+scenario lib { on command_talk { @wait 5; } }
+scenario main {
+    var after: int = 0;
+    on start { @talk; after = 1; }
+    on skip { @stop_timeline lib; }
+})",
+                       R"(
+    rt.stepFrame(0.1);
+    rt.stepFrame(0.1);
+    if (num(rt, "main.after") != 0) { return 1; }
+    rt.emit("skip");
+    rt.stepFrame(0.1);
+    if (num(rt, "main.after") != 1) { return 2; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, CommandsAndVariablesCrossRuntimes) {
+  EXPECT_EQ(run_script(R"(
+scenario player { var warmth: int = 5; var name: string = "a"; var extra: int = 1; }
+scenario lib {
+    var pause: float = 0.2;
+    on command_warm { @wait pause; player.warmth += arg(0); }
+})",
+                       R"(
+    var story: MunchkinRuntime = MunchkinRuntime(Scene());
+    registerMunchkinCoroutinePack(story);
+    story.importCommands(rt);
+    story.loadSource("scenario player { var warmth: int = 0; var name: string = \"\"; } scenario main { var done: int = 0; on start { @warm 3; @wait_until player.warmth > 7; done = 1; } }");
+    var from: MunchkinInstance? = rt.findInstance("player");
+    if (from == null) { return 1; }
+    if (story.syncInstance("player", from) != 2) { return 2; }
+    if (story.syncInstance("player", from) != 0) { return 3; }
+    while (i < 4) { story.stepFrame(0.1); i = i + 1; }
+    if (num(rt, "player.warmth") != 8) { return 4; }
+    if (num(story, "main.done") != 0) { return 5; }
+    if (story.syncInstance("player", from) != 1) { return 6; }
+    story.stepFrame(0.1);
+    if (num(story, "main.done") != 1) { return 7; }
+)"),
+            0);
+}
+
+TEST(MunchkinCoroutineTest, NextScriptReplacesProgramAndEntities) {
+  std::string dir = ::testing::TempDir();
+  std::ofstream(dir + "/mck_stage2.mck")
+      << "scenario stage2 { var on_start: int = 0; on start { on_start = 1; } }";
+  EXPECT_EQ(run_script(R"(
+entity box { component Transform { x: 1.0 y: 2.0 } }
+scenario main {
+    var after: int = 0;
+    var other: int = 0;
+    on start { @wait 0.1; @next_script missing; after = 1; @next_script mck_stage2; after = 2; }
+})",
+                       "    rt.scriptDir = \"" + dir + R"(/";
+    if (rt.scene.firstEntity == null) { return 1; }
+    rt.stepFrame(0.1);
+    rt.stepFrame(0.1);
+    // A script that cannot be read leaves the old one running.
+    if (rt.warningCount() != 1) { return 2; }
+    rt.stepFrame(0.1);
+    if (rt.findInstance("stage2") == null) { return 3; }
+    if (rt.findInstance("main") != null) { return 4; }
+    if (rt.scene.firstEntity != null) { return 5; }
+    rt.stepFrame(0.1);
+    if (num(rt, "stage2.on_start") != 1) { return 6; }
+)"),
+            0);
+}

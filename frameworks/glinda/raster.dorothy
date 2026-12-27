@@ -1,0 +1,306 @@
+// Glinda: software 3D renderer with a depth buffer and one spotlight.
+//
+//   raster.setCamera(x, y, z, yaw, pitch);
+//   raster.begin();
+//   raster.drawMesh(model);
+//   raster.present(ren);
+//
+// x is right, y up, z ahead when yaw is 0. The picture is stretched over the
+// whole window, so it may be drawn at half the window's size.
+// The per-pixel work is written out inside fill(): calls there are too slow.
+// Variables declared inside a loop keep using stack space, so the hot methods
+// declare theirs at the top.
+import "string.h";
+import "stdlib.h";
+import "SDL2/SDL.h";
+import "math.dorothy";
+import "model.dorothy";
+
+class GlindaRaster {
+    var math: GlindaMath;
+    var width: int; var height: int;
+    // width * height each: ARGB pixels (4 bytes), 1/distance (8 bytes), and how
+    // much of the spotlight reaches the pixel (8 bytes), with its grain.
+    var pixels: pointer; var depth: pointer; var beam: pointer; var grain: pointer;
+    var corner: pointer; var clipped: pointer;
+    var texture: pointer;
+    var camX: double; var camY: double; var camZ: double; var yaw: double; var pitch: double;
+    var cy: double; var sy: double; var cp: double; var sp: double;
+    // Pixels per unit of x/z: larger is a narrower view.
+    var focal: double;
+    // Nothing closer than this is drawn.
+    var near: double;
+    // The light: how far it reaches, its strength and its colour balance.
+    var reach: double; var lampGain: double; var lampR: double; var lampG: double; var lampB: double;
+    // Light that is everywhere, and the strength of emissive materials.
+    var ambient: double; var glow: double;
+    // Haze that takes over with distance: density, limit, and the colour it adds.
+    var haze: double; var hazeMost: double; var hazeR: double; var hazeG: double; var hazeB: double;
+    // Light scattered back by the air inside the beam: density and strength.
+    var scatter: double; var scatterGain: double;
+    // 0xAARRGGBB of the empty picture.
+    var background: int;
+
+    constructor(width: int, height: int) {
+        let size: int = width * height;
+        this.math = GlindaMath();
+        this.width = width; this.height = height;
+        this.pixels = calloc(size, 4); this.depth = calloc(size, 8);
+        this.beam = calloc(size, 8); this.grain = calloc(size, 8);
+        this.corner = calloc(9, 8); this.clipped = calloc(12, 8);
+        this.texture = pointer.null;
+        this.camX = 0.0; this.camY = 0.0; this.camZ = 0.0; this.yaw = 0.0; this.pitch = 0.0;
+        this.cy = 1.0; this.sy = 0.0; this.cp = 1.0; this.sp = 0.0;
+        this.focal = width * 0.55; this.near = 0.11;
+        this.reach = 10.0; this.lampGain = 1.65; this.lampR = 1.0; this.lampG = 1.0; this.lampB = 1.0;
+        this.ambient = 1.0; this.glow = 1.0;
+        this.haze = 0.0; this.hazeMost = 1.0; this.hazeR = 0.0; this.hazeG = 0.0; this.hazeB = 0.0;
+        this.scatter = 0.0; this.scatterGain = 0.0;
+        this.background = -16777216;
+    }
+
+    func setCamera(x: double, y: double, z: double, yaw: double, pitch: double) {
+        this.camX = x; this.camY = y; this.camZ = z; this.yaw = yaw; this.pitch = pitch;
+        this.cy = this.math.cos(yaw); this.sy = this.math.sin(yaw);
+        this.cp = this.math.cos(pitch); this.sp = this.math.sin(pitch);
+    }
+    // Soft-edged ellipse in picture coordinates; a radius of 0 turns it off.
+    // This recomputes the whole picture, so call it only when the shape changes.
+    // `grain` roughens the edge by that many colour steps.
+    func setSpotlight(cx: double, cy: double, rx: double, ry: double, grainGain: double) {
+        let beam: pointer = this.beam;
+        let grain: pointer = this.grain;
+        let width: int = this.width; let height: int = this.height;
+        var x: int = 0; var y: int = 0; var at: int = 0; var a: int = 0; var b: int = 0; var c: int = 0;
+        var dx: double = 0.0; var dy: double = 0.0; var rim: double = 0.0; var g: double = 0.0;
+        if (beam == null) { return 0; }
+        if (grain == null) { return 0; }
+        if ((rx <= 0.0) + (ry <= 0.0)) {
+            memset(beam, 0, width * height * 8);
+            memset(grain, 0, width * height * 8);
+            return 0;
+        }
+        while (y < height) {
+            x = 0;
+            while (x < width) {
+                dx = (x - cx) / rx;
+                dy = (y - cy) / ry;
+                rim = this.math.clamp(1.0 - ((dx * dx) + (dy * dy)), 0.0, 1.0);
+                rim = rim * rim * (3.0 - (2.0 * rim));
+                memcpy(beam + (at * 8), &rim, 8);
+                // The low two bits of x*29 ^ y*73 ^ x*y*13, minus 1
+                a = (x * 29) % 4; b = (y * 73) % 4; c = (x * y * 13) % 4;
+                g = ((a + b + c) % 2) + ((((a / 2) + (b / 2) + (c / 2)) % 2) * 2);
+                g = rim * (g - 1.0) * grainGain;
+                memcpy(grain + (at * 8), &g, 8);
+                at = at + 1;
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    // Empties the picture.
+    func begin() {
+        let pixels: pointer = this.pixels;
+        let size: int = this.width * this.height;
+        var color: int = this.background;
+        var i: int = 0;
+        if (pixels == null) { return 0; }
+        memset(this.depth, 0, size * 8);
+        while (i < size) { memcpy(pixels + (i * 4), &color, 4); i = i + 1; }
+    }
+
+    // One triangle: picture coordinates and 1/distance of the corners, the
+    // colour, the emission, and the square of the light's reach.
+    func fill(ax: double, ay: double, aq: double, bx: double, by: double, bq: double,
+              cx: double, cy: double, cq: double, cr: double, cg: double, cb: double, emission: double, reach: double) {
+        let pixels: pointer = this.pixels;
+        let depth: pointer = this.depth;
+        let beam: pointer = this.beam;
+        let grain: pointer = this.grain;
+        let width: int = this.width; let height: int = this.height;
+        let gain: double = this.lampGain; let lampR: double = this.lampR; let lampG: double = this.lampG; let lampB: double = this.lampB;
+        let ambient: double = this.ambient; let shine: double = this.glow * emission;
+        let hazeRate: double = this.haze; let hazeMost: double = this.hazeMost;
+        let hazeR: double = this.hazeR; let hazeG: double = this.hazeG; let hazeB: double = this.hazeB;
+        let scatterRate: double = this.scatter; let scatterGain: double = this.scatterGain;
+        var lo: double = ax; var hi: double = ax; var top: double = ay; var low: double = ay;
+        var left: int = 0; var right: int = width - 1; var y: int = 0; var bottom: int = height - 1;
+        var x: int = 0; var at: int = 0; var ir: int = 0; var ig: int = 0; var ib: int = 0; var px: int = 0;
+        var u: double = 0.0; var v: double = 0.0; var q: double = 0.0; var old: double = 0.0;
+        var lamp: double = 0.0; var noise: double = 0.0; var sq: double = 0.0; var haze: double = 0.0;
+        var lit: double = 0.0; var back: double = 0.0;
+        let e1x: double = bx - ax; let e1y: double = by - ay;
+        let e2x: double = cx - ax; let e2y: double = cy - ay;
+        let area: double = (e1x * e2y) - (e1y * e2x);
+        let du: double = e2y / area;
+        let dv: double = (0.0 - e1y) / area;
+        let q1: double = bq - aq; let q2: double = cq - aq;
+        if (pixels == null) { return 0; }
+        if (depth == null) { return 0; }
+        if (beam == null) { return 0; }
+        if (grain == null) { return 0; }
+        if ((area < 0.01) * (area > -0.01)) { return 0; }
+        if (bx < lo) { lo = bx; } if (cx < lo) { lo = cx; }
+        if (bx > hi) { hi = bx; } if (cx > hi) { hi = cx; }
+        if (by < top) { top = by; } if (cy < top) { top = cy; }
+        if (by > low) { low = by; } if (cy > low) { low = cy; }
+        if (hi < 0.0) { return 0; }
+        if (low < 0.0) { return 0; }
+        if (lo >= width) { return 0; }
+        if (top >= height) { return 0; }
+        if (lo > 0.0) { left = lo; }
+        if (hi < right) { right = hi; }
+        if (top > 0.0) { y = top; }
+        if (low < bottom) { bottom = low; }
+        while (y <= bottom) {
+            u = ((((left + 0.5) - ax) * e2y) - (((y + 0.5) - ay) * e2x)) / area;
+            v = ((e1x * ((y + 0.5) - ay)) - (e1y * ((left + 0.5) - ax))) / area;
+            x = left;
+            at = (y * width) + left;
+            while (x <= right) {
+                if (u >= 0.0) { if (v >= 0.0) { if ((u + v) <= 1.0) {
+                    q = aq + (u * q1) + (v * q2);
+                    memcpy(&old, depth + (at * 8), 8);
+                    if (q > old) {
+                        memcpy(depth + (at * 8), &q, 8);
+                        memcpy(&lamp, beam + (at * 8), 8);
+                        memcpy(&noise, grain + (at * 8), 8);
+                        // q is 1/distance, so q * q * reach falls off with the square
+                        sq = q * q * reach;
+                        haze = hazeRate / q;
+                        if (haze > hazeMost) { haze = hazeMost; }
+                        back = scatterRate / q;
+                        if (back > 1.0) { back = 1.0; }
+                        back = (lamp * back * scatterGain) + noise;
+                        lit = (1.0 - haze) * ((gain * lamp * (sq / (1.0 + sq))) + shine);
+                        ir = (cr * ((lit * lampR) + ambient)) + (hazeR * haze) + back;
+                        ig = (cg * ((lit * lampG) + ambient)) + (hazeG * haze) + back;
+                        ib = (cb * ((lit * lampB) + ambient)) + (hazeB * haze) + back;
+                        if (ir < 0) { ir = 0; } if (ir > 255) { ir = 255; }
+                        if (ig < 0) { ig = 0; } if (ig > 255) { ig = 255; }
+                        if (ib < 0) { ib = 0; } if (ib > 255) { ib = 255; }
+                        px = -16777216 + (ir * 65536) + (ig * 256) + ib;
+                        memcpy(pixels + (at * 4), &px, 4);
+                    }
+                } } }
+                u = u + du;
+                v = v + dv;
+                at = at + 1;
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+    }
+
+    // Moves the model into view, cuts it at the near plane and fills it.
+    func drawMesh(mesh: GlindaModel) {
+        let data: pointer = mesh.faces.data;
+        let corner: pointer = this.corner;
+        let clipped: pointer = this.clipped;
+        let count: int = mesh.count();
+        let camX: double = this.camX; let camY: double = this.camY; let camZ: double = this.camZ;
+        let cy: double = this.cy; let sy: double = this.sy; let cp: double = this.cp; let sp: double = this.sp;
+        let reach: double = this.reach * this.reach;
+        let near: double = this.near; let focal: double = this.focal;
+        let midX: double = this.width * 0.5; let midY: double = this.height * 0.5;
+        var face: pointer = pointer.null;
+        var n: int = 0; var i: int = 0; var j: int = 0; var kept: int = 0; var ahead: int = 0;
+        var x: double = 0.0; var y: double = 0.0; var z: double = 0.0; var f: double = 0.0;
+        var ax: double = 0.0; var ay: double = 0.0; var az: double = 0.0;
+        var bx: double = 0.0; var by: double = 0.0; var bz: double = 0.0;
+        var px: double = 0.0; var py: double = 0.0; var pq: double = 0.0;
+        var lx: double = 0.0; var ly: double = 0.0; var lq: double = 0.0;
+        var nx: double = 0.0; var ny: double = 0.0; var nq: double = 0.0;
+        var r: double = 0.0; var g: double = 0.0; var b: double = 0.0; var e: double = 0.0;
+        if (data == null) { return 0; }
+        if (corner == null) { return 0; }
+        if (clipped == null) { return 0; }
+        while (n < count) {
+            face = data + (n * 104);
+            if (face == null) { return 0; }
+            i = 0;
+            ahead = 0;
+            while (i < 3) {
+                memcpy(&x, face + (i * 24), 8);
+                memcpy(&y, face + (i * 24) + 8, 8);
+                memcpy(&z, face + (i * 24) + 16, 8);
+                x = x - camX; y = y - camY; z = z - camZ;
+                f = (x * sy) + (z * cy);
+                ax = (x * cy) - (z * sy);
+                ay = (y * cp) - (f * sp);
+                az = (y * sp) + (f * cp);
+                if (az >= near) { ahead = ahead + 1; }
+                memcpy(corner + (i * 24), &ax, 8);
+                memcpy(corner + (i * 24) + 8, &ay, 8);
+                memcpy(corner + (i * 24) + 16, &az, 8);
+                i = i + 1;
+            }
+            kept = 0;
+            i = 0;
+            if (ahead == 0) { i = 3; }
+            while (i < 3) {
+                j = (i + 1) % 3;
+                memcpy(&ax, corner + (i * 24), 8);
+                memcpy(&ay, corner + (i * 24) + 8, 8);
+                memcpy(&az, corner + (i * 24) + 16, 8);
+                memcpy(&bz, corner + (j * 24) + 16, 8);
+                if (az >= near) {
+                    memcpy(clipped + (kept * 24), &ax, 8);
+                    memcpy(clipped + (kept * 24) + 8, &ay, 8);
+                    memcpy(clipped + (kept * 24) + 16, &az, 8);
+                    kept = kept + 1;
+                }
+                if ((az >= near) != (bz >= near)) {
+                    memcpy(&bx, corner + (j * 24), 8);
+                    memcpy(&by, corner + (j * 24) + 8, 8);
+                    f = (near - az) / (bz - az);
+                    ax = ax + (f * (bx - ax));
+                    ay = ay + (f * (by - ay));
+                    az = near;
+                    memcpy(clipped + (kept * 24), &ax, 8);
+                    memcpy(clipped + (kept * 24) + 8, &ay, 8);
+                    memcpy(clipped + (kept * 24) + 16, &az, 8);
+                    kept = kept + 1;
+                }
+                i = i + 1;
+            }
+            if (kept >= 3) {
+                memcpy(&r, face + 72, 8); memcpy(&g, face + 80, 8);
+                memcpy(&b, face + 88, 8); memcpy(&e, face + 96, 8);
+                i = 0;
+                while (i < kept) {
+                    memcpy(&x, clipped + (i * 24), 8);
+                    memcpy(&y, clipped + (i * 24) + 8, 8);
+                    memcpy(&z, clipped + (i * 24) + 16, 8);
+                    nq = 1.0 / z;
+                    nx = midX + (x * focal * nq);
+                    ny = midY - (y * focal * nq);
+                    if (i == 0) { px = nx; py = ny; pq = nq; }
+                    if (i >= 2) { this.fill(px, py, pq, lx, ly, lq, nx, ny, nq, r, g, b, e, reach); }
+                    lx = nx; ly = ny; lq = nq;
+                    i = i + 1;
+                }
+            }
+            n = n + 1;
+        }
+    }
+
+    // 0xAARRGGBB of one pixel, or 0 outside the picture.
+    func pixel(x: int, y: int) -> int {
+        let pixels: pointer = this.pixels;
+        var out: int = 0;
+        if (pixels == null) { return 0; }
+        if ((x < 0) + (y < 0) + (x >= this.width) + (y >= this.height)) { return 0; }
+        memcpy(&out, pixels + (((y * this.width) + x) * 4), 4);
+        return out;
+    }
+    // Copies the picture over the whole window.
+    func present(ren: pointer) {
+        // 372645892: SDL_PIXELFORMAT_ARGB8888, 1: SDL_TEXTUREACCESS_STREAMING
+        if (this.texture == pointer.null) { this.texture = SDL_CreateTexture(ren, 372645892, 1, this.width, this.height); }
+        SDL_UpdateTexture(this.texture, null, this.pixels, this.width * 4);
+        SDL_RenderCopy(ren, this.texture, null, null);
+    }
+}

@@ -39,6 +39,9 @@ test: | obj dist
 			tests/gtest_class.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
+			tests/gtest_munchkin_coroutine.cpp \
+			tests/gtest_munchkin_library.cpp \
+			tests/gtest_glinda_library.cpp \
 			tests/gtest_typechecker.cpp \
 			tests/gtest_null_safety.cpp \
 			tests/gtest_string.cpp \
