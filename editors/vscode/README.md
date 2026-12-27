@@ -1,6 +1,6 @@
-# Dorothy Language Support for Visual Studio Code
+# Dorothy & Munchkin Language Support for Visual Studio Code
 
-Visual Studio Code extension providing syntax highlighting, bracket matching, indentation rules, and language configurations for the **Dorothy** programming language (`.dorothy`).
+Visual Studio Code extension providing syntax highlighting, bracket matching, indentation rules, and language configurations for the **Dorothy** programming language (`.dorothy`) and the **Munchkin** scripting language (`.mck`).
 
 ---
 
@@ -24,6 +24,41 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - Comment toggling (`//` for line comment, `/* ... */` for block comment)
   - Auto-closing pairs and surrounding pairs for brackets `{}`, `[]`, `()`, and quotes `""`, `''`
   - Smart indentation rules for braces `{ ... }`
+
+### Munchkin (`.mck`)
+
+- **Syntax Highlighting**:
+  - Top-level declarations (`ui`, `entity`, `prefab`, `scenario`, `func`) and their names
+  - UI widgets (`panel`, `box`, `vstack`, `hstack`, `label`, `button`, `progress_bar`, `spacer`, `image`) and node names, plus host-registered widgets written as `<widget> <name> {`
+  - `component` / `use` with Glinda component names (`Transform`, `RectRenderer`, ...)
+  - Event triggers: `on start`, `on update(dt)`, `on click`, `on "event_name"`, `when (...)`, `emit`
+  - `@` commands — the Glinda standard set (`@wait`, `@wait_event`, `@wait_until`, `@tween`, `@show_ui`, `@hide_ui`, `@spawn`, `@destroy`, `@stop_timeline`, ...) and any custom command
+  - Block properties (`pos:`, `text:`, `tag:` ...) and named arguments (`to: 160`, `duration: 40`)
+  - Standard functions (`key_down`, `collides`, `count_tag`, `abs`, `min`, `max`, `clamp`, `rgb`, `rgba`), easing names (`ease_*`)
+  - Dot paths (`this.Transform.x`, `ui.<ui>.<node>.<prop>`), `var` / `let` with `int` / `float` / `string` / `bool`
+  - Strings with `\"` `\\` `\n` `\t` `\r` escapes, `//` and `#` line comments, compound assignment operators
+- **Language Configurations**: `//` comment toggling, bracket matching, auto-closing pairs, brace indentation
+- **Sequence Diagrams**: hover an `on …` line to see what that event does, in order, across every `.mck` file in the open folder
+
+#### Sequence diagrams
+
+- Hover an `on …` / `when (…)` line, or an `@command` defined in `.mck` as `on command_<name>`.
+- For large diagrams, click 「横に大きく表示する」 in the hover or the button at the top right of the editor. The side view follows the text cursor and reflects unsaved edits.
+
+| In the diagram | Meaning |
+| --- | --- |
+| Filled arrowhead | A command call or a value change |
+| Orange arrow, open head | An event. The receiver runs as its own flow; the sender does not wait |
+| Blue dashed arrow | `@wait…`: the flow stops here until it happens |
+| Gray dashed arrow | Return from an `on command_…` handler |
+| `opt` / `alt` / `loop` | `if` / `if … else` / `while` and `for` |
+| Dorothy | Commands that are not defined in `.mck` |
+
+- Diagrams are built from the source, not from a run. For names decided at run time, such as `@emit "examine_" + target`, every matching handler is shown.
+- Function calls inside expressions and assignments to local `var`s are left out. Handlers started by `emit` are not expanded; hover them to see their contents.
+- `mckSequence.depth` (default 1) sets how many levels of `on command_…` are expanded.
+- Some conventions come from The Snowshed: `@record` → `@wait_examine`, `@play_from` → `@wait_hear`, `on press_…`, and a `rules` list in `settings.mck` that limits which files in `rules/` are used.
+- Tests: `npm test` in `editors/vscode`.
 
 ---
 
