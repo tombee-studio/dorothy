@@ -1,0 +1,105 @@
+// Glinda: floating-point helpers and a repeatable random generator.
+//
+// They are methods, not top-level functions, because a top-level function
+// returns through an integer register and would lose the fraction.
+// Dorothy's binary operators group to the right (a - b - c is a - (b - c)), so
+// chains of subtraction and division are always parenthesised here.
+class GlindaMath {
+    func min(a: double, b: double) -> double { if (a < b) { return a; } return b; }
+    func max(a: double, b: double) -> double { if (a > b) { return a; } return b; }
+    func clamp(v: double, lo: double, hi: double) -> double { return this.min(hi, this.max(lo, v)); }
+    func abs(v: double) -> double { if (v < 0.0) { return 0.0 - v; } return v; }
+    func lerp(a: double, b: double, t: double) -> double { return a + ((b - a) * t); }
+    // For values that fit in a long.
+    func floor(v: double) -> double {
+        var i: long = v;
+        var d: double = i;
+        if (d > v) { return d - 1.0; }
+        return d;
+    }
+    // Remainder with the sign of b: mod(-1, 3) is 2.
+    func mod(a: double, b: double) -> double { return a - (this.floor(a / b) * b); }
+
+    func sin(a: double) -> double {
+        // Fold into -pi..pi, then into -pi/2..pi/2, and use the odd series.
+        var x: double = a - (this.floor((a + 3.141592653589793) / 6.283185307179586) * 6.283185307179586);
+        var q: double = 0.0; var r: double = 0.0;
+        if (x > 1.5707963267948966) { x = 3.141592653589793 - x; }
+        if (x < -1.5707963267948966) { x = -3.141592653589793 - x; }
+        q = x * x;
+        r = 1.0 - (q / 342.0);
+        r = 1.0 - ((q / 272.0) * r);
+        r = 1.0 - ((q / 210.0) * r);
+        r = 1.0 - ((q / 156.0) * r);
+        r = 1.0 - ((q / 110.0) * r);
+        r = 1.0 - ((q / 72.0) * r);
+        r = 1.0 - ((q / 42.0) * r);
+        r = 1.0 - ((q / 20.0) * r);
+        r = 1.0 - ((q / 6.0) * r);
+        return x * r;
+    }
+    func cos(a: double) -> double { return this.sin(a + 1.5707963267948966); }
+    // Direction of (x, y) in radians, -pi..pi.
+    func atan2(y: double, x: double) -> double {
+        let ax: double = this.abs(x);
+        let ay: double = this.abs(y);
+        let big: double = this.max(ax, ay);
+        var t: double = 0.0; var q: double = 0.0; var a: double = 0.0;
+        var n: int = 25;
+        if (big <= 0.0) { return 0.0; }
+        t = this.min(ax, ay) / big;
+        // Halve the angle twice, so that the series ends quickly.
+        t = t / (1.0 + this.sqrt(1.0 + (t * t)));
+        t = t / (1.0 + this.sqrt(1.0 + (t * t)));
+        q = t * t;
+        // 1 - q/3 + q^2/5 - ...
+        while (n > 0) { a = (1.0 / n) - (q * a); n = n - 2; }
+        a = 4.0 * t * a;
+        if (ay > ax) { a = 1.5707963267948966 - a; }
+        if (x < 0.0) { a = 3.141592653589793 - a; }
+        if (y < 0.0) { return 0.0 - a; }
+        return a;
+    }
+    func exp(v: double) -> double {
+        // v is k * ln 2 + r with a small r, so the result is exp(r) * 2^k.
+        var k: int = 0; var n: int = 14;
+        var r: double = 0.0; var e: double = 1.0;
+        if (v < -745.0) { return 0.0; }
+        if (v > 709.7) { return this.exp(709.7); }
+        k = this.floor((v / 0.6931471805599453) + 0.5);
+        r = v - (k * 0.6931471805599453);
+        while (n > 0) { e = 1.0 + ((r / n) * e); n = n - 1; }
+        while (k > 0) { e = e * 2.0; k = k - 1; }
+        while (k < 0) { e = e * 0.5; k = k + 1; }
+        return e;
+    }
+    // 0 for negative numbers.
+    func sqrt(v: double) -> double {
+        // Newton's method from above: it falls until it cannot get closer.
+        var x: double = v; var next: double = 0.0;
+        if (v <= 0.0) { return 0.0; }
+        if (x < 1.0) { x = 1.0; }
+        next = (x + (v / x)) * 0.5;
+        while (next < x) { x = next; next = (x + (v / x)) * 0.5; }
+        return x;
+    }
+    func hypot(x: double, y: double) -> double { return this.sqrt((x * x) + (y * y)); }
+}
+
+// 32-bit linear congruential generator: the same seed gives the same sequence
+// on every machine. Not for anything that has to be unpredictable.
+class GlindaRandom {
+    var seed: long;
+    constructor(seed: long) { this.seed = seed; }
+    // 0 <= result < 1
+    func unit() -> double {
+        this.seed = ((1664525 * this.seed) + 1013904223) % (65536 * 65536);
+        let top: long = this.seed / 256;
+        return top / 16777216.0;
+    }
+    // -1 <= result < 1
+    func noise() -> double { return (this.unit() * 2.0) - 1.0; }
+    func range(lo: double, hi: double) -> double { return lo + (this.unit() * (hi - lo)); }
+    // 0 <= result < count
+    func below(count: int) -> int { let at: int = this.unit() * count; return at; }
+}

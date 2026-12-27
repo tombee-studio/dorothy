@@ -32,7 +32,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - UI widgets (`panel`, `box`, `vstack`, `hstack`, `label`, `button`, `progress_bar`, `spacer`, `image`) and node names, plus host-registered widgets written as `<widget> <name> {`
   - `component` / `use` with Glinda component names (`Transform`, `RectRenderer`, ...)
   - Event triggers: `on start`, `on update(dt)`, `on click`, `on "event_name"`, `when (...)`, `emit`
-  - `@` commands — the Glinda standard set (`@wait`, `@wait_event`, `@wait_until`, `@tween`, `@show_ui`, `@hide_ui`, `@spawn`, `@destroy`, `@stop_timeline`, ...) and any custom command
+  - `@` commands — the Glinda standard set (`@wait`, `@wait_event`, `@wait_signal`, `@wait_until`, `@tween`, `@show_ui`, `@hide_ui`, `@spawn`, `@destroy`, `@stop_timeline`, ...) and any custom command
   - Block properties (`pos:`, `text:`, `tag:` ...) and named arguments (`to: 160`, `duration: 40`)
   - Standard functions (`key_down`, `collides`, `count_tag`, `abs`, `min`, `max`, `clamp`, `rgb`, `rgba`), easing names (`ease_*`)
   - Dot paths (`this.Transform.x`, `ui.<ui>.<node>.<prop>`), `var` / `let` with `int` / `float` / `string` / `bool`
