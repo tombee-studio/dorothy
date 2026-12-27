@@ -399,6 +399,7 @@ public:
 
 class Block : public Statement {
   vector<Statement *> _statements;
+  void emit_statements(LLVMGenCtx &ctx);
 
 public:
   explicit Block(vector<Statement *> statements) : _statements(statements) {}
