@@ -8,6 +8,7 @@ A modern programming language that compiles to a custom bytecode VM or LLVM IR, 
 - clang (for LLVM IR compilation)
 - make
 - sdl2 (optional, required for Glinda Framework / 2D games)
+- sdl2_ttf (optional, required for the text modules of the Glinda Framework, and for `make test`)
 
 ## Installation
 
@@ -492,6 +493,28 @@ explicitly destroys SDL resources and resets the handles during cleanup.
 Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
 and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
 indexing reads `long`-sized values and should not be used for SDL's byte array.
+
+### Modules
+
+`frameworks/glinda/glinda.dorothy` holds the ECS core. The other modules are
+separate files; import only the ones you use. Each file starts with a short
+usage example.
+
+| File | Provides |
+| :--- | :--- |
+| `glinda/math.dorothy` | `GlindaMath` (sin, atan2, exp, sqrt, clamp, ...) and `GlindaRandom`, a repeatable generator |
+| `glinda/model.dorothy` | `GlindaModel`: triangles and colours from Wavefront OBJ + MTL files |
+| `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
+| `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
+| `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
+| `glinda/text.dorothy` | `GlindaText`: text drawing (needs SDL2_ttf) |
+| `munchkin/munchkin.dorothy` | The Munchkin scripting runtime: scenarios as coroutines, commands defined in `.mck` |
+| `munchkin/check.dorothy` | `MunchkinScriptChecker`: finds mistakes in a `.mck` file before it runs |
+| `munchkin/screen.dorothy` | `MunchkinScreen` and `MunchkinTextBridgeComponent`: `ui` blocks drawn with text (needs SDL2_ttf) |
+
+A program that imports a module needing SDL2_ttf must also link it:
+`$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
+in [frameworks/munchkin/docs/SPEC.md](frameworks/munchkin/docs/SPEC.md).
 
 ### Prerequisites & Installation
 

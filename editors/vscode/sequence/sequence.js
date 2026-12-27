@@ -124,7 +124,8 @@ function buildSequence(index, handler, depth) {
                 const makers = uniqueOwners(handlersUsing(index, (i, h) => i.name === 'play_from' && nameOf(i.args[1], h).exact === sound.exact));
                 return message(makers.length === 1 ? actorOf(makers[0]) : HOST, self, '待つ: ' + what + ' が聞こえる', 'wait');
             }
-            case 'wait_event': {
+            case 'wait_event':
+            case 'wait_signal': {
                 const name = nameOf(item.args[0], current);
                 const makers = uniqueOwners(handlersUsing(index, (i, h) => i.name === 'emit' && name.exact !== undefined && nameOf(i.args[0], h).exact === name.exact));
                 return message(makers.length === 1 ? actorOf(makers[0]) : HOST, self, '待つ: ' + (name.exact || what) + ' が起きる', 'wait');
@@ -138,6 +139,7 @@ function buildSequence(index, handler, depth) {
                 }
                 const before = rows.length;
                 wake(self, 'wait_event', name, '@wait_event が進む');
+                wake(self, 'wait_signal', name, '@wait_signal が進む');
                 if (!targets.length && rows.length === before) message(self, HOST, text, 'async');
                 return;
             }

@@ -1,0 +1,225 @@
+// Glinda: Wavefront OBJ + MTL models.
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "math.dorothy";
+
+// Growing list of doubles in one block of memory, for code that walks it with
+// raw pointers. The block may move when something is pushed.
+class GlindaBuffer {
+    var data: pointer; var length: int; var capacity: int;
+    constructor() { this.capacity = 1024; this.length = 0; this.data = calloc(1024, 8); }
+    func push(value: double) {
+        var v: double = value;
+        var data: pointer = this.data;
+        if (this.length >= this.capacity) {
+            data = realloc(data, this.capacity * 16);
+            if (data == null) { return 0; }
+            this.capacity = this.capacity * 2;
+            this.data = data;
+        }
+        if (data == null) { return 0; }
+        memcpy(data + (this.length * 8), &v, 8);
+        this.length = this.length + 1;
+    }
+    // Outside the list, get() is 0 and set() does nothing.
+    func get(at: int) -> double {
+        var v: double = 0.0;
+        let data: pointer = this.data;
+        if (data == null) { return 0.0; }
+        if ((at < 0) + (at >= this.length)) { return 0.0; }
+        memcpy(&v, data + (at * 8), 8);
+        return v;
+    }
+    func set(at: int, value: double) {
+        var v: double = value;
+        let data: pointer = this.data;
+        if (data == null) { return 0; }
+        if ((at < 0) + (at >= this.length)) { return 0; }
+        memcpy(data + (at * 8), &v, 8);
+    }
+    // Buffers are not freed automatically.
+    func release() {
+        free(this.data);
+        this.data = pointer.null; this.length = 0; this.capacity = 1024;
+        this.data = calloc(1024, 8);
+    }
+}
+
+class GlindaMaterial {
+    var name: string;
+    // 1 if the colour is used as it is, without shading.
+    var flat: int;
+    // Colour 0..255 and how strongly it glows by itself (Ke relative to Kd).
+    var r: double; var g: double; var b: double; var emission: double;
+    constructor(name: string) {
+        this.name = name; this.flat = 0;
+        this.r = 200.0; this.g = 200.0; this.b = 200.0; this.emission = 0.0;
+    }
+}
+
+// A list of coloured triangles.
+//   OBJ lines read: v, f, o, usemtl, mtllib. MTL lines read: newmtl, Kd, Ke.
+//   Faces may have any number of corners, written v, v/vt, v//vn or v/vt/vn,
+//   with positive or negative indices. Triangles keep the order of the file.
+//   Materials whose name ends in _flat are not shaded.
+class GlindaModel {
+    var math: GlindaMath;
+    // 13 doubles per triangle: xyz of three corners, r, g, b (0..255), emission.
+    var faces: GlindaBuffer;
+    var points: GlindaBuffer;
+    var materials: Array<GlindaMaterial>; var current: int;
+    // Each `o` line: its name and the number of its first triangle.
+    var groupNames: Array<string>; var groupStarts: Array<int>;
+    // OBJ is right-handed. 1 (the default) flips z, for a world where z points
+    // away from the viewer.
+    var flipZ: int;
+    // Brightness of a face by the axis its normal points along, in the
+    // coordinates of the file: +x, -x, +y, -y, +z, -z.
+    var tones: Array<double>;
+    var line: pointer; var word: pointer;
+
+    constructor() {
+        this.math = GlindaMath();
+        this.faces = GlindaBuffer(); this.points = GlindaBuffer();
+        this.materials = [GlindaMaterial("")]; this.current = 0;
+        this.groupNames = []; this.groupStarts = [];
+        this.flipZ = 1;
+        this.tones = [0.95, 0.78, 1.13, 0.60, 0.81, 0.70];
+        this.line = calloc(1, 8192); this.word = calloc(1, 1024);
+    }
+    func count() -> int { return this.faces.length / 13; }
+
+    // `directory` ends in "/", or is "". Returns 1 if the model could be read;
+    // otherwise the reason is printed.
+    func load(directory: string, name: string) -> int {
+        let path: string = directory + name;
+        let file: pointer = fopen(path, "r");
+        let line: pointer = this.line;
+        let word: pointer = this.word;
+        var x: double = 0.0; var y: double = 0.0; var z: double = 0.0;
+        var ok: int = 1;
+        if (file == null) { printf("Could not open %s\n", path); return 0; }
+        if (line == null) { return 0; }
+        if (word == null) { return 0; }
+        while (fgets(line, 8192, file) != null) {
+            if (strlen(line) == 8191) { printf("%s: a line is too long\n", path); ok = 0; }
+            if (sscanf(line, "v %lf %lf %lf", &x, &y, &z) == 3) {
+                this.points.push(x); this.points.push(y); this.points.push(z);
+            } else {
+                if (strncmp(line, "f ", 2) == 0) {
+                    if (this.readFace() == 0) { ok = 0; }
+                } else {
+                    if (sscanf(line, "o %1000s", word) == 1) {
+                        this.groupNames.push("" + word);
+                        this.groupStarts.push(this.count());
+                    }
+                    if (sscanf(line, "usemtl %1000s", word) == 1) {
+                        if (this.useMaterial("" + word) == 0) { ok = 0; }
+                    }
+                    if (sscanf(line, "mtllib %1000s", word) == 1) {
+                        if (this.loadMaterials(directory + word) == 0) { ok = 0; }
+                    }
+                }
+            }
+        }
+        fclose(file);
+        if (this.count() == 0) { ok = 0; }
+        if (ok == 0) { printf("Could not read the model %s\n", path); }
+        return ok;
+    }
+    func loadMaterials(path: string) -> int {
+        let line: pointer = this.line;
+        let word: pointer = this.word;
+        let file: pointer = fopen(path, "r");
+        var r: double = 0.0; var g: double = 0.0; var b: double = 0.0;
+        if (file == null) { printf("Could not open %s\n", path); return 0; }
+        if (line == null) { return 0; }
+        if (word == null) { return 0; }
+        while (fgets(line, 8192, file) != null) {
+            if (sscanf(line, " newmtl %1000s", word) == 1) { this.addMaterial("" + word); }
+            if (sscanf(line, " Kd %lf %lf %lf", &r, &g, &b) == 3) { this.setColor(r, g, b); }
+            if (sscanf(line, " Ke %lf %lf %lf", &r, &g, &b) == 3) { this.setGlow(r, g, b); }
+        }
+        fclose(file);
+        return 1;
+    }
+    func addMaterial(name: string) {
+        var material: GlindaMaterial = GlindaMaterial(name);
+        let ending: pointer = strrchr(name, 95);
+        if (ending != null) { material.flat = strcmp(ending, "_flat") == 0; }
+        this.materials.push(material);
+    }
+    func setColor(r: double, g: double, b: double) {
+        var m: GlindaMaterial = this.materials[this.materials.length - 1];
+        m.r = this.math.floor((r * 255.0) + 0.5);
+        m.g = this.math.floor((g * 255.0) + 0.5);
+        m.b = this.math.floor((b * 255.0) + 0.5);
+    }
+    func setGlow(r: double, g: double, b: double) {
+        var m: GlindaMaterial = this.materials[this.materials.length - 1];
+        let base: double = this.math.max(m.r, this.math.max(m.g, m.b));
+        m.emission = 0.0;
+        if (base > 0.0) { m.emission = (this.math.max(r, this.math.max(g, b)) * 255.0) / base; }
+    }
+    func useMaterial(name: string) -> int {
+        var i: int = 1;
+        while (i < this.materials.length) {
+            let m: GlindaMaterial = this.materials[i];
+            if (m.name == name) { this.current = i; return 1; }
+            i = i + 1;
+        }
+        printf("Unknown material %s\n", name);
+        return 0;
+    }
+
+    func readFace() -> int {
+        let line: pointer = this.line;
+        let total: int = this.points.length / 3;
+        var token: pointer = pointer.null;
+        var n: int = 0; var at: int = 0; var first: int = 0; var last: int = 0;
+        if (line == null) { return 0; }
+        token = strtok(line + 2, " \t\r\n");
+        while (token != null) {
+            at = atoi(token);
+            if (at < 0) { at = total + at; } else { at = at - 1; }
+            if ((at < 0) + (at >= total)) { printf("Face refers to a missing vertex\n"); return 0; }
+            if (n == 0) { first = at; }
+            if (n >= 2) { this.addFace(first * 3, last * 3, at * 3); }
+            last = at;
+            n = n + 1;
+            token = strtok(null, " \t\r\n");
+        }
+        return n >= 3;
+    }
+    func addFace(a: int, b: int, c: int) {
+        let m: GlindaMaterial = this.materials[this.current];
+        var tone: double = 1.0;
+        if (m.flat == 0) { tone = this.shade(a, b, c); }
+        this.addPoint(a); this.addPoint(b); this.addPoint(c);
+        this.faces.push(this.math.floor(m.r * tone));
+        this.faces.push(this.math.floor(m.g * tone));
+        this.faces.push(this.math.floor(m.b * tone));
+        this.faces.push(m.emission);
+    }
+    func addPoint(at: int) {
+        this.faces.push(this.points.get(at));
+        this.faces.push(this.points.get(at + 1));
+        if (this.flipZ) { this.faces.push(0.0 - this.points.get(at + 2)); } else { this.faces.push(this.points.get(at + 2)); }
+    }
+    func shade(a: int, b: int, c: int) -> double {
+        let p: GlindaBuffer = this.points;
+        let ux: double = p.get(b) - p.get(a); let uy: double = p.get(b + 1) - p.get(a + 1); let uz: double = p.get(b + 2) - p.get(a + 2);
+        let vx: double = p.get(c) - p.get(a); let vy: double = p.get(c + 1) - p.get(a + 1); let vz: double = p.get(c + 2) - p.get(a + 2);
+        let nx: double = (uy * vz) - (uz * vy);
+        let ny: double = (uz * vx) - (ux * vz);
+        let nz: double = (ux * vy) - (uy * vx);
+        let all: double = (nx * nx) + (ny * ny) + (nz * nz);
+        var tx: double = this.tones[0]; var ty: double = this.tones[2]; var tz: double = this.tones[4];
+        if (all <= 0.0) { return 1.0; }
+        if (nx < 0.0) { tx = this.tones[1]; }
+        if (ny < 0.0) { ty = this.tones[3]; }
+        if (nz < 0.0) { tz = this.tones[5]; }
+        return (((nx * nx) / all) * tx) + (((ny * ny) / all) * ty) + (((nz * nz) / all) * tz);
+    }
+}

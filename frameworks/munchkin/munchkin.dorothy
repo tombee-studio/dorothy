@@ -285,6 +285,10 @@ func mck_read_file_text(path: string) -> string {
     return res;
 }
 
+func mck_has_prefix(s: string, prefix: string) -> int {
+    return strncmp(s, prefix, mck_str_len(prefix)) == 0;
+}
+
 func mck_has_suffix(s: string, suffix: string) -> int {
     var slen: int = mck_str_len(s);
     var suflen: int = mck_str_len(suffix);
@@ -491,7 +495,8 @@ class MunchkinLexer {
                                     if (pos < len) {
                                         pos = pos + 1;
                                     }
-                                    this.tokens.push(MunchkinToken(4, strVal, 0, 0.0, strLine));
+                                    // intVal: line breaks inside the literal, for MunchkinScriptChecker
+                                    this.tokens.push(MunchkinToken(4, strVal, line - strLine, 0.0, strLine));
                                 } else {
                                     // Operators and Punctuation
                                     var nextCh: int = 0;
@@ -713,6 +718,22 @@ class MunchkinValue {
             return mck_int_to_str(iv);
         }
         return "";
+    }
+
+    // 1 if both hold the same kind of value and the same contents.
+    func equals(other: MunchkinValue) -> int {
+        if (this.kind != other.kind) { return 0; }
+        if (this.kind == 3) { return mck_str_eq(this.strVal, other.strVal); }
+        if (this.kind == 4) {
+            if (this.listVal.length != other.listVal.length) { return 0; }
+            var i: int = 0;
+            while (i < this.listVal.length) {
+                if (this.listVal[i] != other.listVal[i]) { return 0; }
+                i = i + 1;
+            }
+            return 1;
+        }
+        return this.floatVal == other.floatVal;
     }
 
     func clone() -> MunchkinValue {
@@ -2044,6 +2065,24 @@ class CommandContext {
     var stateStr: string;
     var startVal: double;
     var endVal: double;
+    // Coroutine running the body of a scripted command (`on command_x`).
+    var child: MunchkinFiber?;
+    // Seconds the previous timed command overshot by. A timed command starts
+    // from it and leaves its own overshoot here, so repeated waits do not drift.
+    var carry: double;
+    // Serial of the newest event the calling coroutine has already seen.
+    var seen: int;
+    // 1 if a loop came back here without any time passing. A command that
+    // waits for a condition must then wait for the next step.
+    var mustYield: int;
+    // 1 once a condition or event wait has been met; set through pass().
+    var passed: int;
+    // Serial of the event a wait consumed: the coroutine's last one before the
+    // command starts, and the command's own (0 for none) once it has passed.
+    var consumed: int;
+    // Name of the scenario or entity whose coroutine is running, even when the
+    // command is called from inside a scripted command.
+    var flow: string;
 
     constructor(a: Array<MunchkinValue>, inst: MunchkinInstance?) {
         this.args = a;
@@ -2056,6 +2095,13 @@ class CommandContext {
         this.stateStr = "";
         this.startVal = 0.0;
         this.endVal = 0.0;
+        this.child = null;
+        this.carry = 0.0;
+        this.seen = 0;
+        this.mustYield = 0;
+        this.passed = 0;
+        this.consumed = 0;
+        this.flow = "";
     }
 
     func argCount() -> int {
@@ -2096,6 +2142,32 @@ class CommandContext {
     func complete() {
         this.completed = 1;
     }
+
+    // Completes a command that waited for a condition (serial 0) or for the
+    // event with this serial.
+    func pass(serial: int) {
+        this.passed = 1;
+        this.consumed = serial;
+        this.completed = 1;
+    }
+
+    // Starts timing `seconds`, counting from the previous command's overshoot.
+    func startTimer(seconds: double) {
+        this.duration = seconds;
+        this.elapsed = this.carry;
+        this.carry = 0.0;
+    }
+
+    // Advances the timer. Returns 1 when it has run out.
+    func stepTimer(dt: double) -> int {
+        this.elapsed = this.elapsed + dt;
+        if (this.elapsed < this.duration) { return 0; }
+        // Never carry more than one step, or a wait shorter than a step would
+        // build up an ever-growing debt.
+        this.carry = this.elapsed - this.duration;
+        if (this.carry > dt) { this.carry = dt; }
+        return 1;
+    }
 }
 
 class MunchkinCommand {
@@ -2133,6 +2205,19 @@ class MunchkinFiber {
     var localVals: Array<MunchkinValue>;
     var activeCmd: MunchkinCommand?;
     var activeCtx: CommandContext?;
+    // Arguments of a scripted command, read with arg().
+    var args: Array<MunchkinValue>;
+    // Owner of the outermost coroutine; differs from ownerName only inside a
+    // scripted command.
+    var flow: string;
+    // 1 while running the `var` initialisers of an instance.
+    var isInit: int;
+    // See the fields of the same names in CommandContext.
+    var carry: double;
+    var seen: int;
+    var passed: int;
+    var consumed: int;
+    var looped: int;
 
     constructor(owner: string, inst: MunchkinInstance?, startPc: int) {
         this.ownerName = owner;
@@ -2147,6 +2232,14 @@ class MunchkinFiber {
         this.localVals = [];
         this.activeCmd = null;
         this.activeCtx = null;
+        this.args = [];
+        this.flow = owner;
+        this.isInit = 0;
+        this.carry = 0.0;
+        this.seen = 0;
+        this.passed = 0;
+        this.consumed = 0;
+        this.looped = 0;
     }
 
     func setLocal(k: string, v: MunchkinValue) {
@@ -2215,6 +2308,27 @@ class MunchkinRuntime {
     var pathCount: Array<int>;
     var pathParts: Array<string>;
     var pathBuckets: Array<int>;
+    // Commands defined by the loaded script with `on command_<name>`.
+    var scriptCmdNames: Array<string>;
+    var scriptCmdHandlers: Array<MunchkinCommand>;
+    // Arguments of the scripted command being run, and how deep calls nest.
+    var callArgs: Array<MunchkinValue>;
+    var callDepth: int;
+    // Every event emitted since the program was loaded. eventSerial numbers
+    // them in order; eventLast[i] is the newest serial of eventNames[i].
+    var eventSerial: int;
+    var eventNames: Array<string>;
+    var eventLast: Array<int>;
+    var eventCounts: Array<int>;
+    // While not "", only this scenario or entity runs (@focus).
+    var focusOwner: string;
+    // 1 stops all script time.
+    var paused: int;
+    // Script asked for by @next_script, and where names are looked up.
+    var pendingScript: string;
+    var scriptDir: string;
+    // 1 if the host switches scripts itself, reading pendingScript.
+    var hostSwitchesScripts: int;
 
     constructor(s: Scene) {
         this.scene = s;
@@ -2245,6 +2359,19 @@ class MunchkinRuntime {
             this.pathBuckets.push(0 - 1);
             b = b + 1;
         }
+        this.scriptCmdNames = [];
+        this.scriptCmdHandlers = [];
+        this.callArgs = [];
+        this.callDepth = 0;
+        this.eventSerial = 0;
+        this.eventNames = [];
+        this.eventLast = [];
+        this.eventCounts = [];
+        this.focusOwner = "";
+        this.paused = 0;
+        this.pendingScript = "";
+        this.scriptDir = "";
+        this.hostSwitchesScripts = 0;
     }
 
     func registerCommand(name: string, cmd: MunchkinCommand) {
@@ -2281,7 +2408,136 @@ class MunchkinRuntime {
             }
             i = i + 1;
         }
+        i = 0;
+        while (i < this.scriptCmdNames.length) {
+            if (mck_str_eq(this.scriptCmdNames[i], name) == 1) {
+                return this.scriptCmdHandlers[i];
+            }
+            i = i + 1;
+        }
         return null;
+    }
+
+    // --- Scripted commands (`on command_<name> { ... }`) ---
+
+    func hasHostCommand(name: string) -> int {
+        return mck_str_in(this.cmdNames, name);
+    }
+
+    func collectScriptCommands() {
+        this.scriptCmdNames = [];
+        this.scriptCmdHandlers = [];
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            var h: int = 0;
+            while (h < bp.handlers.length) {
+                var hd: MunchkinEventHandlerDef = bp.handlers[h];
+                if (mck_has_prefix(hd.eventName, "command_") == 1) {
+                    var name: string = mck_substr(hd.eventName, 8, mck_str_len(hd.eventName) - 8);
+                    if (this.hasHostCommand(name) == 1) {
+                        this.warnRuntime(hd.codeStart, "'on command_" + name + "' is ignored: the host already provides @" + name);
+                    } else {
+                        if (mck_str_in(this.scriptCmdNames, name) == 1) {
+                            this.warnRuntime(hd.codeStart, "@" + name + " is defined more than once; the first definition is used");
+                        } else {
+                            this.scriptCmdNames.push(name);
+                            this.scriptCmdHandlers.push(MunchkinScriptCommand(this, name, 0));
+                        }
+                    }
+                }
+                h = h + 1;
+            }
+            i = i + 1;
+        }
+    }
+
+    // Lets this runtime call the commands defined by the script of another one.
+    // They run there, with that script's variables. The caller must keep
+    // `from` alive.
+    func importCommands(from: MunchkinRuntime) {
+        var i: int = 0;
+        while (i < from.scriptCmdNames.length) {
+            this.registerCommand(from.scriptCmdNames[i], MunchkinScriptCommand(from, from.scriptCmdNames[i], 1));
+            i = i + 1;
+        }
+    }
+
+    // Starts the body of a scripted command. The returned coroutine is stepped
+    // by its caller and is not part of `fibers`. null if it cannot be run.
+    func startCommand(name: string, ctx: CommandContext, imported: int) -> MunchkinFiber? {
+        var eventName: string = "command_" + name;
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var inst: MunchkinInstance = this.instances[i];
+            if (inst.alive == 1) {
+                var h: int = 0;
+                while (h < inst.blueprint.handlers.length) {
+                    var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
+                    if (mck_str_eq(hd.eventName, eventName) == 1) {
+                        if (this.callDepth >= 32) {
+                            this.warnRuntime(hd.codeStart, "@" + name + " calls itself too deeply");
+                            return null;
+                        }
+                        var fb: MunchkinFiber = MunchkinFiber(inst.name, inst, hd.codeStart);
+                        fb.eventName = eventName;
+                        fb.args = ctx.args;
+                        fb.flow = ctx.flow;
+                        fb.carry = ctx.carry;
+                        fb.passed = ctx.mustYield;
+                        fb.looped = ctx.mustYield;
+                        fb.seen = ctx.seen;
+                        fb.consumed = ctx.consumed;
+                        if (imported == 1) {
+                            // Serials of another runtime mean nothing here.
+                            fb.seen = this.eventSerial;
+                            fb.consumed = 0;
+                        }
+                        if (mck_str_len(hd.paramName) > 0) {
+                            fb.setLocal(hd.paramName, ctx.argValue(0));
+                        }
+                        this.stepFiber(fb, 0.0);
+                        return fb;
+                    }
+                    h = h + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    // Argument `idx` of the scripted command being run, or `otherwise`.
+    func commandArg(idx: int, otherwise: MunchkinValue) -> MunchkinValue {
+        if (idx < 0) { return otherwise; }
+        if (idx < this.callArgs.length) {
+            var v: MunchkinValue = this.callArgs[idx];
+            return v.clone();
+        }
+        return otherwise;
+    }
+
+    // --- Sharing variables between runtimes ---
+
+    // Copies the variables of `from` into the instance `name` of this runtime,
+    // for the names both have. Returns how many values changed.
+    func syncInstance(name: string, from: MunchkinInstance) -> int {
+        var to: MunchkinInstance? = this.findInstance(name);
+        var changed: int = 0;
+        var i: int = 0;
+        if (to == null) { return 0; }
+        while (i < from.varNames.length) {
+            var now: MunchkinValue = from.varValues[i];
+            var old: MunchkinValue? = to.getVar(from.varNames[i]);
+            if (old != null) {
+                if (old.equals(now) == 0) {
+                    to.setVar(from.varNames[i], now);
+                    changed = changed + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return changed;
     }
 
     func findFunction(name: string) -> MunchkinFunction? {
@@ -2363,12 +2619,29 @@ class MunchkinRuntime {
     }
 
     func initializeProgram() {
+        // Entities of the previous program leave the scene with it.
+        var i: int = 0;
+        while (i < this.instances.length) {
+            var oldInst: MunchkinInstance = this.instances[i];
+            var oldEnt: Entity? = oldInst.entity;
+            if (oldEnt != null) {
+                this.scene.removeEntity(oldEnt);
+            }
+            i = i + 1;
+        }
         this.instances = [];
         this.fibers = [];
         this.emittedEvents = [];
         this.started = 0;
+        this.eventSerial = 0;
+        this.eventNames = [];
+        this.eventLast = [];
+        this.eventCounts = [];
+        this.focusOwner = "";
+        this.pendingScript = "";
+        this.collectScriptCommands();
 
-        var i: int = 0;
+        i = 0;
         while (i < this.prog.blueprints.length) {
             var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
             if (bp.kind == 0) {
@@ -2458,7 +2731,17 @@ class MunchkinRuntime {
         return inst;
     }
 
+    // 1 if @focus lets the coroutines of `owner` run.
+    func ownerRuns(owner: string) -> int {
+        if (mck_str_len(this.focusOwner) == 0) { return 1; }
+        return mck_str_eq(this.focusOwner, owner);
+    }
+
     func stepFrame(dt: double) {
+        if (this.paused == 1) {
+            this.updateUILayouts();
+            return 0;
+        }
         this.inStepFrame = 1;
         if (this.started == 0) {
             this.started = 1;
@@ -2471,7 +2754,7 @@ class MunchkinRuntime {
         var i: int = 0;
         while (i < this.instances.length) {
             var inst: MunchkinInstance = this.instances[i];
-            if (inst.alive == 1) {
+            if (mck_and(inst.alive == 1, this.ownerRuns(inst.name)) == 1) {
                 var w: int = 0;
                 while (w < inst.blueprint.whens.length) {
                     var wd: MunchkinWhenDef = inst.blueprint.whens[w];
@@ -2496,6 +2779,24 @@ class MunchkinRuntime {
         this.triggerUpdateHandlers(dtVal);
 
         // 3. Step active coroutine fibers
+        this.stepFibers(dt);
+
+        // 4. Recompute reactive UI expressions & layouts
+        this.updateUILayouts();
+
+        this.retireEvents(eventsBefore);
+        this.inStepFrame = 0;
+
+        // 5. Switch scripts once nothing of the old one is running
+        if (mck_and(mck_str_len(this.pendingScript) > 0, this.hostSwitchesScripts == 0) == 1) {
+            this.loadPendingScript();
+        }
+    }
+
+    // Advances the waiting coroutines only: no `on start`, `when`, `on update`
+    // or UI. For hosts that drive those themselves.
+    func stepFibers(dt: double) {
+        var eventsBefore: int = this.emittedEvents.length;
         var fIdx: int = 0;
         var fCount: int = this.fibers.length;
         while (fIdx < fCount) {
@@ -2503,27 +2804,48 @@ class MunchkinRuntime {
             if (fb.steppedInFrame == 1) {
                 fb.steppedInFrame = 0;
             } else {
-                if (fb.active == 1) {
+                // Once a script switch is pending, the old script stands still.
+                if (mck_and(fb.active == 1, mck_and(this.ownerRuns(fb.flow), mck_str_len(this.pendingScript) == 0)) == 1) {
                     this.stepFiber(fb, dt);
                 }
             }
             fIdx = fIdx + 1;
         }
         this.removeFinishedFibers();
+        // stepFrame does this itself, after its other steps
+        if (this.inStepFrame == 0) { this.retireEvents(eventsBefore); }
+    }
 
-        // 4. Recompute reactive UI expressions & layouts
-        this.updateUILayouts();
-
-        if (eventsBefore > 0) {
-            var remEvents: Array<string> = [];
-            var eIdx: int = eventsBefore;
-            while (eIdx < this.emittedEvents.length) {
-                remEvents.push(this.emittedEvents[eIdx]);
-                eIdx = eIdx + 1;
-            }
-            this.emittedEvents = remEvents;
+    // Forgets the oldest `count` events: @wait_event has had its chance.
+    func retireEvents(count: int) {
+        if (count <= 0) { return 0; }
+        var remEvents: Array<string> = [];
+        var eIdx: int = count;
+        while (eIdx < this.emittedEvents.length) {
+            remEvents.push(this.emittedEvents[eIdx]);
+            eIdx = eIdx + 1;
         }
-        this.inStepFrame = 0;
+        this.emittedEvents = remEvents;
+    }
+
+    // `stage2` -> `<scriptDir>stage2.mck`; a name with an extension is kept.
+    func scriptPath(name: string) -> string {
+        if (mck_or(mck_has_suffix(name, ".mck"), mck_has_suffix(name, ".mckb")) == 1) {
+            return this.scriptDir + name;
+        }
+        return this.scriptDir + name + ".mck";
+    }
+
+    // Loads the script named by @next_script. Its `on start` handlers run in
+    // the next stepFrame. Returns 0, keeping the old script, if it cannot be read.
+    func loadPendingScript() -> int {
+        var path: string = this.scriptPath(this.pendingScript);
+        this.pendingScript = "";
+        if (this.load(path) == 1) { return 1; }
+        var text: string = mck_format_warning(this.sourceName, 0, "cannot load the next script '" + path + "'");
+        this.warnings.push(text);
+        mck_print_warning(text);
+        return 0;
     }
 
     func triggerHandlers(eventName: string, argVal: MunchkinValue) {
@@ -2549,13 +2871,14 @@ class MunchkinRuntime {
         var count: int = this.instances.length;
         while (i < count) {
             var inst: MunchkinInstance = this.instances[i];
-            if (inst.alive == 1) {
+            if (mck_and(inst.alive == 1, this.ownerRuns(inst.name)) == 1) {
                 var h: int = 0;
                 while (h < inst.blueprint.handlers.length) {
                     var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
                     if (mck_str_eq(hd.eventName, "update") == 1) {
                         var fb: MunchkinFiber = MunchkinFiber(inst.name, inst, hd.codeStart);
                         fb.eventName = "update";
+                        fb.seen = this.eventSerial;
                         if (mck_str_len(hd.paramName) > 0) {
                             fb.setLocal(hd.paramName, dtVal);
                         }
@@ -2582,6 +2905,7 @@ class MunchkinRuntime {
         }
         var fb: MunchkinFiber = MunchkinFiber(owner, inst, startPc);
         fb.eventName = evName;
+        fb.seen = this.eventSerial;
         fb.steppedInFrame = this.inStepFrame;
         if (mck_str_len(paramName) > 0) {
             fb.setLocal(paramName, paramVal);
@@ -2615,8 +2939,52 @@ class MunchkinRuntime {
     }
 
     func emit(eventName: string) {
+        this.emitWith(eventName, MunchkinValue());
+    }
+
+    // Emits an event whose handlers receive `val` as `on name(param)`.
+    func emitWith(eventName: string, val: MunchkinValue) {
+        this.recordEvent(eventName);
+        this.triggerHandlers(eventName, val);
+    }
+
+    // Makes an event visible to @wait_event, @wait_signal and event_count()
+    // without running its handlers.
+    func recordEvent(eventName: string) {
         this.emittedEvents.push(eventName);
-        this.triggerHandlers(eventName, MunchkinValue());
+        this.eventSerial = this.eventSerial + 1;
+        var i: int = this.eventIndex(eventName);
+        if (i < 0) {
+            this.eventNames.push(eventName);
+            this.eventLast.push(this.eventSerial);
+            this.eventCounts.push(1);
+            return 0;
+        }
+        this.eventLast[i] = this.eventSerial;
+        this.eventCounts[i] = this.eventCounts[i] + 1;
+    }
+
+    func eventIndex(eventName: string) -> int {
+        var i: int = 0;
+        while (i < this.eventNames.length) {
+            if (mck_str_eq(this.eventNames[i], eventName) == 1) { return i; }
+            i = i + 1;
+        }
+        return 0 - 1;
+    }
+
+    // How many times the event was emitted since the script was loaded.
+    func eventCount(eventName: string) -> int {
+        var i: int = this.eventIndex(eventName);
+        if (i < 0) { return 0; }
+        return this.eventCounts[i];
+    }
+
+    // Serial of the newest emission, or 0.
+    func lastEventSerial(eventName: string) -> int {
+        var i: int = this.eventIndex(eventName);
+        if (i < 0) { return 0; }
+        return this.eventLast[i];
     }
 
     func hasEmittedEvent(eventName: string) -> int {
@@ -2664,6 +3032,7 @@ class MunchkinRuntime {
 
     func runSync(inst: MunchkinInstance?, startPc: int) {
         var fb: MunchkinFiber = MunchkinFiber("", inst, startPc);
+        fb.isInit = 1;
         this.stepFiber(fb, 0.0);
     }
 
@@ -2676,23 +3045,51 @@ class MunchkinRuntime {
         return MunchkinValue();
     }
 
+    // Copies what a finished command left for the rest of its coroutine.
+    func finishCommand(fb: MunchkinFiber, ctx: CommandContext) {
+        fb.carry = ctx.carry;
+        if (ctx.passed == 1) {
+            fb.passed = 1;
+            fb.looped = 0;
+            fb.consumed = ctx.consumed;
+            fb.seen = ctx.consumed;
+            if (ctx.consumed == 0) { fb.seen = this.eventSerial; }
+        }
+    }
+
     func stepFiber(fb: MunchkinFiber, dt: double) {
+        var outerArgs: Array<MunchkinValue> = this.callArgs;
         if (fb.active == 0) {
             return 0;
         }
+        this.callArgs = fb.args;
+        this.callDepth = this.callDepth + 1;
+        this.runFiber(fb, dt);
+        this.callDepth = this.callDepth - 1;
+        this.callArgs = outerArgs;
+    }
 
+    func runFiber(fb: MunchkinFiber, dt: double) {
         var waitingCmd: MunchkinCommand? = fb.activeCmd;
         var waitingCtx: CommandContext? = fb.activeCtx;
         if (waitingCmd != null) {
             if (waitingCtx != null) {
+                fb.passed = 0;
+                fb.looped = 0;
+                waitingCtx.mustYield = 0;
+                waitingCtx.carry = 0.0;
                 var stillWaiting: int = waitingCmd.onUpdate(waitingCtx, dt);
+                // The command may have stopped this very coroutine.
+                if (fb.active == 0) { return 0; }
                 if (stillWaiting == 2) {
                     fb.clearYielded();
+                    fb.carry = 0.0;
                     fb.pc = fb.cmdEntryPc;
                 } else {
                     if (mck_and(stillWaiting == 1, waitingCtx.completed == 0) == 1) {
                         return 0;
                     }
+                    this.finishCommand(fb, waitingCtx);
                     fb.clearYielded();
                 }
             }
@@ -2757,13 +3154,11 @@ class MunchkinRuntime {
             if (op == 7) {
                 var varName: string = this.prog.stringPool[a1];
                 var initVal: MunchkinValue = this.popVal(fb);
+                // `var` declares an instance variable at the top of a block, and
+                // a variable of this one coroutine inside a handler.
                 var instRef: MunchkinInstance? = fb.instance;
-                if (instRef != null) {
-                    if (fb.localNames.length == 0) {
-                        instRef.setVar(varName, initVal);
-                    } else {
-                        fb.setLocal(varName, initVal);
-                    }
+                if (mck_and(instRef != null, fb.isInit == 1) == 1) {
+                    if (instRef != null) { instRef.setVar(varName, initVal); }
                 } else {
                     fb.setLocal(varName, initVal);
                 }
@@ -2801,6 +3196,7 @@ class MunchkinRuntime {
                 fb.stack.push(cOut);
             } else {
             if (op == 30) {
+                if (a1 < fb.pc) { fb.looped = 1; }
                 fb.pc = a1;
             } else {
             if (op == 31) {
@@ -2829,11 +3225,18 @@ class MunchkinRuntime {
                 var cmdObj: MunchkinCommand? = this.findCommand(cmdName);
                 if (cmdObj != null) {
                     var ctx: CommandContext = CommandContext(cmdArgs, fb.instance);
+                    ctx.flow = fb.flow;
+                    ctx.carry = fb.carry;
+                    ctx.seen = fb.seen;
+                    ctx.consumed = fb.consumed;
+                    ctx.mustYield = mck_and(fb.passed, fb.looped);
                     var shouldYield: int = cmdObj.onStart(ctx);
                     if (mck_and(shouldYield == 1, ctx.completed == 0) == 1) {
                         fb.activeCmd = cmdObj;
                         fb.activeCtx = ctx;
                         running = 0;
+                    } else {
+                        this.finishCommand(fb, ctx);
                     }
                 } else {
                     this.warnRuntime(fb.pc - 1, "unknown command '@" + cmdName + "'");
@@ -3552,13 +3955,23 @@ class MunchkinRuntime {
         }
     }
 
+    // Stops the coroutine, or the scripted command it is waiting for.
+    func stopFiber(fb: MunchkinFiber, targetName: string) {
+        if (mck_or(mck_str_eq(fb.ownerName, targetName), mck_str_eq(fb.eventName, targetName)) == 1) {
+            fb.active = 0;
+            return 0;
+        }
+        var ctx: CommandContext? = fb.activeCtx;
+        if (ctx != null) {
+            var child: MunchkinFiber? = ctx.child;
+            if (child != null) { this.stopFiber(child, targetName); }
+        }
+    }
+
     func stopTimeline(targetName: string) {
         var i: int = 0;
         while (i < this.fibers.length) {
-            var fb: MunchkinFiber = this.fibers[i];
-            if (mck_or(mck_str_eq(fb.ownerName, targetName), mck_str_eq(fb.eventName, targetName)) == 1) {
-                fb.active = 0;
-            }
+            this.stopFiber(this.fibers[i], targetName);
             i = i + 1;
         }
     }
@@ -3704,22 +4117,63 @@ class MunchkinRuntime {
 // 7. Standard Glinda Command & Function Pack (Externally Registered)
 // ============================================================================
 
-class CmdWait : MunchkinCommand {
-    constructor() {}
+// Runs `on command_<name>` as a subroutine: the caller waits until it ends.
+class MunchkinScriptCommand : MunchkinCommand {
+    // The runtime owns this object, so the way back is weak.
+    weak var runtime: MunchkinRuntime?;
+    var name: string;
+    // 1 if the command belongs to another runtime than the caller's.
+    var imported: int;
+
+    constructor(rt: MunchkinRuntime, name: string, imported: int) {
+        this.runtime = rt;
+        this.name = name;
+        this.imported = imported;
+    }
+
+    func finish(ctx: CommandContext, child: MunchkinFiber) {
+        ctx.carry = child.carry;
+        ctx.child = null;
+        if (child.passed == 0) { ctx.complete(); return 0; }
+        if (this.imported == 1) { ctx.pass(0); } else { ctx.pass(child.consumed); }
+    }
 
     override func onStart(ctx: CommandContext) -> int {
-        ctx.duration = ctx.argFloat(0);
-        ctx.elapsed = 0.0;
-        if (ctx.duration <= 0.0) {
-            ctx.complete();
-            return 0;
-        }
+        var rt: MunchkinRuntime? = this.runtime;
+        if (rt == null) { ctx.complete(); return 0; }
+        var child: MunchkinFiber? = rt.startCommand(this.name, ctx, this.imported);
+        if (child == null) { ctx.complete(); return 0; }
+        if (child.active == 0) { this.finish(ctx, child); return 0; }
+        ctx.child = child;
         return 1;
     }
 
     override func onUpdate(ctx: CommandContext, dt: double) -> int {
-        ctx.elapsed = ctx.elapsed + dt;
-        if (ctx.elapsed >= ctx.duration) {
+        var rt: MunchkinRuntime? = this.runtime;
+        var child: MunchkinFiber? = ctx.child;
+        if (rt == null) { ctx.complete(); return 0; }
+        if (child == null) { ctx.complete(); return 0; }
+        rt.stepFiber(child, dt);
+        if (child.active == 1) { return 1; }
+        this.finish(ctx, child);
+        return 0;
+    }
+}
+
+class CmdWait : MunchkinCommand {
+    constructor() {}
+
+    override func onStart(ctx: CommandContext) -> int {
+        if (ctx.argFloat(0) <= 0.0) {
+            ctx.complete();
+            return 0;
+        }
+        ctx.startTimer(ctx.argFloat(0));
+        return 1;
+    }
+
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        if (ctx.stepTimer(dt) == 1) {
             ctx.complete();
             return 0;
         }
@@ -3734,21 +4188,23 @@ class CmdWaitEvent : MunchkinCommand {
         this.runtime = rt;
     }
 
+    // An event stays visible until the end of the next frame, so a loop must
+    // not receive the same emission twice.
+    func check(ctx: CommandContext) -> int {
+        if (this.runtime.hasEmittedEvent(ctx.stateStr) == 0) { return 1; }
+        var serial: int = this.runtime.lastEventSerial(ctx.stateStr);
+        if (mck_or(ctx.mustYield == 1, serial == ctx.consumed) == 1) { return 1; }
+        ctx.pass(serial);
+        return 0;
+    }
+
     override func onStart(ctx: CommandContext) -> int {
         ctx.stateStr = ctx.argString(0);
-        if (this.runtime.hasEmittedEvent(ctx.stateStr) == 1) {
-            ctx.complete();
-            return 0;
-        }
-        return 1;
+        return this.check(ctx);
     }
 
     override func onUpdate(ctx: CommandContext, dt: double) -> int {
-        if (this.runtime.hasEmittedEvent(ctx.stateStr) == 1) {
-            ctx.complete();
-            return 0;
-        }
-        return 1;
+        return this.check(ctx);
     }
 }
 
@@ -3756,8 +4212,8 @@ class CmdWaitUntil : MunchkinCommand {
     constructor() {}
 
     override func onStart(ctx: CommandContext) -> int {
-        if (ctx.argInt(0) != 0) {
-            ctx.complete();
+        if (mck_and(ctx.argFloat(0) != 0.0, ctx.mustYield == 0) == 1) {
+            ctx.pass(0);
             return 0;
         }
         return 1;
@@ -3765,6 +4221,74 @@ class CmdWaitUntil : MunchkinCommand {
 
     override func onUpdate(ctx: CommandContext, dt: double) -> int {
         return 2;
+    }
+}
+
+// Like @wait_event, but also delivers an event that was emitted while this
+// coroutine was busy with something else, such as @wait. Several emissions
+// before the wait are delivered once, and nothing older than the event or
+// condition this coroutine waited for last is delivered.
+class CmdWaitSignal : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    func check(ctx: CommandContext) -> int {
+        if (ctx.mustYield == 1) { return 1; }
+        if (this.runtime.lastEventSerial(ctx.stateStr) > ctx.seen) {
+            ctx.pass(this.runtime.lastEventSerial(ctx.stateStr));
+            return 0;
+        }
+        return 1;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        ctx.stateStr = ctx.argString(0);
+        return this.check(ctx);
+    }
+
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        return this.check(ctx);
+    }
+}
+
+// Stops every other scenario and entity until @unfocus, e.g. for a dialog.
+class CmdFocus : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+    var on: int;
+
+    constructor(rt: MunchkinRuntime, on: int) {
+        this.runtime = rt;
+        this.on = on;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        this.runtime.focusOwner = "";
+        if (this.on == 1) { this.runtime.focusOwner = ctx.flow; }
+        ctx.complete();
+        return 0;
+    }
+}
+
+// Replaces the running script at the end of the frame. Never returns.
+class CmdNextScript : MunchkinCommand {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func onStart(ctx: CommandContext) -> int {
+        this.runtime.pendingScript = ctx.argString(0);
+        return 1;
+    }
+
+    // Reached only if the script could not be loaded: carry on.
+    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+        ctx.complete();
+        return 0;
     }
 }
 
@@ -3781,7 +4305,6 @@ class CmdTween : MunchkinCommand {
         ctx.startVal = cur.asNumber();
         ctx.endVal = ctx.argFloat(1);
         ctx.duration = ctx.argFloat(2);
-        ctx.elapsed = 0.0;
         if (ctx.duration <= 0.0) {
             var endV: MunchkinValue = MunchkinValue();
             endV.setFloat(ctx.endVal);
@@ -3789,11 +4312,12 @@ class CmdTween : MunchkinCommand {
             ctx.complete();
             return 0;
         }
+        ctx.startTimer(ctx.duration);
         return 1;
     }
 
     override func onUpdate(ctx: CommandContext, dt: double) -> int {
-        ctx.elapsed = ctx.elapsed + dt;
+        ctx.stepTimer(dt);
         var t: double = ctx.elapsed / ctx.duration;
         if (t >= 1.0) {
             t = 1.0;
@@ -3860,7 +4384,7 @@ class CmdEmit : MunchkinCommand {
     }
 
     override func onStart(ctx: CommandContext) -> int {
-        this.runtime.emit(ctx.argString(0));
+        this.runtime.emitWith(ctx.argString(0), ctx.argValue(1));
         ctx.complete();
         return 0;
     }
@@ -4013,26 +4537,87 @@ class FnEmit : MunchkinFunction {
         var out: MunchkinValue = MunchkinValue();
         if (args.length > 0) {
             var ev: MunchkinValue = args[0];
-            this.runtime.emit(ev.asString());
+            var val: MunchkinValue = MunchkinValue();
+            if (args.length > 1) { val = args[1]; }
+            this.runtime.emitWith(ev.asString(), val);
             out.setInt(1);
         }
         return out;
     }
 }
 
-func registerGlindaStandardPack(rt: MunchkinRuntime) {
+// arg(i), arg(i, otherwise): an argument of the scripted command being run.
+// mode: 0 as given, 1 as text, 2 as a number, 3 how many there are.
+class FnArg : MunchkinFunction {
+    var runtime: MunchkinRuntime;
+    var mode: int;
+
+    constructor(rt: MunchkinRuntime, mode: int) {
+        this.runtime = rt;
+        this.mode = mode;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        if (this.mode == 3) { out.setInt(this.runtime.callArgs.length); return out; }
+        if (args.length == 0) { return out; }
+        var at: MunchkinValue = args[0];
+        var otherwise: MunchkinValue = MunchkinValue();
+        if (args.length > 1) { otherwise = args[1]; }
+        var v: MunchkinValue = this.runtime.commandArg(at.asInt(), otherwise);
+        if (this.mode == 1) { out.setString(v.asString()); return out; }
+        if (this.mode == 2) { out.setFloat(v.asNumber()); return out; }
+        return v;
+    }
+}
+
+class FnEventCount : MunchkinFunction {
+    var runtime: MunchkinRuntime;
+
+    constructor(rt: MunchkinRuntime) {
+        this.runtime = rt;
+    }
+
+    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = MunchkinValue();
+        out.setInt(0);
+        if (args.length > 0) {
+            var name: MunchkinValue = args[0];
+            out.setInt(this.runtime.eventCount(name.asString()));
+        }
+        return out;
+    }
+}
+
+// The coroutine part of the standard pack: waiting, events and scripted
+// commands. Enough for a host that has its own UI and objects.
+func registerMunchkinCoroutinePack(rt: MunchkinRuntime) {
     rt.registerCommand("wait", CmdWait());
     rt.registerCommand("wait_event", CmdWaitEvent(rt));
+    rt.registerCommand("wait_signal", CmdWaitSignal(rt));
     rt.registerCommand("wait_until", CmdWaitUntil());
+    rt.registerCommand("emit", CmdEmit(rt));
+    rt.registerCommand("focus", CmdFocus(rt, 1));
+    rt.registerCommand("unfocus", CmdFocus(rt, 0));
+    rt.registerCommand("stop_timeline", CmdStopTimeline(rt));
+    rt.registerCommand("next_script", CmdNextScript(rt));
+
+    rt.registerFunction("emit", FnEmit(rt));
+    rt.registerFunction("event_count", FnEventCount(rt));
+    rt.registerFunction("arg", FnArg(rt, 0));
+    rt.registerFunction("arg_text", FnArg(rt, 1));
+    rt.registerFunction("arg_number", FnArg(rt, 2));
+    rt.registerFunction("arg_count", FnArg(rt, 3));
+}
+
+func registerGlindaStandardPack(rt: MunchkinRuntime) {
+    registerMunchkinCoroutinePack(rt);
     rt.registerCommand("tween", CmdTween(rt));
     rt.registerCommand("show_ui", CmdShowUI(rt));
     rt.registerCommand("hide_ui", CmdHideUI(rt));
-    rt.registerCommand("stop_timeline", CmdStopTimeline(rt));
-    rt.registerCommand("emit", CmdEmit(rt));
     rt.registerCommand("spawn", CmdSpawn(rt));
     rt.registerCommand("destroy", CmdDestroy(rt));
 
-    rt.registerFunction("emit", FnEmit(rt));
     rt.registerFunction("key_down", FnKeyDown(rt));
     rt.registerFunction("collides", FnCollides(rt));
     rt.registerFunction("count_tag", FnCountTag(rt));
