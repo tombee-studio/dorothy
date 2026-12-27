@@ -85,6 +85,12 @@ test('emit("…")、@wait_event、部品の on click を結ぶ', () => {
     assert.deepEqual(of('pulse'), ['tutorial>tutorial: @emit pulse', 'tutorial>tutorial: Transform.x = 1']);
     assert.deepEqual(of('update'), ['Dorothy>tutorial: on update（毎フレーム）']);
 });
+test('@wait_signal も @wait_event と同じように結ぶ', () => {
+    const ix = buildIndex([{ path: '/s/a.mck', text: 'scenario bell { on ring { @emit done; } } scenario guard { on start { @wait_signal done; } }' }]);
+    const of = event => arrows(buildSequence(ix, ix.handlers.find(h => h.event === event), 1));
+    assert.ok(of('ring').includes('bell>guard: @wait_signal が進む'));
+    assert.ok(of('start').includes('bell>guard: 待つ: done が起きる'));
+});
 test('どこまで書きかけでも、止まらずに図にできる', () => {
     for (const file of [...files, standard]) {
         for (let end = 0; end <= file.text.length; end++) {

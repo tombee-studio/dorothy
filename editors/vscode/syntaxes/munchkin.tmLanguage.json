@@ -155,7 +155,7 @@
       "comment": "@wait / @tween / @spawn ... (registered from the Glinda host)",
       "patterns": [
         {
-          "match": "(@)(wait|wait_event|wait_until|tween|show_ui|hide_ui|stop_timeline|emit|spawn|destroy|window|quit_app)\\b",
+          "match": "(@)(wait|wait_event|wait_signal|wait_until|focus|unfocus|next_script|tween|show_ui|hide_ui|stop_timeline|emit|spawn|destroy|window|quit_app)\\b",
           "captures": {
             "0": { "name": "support.function.command.builtin.munchkin" },
             "1": { "name": "punctuation.definition.command.munchkin" }
