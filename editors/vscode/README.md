@@ -7,7 +7,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
 ## Features
 
 - **Syntax Highlighting**:
-  - Keywords (`if`, `else`, `while`, `for`, `return`, `var`, `let`, `func`, `struct`, `class`, `abstract`, `override`, `constructor`, `import`, `null`, `this`)
+  - Keywords (`if`, `else`, `while`, `for`, `return`, `var`, `let`, `func`, `struct`, `class`, `abstract`, `override`, `constructor`, `import`, `null`, `this`, `super`, `weak`)
   - Primitive Types (`int`, `long`, `char`, `float`, `double`, `string`, `String`) & User-defined Classes/Structs
   - String & Character Literals with escape sequence formatting (`\n`, `\t`, `\r`, `\"`, `\\`, etc.)
   - Function Declarations, Constructors, Method Invocations

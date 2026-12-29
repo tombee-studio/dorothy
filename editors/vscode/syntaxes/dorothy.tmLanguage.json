@@ -89,6 +89,10 @@
         {
           "name": "variable.language.this.dorothy",
           "match": "\\bthis\\b"
+        },
+        {
+          "name": "variable.language.super.dorothy",
+          "match": "\\bsuper\\b"
         }
       ]
     },
@@ -124,7 +128,7 @@
         },
         {
           "name": "storage.modifier.dorothy",
-          "match": "\\b(abstract|override)\\b"
+          "match": "\\b(abstract|override|weak)\\b"
         }
       ]
     },
