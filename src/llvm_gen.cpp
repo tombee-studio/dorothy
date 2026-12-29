@@ -7,6 +7,9 @@
 #include <iomanip>
 #include <sstream>
 #include <unistd.h>
+#ifdef _WIN32
+#include <process.h>
+#endif
 #include "../include/ast.hpp"
 
 using std::to_string;
@@ -43,11 +46,17 @@ static string c_type_to_llvm(string t) {
     if (t == "int" || t == "int32_t" || t == "uint32_t" || t == "Uint32" || t == "Sint32"
      || t == "int32" || t == "uint32" || t == "wchar_t"
      || t == "__int32_t" || t == "__uint32_t") return "i32";
+#ifdef _WIN32
+    // Windows (LLP64): C long is 32-bit
+    if (t == "long" || t == "long int" || t == "unsigned long" || t == "unsigned long int") return "i32";
+#endif
     if (t == "long" || t == "long int" || t == "long long" || t == "long long int"
      || t == "Uint64" || t == "Sint64" || t == "int64_t" || t == "uint64_t"
      || t == "int64" || t == "uint64"
      || t == "size_t" || t == "__SIZE_TYPE__" || t == "ssize_t" || t == "__SSIZE_TYPE__"
+     || t == "__size_t" || t == "__ssize_t" || t == "__ptrdiff_t" || t == "__int64"
      || t == "ptrdiff_t" || t == "__PTRDIFF_TYPE__" || t == "intptr_t" || t == "uintptr_t"
+     || t == "time_t" || t == "__time64_t"
      || t == "off_t" || t == "__off_t" || t == "__off64_t") return "i64";
     if (t == "float")  return "float";
     if (t == "double" || t == "long double") return "double";
@@ -62,7 +71,16 @@ static std::pair<string, vector<string>> parse_c_func_type(const string& type_st
     string ret_c = trim_str(type_str.substr(0, lp));
     string ret_llvm = c_type_to_llvm(ret_c);
 
-    size_t rp = type_str.rfind(')');
+    // Find the ')' matching the parameter list's '(' (the type may be followed
+    // by attributes such as "__attribute__((cdecl))" on Windows).
+    size_t rp = string::npos;
+    {
+        int d = 0;
+        for (size_t i = lp; i < type_str.size(); i++) {
+            if (type_str[i] == '(') d++;
+            else if (type_str[i] == ')' && --d == 0) { rp = i; break; }
+        }
+    }
     if (rp == string::npos || rp <= lp) return {ret_llvm, {}};
     string params_str = trim_str(type_str.substr(lp + 1, rp - lp - 1));
 
@@ -607,12 +625,25 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
 
     // Write a small C file that includes the header. The name is unique so
     // that several compilers can run at the same time.
+#ifdef _WIN32
+    const char* tmp_dir = getenv("TEMP");
+    if (!tmp_dir) tmp_dir = getenv("TMP");
+    if (!tmp_dir) tmp_dir = ".";
+    string tmp_c_path = string(tmp_dir) + "\\_dorothy_hdr_import_" + to_string(_getpid()) + ".c";
+    const char* tmp_c = tmp_c_path.c_str();
+    const char* null_dev = "NUL";
+    {
+        FILE* f = fopen(tmp_c, "w");
+        if (!f) return result;
+#else
     char tmp_c[] = "/tmp/_dorothy_hdr_import_XXXXXX.c";
+    const char* null_dev = "/dev/null";
     {
         int fd = mkstemps(tmp_c, 2);
         if (fd < 0) return result;
         FILE* f = fdopen(fd, "w");
         if (!f) { close(fd); remove(tmp_c); return result; }
+#endif
         if (header_path.rfind("./", 0) == 0 || header_path.rfind("../", 0) == 0 || header_path[0] == '/')
             fprintf(f, "#include \"%s\"\n", header_path.c_str());
         else
@@ -620,7 +651,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         fclose(f);
     }
 
-    string cmd = "clang -Xclang -ast-dump -fsyntax-only -I. -I./include -I/opt/homebrew/include -I/opt/homebrew/include/SDL2 -I/usr/local/include -I/usr/local/include/SDL2 -I/usr/include " + string(tmp_c) + " 2>/dev/null";
+    string cmd = "clang -Xclang -ast-dump -fsyntax-only -I. -I./include -I/opt/homebrew/include -I/opt/homebrew/include/SDL2 -I/usr/local/include -I/usr/local/include/SDL2 -I/usr/include \"" + string(tmp_c) + "\" 2>" + null_dev;
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) { remove(tmp_c); return result; }
 
