@@ -19,7 +19,8 @@ function tokenize(src) {
 
 const unquote = text => text.replace(/^"|"$/g, '');
 
-// 返り値: [{ kind, name, line, vars: { 名前: 初期値 }, handlers: [{ event, when, line, endLine, body }] }]
+// 返り値: [{ kind, name, line, vars: { 名前: 初期値 }, handlers: [{ event, when, line, endLine, body, args }] }]
+// args は、on command_… が読む引数 { kind: 読む関数の名前, optional: 省略できるか } を番号順に並べたもの
 function parse(src) {
     const tokens = tokenize(src);
     let pos = 0;
@@ -140,8 +141,21 @@ function parse(src) {
             next();
         } while (nest > 0 && !ended());
     }
+    // arg_text(0) は必須、arg_number(1, 省略時) は省略できる
+    function argumentsIn(part) {
+        const args = [];
+        part.forEach((t, i) => {
+            const [open, number, after] = part.slice(i + 1, i + 4);
+            if (t.kind !== 'ident' || !['arg', 'arg_text', 'arg_number'].includes(t.text)) return;
+            if (!after || open.text !== '(' || !/^[0-8]$/.test(number.text)) return;
+            const old = args[number.text];
+            args[number.text] = { kind: old ? old.kind : t.text, optional: after.text === ',' && (!old || old.optional) };
+        });
+        return args;
+    }
     function handler() {
         const line = peek().line;
+        const from = pos;
         let event = null, when = null;
         if (next().text === 'when') when = condition();
         else {
@@ -149,7 +163,7 @@ function parse(src) {
             if (accept('(')) { while (!ended() && !is(')') && !is('{')) next(); accept(')'); }
         }
         const body = block();
-        return { event, when, line, endLine: tokens[Math.max(0, pos - 1)].line, body };
+        return { event, when, line, endLine: tokens[Math.max(0, pos - 1)].line, body, args: argumentsIn(tokens.slice(from, pos)) };
     }
 
     // ui の中は、部品の on click などだけを読む

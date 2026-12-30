@@ -23,7 +23,7 @@
     "onLanguage:munchkin"
   ],
   "scripts": {
-    "test": "node --test sequence/test.js"
+    "test": "node --test sequence/test.js snippets/test.js"
   },
   "contributes": {
     "languages": [
@@ -66,6 +66,10 @@
       {
         "language": "dorothy",
         "path": "./snippets/dorothy.json"
+      },
+      {
+        "language": "munchkin",
+        "path": "./snippets/munchkin.json"
       }
     ],
     "commands": [
