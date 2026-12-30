@@ -2,6 +2,7 @@
 const vscode = require('vscode');
 const { buildIndex, buildSequence, handlerAt, findCommand } = require('./sequence/sequence');
 const { renderSvg } = require('./sequence/svg');
+const { commandsOf, typedCommand } = require('./snippets/commands');
 
 const HOVER_WIDTH = 715;
 const isMck = document => document.uri.path.endsWith('.mck');
@@ -61,6 +62,23 @@ function activate(context) {
         return new vscode.Hover(markdown, word || line.range);
     }
 
+    // .mck で定義してある @命令 を補完に出す。標準の命令は snippets/munchkin.json にある
+    async function provideCompletionItems(document, position, token) {
+        const typed = typedCommand(document.lineAt(position.line).text.slice(0, position.character));
+        if (typed === null) return null;
+        const files = await filesOf(document);
+        if (token.isCancellationRequested) return null;
+        const range = new vscode.Range(position.translate(0, -typed.length), position);
+        return commandsOf(buildIndex(files, document.uri.path), files).map(command => {
+            const item = new vscode.CompletionItem('@' + command.name, vscode.CompletionItemKind.Function);
+            item.insertText = new vscode.SnippetString(command.snippet);
+            item.range = range;
+            item.detail = command.detail;
+            item.documentation = [command.comment, vscode.workspace.asRelativePath(document.uri.with({ path: command.path }))].filter(Boolean).join('\n\n');
+            return item;
+        });
+    }
+
     // 横に出した図を、文字カーソルのある on … に合わせる
     async function refresh(target) {
         const editor = vscode.window.activeTextEditor;
@@ -96,6 +114,7 @@ function activate(context) {
     context.subscriptions.push(
         watcher, watcher.onDidChange(reload), watcher.onDidCreate(reload), watcher.onDidDelete(reload),
         vscode.languages.registerHoverProvider({ pattern: '**/*.mck' }, { provideHover }),
+        vscode.languages.registerCompletionItemProvider({ pattern: '**/*.mck' }, { provideCompletionItems }, '@'),
         vscode.commands.registerCommand('mckSequence.openPanel', openPanel),
         vscode.window.onDidChangeTextEditorSelection(schedule),
         vscode.window.onDidChangeActiveTextEditor(schedule),
