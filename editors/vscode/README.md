@@ -37,6 +37,14 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - Standard functions (`key_down`, `collides`, `count_tag`, `abs`, `min`, `max`, `clamp`, `rgb`, `rgba`), easing names (`ease_*`)
   - Dot paths (`this.Transform.x`, `ui.<ui>.<node>.<prop>`), `var` / `let` with `int` / `float` / `string` / `bool`
   - Strings with `\"` `\\` `\n` `\t` `\r` escapes, `//` and `#` line comments, compound assignment operators
+- **Code Snippets & Autocompletion** (type the first letters, then `Tab` moves between the fields):
+  - **`@` commands**: `@wait`, `@wait_event`, `@wait_signal`, `@wait_until`, `@emit`, `@focus`, `@unfocus`, `@stop_timeline`, `@next_script`, `@tween`, `@show_ui`, `@hide_ui`, `@spawn`, `@destroy`
+  - **Your own commands**: every `on command_<name>` in the open folder is offered as `@<name>`, with fields for the arguments it needs and the `//` comment above it as its description
+  - **Blocks**: `ui`, `scenario`, `entity`, `prefab`, `component-transform`, `component-rect`
+  - **Handlers**: `on`, `on-start`, `on-update`, `on-click`, `on-command`, `when`
+  - **Widgets**: `panel`, `box`, `vstack`, `hstack`, `label`, `button`, `progress_bar`
+  - **Statements**: `var`, `if`, `ifelse`, `while`, `for`
+  - **Functions**: `emit`, `key_down`, `collides`, `count_tag`, `clamp`, `abs`, `event_count`, `arg`, `arg_text`, `arg_number`, `arg_count`
 - **Language Configurations**: `//` comment toggling, bracket matching, auto-closing pairs, brace indentation
 - **Sequence Diagrams**: hover an `on …` line to see what that event does, in order, across every `.mck` file in the open folder
 
