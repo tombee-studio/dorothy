@@ -113,7 +113,7 @@ class NullChecker {
         for (auto &argument : t.generic_args) use(argument);
     }
     static bool is_this(const Expression *e) {
-        return dynamic_cast<const ThisExpr *>(e) && !dynamic_cast<const SuperExpr *>(e);
+        return dynamic_cast<const ThisExpr *>(e);
     }
     // A change to what the expression refers to is a write to the field that
     // holds it: the field itself, or an array or struct value in it. With a
@@ -232,9 +232,7 @@ class NullChecker {
                 initialized(f);
                 if (!struct_constructor) error("constructors cannot expose this or call virtual methods");
             }
-            string name = owner;
-            if (auto s = dynamic_cast<const SuperExpr *>(e)) name = s->getBaseClass();
-            return {type(struct_constructor ? VarType::STRUCT : VarType::CLASS, name)};
+            return {type(struct_constructor ? VarType::STRUCT : VarType::CLASS, owner)};
         }
         if (auto v = dynamic_cast<const Variable *>(e)) {
             auto it = f.vars.find(v->getVarName());
@@ -313,17 +311,6 @@ class NullChecker {
             ctor_arguments(c->getArgs(), it == g_struct_defs.end() ? nullptr : it->second.constructor, f, c->getStructName());
             invalidate(f);
             return {type(VarType::STRUCT, c->getStructName())};
-        }
-        if (auto c = dynamic_cast<const SuperConstructorExp *>(e)) {
-            const auto &base = g_class_defs.at(c->getBaseClass());
-            ctor_arguments(c->getArgs(), base.constructor, f, c->getBaseClass());
-            invalidate(f);
-            for (auto &field : base.fields) {
-                f.initialized.insert(field.name);
-                for (auto &name : required)
-                    if (name.compare(0, field.name.size() + 1, field.name + ".") == 0) f.initialized.insert(name);
-            }
-            return {type(VarType::LONG)};
         }
         if (auto c = dynamic_cast<const CallFuncExp *>(e)) {
             record(CodeFact::USE_FUNCTION, "", c->getId());
@@ -738,23 +725,7 @@ public:
                 if (method->class_name != owner) continue;
                 location = method->location;
                 unit = method->generated ? "" : source_name(method->name);
-                if (!c.base_class.empty()) {
-                    auto parent = g_class_defs.at(c.base_class).getMethod(method->name);
-                    if (parent) {
-                        if (parent->params.size() != method->params.size() ||
-                            reference(parent->ret_type) != reference(method->ret_type))
-                            error("override must preserve the parent reference signature");
-                        if (reference(parent->ret_type) && !parent->is_ret_nullable && method->is_ret_nullable)
-                            error("override cannot make a non-null return nullable");
-                        for (size_t i = 0; i < parent->params.size(); ++i) {
-                            if (reference(parent->params[i]->getType()) != reference(method->params[i]->getType()))
-                                error("override must preserve reference parameter types");
-                            if (reference(parent->params[i]->getType()) && parent->params[i]->isNullable() && !method->params[i]->isNullable())
-                                error("override cannot require a non-null argument accepted as nullable by its parent");
-                        }
-                    }
-                }
-                if (method->is_abstract) continue;
+                if (!method->body) continue;
                 context = owner + "." + source_name(method->name);
                 result = return_type(method);
                 body(method->body, method->params);

@@ -294,6 +294,8 @@ class Inventory {
     constructor() {
         this.items = [];
     }
+}
+impl Inventory {
     func addItem(item: Item) {
         this.items.push(item);
     }
@@ -320,6 +322,8 @@ class Grid {
     constructor() {
         this.cells = [10, 20, 30, 40];
     }
+}
+impl Grid {
     func getCell(idx: int) -> int {
         return this.cells[idx];
     }

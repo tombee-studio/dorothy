@@ -162,7 +162,6 @@ TEST(ImplTraitTest, ImplErrors) {
     expect_error(kTypes + "impl Named for Plain { func name() -> string { return \"\"; } func f() { } }", "impl.extra_method");
     expect_error(kTypes + "impl Named for Plain { func name() -> string? { return null; } }", "impl.signature");
     expect_error(kTypes + "impl Named for Plain { func name(x: int) -> string { return \"\"; } }", "impl.signature");
-    expect_error("class A { } class B: A { } impl B { }", "impl.inheritance");
 }
 
 TEST(ImplTraitTest, TraitErrors) {

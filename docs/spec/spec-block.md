@@ -257,7 +257,7 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 - ループの結果のうち、変数が一方向に変わることと `i <= n` のような範囲、2つの変数の差が変わらないこと以外
 - 契約に書かれていない、副作用のある関数の結果
 - `as` で型が違った場合の `null`
-- 経路が多すぎるか、調べる手間が上限を超える関数と、継承を使うクラス
+- 経路が多すぎるか、調べる手間が上限を超える関数
 
 分からない値でも、`if` で確かめた後は分かったことを使う。`let n: int = atoi(s); if (n > 0) a.withdraw(n);` は、コンパイル時に成り立つと分かる。
 
@@ -417,7 +417,6 @@ example "Player は位置を持つ" {
 | `spec.implementation` | `.spec.dorothy` に `impl` か通常の関数がある |
 | `spec.duplicate` | 同じ対象の `spec` が複数ある |
 | `spec.signature` | シグネチャが実装と一致しない |
-| `spec.inheritance` | 継承を使う `class` か `abstract class` に `spec` を書いた（class-impl-trait 9.3 の移行期間だけ） |
 | `spec.trait_method` | `spec T` に trait のメソッドを書いた |
 | `spec.required` | `.spec.dorothy` を import したファイル、または `--require-spec` の指定時に、`spec` がない |
 | `unimplemented` | `spec` にあるものが実装されていない |

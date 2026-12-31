@@ -106,7 +106,6 @@ static string token_text(const Token &t) {
         case Token::KW_THIS: return "this";
         case Token::KW_NULL: return "null";
         case Token::KW_POINTER: return "pointer";
-        case Token::KW_SUPER: return "super";
         case Token::TK_EQ: return "==";
         case Token::TK_NE: return "!=";
         case Token::TK_LE: return "<=";

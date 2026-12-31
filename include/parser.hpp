@@ -25,7 +25,6 @@ public:
 class Parser {
   int _pos;
   string _current_class;
-  bool _in_constructor = false;
   vector<Function *> _functions;
   map<string, StructDefInfo> _struct_defs;
   map<string, ClassDefInfo> _class_defs;
@@ -113,6 +112,7 @@ private:
 
   Function *parse_function(vector<Token> &);
   void parse_struct_def(vector<Token> &);
+  [[noreturn]] void reject_method(const vector<Token> &, const string &type_name);
   void parse_class_def(vector<Token> &);
   void parse_trait_def(vector<Token> &);
   void parse_impl(vector<Token> &);

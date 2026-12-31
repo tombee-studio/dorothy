@@ -16,7 +16,9 @@ class Item {
         this.id = id;
         this.name = name;
     }
+}
 
+impl Item {
     func describe() {
         let fmt: string = "Item(id=%d, name=%s)\n";
         printf(fmt, this.id, this.name);

@@ -1127,8 +1127,6 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         return TypeInfo{type, name, false, {}};
     };
     if (!expr) return make_type(VarType::LONG);
-    if (auto super = dynamic_cast<const SuperExpr *>(expr))
-        return make_type(VarType::CLASS, super->getBaseClass());
     if (dynamic_cast<const ThisExpr *>(expr)) {
         if (!ctx.this_class.empty()) return make_type(VarType::CLASS, ctx.this_class);
         string root = ctx.this_var.empty() ? "$this" : ctx.this_var;
@@ -1453,7 +1451,7 @@ static bool may_release(LLVMGenCtx &ctx, const Expression *expr) {
                may_release(ctx, call->getObject());
     }
     if (dynamic_cast<const Assign *>(expr) || dynamic_cast<const ClassInit *>(expr) ||
-        dynamic_cast<const StructInit *>(expr) || dynamic_cast<const SuperConstructorExp *>(expr)) return true;
+        dynamic_cast<const StructInit *>(expr)) return true;
     if (auto member = dynamic_cast<const MemberAccess *>(expr)) return may_release(ctx, member->getObject());
     if (auto index = dynamic_cast<const ArrayIndex *>(expr))
         return may_release(ctx, index->getPointer()) || may_release(ctx, index->getIndex());
@@ -1679,7 +1677,7 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
 }
 
 static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* m) {
-    if (m->is_abstract || !m->body) return;
+    if (!m->body) return;
     ctx.vars.clear();
     ctx.var_types.clear();
     ctx.const_vars.clear();
@@ -2032,7 +2030,7 @@ static void emit_all_classes(LLVMGenCtx& ctx) {
         for (auto& pair : g_class_defs) {
             const auto& cname = pair.first;
             auto& cdef = pair.second;
-            if (cdef.is_abstract) continue;
+            if (cdef.is_trait) continue;
             int n_methods = (int)cdef.vtable_methods.size();
             ctx.out << "@vtable." << cname << " = global [" << (n_methods + 1) << " x ptr] [";
             ctx.out << "ptr @" << cname << ".destructor";
@@ -2051,7 +2049,7 @@ static void emit_all_classes(LLVMGenCtx& ctx) {
         for (auto& pair : g_class_defs) {
             const auto& cname = pair.first;
             auto& cdef = pair.second;
-            if (!cdef.is_abstract) {
+            if (!cdef.is_trait) {
                 emit_class_destructor(ctx, cname, cdef);
             }
             if (cdef.constructor) {
@@ -2059,7 +2057,7 @@ static void emit_all_classes(LLVMGenCtx& ctx) {
             }
             for (auto& mpair : cdef.methods) {
                 auto* minfo = mpair.second;
-                if (minfo->class_name == cname && !minfo->is_abstract) {
+                if (minfo->class_name == cname) {
                     emit_class_method(ctx, cname, minfo);
                 }
             }
@@ -3658,8 +3656,6 @@ string ClassInit::llvm_rval(LLVMGenCtx& ctx) {
     if (!g_class_defs.count(_class_name))
         throw CompileError(("undefined class: " + _class_name).c_str());
     const auto& cdef = g_class_defs[_class_name];
-    if (cdef.is_abstract)
-        throw CompileError(("cannot instantiate abstract class: " + _class_name).c_str());
 
     // Allocate memory via malloc
     string size_ptr = ctx.fresh("size.ptr");
@@ -3946,14 +3942,7 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
     auto* minfo = cdef.getMethod(_method_name);
 
     string fn_ptr;
-    if (dynamic_cast<SuperExpr *>(_object)) {
-        if (!minfo || minfo->is_abstract || !minfo->body)
-            throw CompileError("cannot call abstract base method with super");
-        if (_args.size() != minfo->params.size())
-            throw CompileError("incorrect number of super method arguments");
-        // Bypass the receiver's vtable; inherited methods retain their defining class.
-        fn_ptr = "@" + minfo->class_name + "." + minfo->name;
-    } else if (!target.empty()) {
+    if (!target.empty()) {
         fn_ptr = "@" + minfo->class_name + "." + target;
     } else {
         // Load vtable pointer from %obj_ptr (index 0)
@@ -4229,45 +4218,6 @@ void CallMethodSt::collect_strings(LLVMGenCtx& ctx) {
 }
 
 
-
-string SuperConstructorExp::llvm_rval(LLVMGenCtx &ctx) {
-    if (ctx.this_ptr_reg.empty() || !g_class_defs.count(_base_class))
-        throw CompileError("super constructor requires a derived constructor");
-    const auto &base = g_class_defs.at(_base_class);
-    if (!base.constructor) {
-        if (!_args.empty()) throw CompileError("default base constructor takes no arguments");
-        return "0";
-    }
-    if (_args.size() != base.constructor->params.size())
-        throw CompileError("incorrect number of super constructor arguments");
-    vector<pair<string, string>> args{{"ptr", ctx.this_ptr_reg}};
-    for (int i = 0; i < (int)_args.size(); ++i) {
-        string value = _args[i]->llvm_rval(ctx);
-        own_class_temporary(ctx, _args[i], value);
-        hold_argument(ctx, _args, i, value);
-        VarType type = base.constructor->params[i].second;
-        pin_if_ref(ctx, _args[i], value, type);
-        if (type == VarType::CLASS || type == VarType::STRING || type == VarType::ARRAY || type == VarType::POINTER) {
-            string ptr = ctx.fresh("super.arg");
-            ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
-            value = ptr;
-        } else {
-            value = llvm_coerce(ctx, value, _args[i]->llvm_etype(ctx), type);
-        }
-        args.push_back({llvm_type_str(type), value});
-    }
-    ctx.out << "  call void @" << _base_class << ".constructor(";
-    for (int i = 0; i < (int)args.size(); ++i) {
-        if (i) ctx.out << ", ";
-        ctx.out << args[i].first << " " << args[i].second;
-    }
-    ctx.out << ")\n";
-    return "0";
-}
-
-void SuperConstructorExp::collect_strings(LLVMGenCtx &ctx) {
-    for (auto arg : _args) arg->collect_strings(ctx);
-}
 
 VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
     if (ctx.func_return_pointer.count(_id)) return VarType::POINTER;

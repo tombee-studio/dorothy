@@ -325,6 +325,8 @@ TEST(ConstantsTest, LLVMConstClassAndStruct) {
             constructor(p: string) {
                 this.prefix = p;
             }
+        }
+        impl Greeter {
             func greet(name: string) {
                 printf("%s %s\n", this.prefix, name);
             }

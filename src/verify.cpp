@@ -382,9 +382,6 @@ class Verifier {
     // ----- Fields -----
 
     static const vector<FieldInfo> *fields_of(const string &type) {
-        // An object of an inherited class has two types, which slots do not allow for.
-        for (auto &entry : g_class_defs)
-            if (!entry.second.base_class.empty() && (entry.first == type || entry.second.base_class == type)) throw TooComplex();
         auto s = g_struct_defs.find(type);
         if (s != g_struct_defs.end()) return &s->second.fields;
         auto c = g_class_defs.find(type);
@@ -509,7 +506,7 @@ class Verifier {
         vector<string> units;
         for (auto &entry : g_class_defs) {
             auto &c = entry.second;
-            if (c.is_trait || !(is_subclass_of(c.name, type, g_class_defs) || c.traits.count(type))) continue;
+            if (c.is_trait || !(c.name == type || c.traits.count(type))) continue;
             auto method = c.getMethod(name);
             if (method) units.push_back(method->class_name + "." + name);
         }
@@ -845,7 +842,7 @@ class Verifier {
             for (auto &n : no) out.push_back({n, integer(number(0))});
             return out;
         }
-        if (children.size() != 2) throw TooComplex(); // super(...)
+        if (children.size() != 2) throw TooComplex();
         vector<Value> lefts;
         Results out;
         auto rights = eval_both(children[0], children[1], s, lefts);

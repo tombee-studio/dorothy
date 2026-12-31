@@ -102,6 +102,8 @@ TEST(ClassTest, ParseBasicClass) {
         "        this.x = x;\n"
         "        this.y = y;\n"
         "    }\n"
+        "}\n"
+        "impl Point {\n"
         "    func sum() -> int {\n"
         "        return this.x + this.y;\n"
         "    }\n"
@@ -114,44 +116,52 @@ TEST(ClassTest, ParseBasicClass) {
     EXPECT_NO_THROW(parser.parse(tokens));
 }
 
-TEST(ClassTest, ParseInheritance) {
+static std::string parse_error(const std::string &source) {
     Lexer lexer;
     Parser parser;
-    auto tokens = lexer.lex(
-        "class Base {\n"
-        "    var id: int;\n"
-        "    constructor(id: int) { this.id = id; }\n"
-        "    func getId() -> int { return this.id; }\n"
-        "}\n"
-        "class Derived: Base {\n"
-        "    var extra: int;\n"
-        "    constructor(id: int, extra: int) {\n"
-        "        this.id = id;\n"
-        "        this.extra = extra;\n"
-        "    }\n"
-        "}\n"
-        "func main() -> int { return 0; }\n"
-    );
-    EXPECT_NO_THROW(parser.parse(tokens));
+    try {
+        auto tokens = lexer.lex(source);
+        parser.parse(tokens);
+    } catch (const ParseError &e) {
+        return e.what();
+    }
+    return "";
+}
+static void expect_parse_error(const std::string &source, const std::string &code) {
+    std::string message = parse_error(source);
+    EXPECT_NE(message.find("error[" + code + "]"), std::string::npos) << source << "\n  got: " << message;
 }
 
-TEST(ClassTest, ParseAbstractClassAndOverride) {
-    Lexer lexer;
-    Parser parser;
-    auto tokens = lexer.lex(
-        "abstract class Shape {\n"
-        "    abstract func area() -> int;\n"
+// Types hold data only: methods go into impl, and traits replace inheritance.
+TEST(ClassTest, RejectsMethodsAndInheritance) {
+    expect_parse_error("class A { var x: int; func f() -> int { return 1; } }", "class.method");
+    expect_parse_error("struct A { var x: int; func f() -> int { return 1; } }", "class.method");
+    expect_parse_error("class A { } class B: A { }", "class.inheritance");
+    expect_parse_error("class B: Missing { }", "class.inheritance");
+    expect_parse_error("abstract class A { }", "removed.keyword");
+    expect_parse_error("class A { abstract func f(); }", "removed.keyword");
+    expect_parse_error("class A { override func f() { } }", "removed.keyword");
+    expect_parse_error("class A { constructor() { super(); } }", "removed.keyword");
+    expect_parse_error("func main() -> int { return super.value(); }", "removed.keyword");
+    EXPECT_NE(parse_error("class A {\n  func f() { }\n}").find("2:3: error[class.method]: method 'f' must be written in 'impl A { ... }'"),
+              std::string::npos);
+}
+
+TEST(ClassTest, ParseTraitAndImpl) {
+    EXPECT_EQ(parse_error(
+        "trait Shape {\n"
+        "    func area() -> int;\n"
         "}\n"
-        "class Square: Shape {\n"
+        "class Square {\n"
         "    var side: int;\n"
         "    constructor(side: int) { this.side = side; }\n"
-        "    override func area() -> int {\n"
+        "}\n"
+        "impl Shape for Square {\n"
+        "    func area() -> int {\n"
         "        return this.side * this.side;\n"
         "    }\n"
         "}\n"
-        "func main() -> int { return 0; }\n"
-    );
-    EXPECT_NO_THROW(parser.parse(tokens));
+        "func main() -> int { return 0; }\n"), "");
 }
 
 TEST(ClassTest, ClassConstructorNoFuncKeyword) {
@@ -216,76 +226,41 @@ TEST(ClassTest, ClassConstructorFuncClassNameThrows) {
     EXPECT_THROW(parser.parse(tokens), ParseError);
 }
 
-TEST(ClassTest, InstantiateAbstractClassThrows) {
-    Lexer lexer;
-    Parser parser;
-    auto tokens = lexer.lex(
-        "abstract class Shape {\n"
-        "    abstract func area() -> int;\n"
+TEST(ClassTest, InstantiateTraitThrows) {
+    EXPECT_NE(parse_error(
+        "trait Shape {\n"
+        "    func area() -> int;\n"
         "}\n"
         "func main() -> int {\n"
-        "    var s: Shape = Shape();\n"
+        "    var s: any Shape = Shape();\n"
         "    return 0;\n"
-        "}\n"
-    );
-    EXPECT_THROW(parser.parse(tokens), ParseError);
+        "}\n").find("cannot create an instance of trait"), std::string::npos);
 }
 
-TEST(ClassTest, UnimplementedAbstractMethodThrows) {
-    Lexer lexer;
-    Parser parser;
-    auto tokens = lexer.lex(
-        "abstract class Shape {\n"
-        "    abstract func area() -> int;\n"
+TEST(ClassTest, UnimplementedTraitMethodThrows) {
+    expect_parse_error(
+        "trait Shape {\n"
+        "    func area() -> int;\n"
         "}\n"
-        "class Incomplete: Shape {\n"
+        "class Incomplete {\n"
         "    var side: int;\n"
         "    constructor(side: int) { this.side = side; }\n"
         "}\n"
-        "func main() -> int { return 0; }\n"
-    );
-    EXPECT_THROW(parser.parse(tokens), ParseError);
+        "impl Shape for Incomplete { }\n"
+        "func main() -> int { return 0; }\n", "impl.missing_method");
 }
 
-TEST(ClassTest, InvalidOverrideMethodThrows) {
-    Lexer lexer;
-    Parser parser;
-    auto tokens = lexer.lex(
-        "class Base {\n"
-        "    constructor() {}\n"
+TEST(ClassTest, ImplMethodNotInTraitThrows) {
+    expect_parse_error(
+        "trait Base { }\n"
+        "class Derived { }\n"
+        "impl Base for Derived {\n"
+        "    func notInBase() -> int { return 1; }\n"
         "}\n"
-        "class Derived: Base {\n"
-        "    constructor() {}\n"
-        "    override func notInBase() -> int { return 1; }\n"
-        "}\n"
-        "func main() -> int { return 0; }\n"
-    );
-    EXPECT_THROW(parser.parse(tokens), ParseError);
+        "func main() -> int { return 0; }\n", "impl.extra_method");
 }
 
-TEST(ClassTest, AbstractMethodInConcreteClassThrows) {
-    Lexer lexer;
-    Parser parser;
-    auto tokens = lexer.lex(
-        "class Concrete {\n"
-        "    abstract func foo() -> int;\n"
-        "}\n"
-        "func main() -> int { return 0; }\n"
-    );
-    EXPECT_THROW(parser.parse(tokens), ParseError);
-}
 
-TEST(ClassTest, InheritUndefinedClassThrows) {
-    Lexer lexer;
-    Parser parser;
-    auto tokens = lexer.lex(
-        "class Derived: NonExistentBase {\n"
-        "    constructor() {}\n"
-        "}\n"
-        "func main() -> int { return 0; }\n"
-    );
-    EXPECT_THROW(parser.parse(tokens), ParseError);
-}
 
 // ==========================================
 // 3. LLVM IR 生成検証
@@ -296,6 +271,8 @@ TEST(ClassTest, LLVMEmitClassAndVTable) {
         "class Animal {\n"
         "    var age: int;\n"
         "    constructor(age: int) { this.age = age; }\n"
+        "}\n"
+        "impl Animal {\n"
         "    func speak() -> int { return 42; }\n"
         "}\n"
         "func main() -> int {\n"
@@ -343,6 +320,8 @@ TEST(ClassTest, ExecClassMethod) {
         "class Calculator {\n"
         "    var base: int;\n"
         "    constructor(b: int) { this.base = b; }\n"
+        "}\n"
+        "impl Calculator {\n"
         "    func add(v: int) -> int { return this.base + v; }\n"
         "    func mul(v: int) -> int { return this.base * v; }\n"
         "}\n"
@@ -387,20 +366,26 @@ TEST(ClassTest, ExecPassByReferenceFunctionArg) {
     EXPECT_EQ(run_llvm(src), 20);
 }
 
-// 継承（基底クラスのフィールドとメソッド呼び出し）
-TEST(ClassTest, ExecInheritanceBasic) {
+// 共通データをフィールドに持つ
+TEST(ClassTest, ExecSharedDataInAField) {
     std::string src =
         "class Person {\n"
         "    var age: int;\n"
         "    constructor(age: int) { this.age = age; }\n"
+        "}\n"
+        "impl Person {\n"
         "    func getAge() -> int { return this.age; }\n"
         "}\n"
-        "class Employee: Person {\n"
+        "class Employee {\n"
+        "    var person: Person;\n"
         "    var salary: int;\n"
         "    constructor(age: int, salary: int) {\n"
-        "        this.age = age;\n"
+        "        this.person = Person(age);\n"
         "        this.salary = salary;\n"
         "    }\n"
+        "}\n"
+        "impl Employee {\n"
+        "    func getAge() -> int { return this.person.getAge(); }\n"
         "    func getSalary() -> int { return this.salary; }\n"
         "}\n"
         "func main() -> int {\n"
@@ -410,18 +395,19 @@ TEST(ClassTest, ExecInheritanceBasic) {
     EXPECT_EQ(run_llvm(src), 100);
 }
 
-// メソッドオーバーライドと多態性（Polymorphism）
-TEST(ClassTest, ExecMethodOverridePolymorphism) {
+// デフォルト実装と置き換え
+TEST(ClassTest, ExecDefaultMethodAndReplacement) {
     std::string src =
-        "class Base {\n"
-        "    constructor() {}\n"
+        "trait Computes {\n"
         "    func compute() -> int { return 10; }\n"
         "}\n"
-        "class Derived: Base {\n"
-        "    constructor() {}\n"
-        "    override func compute() -> int { return 25; }\n"
+        "class Base { }\n"
+        "class Derived { }\n"
+        "impl Computes for Base { }\n"
+        "impl Computes for Derived {\n"
+        "    func compute() -> int { return 25; }\n"
         "}\n"
-        "func evaluate(b: Base) -> int {\n"
+        "func evaluate(b: any Computes) -> int {\n"
         "    return b.compute();\n"
         "}\n"
         "func main() -> int {\n"
@@ -432,24 +418,28 @@ TEST(ClassTest, ExecMethodOverridePolymorphism) {
     EXPECT_EQ(run_llvm(src), 35);
 }
 
-// 抽象クラスと抽象メソッドの実装
-TEST(ClassTest, ExecAbstractClassPolymorphism) {
+// trait の実装と多態性
+TEST(ClassTest, ExecTraitPolymorphism) {
     std::string src =
-        "abstract class Shape {\n"
-        "    abstract func area() -> int;\n"
+        "trait Shape {\n"
+        "    func area() -> int;\n"
         "}\n"
-        "class Rectangle: Shape {\n"
+        "class Rectangle {\n"
         "    var w: int;\n"
         "    var h: int;\n"
         "    constructor(w: int, h: int) { this.w = w; this.h = h; }\n"
-        "    override func area() -> int { return this.w * this.h; }\n"
         "}\n"
-        "class Square: Shape {\n"
+        "impl Shape for Rectangle {\n"
+        "    func area() -> int { return this.w * this.h; }\n"
+        "}\n"
+        "class Square {\n"
         "    var side: int;\n"
         "    constructor(side: int) { this.side = side; }\n"
-        "    override func area() -> int { return this.side * this.side; }\n"
         "}\n"
-        "func getArea(s: Shape) -> int {\n"
+        "impl Shape for Square {\n"
+        "    func area() -> int { return this.side * this.side; }\n"
+        "}\n"
+        "func getArea(s: any Shape) -> int {\n"
         "    return s.area();\n"
         "}\n"
         "func main() -> int {\n"
@@ -460,38 +450,25 @@ TEST(ClassTest, ExecAbstractClassPolymorphism) {
     EXPECT_EQ(run_llvm(src), 37);
 }
 
-// 多段継承（A -> B -> C）
-TEST(ClassTest, ExecMultiLevelInheritance) {
+// any 型のフィールドへの委譲
+TEST(ClassTest, ExecDelegationThroughAnyFields) {
     std::string src =
-        "class Level1 {\n"
-        "    var a: int;\n"
-        "    constructor(a: int) { this.a = a; }\n"
-        "    func val() -> int { return this.a; }\n"
-        "}\n"
-        "class Level2: Level1 {\n"
+        "trait Valued { func val() -> int; }\n"
+        "class Level1 { var a: int; constructor(a: int) { this.a = a; } }\n"
+        "impl Valued for Level1 { func val() -> int { return this.a; } }\n"
+        "class Level2 {\n"
+        "    var inner: any Valued;\n"
         "    var b: int;\n"
-        "    constructor(a: int, b: int) {\n"
-        "        this.a = a;\n"
-        "        this.b = b;\n"
-        "    }\n"
-        "    override func val() -> int { return this.a + this.b; }\n"
+        "    constructor(inner: any Valued, b: int) { this.inner = inner; this.b = b; }\n"
         "}\n"
-        "class Level3: Level2 {\n"
-        "    var c: int;\n"
-        "    constructor(a: int, b: int, c: int) {\n"
-        "        this.a = a;\n"
-        "        this.b = b;\n"
-        "        this.c = c;\n"
-        "    }\n"
-        "    override func val() -> int { return this.a + this.b + this.c; }\n"
-        "}\n"
-        "func getVal(l: Level1) -> int {\n"
+        "impl Valued for Level2 { func val() -> int { return this.inner.val() + this.b; } }\n"
+        "func getVal(l: any Valued) -> int {\n"
         "    return l.val();\n"
         "}\n"
         "func main() -> int {\n"
         "    var l1: Level1 = Level1(1);\n"
-        "    var l2: Level2 = Level2(1, 10);\n"
-        "    var l3: Level3 = Level3(1, 10, 100);\n"
+        "    var l2: Level2 = Level2(l1, 10);\n"
+        "    var l3: Level2 = Level2(l2, 100);\n"
         "    return getVal(l1) + getVal(l2) + getVal(l3);\n" // 1 + 11 + 111 = 123
         "}\n";
     EXPECT_EQ(run_llvm(src), 123);
@@ -572,28 +549,30 @@ TEST(ClassTest, ExecFunctionReturnOwnershipTransfer) {
     EXPECT_EQ(run_llvm(src), 150);
 }
 
-// 多態性（基底クラス参照経由）での派生クラスデストラクタ呼び出し
+// 多態性（any 経由）でのデストラクタ呼び出し
 TEST(ClassTest, ExecPolymorphicDestructorWithFields) {
     std::string src =
-        "abstract class BaseObj {\n"
-        "    abstract func getVal() -> int;\n"
+        "trait Valued {\n"
+        "    func getVal() -> int;\n"
         "}\n"
         "class ChildObj {\n"
         "    var score: int;\n"
         "    constructor(s: int) { this.score = s; }\n"
         "}\n"
-        "class DerivedObj: BaseObj {\n"
+        "class DerivedObj {\n"
         "    var child: ChildObj;\n"
         "    constructor(c: ChildObj) { this.child = c; }\n"
-        "    override func getVal() -> int { return this.child.score; }\n"
         "}\n"
-        "func calc(b: BaseObj) -> int {\n"
+        "impl Valued for DerivedObj {\n"
+        "    func getVal() -> int { return this.child.score; }\n"
+        "}\n"
+        "func calc(b: any Valued) -> int {\n"
         "    return b.getVal();\n"
         "}\n"
         "func main() -> int {\n"
         "    var c: ChildObj = ChildObj(77);\n"
         "    var d: DerivedObj = DerivedObj(c);\n"
-        "    var b: BaseObj = d;\n"
+        "    var b: any Valued = d;\n"
         "    return calc(b);\n" // 77
         "}\n";
     EXPECT_EQ(run_llvm(src), 77);
@@ -626,128 +605,85 @@ TEST(ClassTest, ExecMassiveDynamicCreationInLoop) {
     EXPECT_EQ(run_llvm(src), 50);
 }
 
-// super binds to the lexical parent and bypasses virtual dispatch.
-TEST(ClassSuperTest, ConstructorAndMethodChain) {
+TEST(TraitMethodTest, DelegationChain) {
     EXPECT_EQ(run_llvm(
-        "class Base { var x: int; constructor(x: int) { this.x = x; } "
-        "func value(n: int) -> int { return this.x + n; } } "
-        "class Child: Base { var y: int; "
-        "constructor(x: int, y: int) { super(x); this.y = y; } "
-        "override func value(n: int) -> int { return super.value(n) + this.y; } } "
-        "class Leaf: Child { constructor(x: int, y: int) { super(x, y); } "
-        "override func value(n: int) -> int { return super.value(n) + 1; } } "
+        "class Base { var x: int; constructor(x: int) { this.x = x; } } "
+        "impl Base { func value(n: int) -> int { return this.x + n; } } "
+        "class Child { var base: Base; var y: int; "
+        "constructor(x: int, y: int) { this.base = Base(x); this.y = y; } } "
+        "impl Child { func value(n: int) -> int { return this.base.value(n) + this.y; } } "
+        "class Leaf { var child: Child; constructor(x: int, y: int) { this.child = Child(x, y); } } "
+        "impl Leaf { func value(n: int) -> int { return this.child.value(n) + 1; } } "
         "func main() -> int { var c = Leaf(10, 20); return c.value(3); }"), 34);
 }
 
-TEST(ClassSuperTest, InheritedMethodUsesDefiningClass) {
+TEST(TraitMethodTest, DefaultMethodCallsTheReplacement) {
     EXPECT_EQ(run_llvm(
-        "class A { func value() -> int { return 10; } } "
-        "class B: A {} "
-        "class C: B { override func value() -> int { return super.value() + 2; } } "
-        "func main() -> int { var c = C(); return c.value(); }"), 12);
-}
-
-TEST(ClassSuperTest, BaseCallPreservesVirtualDispatchInsideParent) {
-    EXPECT_EQ(run_llvm(
-        "class A { func value() -> int { return this.extra() + 1; } "
+        "trait T { func value() -> int { return this.extra() + 1; } "
         "func extra() -> int { return 2; } } "
-        "class B: A { override func value() -> int { return super.value() + 3; } "
-        "override func extra() -> int { return 10; } } "
-        "func main() -> int { var b = B(); return b.value(); }"), 14);
+        "class A {} impl T for A {} "
+        "class B {} impl T for B { func extra() -> int { return 10; } } "
+        "func main() -> int { var a = A(); var b: any T = B(); return a.value() * 10 + b.value(); }"), 41);
 }
 
-TEST(ClassSuperTest, DefaultBaseConstructorAndStringArguments) {
+TEST(TraitMethodTest, DoubleReturnPreservesFractionAcrossDispatch) {
     EXPECT_EQ(run_llvm(
-        "class A {} class B: A { constructor() { super(); } } "
-        "class Text { var text: string; constructor(text: string) { this.text = text; } "
-        "func length() -> int { if(this.text == \"hello\") { return 5; } return 0; } } "
-        "class Message: Text { constructor() { super(\"hello\"); } "
-        "override func length() -> int { return super.length(); } } "
-        "func main() -> int { var b = B(); var m = Message(); return m.length(); }"), 5);
+        "trait T { func value() -> double { return 1.25; } "
+        "func twice() -> double { return this.value() * 2; } } "
+        "class Leaf {} impl T for Leaf {} "
+        "func total(t: any T) -> int { return (t.twice() + 0.75) * 20; } "
+        "func main() -> int { return total(Leaf()); }"), 65);
 }
 
-TEST(ClassSuperTest, InvalidContexts) {
-    for (const auto &source : {
-        "func main() -> int { return super.value(); }",
-        "class A { constructor() { super(); } }",
-        "class A {} class B: A { func f() -> int { super(); return 0; } }",
-        "class A {} class B: A { constructor() { super; } }",
-        "struct A { constructor() { super(); } }"}) {
-        Lexer lexer; Parser parser;
-        auto tokens = lexer.lex(source);
-        EXPECT_THROW(parser.parse(tokens), ParseError) << source;
-    }
-}
-
-TEST(ClassSuperTest, InvalidTargetsAndArgumentCounts) {
-    for (const auto &source : {
-        "class A {} class B: A { constructor() { super(1); } } func main() -> int { return 0; }",
-        "class A { constructor(x: int) {} } class B: A { constructor() { super(); } } func main() -> int { return 0; }",
-        "class A {} class B: A { func f() -> int { return super.missing(); } } func main() -> int { return 0; }",
-        "class A { func f(x: int) -> int { return x; } } class B: A { override func f(x: int) -> int { return super.f(); } } func main() -> int { return 0; }",
-        "abstract class A { abstract func f() -> int; } class B: A { override func f() -> int { return super.f(); } } func main() -> int { return 0; }"}) {
-        EXPECT_THROW(llvm_emit_ir(source), CompileError) << source;
-    }
-}
-
-TEST(ClassSuperTest, DoubleReturnPreservesFractionAcrossParentChain) {
+TEST(TraitMethodTest, FloatConstructorAndMethodConversions) {
     EXPECT_EQ(run_llvm(
-        "class Base { func value() -> double { return 1.25; } } "
-        "class Child: Base { override func value() -> double { return super.value() * 2; } } "
-        "class Leaf: Child { override func value() -> double { return super.value() + 0.75; } } "
-        "func main() -> int { var c = Leaf(); return c.value() * 20; }"), 65);
-}
-
-TEST(ClassSuperTest, FloatConstructorAndMethodConversions) {
-    EXPECT_EQ(run_llvm(
-        "class Base { var value: float; constructor(value: float) { this.value = value; } "
-        "func amount() -> float { return this.value; } } "
-        "class Child: Base { constructor(value: double) { super(value); } "
-        "override func amount() -> float { return super.amount() + 0.5; } } "
+        "trait T { func amount() -> float; } "
+        "class Base { var value: float; constructor(value: float) { this.value = value; } } "
+        "impl T for Base { func amount() -> float { return this.value; } } "
+        "class Child { var base: any T; constructor(value: double) { this.base = Base(value); } } "
+        "impl T for Child { func amount() -> float { return this.base.amount() + 0.5; } } "
         "func main() -> int { var c = Child(1.25); return c.amount() * 100; }"), 175);
 }
 
-TEST(ClassSuperTest, DoubleParentCallRetainsVirtualDispatch) {
+TEST(TraitMethodTest, DoubleDefaultCallsTheReplacement) {
     EXPECT_EQ(run_llvm(
-        "class Base { func part() -> double { return 1.5; } "
-        "func value() -> double { return this.part() + 0.25; } } "
-        "class Child: Base { override func part() -> double { return 2.5; } "
-        "override func value() -> double { return super.value() + 0.25; } } "
-        "func main() -> int { var c = Child(); return c.value() * 10; }"), 30);
+        "trait T { func part() -> double { return 1.5; } "
+        "func value() -> double { return this.part() + 0.5; } } "
+        "class Child {} impl T for Child { func part() -> double { return 2.5; } } "
+        "func main() -> int { var c: any T = Child(); return c.value() * 10; }"), 30);
 }
 
-TEST(ClassSuperTest, FloatingMethodCanWidenIntegerAndFallThrough) {
+TEST(TraitMethodTest, FloatingMethodCanWidenIntegerAndFallThrough) {
     EXPECT_EQ(run_llvm(
-        "class Base { func integer() -> double { return 2; } "
+        "trait T { func integer() -> double { return 2; } "
         "func empty() -> float {} } "
-        "class Child: Base { func value() -> int { return super.integer() * 10 + super.empty(); } } "
+        "class Child {} impl T for Child {} "
+        "impl Child { func value() -> int { return this.integer() * 10 + this.empty(); } } "
         "func ordinary() -> int { return 3; } "
         "func main() -> int { var c = Child(); return c.value() + ordinary(); }"), 23);
 }
 
-TEST(ClassSuperTest, FloatingParentUsesDoubleReturnABI) {
+TEST(TraitMethodTest, FloatingMethodsUseDoubleReturnABI) {
     auto ir = llvm_emit_ir(
-        "class Base { func value() -> double { return 1.25; } } "
-        "class Child: Base { override func value() -> double { return super.value() + 0.5; } } "
-        "func main() -> int { var c = Child(); return c.value(); }");
+        "trait T { func value() -> double; } "
+        "class Base {} impl T for Base { func value() -> double { return 1.25; } } "
+        "func main() -> int { var c: any T = Base(); return c.value(); }");
     EXPECT_NE(ir.find("define double @Base.value(ptr %this)"), std::string::npos);
-    EXPECT_NE(ir.find("call double (ptr) @Base.value("), std::string::npos);
+    EXPECT_NE(ir.find("call double (ptr) %"), std::string::npos);
 }
 
-TEST(ClassSuperTest, RejectsIncompatibleFloatingOverrideABI) {
-    for (const auto &source : {
-        "class Base { func value() -> double { return 1.25; } } class Child: Base { override func value() -> int { return 2; } }",
-        "class Base { func value() -> int { return 1; } } class Child: Base { override func value() -> float { return 2.5; } }",
-        "class Base { func value(x: double) -> int { return 1; } } class Child: Base { override func value(x: float) -> int { return 2; } }"}) {
-        Lexer lexer; Parser parser;
-        auto tokens = lexer.lex(source);
-        EXPECT_THROW(parser.parse(tokens), ParseError) << source;
-    }
+TEST(TraitMethodTest, RejectsIncompatibleFloatingSignatures) {
+    const std::string child = "class Child {} impl T for Child ";
+    expect_parse_error("trait T { func value() -> double; } " + child + "{ func value() -> int { return 2; } }", "impl.signature");
+    expect_parse_error("trait T { func value() -> int; } " + child + "{ func value() -> float { return 2.5; } }", "impl.signature");
+    expect_parse_error("trait T { func value(x: double) -> int; } " + child + "{ func value(x: float) -> int { return 2; } }",
+                       "impl.signature");
 }
+
 TEST(NestedReceiverTest, ClassInsideDeepStructPathMutatesOnlySelectedReceiver) {
     EXPECT_EQ(run_llvm(
         "class Counter { var value: int; constructor(v: int) { this.value = v; } "
-        "func add(n: int) -> int { this.value = this.value + n; return this.value; } } "
+        "} impl Counter { func add(n: int) -> int { this.value = this.value + n; return this.value; } } "
         "struct Leaf { var counter: Counter; constructor() { this.counter = Counter(5); } } "
         "struct Branch { var leaf: Leaf; constructor() { this.leaf.counter = Counter(5); } } "
         "struct Root { var branch: Branch; var sibling: Counter; constructor() { "
@@ -756,25 +692,26 @@ TEST(NestedReceiverTest, ClassInsideDeepStructPathMutatesOnlySelectedReceiver) {
         "return changed + root.sibling.value; }"), 106);
 }
 
-TEST(NestedReceiverTest, NestedThisReceiverPreservesInheritanceAndLexicalSuper) {
+TEST(NestedReceiverTest, NestedThisReceiverKeepsDispatchAndSiblings) {
     EXPECT_EQ(run_llvm(
-        "class Base { var value: int; constructor(v: int) { this.value = v; } "
-        "func add(n: int) -> int { this.value = this.value + n; return this.value; } } "
-        "class Child: Base { constructor(v: int) { super(v); } "
-        "override func add(n: int) -> int { return super.add(n) + 10; } } "
-        "class Holder { var selected: Child; var sibling: Base; constructor() { "
-        "this.selected = Child(3); this.sibling = Base(80); } "
-        "func update(n: int) -> int { return this.selected.add(n) + this.sibling.value; } } "
+        "trait Adds { func add(n: int) -> int; } "
+        "class Base { var value: int; constructor(v: int) { this.value = v; } } "
+        "impl Adds for Base { func add(n: int) -> int { this.value = this.value + n; return this.value; } } "
+        "class Child { var base: Base; constructor(v: int) { this.base = Base(v); } } "
+        "impl Adds for Child { func add(n: int) -> int { return this.base.add(n) + 10; } } "
+        "class Holder { var selected: any Adds; var sibling: Base; constructor() { "
+        "this.selected = Child(3); this.sibling = Base(80); } } "
+        "impl Holder { func update(n: int) -> int { return this.selected.add(n) + this.sibling.value; } } "
         "func main() -> int { var h = Holder(); return h.update(2); }"), 95);
 }
 
 TEST(NestedReceiverTest, NestedNullableReceiversRequireGuards) {
     EXPECT_THROW(llvm_emit_ir(
-        "class Counter { func value() -> int { return 1; } } "
+        "class Counter { } impl Counter { func value() -> int { return 1; } } "
         "struct Holder { var counter: Counter?; } "
         "func main() -> int { var h = Holder(); return h.counter.value(); }"), CompileError);
     EXPECT_EQ(run_llvm(
-        "class Counter { func value() -> int { return 7; } } "
+        "class Counter { } impl Counter { func value() -> int { return 7; } } "
         "struct Holder { var counter: Counter?; } "
         "func main() -> int { var h = Holder(); h.counter = Counter(); "
         "if(h.counter == null) { return 0; } return h.counter.value(); }"), 7);
@@ -786,11 +723,11 @@ TEST(NestedReceiverTest, InvalidNestedReceiversReportCompileErrors) {
         "func main() -> int { var o = Outer(); return o.inner.missing.value(); }",
         "struct Inner { var value: int; } struct Outer { var inner: Inner; } "
         "func main() -> int { var o = Outer(); return o.inner.value.method(); }",
-        "class Counter { func value(n: int) -> int { return n; } } "
+        "class Counter { } impl Counter { func value(n: int) -> int { return n; } } "
         "struct Inner { var counter: Counter?; } struct Outer { var inner: Inner; } "
         "func main() -> int { var o = Outer(); o.inner.counter = Counter(); "
         "return o.inner.counter.missing(); }",
-        "class Counter { func value(n: int) -> int { return n; } } "
+        "class Counter { } impl Counter { func value(n: int) -> int { return n; } } "
         "struct Inner { var counter: Counter?; } struct Outer { var inner: Inner; } "
         "func main() -> int { var o = Outer(); o.inner.counter = Counter(); "
         "return o.inner.counter.value(); }"}) {
@@ -801,12 +738,12 @@ TEST(NestedReceiverTest, InvalidNestedReceiversReportCompileErrors) {
 TEST(NestedReceiverTest, ClassOwnedStructStorageSupportsMixedNestedPaths) {
     EXPECT_EQ(run_llvm(
         "class Counter { var value: int; constructor(v: int) { this.value = v; } "
-        "func add(n: int) -> int { this.value = this.value + n; return this.value; } } "
+        "} impl Counter { func add(n: int) -> int { this.value = this.value + n; return this.value; } } "
         "struct Leaf { var counter: Counter; constructor() { this.counter = Counter(4); } } "
         "struct Branch { var leaf: Leaf; constructor() { this.leaf.counter = Counter(4); } } "
         "class Holder { var selected: Branch; var sibling: Counter; constructor() { "
         "this.selected.leaf.counter = Counter(4); this.sibling = Counter(80); } "
-        "func update() -> int { return this.selected.leaf.counter.add(3); } } "
+        "} impl Holder { func update() -> int { return this.selected.leaf.counter.add(3); } } "
         "func main() -> int { var h = Holder(); var alias = h; "
         "var changed = alias.update(); return changed + h.selected.leaf.counter.value + h.sibling.value; }"), 94);
 }
@@ -814,7 +751,7 @@ TEST(NestedReceiverTest, ClassOwnedStructStorageSupportsMixedNestedPaths) {
 TEST(NestedReceiverTest, RetainedClassLeafSurvivesClassOwnedStructDestruction) {
     EXPECT_EQ(run_llvm(
         "class Counter { var value: int; constructor(v: int) { this.value = v; } "
-        "func valueOf() -> int { return this.value; } } "
+        "} impl Counter { func valueOf() -> int { return this.value; } } "
         "struct Inner { var counter: Counter; constructor() { this.counter = Counter(42); } } "
         "class Holder { var inner: Inner; constructor() { this.inner.counter = Counter(42); } } "
         "func keep() -> Counter { var h = Holder(); var saved = h.inner.counter; return saved; } "
@@ -829,11 +766,11 @@ TEST(NestedReceiverTest, WholeClassOwnedStructCopiesAreRejectedClearly) {
 
 TEST(NestedReceiverTest, StructBackingOwnerSurvivesArgumentEvaluation) {
     EXPECT_EQ(run_llvm(
-        "struct Counter { var value: int; func add(n: int) -> int { "
+        "struct Counter { var value: int; } impl Counter { func add(n: int) -> int { "
         "this.value = this.value + n; return this.value; } } "
         "class Owner { var branch: Counter; constructor() { this.branch.value = 41; } } "
         "class Holder { var owner: Owner?; constructor() { this.owner = Owner(); } "
-        "func drop() -> int { this.owner = null; return 1; } } "
+        "} impl Holder { func drop() -> int { this.owner = null; return 1; } } "
         "func main() -> int { var h = Holder(); if(h.owner == null) { return 0; } "
         "return h.owner.branch.add(h.drop()); }"), 42);
 }
@@ -841,11 +778,11 @@ TEST(NestedReceiverTest, StructBackingOwnerSurvivesArgumentEvaluation) {
 TEST(NestedReceiverTest, ClassLeafReceiverSurvivesArgumentEvaluation) {
     EXPECT_EQ(run_llvm(
         "class Node { var value: int; constructor() { this.value = 41; } "
-        "func add(n: int) -> int { return this.value + n; } } "
+        "} impl Node { func add(n: int) -> int { return this.value + n; } } "
         "struct Branch { var node: Node?; } "
         "class Owner { var branch: Branch; constructor() { this.branch.node = Node(); } } "
         "class Holder { var owner: Owner?; constructor() { this.owner = Owner(); } "
-        "func drop() -> int { this.owner = null; return 1; } } "
+        "} impl Holder { func drop() -> int { this.owner = null; return 1; } } "
         "func main() -> int { var h = Holder(); if(h.owner == null) { return 0; } "
         "if(h.owner.branch.node == null) { return 0; } return h.owner.branch.node.add(h.drop()); }"), 42);
 }
@@ -855,7 +792,7 @@ TEST(NestedReceiverTest, StructFieldAssignmentPinsOwnerAcrossRightHandSide) {
         "struct Counter { var value: int; } "
         "class Owner { var branch: Counter; } "
         "class Holder { var owner: Owner?; constructor() { this.owner = Owner(); } "
-        "func drop() -> int { this.owner = null; return 41; } } "
+        "} impl Holder { func drop() -> int { this.owner = null; return 41; } } "
         "func main() -> int { var h = Holder(); if(h.owner == null) { return 0; } "
         "var result = (h.owner.branch.value = h.drop()); return result; }"), 41);
 }
