@@ -213,12 +213,16 @@ void Parser::reset() {
     g_contracts = ContractState();
 }
 
-void Parser::check_program() {
+void Parser::resolve_specs() {
     resolve_impls();
     for (auto &tokens : _spec_tokens) {
         _pos = 0;
         _specs.push_back(parse_spec(tokens));
     }
+}
+
+void Parser::check_program() {
+    resolve_specs();
     std::set<string> names;
     for (auto &tokens : _example_tokens) {
         if (!names.insert(tokens[0].file + "\n" + tokens[1].id).second)
@@ -270,6 +274,18 @@ vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) 
 }
 
 vector<Function *> Parser::parse_file(const string &filepath) {
+    load_file(filepath);
+    check_program();
+    return _functions;
+}
+
+const vector<SpecDef> &Parser::parse_specs(const string &filepath) {
+    load_file(filepath);
+    resolve_specs();
+    return _specs;
+}
+
+void Parser::load_file(const string &filepath) {
     fs::path p(filepath);
     if (!fs::exists(p)) {
         throw runtime_error("file not found: " + filepath);
@@ -289,8 +305,6 @@ vector<Function *> Parser::parse_file(const string &filepath) {
 
     string base_dir = p.parent_path().string();
     parse_top_level(tokens, base_dir);
-    check_program();
-    return _functions;
 }
 
 void Parser::parse_struct_def(vector<Token> &tokens) {

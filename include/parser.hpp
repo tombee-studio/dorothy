@@ -83,6 +83,8 @@ class Parser {
 public:
   vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
   vector<Function *> parse_file(const string &filepath);
+  // The specs of a program, without checking that the program follows them.
+  const vector<SpecDef> &parse_specs(const string &filepath);
   const map<string, StructDefInfo> &getStructDefs() const {
     return _struct_defs;
   }
@@ -120,6 +122,8 @@ private:
   void add_method(MethodInfo *, const Token &at);
   void resolve_impls();
   void assign_trait_slots();
+  void load_file(const string &filepath);
+  void resolve_specs();
   void check_program();
   void reset();
   bool at_word(const vector<Token> &, const char *word) const;
