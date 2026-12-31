@@ -106,6 +106,39 @@ TEST(MunchkinCheckTest, ReportsTheLineOfTheMistake) {
       "");
 }
 
+TEST(MunchkinCheckTest, ReadsParametersAndTypes) {
+  const std::string slime = "prefab slime { component Transform { x: 1 } var hp: int = 1; } entity box { var w: int = 1; } ";
+  const std::string heal = slime + "scenario a { command heal(target: slime, n: number = clamp(1, 0, 2)) { target.hp += n; target.Transform.x = target.hp; } ";
+  const std::string say = "scenario a { command say(text: string, n: int = 1) { @wait n; } ";
+  expect_checks(
+      {{say + "on start() { while (true) { @say \"a\"; @say \"a\", 2; } } on hit(a, b: number, c: bool = true) { } command none { } }", ""},
+       {heal + "on start { @heal slime_1; @heal \"slime_2\", 3; } on up { @heal this; } on x(who: entity) { @heal who; who.any = 1; } }", ""},
+       {"scenario a { command play(v: voice) { } on start { @play \"x\"; } }", ""},
+       {say + "on start { @say; } }", "arguments for @say"},
+       {say + "on start { @say \"a\", 1, 2; } }", "arguments for @say"},
+       {say + "on start { @say 5; } }", "@say needs a text"},
+       {say + "on start { @say \"a\", \"b\"; } }", "@say needs a number"},
+       {say + "on start { @say \"a\", 1.5; } }", "@say needs a whole number"},
+       {"scenario a { command x(t: strin) { } }", "unknown type 'strin'"},
+       {"scenario a { on x(t: strin) { } }", "unknown type 'strin'"},
+       {"scenario a { command x(t) { } }", "'t' needs a type"},
+       {"scenario a { command x(t: int, t: int) { } }", "'t' is defined twice"},
+       {"scenario a { command x(t: int = 1, u: int) { } }", "'u' needs a value after ="},
+       {"scenario a { command x(t: int = ) { } }", "of 't' is missing"},
+       {"scenario a { command x(t: int = \"a\") { } }", "t needs a number"},
+       {"scenario a { on x(1) { } }", "the parameter has no name"},
+       {"scenario a { command x(t: int { } }", "')' is missing"},
+       {"scenario a { command x(t: int) { @wait arg(1); } }", "does not have"},
+       {"scenario a { command x() { } on command_x { } }", "collect"},
+       {"scenario a { command x() { @x; } }", "settle"},
+       {heal + "on start { @heal box; } }", "'box' is not one"},
+       {heal + "on start { @heal \"slmie_1\"; } }", "'slmie_1' is not one"},
+       {heal + "on start { @heal slime; } }", "'slime' is not one"},
+       {slime + "scenario a { on x(t: slime) { t.hq = 1; } }", "'hq' in slime"},
+       {slime + "scenario a { on x(t: slime) { @wait 1 + t.hq; } }", "'hq' in slime"}},
+      "    table.declareType(\"voice\", 4);");
+}
+
 TEST(MunchkinCheckTest, HostsCanTightenTheRules) {
   expect_checks(
       {{"scenario a { on start { @say \"hi\"; } on command_say { @wait arg_number(1, 1); emit_text = arg_text(0); } }", ""},

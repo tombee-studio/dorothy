@@ -155,9 +155,9 @@
     "body": ["on click {", "\temit(\"${1:event_name}\");", "}"],
     "description": "button が押された時のハンドラ"
   },
-  "On Command": {
-    "prefix": "on-command",
-    "body": ["on command_${1:name} {", "\t$0", "}"],
+  "Command": {
+    "prefix": "command",
+    "body": ["command ${1:name}(${2:text: string}) {", "\t$0", "}"],
     "description": "@命令 をスクリプトで定義する"
   },
   "When": {

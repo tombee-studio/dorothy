@@ -103,7 +103,7 @@
           "default": 1,
           "minimum": 0,
           "maximum": 5,
-          "description": "on command_… で定義した命令の中身を、何段まで図に展開するか。0 なら呼び出しの矢印だけにする"
+          "description": "command … で定義した命令の中身を、何段まで図に展開するか。0 なら呼び出しの矢印だけにする"
         }
       }
     }

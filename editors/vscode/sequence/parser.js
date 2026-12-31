@@ -19,8 +19,10 @@ function tokenize(src) {
 
 const unquote = text => text.replace(/^"|"$/g, '');
 
-// 返り値: [{ kind, name, line, vars: { 名前: 初期値 }, handlers: [{ event, when, line, endLine, body, args }] }]
-// args は、on command_… が読む引数 { kind: 読む関数の名前, optional: 省略できるか } を番号順に並べたもの
+// 返り値: [{ kind, name, line, vars: { 名前: 初期値 }, handlers: [{ event, when, line, endLine, body, params, args, isCommand }] }]
+// command say(…) の event は、on command_say と同じ 'command_say'
+// params は、( ) に書いた引数 { name, type, optional }
+// args は、on command_… が arg() などで読む引数 { kind: 読む関数の名前, optional: 省略できるか } を番号順に並べたもの
 function parse(src) {
     const tokens = tokenize(src);
     let pos = 0;
@@ -153,17 +155,31 @@ function parse(src) {
         });
         return args;
     }
+    function parameters() {
+        const params = [];
+        if (!accept('(')) return params;
+        while (!ended() && !is(')') && !is('{')) {
+            const param = { name: next().text, type: '', optional: false };
+            if (accept(':') && peek().kind === 'ident') param.type = next().text;
+            if (accept('=')) { expression(','); param.optional = true; }
+            if (/^\w+$/.test(param.name)) params.push(param);
+            accept(',');
+        }
+        accept(')');
+        return params;
+    }
     function handler() {
         const line = peek().line;
         const from = pos;
-        let event = null, when = null;
+        const isCommand = is('command');
+        let event = null, when = null, params = [];
         if (next().text === 'when') when = condition();
         else {
-            event = unquote(next().text);
-            if (accept('(')) { while (!ended() && !is(')') && !is('{')) next(); accept(')'); }
+            event = (isCommand ? 'command_' : '') + unquote(next().text);
+            params = parameters();
         }
         const body = block();
-        return { event, when, line, endLine: tokens[Math.max(0, pos - 1)].line, body, args: argumentsIn(tokens.slice(from, pos)) };
+        return { event, when, line, endLine: tokens[Math.max(0, pos - 1)].line, body, params, isCommand, args: argumentsIn(tokens.slice(from, pos)) };
     }
 
     // ui の中は、部品の on click などだけを読む
@@ -198,7 +214,7 @@ function parse(src) {
         accept('{');
         while (!ended() && !is('}')) {
             if (is('var')) { const v = variable(); owner.vars[v.name] = v.value; }
-            else if (is('on') || is('when')) owner.handlers.push(handler());
+            else if (is('on') || is('when') || (is('command') && tokens[pos + 1].kind === 'ident')) owner.handlers.push(handler());
             else if (is('{')) skipBlock();
             else next();
         }
