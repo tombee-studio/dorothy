@@ -61,6 +61,17 @@ test('on command_… の中身を、指定した段数だけ展開する', () =>
     assert.deepEqual(arrows(sequence('start', 'main', 1)).slice(1, 5),
         ['main>captions: @say "a; } b"', 'captions>Dorothy: @caption arg_text(0)', 'captions>captions: 4 秒待つ', 'captions>main: ']);
 });
+test('command …(…) を読み、引数の型から値の持ち主を見つける', () => {
+    const ix = buildIndex([{ path: '/c.mck', text: `prefab slime { var hp: int = 3; }
+scenario main { command heal(target: slime, amount: number = max(1, 2), by: string = "a,b") { target.hp += amount; amount = 0; @emit by; }
+ command reset { } var command: int = 1; on start() { @heal slime_1; } on healed(a, b: int) { } }` }]);
+    const heal = ix.handlers[0];
+    assert.deepEqual(heal.params, [{ name: 'target', type: 'slime', optional: false }, { name: 'amount', type: 'number', optional: true }, { name: 'by', type: 'string', optional: true }]);
+    assert.deepEqual(ix.handlers.map(h => h.event), ['command_heal', 'command_reset', 'start', 'healed']);
+    const s = buildSequence(ix, heal, 1);
+    assert.equal(s.title, 'main ・ command heal');
+    assert.deepEqual(arrows(s).slice(0, 2), ['main>main: @heal', 'main>slime: hp += amount']);
+});
 test('自分を呼ぶ命令でも止まる', () => assert.equal(arrows(sequence('command_again', null, 5)).length, 2));
 test('カーソルの行から on … を選ぶ', () => {
     assert.equal(handlerAt(index, '/a/rules/examine.mck', 1, true).event, 'press_e');

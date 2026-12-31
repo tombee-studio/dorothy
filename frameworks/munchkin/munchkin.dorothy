@@ -736,6 +736,13 @@ class MunchkinValue {
         return this.floatVal == other.floatVal;
     }
 
+    // A copy without the name of the variable a command argument came from.
+    func plain() -> MunchkinValue {
+        var c: MunchkinValue = this.clone();
+        if (mck_and(c.kind != 0, c.kind != 3) == 1) { c.strVal = ""; }
+        return c;
+    }
+
     func clone() -> MunchkinValue {
         var c: MunchkinValue = MunchkinValue();
         c.kind = this.kind;
@@ -823,15 +830,102 @@ class MunchkinUIDef {
     }
 }
 
+// Type of a declared parameter: 0 none, 1 string, 2 number, 3 int, 4 float,
+// 5 bool, 6 any other name: an object of the script or a type of the host.
+func mck_param_type(name: string) -> int {
+    if (mck_str_eq(name, "string") == 1) { return 1; }
+    if (mck_str_eq(name, "number") == 1) { return 2; }
+    if (mck_str_eq(name, "int") == 1) { return 3; }
+    if (mck_str_eq(name, "float") == 1) { return 4; }
+    if (mck_str_eq(name, "bool") == 1) { return 5; }
+    if (mck_str_len(name) == 0) { return 0; }
+    return 6;
+}
+
+// One parameter of `on name(...)` or `command name(...)`.
+class MunchkinParamDef {
+    var name: string;
+    var typeName: string;
+    var ptype: int;
+    // Code of the value used when the argument is left out, or -1.
+    var defaultStart: int;
+    // An instruction of its own, so that warnings about it have a line.
+    var declAddr: int;
+
+    constructor(n: string, t: string, ds: int, da: int) {
+        this.name = n;
+        this.typeName = t;
+        this.ptype = mck_param_type(t);
+        this.defaultStart = ds;
+        this.declAddr = da;
+    }
+
+    // 1 if the value can be passed without a warning. The runtime decides
+    // about types that are not built in.
+    func accepts(v: MunchkinValue) -> int {
+        if (mck_or(this.ptype == 0, this.ptype == 6) == 1) { return 1; }
+        if (v.kind == 0) { return 1; } // an undefined name: already reported
+        if (this.ptype == 1) { return v.kind == 3; }
+        if (this.ptype == 3) {
+            var whole: double = v.asInt();
+            if (v.kind == 2) { return v.floatVal == whole; }
+            return v.kind == 1;
+        }
+        return mck_or(v.kind == 1, v.kind == 2);
+    }
+
+    // The value as the declared type.
+    func convert(v: MunchkinValue) -> MunchkinValue {
+        if (mck_or(this.ptype == 0, this.ptype == 6) == 1) { return v; }
+        var out: MunchkinValue = MunchkinValue();
+        if (this.ptype == 1) { out.setString(v.asString()); return out; }
+        if (this.ptype == 3) { out.setInt(v.asInt()); return out; }
+        if (this.ptype == 5) { out.setInt(v.asBool()); return out; }
+        if (mck_and(this.ptype == 2, mck_or(v.kind == 0, v.kind == 1)) == 1) { out.setInt(v.asInt()); return out; }
+        out.setFloat(v.asNumber());
+        return out;
+    }
+}
+
 class MunchkinEventHandlerDef {
+    // Event, or the command's own name if isCommand.
     var eventName: string;
-    var paramName: string;
+    // 1 for `command name(...)`, which no event can start.
+    var isCommand: int;
+    var params: Array<MunchkinParamDef>;
     var codeStart: int;
 
-    constructor(ev: string, pm: string, cs: int) {
+    constructor(ev: string, isCmd: int, cs: int) {
         this.eventName = ev;
-        this.paramName = pm;
+        this.isCommand = isCmd;
+        this.params = [];
         this.codeStart = cs;
+    }
+
+    func handles(ev: string) -> int {
+        if (this.isCommand == 1) { return 0; }
+        return mck_str_eq(this.eventName, ev);
+    }
+
+    // Name of the @command it defines, or "".
+    func commandName() -> string {
+        if (this.isCommand == 1) { return this.eventName; }
+        if (mck_has_prefix(this.eventName, "command_") == 1) {
+            return mck_substr(this.eventName, 8, mck_str_len(this.eventName) - 8);
+        }
+        return "";
+    }
+
+    // How many arguments cannot be left out.
+    func required() -> int {
+        var n: int = 0;
+        var i: int = 0;
+        while (i < this.params.length) {
+            var p: MunchkinParamDef = this.params[i];
+            if (p.defaultStart < 0) { n = i + 1; }
+            i = i + 1;
+        }
+        return n;
     }
 }
 
@@ -964,6 +1058,8 @@ class MunchkinCompiler {
     var refLines: Array<int>;
     var refAddrs: Array<int>;
     var knownVars: Array<string>;
+    // Parameters that hold the name of an object, as in `target.hp`.
+    var objectParams: Array<string>;
     // Instruction addresses already reported here, so the runtime does not
     // report the same reference a second time.
     var warnedAddrs: Array<int>;
@@ -978,6 +1074,7 @@ class MunchkinCompiler {
         this.refLines = [];
         this.refAddrs = [];
         this.knownVars = [];
+        this.objectParams = [];
         this.warnedAddrs = [];
     }
 
@@ -1089,6 +1186,7 @@ class MunchkinCompiler {
                 } else {
                     var rootKnown: int = mck_or(mck_str_eq(root, "this"), this.isBlueprintName(root));
                     rootKnown = mck_or(rootKnown, this.isSpawnedPrefabName(root));
+                    rootKnown = mck_or(rootKnown, mck_str_in(this.objectParams, root));
                     if (rootKnown == 0) {
                         this.warnAt(addr, line, "undefined name '" + root + "' in '" + path + "'");
                     } else {
@@ -1197,6 +1295,7 @@ class MunchkinCompiler {
             if (this.peekIdent("on") == 1) {
                 this.advance(); // 'on'
                 var evTok: MunchkinToken = this.advance(); // 'click'
+                if (this.matchKind(12) == 1) { this.expectKind(13); } // ()
                 this.expectKind(10); // {
                 var handlerAddr: int = this.prog.currentAddr();
                 nodeDef.clickHandlerStart = handlerAddr;
@@ -1226,6 +1325,63 @@ class MunchkinCompiler {
             }
         }
         this.expectKind(11); // }
+    }
+
+    // --- Handler Parsing ---
+
+    // `on name(params) { ... }` or `command name(params) { ... }`. The
+    // parentheses can be left out when there are no parameters.
+    func parseHandler(target: MunchkinBlueprintDef) {
+        var bp: MunchkinBlueprintDef = target;
+        var isCmd: int = this.peekIdent("command");
+        this.advance(); // 'on' | 'command'
+        var nameTok: MunchkinToken = this.advance();
+        var hd: MunchkinEventHandlerDef = MunchkinEventHandlerDef(nameTok.text, isCmd, 0);
+        if (this.matchKind(12) == 1) {
+            while (mck_and(this.peekKind() != 13, mck_and(this.peekKind() != 10, this.peekKind() != 0)) == 1) {
+                this.parseParam(hd);
+                this.matchKind(18); // ,
+            }
+            this.matchKind(13); // )
+        }
+        this.expectKind(10); // {
+        hd.codeStart = this.prog.currentAddr();
+        while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
+            this.parseStatement();
+        }
+        this.expectKind(11); // }
+        this.prog.emit(50, 0, 0); // OP_HALT
+        bp.handlers.push(hd);
+    }
+
+    // `name`, `name: type`, each with an optional `= value`.
+    func parseParam(target: MunchkinEventHandlerDef) {
+        var hd: MunchkinEventHandlerDef = target;
+        var typeName: string = "";
+        var defaultStart: int = 0 - 1;
+        var problem: string = "";
+        if (this.peekKind() != 1) {
+            this.advance();
+            return 0;
+        }
+        var nameTok: MunchkinToken = this.advance();
+        this.addKnownVar(nameTok.text);
+        if (this.matchKind(16) == 1) { // :
+            var typeTok: MunchkinToken = this.advance();
+            typeName = typeTok.text;
+            if (mck_param_type(typeName) == 6) { this.objectParams.push(nameTok.text); }
+        } else {
+            if (hd.isCommand == 1) {
+                problem = "parameter '" + nameTok.text + "' of command " + hd.eventName + " needs a type";
+            }
+        }
+        if (this.matchKind(20) == 1) { // =
+            defaultStart = this.prog.currentAddr();
+            this.parseExpression();
+        }
+        var addr: int = this.prog.emit(50, 0, 0); // OP_HALT
+        if (mck_str_len(problem) > 0) { this.warnAt(addr, this.prog.lineAt(addr), problem); }
+        hd.params.push(MunchkinParamDef(nameTok.text, typeName, defaultStart, addr));
     }
 
     // --- Scenario / Entity / Prefab Parsing ---
@@ -1273,27 +1429,8 @@ class MunchkinCompiler {
                         initStmtsPos.push(savedStart);
                         initStmtsEnd.push(this.pos);
                     } else {
-                        if (this.peekIdent("on") == 1) {
-                            this.advance(); // 'on'
-                            var evTok: MunchkinToken = this.advance();
-                            var evName: string = evTok.text;
-                            var paramName: string = "";
-                            if (this.matchKind(12) == 1) {
-                                if (this.peekKind() == 1) {
-                                    var pmTok: MunchkinToken = this.advance();
-                                    paramName = pmTok.text;
-                                    this.addKnownVar(paramName);
-                                }
-                                this.expectKind(13); // )
-                            }
-                            this.expectKind(10); // {
-                            var codeAddr: int = this.prog.currentAddr();
-                            while (mck_and(this.peekKind() != 11, this.peekKind() != 0) == 1) {
-                                this.parseStatement();
-                            }
-                            this.expectKind(11); // }
-                            this.prog.emit(50, 0, 0); // OP_HALT
-                            bp.handlers.push(MunchkinEventHandlerDef(evName, paramName, codeAddr));
+                        if (mck_or(this.peekIdent("on"), this.peekIdent("command")) == 1) {
+                            this.parseHandler(bp);
                         } else {
                             if (this.peekIdent("when") == 1) {
                                 this.advance(); // 'when'
@@ -1720,7 +1857,7 @@ class MunchkinBinaryIO {
         }
 
         this.writeInt(fp, 1296255810);
-        this.writeInt(fp, 1);
+        this.writeInt(fp, 2);
 
         // 1. String Pool
         this.writeInt(fp, prog.stringPool.length);
@@ -1805,8 +1942,18 @@ class MunchkinBinaryIO {
             while (h < bp.handlers.length) {
                 var hd: MunchkinEventHandlerDef = bp.handlers[h];
                 this.writeString(fp, hd.eventName);
-                this.writeString(fp, hd.paramName);
+                this.writeInt(fp, hd.isCommand);
                 this.writeInt(fp, hd.codeStart);
+                this.writeInt(fp, hd.params.length);
+                var q: int = 0;
+                while (q < hd.params.length) {
+                    var pd: MunchkinParamDef = hd.params[q];
+                    this.writeString(fp, pd.name);
+                    this.writeString(fp, pd.typeName);
+                    this.writeInt(fp, pd.defaultStart);
+                    this.writeInt(fp, pd.declAddr);
+                    q = q + 1;
+                }
                 h = h + 1;
             }
 
@@ -1835,7 +1982,7 @@ class MunchkinBinaryIO {
 
         var magic: int = this.readInt(fp);
         var ver: int = this.readInt(fp);
-        if (mck_or(magic != 1296255810, ver != 1) == 1) {
+        if (mck_or(magic != 1296255810, mck_and(ver != 1, ver != 2)) == 1) {
             fclose(fp);
             return null;
         }
@@ -1924,9 +2071,29 @@ class MunchkinBinaryIO {
             var h: int = 0;
             while (h < hCount) {
                 var evName: string = this.readString(fp);
-                var pmName: string = this.readString(fp);
-                var cs: int = this.readInt(fp);
-                bp.handlers.push(MunchkinEventHandlerDef(evName, pmName, cs));
+                var hd: MunchkinEventHandlerDef = MunchkinEventHandlerDef(evName, 0, 0);
+                if (ver == 1) {
+                    // Version 1: at most one parameter, without a type.
+                    var pmName: string = this.readString(fp);
+                    hd.codeStart = this.readInt(fp);
+                    if (mck_str_len(pmName) > 0) {
+                        hd.params.push(MunchkinParamDef(pmName, "", 0 - 1, hd.codeStart));
+                    }
+                } else {
+                    hd.isCommand = this.readInt(fp);
+                    hd.codeStart = this.readInt(fp);
+                    var qCount: int = this.readInt(fp);
+                    var q: int = 0;
+                    while (q < qCount) {
+                        var qName: string = this.readString(fp);
+                        var qType: string = this.readString(fp);
+                        var qStart: int = this.readInt(fp);
+                        var qAddr: int = this.readInt(fp);
+                        hd.params.push(MunchkinParamDef(qName, qType, qStart, qAddr));
+                        q = q + 1;
+                    }
+                }
+                bp.handlers.push(hd);
                 h = h + 1;
             }
 
@@ -2065,8 +2232,10 @@ class CommandContext {
     var stateStr: string;
     var startVal: double;
     var endVal: double;
-    // Coroutine running the body of a scripted command (`on command_x`).
+    // Coroutine running the body of a scripted command (`command x()`).
     var child: MunchkinFiber?;
+    // Instruction that called the command, for warnings.
+    var callPc: int;
     // Seconds the previous timed command overshot by. A timed command starts
     // from it and leaves its own overshoot here, so repeated waits do not drift.
     var carry: double;
@@ -2096,6 +2265,7 @@ class CommandContext {
         this.startVal = 0.0;
         this.endVal = 0.0;
         this.child = null;
+        this.callPc = 0 - 1;
         this.carry = 0.0;
         this.seen = 0;
         this.mustYield = 0;
@@ -2192,6 +2362,16 @@ class MunchkinFunction {
     }
 }
 
+// A type of the host, for parameters such as `voice: sound`.
+class MunchkinType {
+    constructor() {}
+
+    // 1 if the value can be passed.
+    func accepts(value: MunchkinValue) -> int {
+        return 1;
+    }
+}
+
 class MunchkinFiber {
     var ownerName: string;
     var eventName: string;
@@ -2203,6 +2383,8 @@ class MunchkinFiber {
     var stack: Array<MunchkinValue>;
     var localNames: Array<string>;
     var localVals: Array<MunchkinValue>;
+    // Locals that hold the name of an object.
+    var refNames: Array<string>;
     var activeCmd: MunchkinCommand?;
     var activeCtx: CommandContext?;
     // Arguments of a scripted command, read with arg().
@@ -2230,6 +2412,7 @@ class MunchkinFiber {
         this.stack = [];
         this.localNames = [];
         this.localVals = [];
+        this.refNames = [];
         this.activeCmd = null;
         this.activeCtx = null;
         this.args = [];
@@ -2285,6 +2468,8 @@ class MunchkinRuntime {
     var cmdHandlers: Array<MunchkinCommand>;
     var fnNames: Array<string>;
     var fnHandlers: Array<MunchkinFunction>;
+    var typeNames: Array<string>;
+    var typeHandlers: Array<MunchkinType>;
     var emittedEvents: Array<string>;
     var pressedKeys: Array<string>;
     var spawnedCounter: int;
@@ -2308,7 +2493,7 @@ class MunchkinRuntime {
     var pathCount: Array<int>;
     var pathParts: Array<string>;
     var pathBuckets: Array<int>;
-    // Commands defined by the loaded script with `on command_<name>`.
+    // Commands defined by the loaded script with `command <name>(...)`.
     var scriptCmdNames: Array<string>;
     var scriptCmdHandlers: Array<MunchkinCommand>;
     // Arguments of the scripted command being run, and how deep calls nest.
@@ -2339,6 +2524,8 @@ class MunchkinRuntime {
         this.cmdHandlers = [];
         this.fnNames = [];
         this.fnHandlers = [];
+        this.typeNames = [];
+        this.typeHandlers = [];
         this.emittedEvents = [];
         this.pressedKeys = [];
         this.spawnedCounter = 0;
@@ -2387,6 +2574,20 @@ class MunchkinRuntime {
         this.cmdHandlers.push(cmd);
     }
 
+    // Do this before loading the scripts that use the type.
+    func registerType(name: string, handler: MunchkinType) {
+        var i: int = 0;
+        while (i < this.typeNames.length) {
+            if (mck_str_eq(this.typeNames[i], name) == 1) {
+                this.typeHandlers[i] = handler;
+                return 0;
+            }
+            i = i + 1;
+        }
+        this.typeNames.push(name);
+        this.typeHandlers.push(handler);
+    }
+
     func registerFunction(name: string, fn: MunchkinFunction) {
         var i: int = 0;
         while (i < this.fnNames.length) {
@@ -2418,7 +2619,8 @@ class MunchkinRuntime {
         return null;
     }
 
-    // --- Scripted commands (`on command_<name> { ... }`) ---
+    // --- Scripted commands (`command <name>(...) { ... }`, or the older
+    // `on command_<name> { ... }`) ---
 
     func hasHostCommand(name: string) -> int {
         return mck_str_in(this.cmdNames, name);
@@ -2433,10 +2635,10 @@ class MunchkinRuntime {
             var h: int = 0;
             while (h < bp.handlers.length) {
                 var hd: MunchkinEventHandlerDef = bp.handlers[h];
-                if (mck_has_prefix(hd.eventName, "command_") == 1) {
-                    var name: string = mck_substr(hd.eventName, 8, mck_str_len(hd.eventName) - 8);
+                var name: string = hd.commandName();
+                if (mck_str_len(name) > 0) {
                     if (this.hasHostCommand(name) == 1) {
-                        this.warnRuntime(hd.codeStart, "'on command_" + name + "' is ignored: the host already provides @" + name);
+                        this.warnRuntime(hd.codeStart, "the script's @" + name + " is ignored: the host already provides @" + name);
                     } else {
                         if (mck_str_in(this.scriptCmdNames, name) == 1) {
                             this.warnRuntime(hd.codeStart, "@" + name + " is defined more than once; the first definition is used");
@@ -2450,6 +2652,92 @@ class MunchkinRuntime {
             }
             i = i + 1;
         }
+    }
+
+    // --- Parameter types ---
+
+    func isBlueprintName(name: string) -> int {
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            if (mck_str_eq(bp.name, name) == 1) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // `entity` is any entity, spawned or not. The name of an entity, prefab or
+    // scenario is an instance of it.
+    func isObjectType(name: string) -> int {
+        return mck_or(mck_str_eq(name, "entity"), this.isBlueprintName(name));
+    }
+
+    func acceptsParam(p: MunchkinParamDef, v: MunchkinValue) -> int {
+        if (p.ptype != 6) { return p.accepts(v); }
+        if (this.isObjectType(p.typeName) == 1) {
+            if (v.kind != 3) { return 0; }
+            var inst: MunchkinInstance? = this.findInstance(v.strVal);
+            if (inst == null) { return 0; }
+            if (mck_str_eq(p.typeName, "entity") == 1) { return inst.blueprint.kind != 0; }
+            return mck_str_eq(inst.blueprint.name, p.typeName);
+        }
+        var i: int = 0;
+        while (i < this.typeNames.length) {
+            if (mck_str_eq(this.typeNames[i], p.typeName) == 1) {
+                var handler: MunchkinType = this.typeHandlers[i];
+                return handler.accepts(v);
+            }
+            i = i + 1;
+        }
+        return 1; // unknown type: reported when the script was loaded
+    }
+
+    func checkParamTypes() {
+        var i: int = 0;
+        while (i < this.prog.blueprints.length) {
+            var bp: MunchkinBlueprintDef = this.prog.blueprints[i];
+            var h: int = 0;
+            while (h < bp.handlers.length) {
+                var hd: MunchkinEventHandlerDef = bp.handlers[h];
+                var q: int = 0;
+                while (q < hd.params.length) {
+                    var p: MunchkinParamDef = hd.params[q];
+                    if (p.ptype == 6) {
+                        if (mck_or(this.isObjectType(p.typeName), mck_str_in(this.typeNames, p.typeName)) == 0) {
+                            this.warnRuntime(p.declAddr, "unknown type '" + p.typeName + "' of parameter '" + p.name + "'");
+                        }
+                    }
+                    q = q + 1;
+                }
+                h = h + 1;
+            }
+            i = i + 1;
+        }
+    }
+
+    // An argument as a parameter receives it: `this` is the caller's name.
+    func paramValue(p: MunchkinParamDef, v: MunchkinValue, caller: MunchkinInstance?) -> MunchkinValue {
+        var out: MunchkinValue = v.plain();
+        if (caller != null) {
+            if (mck_and(p.ptype == 6, mck_and(out.kind == 3, mck_str_eq(out.strVal, "this"))) == 1) {
+                out.setString(caller.name);
+            }
+        }
+        return out;
+    }
+
+    // `target.hp` -> `slime_3.hp` if `target` is a parameter holding an object.
+    func derefPath(fb: MunchkinFiber, path: string) -> string {
+        if (fb.refNames.length == 0) { return path; }
+        var e: int = this.pathEntry(path);
+        if (this.pathCount[e] < 2) { return path; }
+        var root: string = this.pathPart(e, 0);
+        if (mck_str_in(fb.refNames, root) == 0) { return path; }
+        var held: MunchkinValue? = fb.getLocal(root);
+        if (held == null) { return path; }
+        if (mck_str_len(held.strVal) == 0) { return path; }
+        var rootLen: int = mck_str_len(root);
+        return held.strVal + mck_substr(path, rootLen, mck_str_len(path) - rootLen);
     }
 
     // Lets this runtime call the commands defined by the script of another one.
@@ -2466,7 +2754,6 @@ class MunchkinRuntime {
     // Starts the body of a scripted command. The returned coroutine is stepped
     // by its caller and is not part of `fibers`. null if it cannot be run.
     func startCommand(name: string, ctx: CommandContext, imported: int) -> MunchkinFiber? {
-        var eventName: string = "command_" + name;
         var i: int = 0;
         while (i < this.instances.length) {
             var inst: MunchkinInstance = this.instances[i];
@@ -2474,13 +2761,35 @@ class MunchkinRuntime {
                 var h: int = 0;
                 while (h < inst.blueprint.handlers.length) {
                     var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
-                    if (mck_str_eq(hd.eventName, eventName) == 1) {
+                    if (mck_str_eq(hd.commandName(), name) == 1) {
+                        if (hd.isCommand == 1) {
+                            if (mck_or(ctx.argCount() < hd.required(), ctx.argCount() > hd.params.length) == 1) {
+                                // Instructions of another runtime mean nothing here.
+                                var at: int = ctx.callPc;
+                                if (imported == 1) { at = hd.codeStart; }
+                                this.warnRuntime(at, "wrong number of arguments for @" + name + "; it was not run");
+                                return null;
+                            }
+                            var a: int = 0;
+                            while (a < ctx.argCount()) {
+                                var p: MunchkinParamDef = hd.params[a];
+                                if (this.acceptsParam(p, this.paramValue(p, ctx.argValue(a), ctx.caller)) == 0) {
+                                    if (p.ptype == 6) {
+                                        var pc: int = ctx.callPc;
+                                        if (imported == 1) { pc = p.declAddr; }
+                                        this.warnRuntime(pc, "'" + p.name + "' of @" + name + " needs a value of type " + p.typeName + "; it was not run");
+                                        return null;
+                                    }
+                                }
+                                a = a + 1;
+                            }
+                        }
                         if (this.callDepth >= 32) {
                             this.warnRuntime(hd.codeStart, "@" + name + " calls itself too deeply");
                             return null;
                         }
                         var fb: MunchkinFiber = MunchkinFiber(inst.name, inst, hd.codeStart);
-                        fb.eventName = eventName;
+                        fb.eventName = "command_" + name;
                         fb.args = ctx.args;
                         fb.flow = ctx.flow;
                         fb.carry = ctx.carry;
@@ -2493,9 +2802,7 @@ class MunchkinRuntime {
                             fb.seen = this.eventSerial;
                             fb.consumed = 0;
                         }
-                        if (mck_str_len(hd.paramName) > 0) {
-                            fb.setLocal(hd.paramName, ctx.argValue(0));
-                        }
+                        this.bindParams(fb, hd, ctx.args, ctx.caller);
                         this.stepFiber(fb, 0.0);
                         return fb;
                     }
@@ -2505,6 +2812,51 @@ class MunchkinRuntime {
             i = i + 1;
         }
         return null;
+    }
+
+    // Declares the parameters of a handler as variables of its coroutine.
+    // What does not fit is reported and converted.
+    func bindParams(target: MunchkinFiber, hd: MunchkinEventHandlerDef, args: Array<MunchkinValue>, caller: MunchkinInstance?) {
+        var fb: MunchkinFiber = target;
+        var i: int = 0;
+        while (i < hd.params.length) {
+            var p: MunchkinParamDef = hd.params[i];
+            var v: MunchkinValue = MunchkinValue();
+            var given: int = 1;
+            if (i < args.length) {
+                v = this.paramValue(p, args[i], caller);
+            } else {
+                if (p.defaultStart >= 0) {
+                    v = this.evalDefault(fb, p.defaultStart);
+                } else {
+                    given = 0;
+                    if (p.ptype > 0) {
+                        this.warnRuntime(p.declAddr, "no value was given for '" + p.name + "' of " + hd.eventName);
+                    }
+                }
+            }
+            if (mck_and(given == 1, this.acceptsParam(p, v) == 0) == 1) {
+                this.warnRuntime(p.declAddr, "'" + p.name + "' of " + hd.eventName + " needs a value of type " + p.typeName);
+                if (p.ptype == 6) { v = MunchkinValue(); }
+            }
+            if (p.ptype == 6) { fb.refNames.push(p.name); }
+            fb.setLocal(p.name, p.convert(v));
+            i = i + 1;
+        }
+    }
+
+    // Value of `= expression`, which can use the parameters before it.
+    func evalDefault(fb: MunchkinFiber, startPc: int) -> MunchkinValue {
+        var tmp: MunchkinFiber = MunchkinFiber(fb.ownerName, fb.instance, startPc);
+        var i: int = 0;
+        while (i < fb.localNames.length) {
+            tmp.setLocal(fb.localNames[i], fb.localVals[i]);
+            i = i + 1;
+        }
+        tmp.refNames = fb.refNames;
+        this.stepFiber(tmp, 0.0);
+        if (tmp.stack.length > 0) { return tmp.stack[tmp.stack.length - 1]; }
+        return MunchkinValue();
     }
 
     // Argument `idx` of the scripted command being run, or `otherwise`.
@@ -2640,6 +2992,7 @@ class MunchkinRuntime {
         this.focusOwner = "";
         this.pendingScript = "";
         this.collectScriptCommands();
+        this.checkParamTypes();
 
         i = 0;
         while (i < this.prog.blueprints.length) {
@@ -2849,6 +3202,12 @@ class MunchkinRuntime {
     }
 
     func triggerHandlers(eventName: string, argVal: MunchkinValue) {
+        var args: Array<MunchkinValue> = [];
+        if (argVal.kind != 0) { args.push(argVal); }
+        this.triggerHandlersAll(eventName, args);
+    }
+
+    func triggerHandlersAll(eventName: string, args: Array<MunchkinValue>) {
         var i: int = 0;
         while (i < this.instances.length) {
             var inst: MunchkinInstance = this.instances[i];
@@ -2856,8 +3215,8 @@ class MunchkinRuntime {
                 var h: int = 0;
                 while (h < inst.blueprint.handlers.length) {
                     var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
-                    if (mck_str_eq(hd.eventName, eventName) == 1) {
-                        this.spawnFiberWithEvent(inst, hd.codeStart, eventName, hd.paramName, argVal);
+                    if (hd.handles(eventName) == 1) {
+                        this.spawnHandler(inst, hd, args);
                     }
                     h = h + 1;
                 }
@@ -2869,19 +3228,18 @@ class MunchkinRuntime {
     func triggerUpdateHandlers(dtVal: MunchkinValue) {
         var i: int = 0;
         var count: int = this.instances.length;
+        var args: Array<MunchkinValue> = [dtVal];
         while (i < count) {
             var inst: MunchkinInstance = this.instances[i];
             if (mck_and(inst.alive == 1, this.ownerRuns(inst.name)) == 1) {
                 var h: int = 0;
                 while (h < inst.blueprint.handlers.length) {
                     var hd: MunchkinEventHandlerDef = inst.blueprint.handlers[h];
-                    if (mck_str_eq(hd.eventName, "update") == 1) {
+                    if (hd.handles("update") == 1) {
                         var fb: MunchkinFiber = MunchkinFiber(inst.name, inst, hd.codeStart);
                         fb.eventName = "update";
                         fb.seen = this.eventSerial;
-                        if (mck_str_len(hd.paramName) > 0) {
-                            fb.setLocal(hd.paramName, dtVal);
-                        }
+                        this.bindParams(fb, hd, args, null);
                         this.stepFiber(fb, dtVal.asNumber());
                         if (fb.active == 1) {
                             this.fibers.push(fb);
@@ -2910,6 +3268,20 @@ class MunchkinRuntime {
         if (mck_str_len(paramName) > 0) {
             fb.setLocal(paramName, paramVal);
         }
+        this.startFiber(fb);
+    }
+
+    // Starts a handler of `inst` with the values of its event.
+    func spawnHandler(inst: MunchkinInstance, hd: MunchkinEventHandlerDef, args: Array<MunchkinValue>) {
+        var fb: MunchkinFiber = MunchkinFiber(inst.name, inst, hd.codeStart);
+        fb.eventName = hd.eventName;
+        fb.seen = this.eventSerial;
+        fb.steppedInFrame = this.inStepFrame;
+        this.bindParams(fb, hd, args, null);
+        this.startFiber(fb);
+    }
+
+    func startFiber(fb: MunchkinFiber) {
         // Push before stepping so @stop_timeline issued from inside this fiber
         // (or from a nested emit) can still reach it.
         this.fibers.push(fb);
@@ -2946,6 +3318,12 @@ class MunchkinRuntime {
     func emitWith(eventName: string, val: MunchkinValue) {
         this.recordEvent(eventName);
         this.triggerHandlers(eventName, val);
+    }
+
+    // The same with any number of values, for `on name(a, b)`.
+    func emitAll(eventName: string, args: Array<MunchkinValue>) {
+        this.recordEvent(eventName);
+        this.triggerHandlersAll(eventName, args);
     }
 
     // Makes an event visible to @wait_event, @wait_signal and event_count()
@@ -3226,6 +3604,7 @@ class MunchkinRuntime {
                 if (cmdObj != null) {
                     var ctx: CommandContext = CommandContext(cmdArgs, fb.instance);
                     ctx.flow = fb.flow;
+                    ctx.callPc = fb.pc - 1;
                     ctx.carry = fb.carry;
                     ctx.seen = fb.seen;
                     ctx.consumed = fb.consumed;
@@ -3248,7 +3627,7 @@ class MunchkinRuntime {
             if (op == 8) {
                 // Command arguments may be bare names (`@show_ui hud`), so an
                 // unresolved name is passed through as its own text, silently.
-                var cmdPathStr: string = this.prog.stringPool[a1];
+                var cmdPathStr: string = this.derefPath(fb, this.prog.stringPool[a1]);
                 var cmdResolved: MunchkinValue = MunchkinValue();
                 var cmdFound: MunchkinValue? = this.lookupVar(fb, cmdPathStr);
                 if (cmdFound != null) {
@@ -3512,7 +3891,8 @@ class MunchkinRuntime {
 
     // Resolves a name for script code: fiber locals, then the running
     // instance, then dot-paths. Returns null if nothing matches.
-    func lookupVar(fb: MunchkinFiber, path: string) -> MunchkinValue? {
+    func lookupVar(fb: MunchkinFiber, written: string) -> MunchkinValue? {
+        var path: string = this.derefPath(fb, written);
         var loc: MunchkinValue? = fb.getLocal(path);
         if (loc != null) {
             return loc.clone();
@@ -3655,7 +4035,7 @@ class MunchkinRuntime {
             return 0;
         }
 
-        this.setPathValue(path, fb.instance, finalVal);
+        this.setPathValue(this.derefPath(fb, path), fb.instance, finalVal);
     }
 
     func setPathValue(path: string, caller: MunchkinInstance?, val: MunchkinValue) {
@@ -3987,8 +4367,8 @@ class MunchkinRuntime {
                 var h: int = 0;
                 while (h < bp.handlers.length) {
                     var hd: MunchkinEventHandlerDef = bp.handlers[h];
-                    if (mck_str_eq(hd.eventName, "start") == 1) {
-                        this.spawnFiber(inst, hd.codeStart, "", MunchkinValue());
+                    if (hd.handles("start") == 1) {
+                        this.spawnHandler(inst, hd, []);
                     }
                     h = h + 1;
                 }
@@ -4117,7 +4497,7 @@ class MunchkinRuntime {
 // 7. Standard Glinda Command & Function Pack (Externally Registered)
 // ============================================================================
 
-// Runs `on command_<name>` as a subroutine: the caller waits until it ends.
+// Runs `command <name>(...)` as a subroutine: the caller waits until it ends.
 class MunchkinScriptCommand : MunchkinCommand {
     // The runtime owns this object, so the way back is weak.
     weak var runtime: MunchkinRuntime?;
@@ -4376,6 +4756,16 @@ class CmdStopTimeline : MunchkinCommand {
     }
 }
 
+func mck_values_after_first(args: Array<MunchkinValue>) -> Array<MunchkinValue> {
+    var out: Array<MunchkinValue> = [];
+    var i: int = 1;
+    while (i < args.length) {
+        out.push(args[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
 class CmdEmit : MunchkinCommand {
     var runtime: MunchkinRuntime;
 
@@ -4384,7 +4774,19 @@ class CmdEmit : MunchkinCommand {
     }
 
     override func onStart(ctx: CommandContext) -> int {
-        this.runtime.emitWith(ctx.argString(0), ctx.argValue(1));
+        var values: Array<MunchkinValue> = mck_values_after_first(ctx.args);
+        var caller: MunchkinInstance? = ctx.caller;
+        var i: int = 0;
+        while (i < values.length) {
+            var v: MunchkinValue = values[i].plain();
+            // @emit "hit", this;
+            if (mck_and(v.kind == 3, mck_str_eq(v.strVal, "this")) == 1) {
+                if (caller != null) { v.setString(caller.name); }
+            }
+            values[i] = v;
+            i = i + 1;
+        }
+        this.runtime.emitAll(ctx.argString(0), values);
         ctx.complete();
         return 0;
     }
@@ -4537,9 +4939,7 @@ class FnEmit : MunchkinFunction {
         var out: MunchkinValue = MunchkinValue();
         if (args.length > 0) {
             var ev: MunchkinValue = args[0];
-            var val: MunchkinValue = MunchkinValue();
-            if (args.length > 1) { val = args[1]; }
-            this.runtime.emitWith(ev.asString(), val);
+            this.runtime.emitAll(ev.asString(), mck_values_after_first(args));
             out.setInt(1);
         }
         return out;

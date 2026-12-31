@@ -54,6 +54,18 @@ test('on command_… を、ほかのファイルの分も補完に出す', () =>
     assert.strictEqual(reset.snippet, '@reset;');
 });
 
+test('command …(…) の引数を、名前と型つきで補完に出す', () => {
+    const found = commands(`scenario a {
+    // 字幕を出す
+    command say(text: string, voice: sound, n: number, seconds: float = 4.0) { }
+    command reset { }
+}`);
+    assert.deepStrictEqual(found.map(c => [c.snippet, c.detail, c.comment]), [
+        ['@say "${1:text}", ${2:voice}, ${3:0};', '@say text: string, voice: sound, n: number, [seconds: float]', '字幕を出す'],
+        ['@reset;', '@reset', ''],
+    ]);
+});
+
 test('同じ名前の定義が二つあれば先のものを出し、読まない番号は値にする', () => {
     const found = commands('scenario a { on command_go { a.x = arg(2); } }', 'scenario b { on command_go { } }');
     assert.deepStrictEqual(found.map(c => c.snippet), ['@go ${1:value}, ${2:value}, ${3:value};']);
