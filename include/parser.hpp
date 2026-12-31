@@ -13,10 +13,10 @@ class ParseError : public runtime_error {
   Token _token;
 
 public:
-  ParseError(const char *_Message, Token token)
-      : runtime_error(_Message), _token(token) {}
+  // The message starts with the position of the token when it is known.
   ParseError(string _Message, Token token)
-      : runtime_error(_Message.c_str()), _token(token) {}
+      : runtime_error(token.line ? token.location() + ": " + _Message : _Message),
+        _token(token) {}
 };
 
 class Parser {
@@ -30,6 +30,21 @@ class Parser {
   std::set<std::string> _loaded_files;
   std::set<std::string> _defined_functions;
   std::set<std::string> _defined_types;
+
+  // `impl` blocks and default methods are parsed once every type is known, so
+  // declarations can be written in any order. Until then their tokens are kept.
+  struct PendingImpl {
+    Token keyword;
+    Token trait; // NONE for `impl Type`
+    Token type;
+    vector<vector<Token>> methods; // each starts at `func` and ends with TK_EOF
+  };
+  struct TraitMethod {
+    MethodInfo *signature;
+    vector<Token> default_body; // the whole method, or empty when required
+  };
+  vector<PendingImpl> _impls;
+  map<string, vector<TraitMethod>> _traits;
 
 public:
   vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
@@ -50,6 +65,14 @@ private:
   Function *parse_function(vector<Token> &);
   void parse_struct_def(vector<Token> &);
   void parse_class_def(vector<Token> &);
+  void parse_trait_def(vector<Token> &);
+  void parse_impl(vector<Token> &);
+  vector<Token> take_method(vector<Token> &, bool &has_body);
+  MethodInfo *parse_method(vector<Token> &, const string &type_name);
+  void add_method(MethodInfo *, const Token &at);
+  void resolve_impls();
+  void assign_trait_slots();
+  void reset();
   vector<DeclVar *> parse_declargs(vector<Token> &);
   DeclVar *parse_declparam(vector<Token> &);
   DeclVar *parse_declvar(vector<Token> &);
@@ -57,6 +80,7 @@ private:
   Block *parse_block(vector<Token> &);
 
   Statement *parse_statement(vector<Token> &);
+  Statement *parse_statement_body(vector<Token> &);
   Statement *parse_declvarst(vector<Token> &);
   Statement *parse_ifst(vector<Token> &);
   Statement *parse_whilest(vector<Token> &);

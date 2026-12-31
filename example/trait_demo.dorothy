@@ -1,0 +1,45 @@
+import "stdio.h";
+
+// Data only: the behaviour is in the impl blocks.
+class Square {
+    var side: int;
+    constructor(side: int) { this.side = side; }
+}
+
+class Circle {
+    var radius: int;
+    constructor(radius: int) { this.radius = radius; }
+}
+
+trait Shape {
+    func area() -> int;
+    func isLarge() -> int { return this.area() > 100; }
+}
+
+impl Square {
+    func grow(amount: int) { this.side = this.side + amount; }
+}
+
+impl Shape for Square {
+    func area() -> int { return this.side * this.side; }
+}
+
+impl Shape for Circle {
+    func area() -> int { return 3 * this.radius * this.radius; }
+    func isLarge() -> int { return this.radius > 5; }
+}
+
+func show(shape: any Shape) {
+    printf("area=%d large=%d\n", shape.area(), shape.isLarge());
+    let square: Square? = shape as Square;
+    if (square != null) printf("  a square of side %d\n", square.side);
+}
+
+func main() {
+    let square: Square = Square(10);
+    let shapes: Array<any Shape> = [square, Circle(6)];
+    square.grow(5);
+    var i: int = 0;
+    for (i = 0; i < shapes.length; i = i + 1) show(shapes[i]);
+    return 0;
+}

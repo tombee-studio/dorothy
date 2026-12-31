@@ -1356,3 +1356,8 @@ void SuperConstructorExp::print(ostream &os, int tab) {
     }
     os << ")";
 }
+
+void AsExp::print(ostream &os, int tab) {
+    _value->print(os, tab);
+    os << " as " << _class_name;
+}

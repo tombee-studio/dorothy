@@ -1,6 +1,6 @@
 # class・impl・trait 仕様書
 
-- 状態: 草案（未実装）
+- 状態: 草案。9.3 の段階1（`trait`、`impl`、`any`、`as`）まで実装済み
 - 対象: Dorothy 言語コア
 - 範囲外: `spec` ブロック（[spec 仕様書](spec-block.md)で定める）、ジェネリックな関数と型、アクセス修飾子
 
@@ -226,7 +226,7 @@ if (square != null) {
 
 ## 7. エラー
 
-位置は `ファイル:行:列` で示す。現行のトークンは位置を持たないため、これは実装の前提条件になる。
+位置は `ファイル:行:列` で示す。
 
 | コード | 条件 |
 |---|---|
@@ -235,6 +235,7 @@ if (square != null) {
 | `removed.keyword` | `abstract`、`override`、`super` を使った |
 | `impl.unknown_type` | 対象が `class` でも `struct` でもない |
 | `impl.unknown_trait` | `for` の前の名前が trait ではない |
+| `impl.inheritance` | 継承を使う `class` か `abstract class` に `impl` を書いた（9.3 の移行期間だけ） |
 | `impl.member` | `impl` にフィールド、`constructor`、本体のない `func` がある |
 | `impl.duplicate_trait` | 同じ trait と型の `impl` が複数ある |
 | `impl.duplicate_method` | 1つの型に同名のメソッドが複数ある |
@@ -256,19 +257,18 @@ if (square != null) {
 重複のエラーには、両方の宣言の位置を含める。実装漏れのエラーには、不足しているメソッドのシグネチャをすべて含める。
 
 ```text
-shapes.dorothy:12:1: error[impl.missing_method]: Square は Shape の実装が不足しています
-  不足: func area() -> int
-  宣言: shapes.dorothy:4:5
+shapes.dorothy:12:6: error[impl.missing_method]: Square does not implement all of Shape
+  missing: func area() -> int (shapes.dorothy:4:5)
 ```
 
 ## 8. 実装の指針（参考）
 
 この章は規則ではない。
 
-- `any Trait` は、実体へのポインタと、型と trait の組ごとに1つ作る vtable へのポインタの2つで表せる。`any Trait?` の null は、実体のポインタが null であることで表せる。
-- vtable が組ごとに一意なら、`as T` は vtable のアドレスの比較で済む。
-- `Array<any Trait>` の要素は、ポインタ2つ分の大きさになる。
-- ARC のカウンタは、現行どおり `class` の実体の先頭に置ける。破棄のための関数は `any` を経由しない解放でも必要なので、実体側から参照できるようにする。
+- `any Trait` は、`class` の参照と同じ1つのポインタで表す。ARC、配列、null の検査、比較は `class` と同じ処理で済む。
+- プログラム全体の trait メソッドに、重複しない vtable の番号を割り当てる。trait を実装する `class` の vtable は、先頭にこの番号の欄を持ち、実装しない trait の欄は空にする。呼び出しは、実体の vtable の決まった番号を読むだけでよい。その代わり、vtable の大きさは「trait を実装する `class` の数 × trait メソッドの総数」に比例する。
+- vtable は `class` ごとに1つなので、`as T` は vtable のアドレスの比較で済む。
+- デフォルト実装は、それを使う型ごとに複製する。
 - `class` と `any` は LLVM ターゲットだけで使える。`struct` への `impl` と、それに対する trait の実装は、VM でも使えるようにする。
 
 ## 9. 移行

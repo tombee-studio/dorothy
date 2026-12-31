@@ -39,12 +39,45 @@ class NullChecker {
     map<string, Function *> functions;
     map<DeclVar *, TypeInfo> inferred;
     string context, owner;
+    string location; // of the statement or method being checked
     TypeInfo result;
     bool constructor = false, struct_constructor = false;
     std::set<string> required;
 
     [[noreturn]] void error(const string &message) const {
-        throw CompileError(("null safety in " + context + ": " + message).c_str());
+        throw CompileError((position() + "null safety in " + context + ": " + message).c_str());
+    }
+    [[noreturn]] void type_error(const string &code, const string &message) const {
+        throw CompileError((position() + "error[" + code + "]: " + message + " (in " + context + ")").c_str());
+    }
+    string position() const { return location.empty() ? "" : location + ": "; }
+    static bool is_any(const TypeInfo &t) {
+        return t.base_type == VarType::CLASS && is_trait_name(t.type_name);
+    }
+    static string text(const TypeInfo &t) { return (is_any(t) ? "any " : "") + t.type_name; }
+    static bool implements(const TypeInfo &t, const string &trait) {
+        auto it = g_class_defs.find(t.type_name);
+        return it != g_class_defs.end() && it->second.traits.count(trait);
+    }
+    // The conversions between classes and `any Trait`.
+    void check_any(const Value &v, const TypeInfo &target, const string &where) const {
+        if (v.null_literal) return;
+        if (is_any(target)) {
+            if (v.type.base_type == VarType::STRUCT)
+                type_error("any.struct", "struct " + v.type.type_name + " cannot be converted to '" + text(target) + "' in " + where);
+            if (v.type.base_type == VarType::CLASS && v.type.type_name != target.type_name &&
+                !implements(v.type, target.type_name))
+                type_error("any.not_implemented", "'" + text(v.type) + "' cannot be converted to '" + text(target) +
+                           "' in " + where + "; write 'impl " + target.type_name + " for ...' for the class");
+        } else if (is_any(v.type) && target.base_type == VarType::CLASS) {
+            type_error("any.not_implemented", "'" + text(v.type) + "' cannot be converted to '" + text(target) +
+                       "' in " + where + "; use 'as " + target.type_name + "'");
+        }
+    }
+    static TypeInfo return_type(const MethodInfo *m) {
+        auto t = type(m->ret_type, m->ret_type_name, m->is_ret_nullable);
+        t.generic_args = m->ret_type_info.generic_args;
+        return t;
     }
     void demand(const Value &v, const string &where) const {
         if (v.null_literal || (reference(v.type.base_type) && !v.nonnull))
@@ -78,6 +111,7 @@ class NullChecker {
     }
     void invalidate(Flow &f) { f.fields.clear(); }
     void compatible(const Value &v, const TypeInfo &target, const string &where) const {
+        check_any(v, target, where);
         if (!reference(target.base_type)) {
             if (v.null_literal) error("null cannot be used as " + where);
             if (reference(v.type.base_type)) demand(v, where);
@@ -96,6 +130,9 @@ class NullChecker {
                 error("array reference element types differ in " + where);
             if (reference(a.base_type) && a.is_nullable != b.is_nullable)
                 error("array element nullability differs in " + where);
+            // The array could receive an instance of another class through the new type.
+            if ((is_any(a) || is_any(b)) && a.type_name != b.type_name)
+                type_error("any.not_implemented", "'Array<" + text(b) + ">' cannot be converted to 'Array<" + text(a) + ">' in " + where);
             compatible(Value{b, !b.is_nullable}, a, where + " array element");
         }
     }
@@ -167,6 +204,15 @@ class NullChecker {
             auto it = f.vars.find(v->getVarName());
             if (it != f.vars.end()) return {it->second.type, it->second.nonnull};
             return {type(VarType::LONG)};
+        }
+        if (auto cast = dynamic_cast<const AsExp *>(e)) {
+            auto value = expr(cast->getValue(), f);
+            if (value.null_literal || !is_any(value.type))
+                type_error("as.source", "the left side of 'as' must be an 'any' value");
+            TypeInfo target = type(VarType::CLASS, cast->getClassName(), true);
+            if (!implements(target, value.type.type_name))
+                type_error("as.target", "class " + target.type_name + " does not implement " + value.type.type_name);
+            return {target, false};
         }
         if (auto m = dynamic_cast<const MemberAccess *>(e)) {
             auto value = member(m, f, false);
@@ -248,6 +294,8 @@ class NullChecker {
             }
             for (auto arg : c->getArgs()) {
                 auto v = expr(arg, f);
+                if (is_any(v.type))
+                    type_error("any.c_argument", "'" + text(v.type) + "' cannot be passed to external function " + c->getId());
                 if (!v.null_literal && reference(v.type.base_type) && v.type.base_type != VarType::POINTER)
                     demand(v, "argument to external function " + c->getId());
             }
@@ -274,15 +322,14 @@ class NullChecker {
                 if (method == def.methods.end()) error("unknown struct method: " + c->getMethodName());
                 arguments(c->getArgs(), method->second->params, f, c->getMethodName());
                 invalidate(f);
-                return {type(method->second->ret_type, method->second->ret_type_name,
-                             method->second->is_ret_nullable), !method->second->is_ret_nullable};
+                return {return_type(method->second), !method->second->is_ret_nullable};
             }
             if (g_class_defs.count(obj.type.type_name)) {
                 auto method = g_class_defs.at(obj.type.type_name).getMethod(c->getMethodName());
                 if (method) {
                     arguments(c->getArgs(), method->params, f, c->getMethodName());
                     invalidate(f);
-                    return {type(method->ret_type, method->ret_type_name, method->is_ret_nullable), !method->is_ret_nullable};
+                    return {return_type(method), !method->is_ret_nullable};
                 }
             }
             if (obj.type.base_type != VarType::CLASS)
@@ -301,6 +348,9 @@ class NullChecker {
                 for (auto item : a->getElements()) {
                     auto v = expr(item, f);
                     if (t.generic_args.empty()) t.generic_args.push_back(v.type);
+                    if (!v.null_literal && (is_any(v.type) || is_any(t.generic_args[0])) &&
+                        v.type.type_name != t.generic_args[0].type_name)
+                        type_error("any.missing", "array elements have different types; declare the array type");
                     if (!v.nonnull || v.null_literal) t.generic_args[0].is_nullable = true;
                 }
             }
@@ -318,6 +368,8 @@ class NullChecker {
         Value left{type(VarType::LONG)};
         for (size_t i = 0; i < children.size(); ++i) {
             auto value = expr(children[i], f);
+            if (comparison && i && is_any(value.type)) check_any(left, value.type, "comparison");
+            else if (comparison && i && is_any(left.type)) check_any(value, left.type, "comparison");
             if (!comparison && reference(value.type.base_type)) demand(value, "operand");
             if (!comparison && value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
             if (!i) left = value;
@@ -380,6 +432,7 @@ class NullChecker {
     }
     Flow stmt(const Statement *s, Flow f) {
         if (!s || !f.live) return f;
+        if (!s->location.empty() && !dynamic_cast<const Block *>(s)) location = s->location;
         if (auto b = dynamic_cast<const Block *>(s)) {
             map<string, Binding> shadowed;
             std::set<string> declarations;
@@ -466,7 +519,7 @@ public:
         for (auto f : program) functions[f->getName()] = f;
         for (auto &entry : g_class_defs) {
             const auto &c = entry.second;
-            owner = c.name; context = owner + ".constructor";
+            owner = c.name; context = owner + ".constructor"; location = c.location;
             constructor = true; struct_constructor = false; required.clear();
             collect_required(c.fields);
             if (c.constructor) body(c.constructor->body, c.constructor->param_decls);
@@ -475,6 +528,7 @@ public:
             for (auto &m : c.methods) {
                 auto method = m.second;
                 if (method->class_name != owner) continue;
+                location = method->location;
                 if (!c.base_class.empty()) {
                     auto parent = g_class_defs.at(c.base_class).getMethod(method->name);
                     if (parent) {
@@ -493,13 +547,18 @@ public:
                 }
                 if (method->is_abstract) continue;
                 context = owner + "." + method->name;
-                result = type(method->ret_type, method->ret_type_name, method->is_ret_nullable);
+                result = return_type(method);
+                body(method->body, method->params);
+            }
+            for (auto method : c.trait_defaults) {
+                context = owner + "." + method->name; location = method->location;
+                result = return_type(method);
                 body(method->body, method->params);
             }
         }
         for (auto &entry : g_struct_defs) {
             const auto &s = entry.second;
-            owner = s.name; context = owner + ".constructor";
+            owner = s.name; context = owner + ".constructor"; location.clear();
             constructor = struct_constructor = true; required.clear();
             collect_required(s.fields);
             if (s.constructor) body(s.constructor->body, s.constructor->param_decls);
@@ -508,7 +567,7 @@ public:
         owner.clear(); constructor = struct_constructor = false; required.clear();
         for (auto f : program) {
             if (f->isImport()) continue;
-            context = f->getName();
+            context = f->getName(); location.clear();
             owner = f->getReceiverStruct();
             struct_constructor = !owner.empty(); // value-type this, without constructor restrictions
             result = f->getReturnTypeInfo();

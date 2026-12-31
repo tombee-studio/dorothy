@@ -36,7 +36,7 @@ test: | obj dist
 			tests/gtest_integration.cpp \
 			tests/gtest_struct.cpp \
 			tests/gtest_recursive_methods.cpp \
-			tests/gtest_class.cpp \
+			tests/gtest_class.cpp tests/gtest_impl_trait.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \

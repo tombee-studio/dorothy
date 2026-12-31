@@ -1186,6 +1186,11 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         if (it != ctx.func_return_array.end()) return it->second;
     }
     if (auto init = dynamic_cast<const ClassInit *>(expr)) return make_type(VarType::CLASS, init->getClassName());
+    if (auto cast = dynamic_cast<const AsExp *>(expr)) {
+        auto result = make_type(VarType::CLASS, cast->getClassName());
+        result.is_nullable = true;
+        return result;
+    }
     if (auto init = dynamic_cast<const StructInit *>(expr)) return make_type(VarType::STRUCT, init->getStructName());
     if (dynamic_cast<const StringExp *>(expr)) return make_type(VarType::STRING);
     if (dynamic_cast<const FloatExp *>(expr)) return make_type(VarType::DOUBLE);
@@ -1887,7 +1892,9 @@ static void emit_all_classes(LLVMGenCtx& ctx) {
             for (int i = 0; i < n_methods; i++) {
                 ctx.out << ", ";
                 auto* m = cdef.vtable_methods[i];
-                ctx.out << "ptr @" << m->class_name << "." << m->name;
+                // Slots of traits the class does not implement stay empty.
+                if (m->name.empty()) ctx.out << "ptr null";
+                else ctx.out << "ptr @" << m->class_name << "." << m->name;
             }
             ctx.out << "]\n";
         }
@@ -3595,6 +3602,35 @@ string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
     string ret_i64 = ctx.fresh("arr.i64");
     ctx.out << "  " << ret_i64 << " = ptrtoint ptr " << arr_reg << " to i64\n";
     return ret_i64;
+}
+
+// ===== AsExp =====
+
+string AsExp::llvm_rval(LLVMGenCtx& ctx) {
+    string value = _value->llvm_rval(ctx);
+    // The result is borrowed: a new or returned instance stays with the statement.
+    own_class_temporary(ctx, _value, value);
+    // Each class has one vtable, so its address identifies the class.
+    string object = ctx.fresh("as.obj");
+    string is_null = ctx.fresh("as.null");
+    string check = ctx.freshLabel("as.check"), done = ctx.freshLabel("as.done");
+    string slot = ctx.fresh("as.slot");
+    ctx.allocas() << "  " << slot << " = alloca i64\n";
+    ctx.out << "  " << object << " = inttoptr i64 " << value << " to ptr\n";
+    ctx.out << "  store i64 0, ptr " << slot << "\n";
+    ctx.out << "  " << is_null << " = icmp eq ptr " << object << ", null\n";
+    ctx.out << "  br i1 " << is_null << ", label %" << done << ", label %" << check << "\n";
+    ctx.startBlock(check);
+    string vtable = ctx.fresh("as.vtable"), same = ctx.fresh("as.same"), result = ctx.fresh("as.value");
+    ctx.out << "  " << vtable << " = load ptr, ptr " << object << "\n";
+    ctx.out << "  " << same << " = icmp eq ptr " << vtable << ", @vtable." << _class_name << "\n";
+    ctx.out << "  " << result << " = select i1 " << same << ", i64 " << value << ", i64 0\n";
+    ctx.out << "  store i64 " << result << ", ptr " << slot << "\n";
+    ctx.out << "  br label %" << done << "\n";
+    ctx.startBlock(done);
+    string loaded = ctx.fresh("as.result");
+    ctx.out << "  " << loaded << " = load i64, ptr " << slot << "\n";
+    return loaded;
 }
 
 // ===== CallMethodExp =====

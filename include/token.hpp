@@ -45,11 +45,25 @@ struct Token {
         TK_ARROW,     // ->
         TK_RAWSTRING, // "string literal" (raw content, not expanded to char array)
         KW_WEAK,
+        KW_TRAIT,
+        KW_IMPL,
     } type;
 
     int int_val;
     double float_val;
     string id;
+    // Where the token starts (1-based), or 0 when it is unknown. `file` is
+    // empty for source that was not read from a file.
+    int line = 0;
+    int column = 0;
+    string file;
+
+    // "file:line:column", "line:column" or "" when the position is unknown.
+    string location() const {
+        if (line == 0) return "";
+        string position = std::to_string(line) + ":" + std::to_string(column);
+        return file.empty() ? position : file + ":" + position;
+    }
 
     static Token make_int(int value) {
         Token token;

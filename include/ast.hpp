@@ -48,6 +48,7 @@ struct ConstructorInfo {
 
 struct StructDefInfo {
   string name;
+  map<string, string> traits; // see ClassDefInfo::traits
   map<string, MethodInfo *> methods;
   vector<FieldInfo> fields;
   ConstructorInfo *constructor = nullptr;
@@ -78,12 +79,22 @@ struct MethodInfo {
   bool is_override = false;
   int vtable_index = -1;
   string class_name;
+  string location; // "file:line:column" of the declaration, or ""
 };
 
 struct ClassDefInfo {
   string name;
   string base_class;
   bool is_abstract = false;
+  // A trait is stored as an abstract class without fields: a value of type
+  // `any Trait` is a class reference whose static type is the trait.
+  bool is_trait = false;
+  string location;
+  // Traits implemented by this class, with the location of each `impl`.
+  map<string, string> traits;
+  // Bodies of a trait's default methods, only kept to be checked. Each type
+  // that uses a default gets its own copy.
+  vector<MethodInfo *> trait_defaults;
   vector<FieldInfo> fields;
   vector<MethodInfo *> vtable_methods;
   map<string, MethodInfo *> methods;
@@ -111,6 +122,11 @@ struct ClassDefInfo {
 };
 
 extern map<string, ClassDefInfo> g_class_defs;
+
+inline bool is_trait_name(const string &name) {
+  auto it = g_class_defs.find(name);
+  return it != g_class_defs.end() && it->second.is_trait;
+}
 extern string g_this_class;
 extern map<string, string> g_var_class_types;
 
@@ -295,6 +311,7 @@ public:
 
 class Statement : public Node {
 public:
+  string location; // "file:line:column" where it starts, or ""
   virtual void print(ostream &, int tab) {}
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int) {}
@@ -1139,6 +1156,35 @@ public:
   virtual VarType llvm_declared_type(LLVMGenCtx &ctx) const;
   VarType compile_type(map<string, int> &) const override;
   void collect_strings(LLVMGenCtx &ctx) override;
+};
+
+// `value as Type`: the class instance behind an `any Trait` value, or null
+// when it is of another class.
+class AsExp : public Expression {
+  Expression *_value;
+  string _class_name;
+
+public:
+  AsExp(Expression *value, string class_name)
+      : _value(value), _class_name(std::move(class_name)) {}
+  Expression *getValue() const { return _value; }
+  const string &getClassName() const { return _class_name; }
+  vector<Expression *> children() const override { return {_value}; }
+
+  void print(ostream &, int tab) override;
+  void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
+    throw CompileError("classes are only supported in LLVM target");
+  }
+  void lcompile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
+    throw CompileError("'as' expression is not assignable");
+  }
+  string llvm_rval(LLVMGenCtx &) override;
+  VarType llvm_declared_type(LLVMGenCtx &) const override { return VarType::CLASS; }
+  VarType static_type(const map<string, VarType> &,
+                      const map<string, VarType> &) const override {
+    return VarType::CLASS;
+  }
+  void collect_strings(LLVMGenCtx &ctx) override { _value->collect_strings(ctx); }
 };
 
 class CallMethodSt : public Statement {
