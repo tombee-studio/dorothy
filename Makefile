@@ -1,9 +1,9 @@
 GTEST_CFLAGS = $(shell pkg-config --cflags gtest)
 GTEST_LIBS   = $(shell pkg-config --libs gtest_main) -lpthread
 
-.PHONY: setup lib cli test
+.PHONY: default setup lib cli test vscode clean
 
-setup:
+default: lib
 	sh install.sh
 	git config core.hooksPath .githooks
 
@@ -12,30 +12,70 @@ cli:
 		g++ --std=c++17 -o dist/dorothy cli/main.cpp Lib/libdorothy.a
 		sudo cp dist/dorothy /usr/local/bin/
 
-test:
+vscode:
+		mkdir -p ~/.vscode/extensions
+		ln -sfn "$$(pwd)/editors/vscode" ~/.vscode/extensions/dorothy-vscode
+		@echo "Dorothy VS Code extension installed to ~/.vscode/extensions/dorothy-vscode"
+		@echo "Please reload or restart Visual Studio Code (Cmd+Shift+P -> Developer: Reload Window) to activate."
+
+
+test: | obj dist
 		g++ -c --std=c++17 src/code.cpp -o obj/code.o
 		g++ -c --std=c++17 src/cpu.cpp -o obj/cpu.o
 		g++ -c --std=c++17 src/lexer.cpp -o obj/lexer.o
 		g++ -c --std=c++17 src/ast.cpp -o obj/ast.o
 		g++ -c --std=c++17 src/parser.cpp -o obj/parser.o
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
+		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
+		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
+		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 src/contract.cpp -o obj/contract.o
+		g++ -c --std=c++17 src/verify.cpp -o obj/verify.o
+		g++ -c --std=c++17 src/check.cpp -o obj/check.o
 		g++ --std=c++17 $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
+			tests/gtest_pointer.cpp \
 			tests/gtest_parser.cpp \
 			tests/gtest_integration.cpp \
 			tests/gtest_struct.cpp \
+			tests/gtest_recursive_methods.cpp \
+			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
+			tests/gtest_contract.cpp \
+			tests/gtest_glinda.cpp \
+			tests/gtest_munchkin.cpp \
+			tests/gtest_munchkin_coroutine.cpp \
+			tests/gtest_munchkin_library.cpp \
+			tests/gtest_glinda_library.cpp \
+			tests/gtest_typechecker.cpp \
+			tests/gtest_null_safety.cpp \
+			tests/gtest_string.cpp \
+			tests/gtest_constants.cpp \
+			tests/gtest_array.cpp \
+			tests/gtest_codegen_regressions.cpp \
+			tests/gtest_arc.cpp \
+			tests/gtest_array_ownership.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
 
-lib:
+lib: | obj Lib
 		g++ -c --std=c++17 src/code.cpp -o obj/code.o
 		g++ -c --std=c++17 src/cpu.cpp -o obj/cpu.o
 		g++ -c --std=c++17 src/lexer.cpp -o obj/lexer.o
 		g++ -c --std=c++17 src/ast.cpp -o obj/ast.o
 		g++ -c --std=c++17 src/parser.cpp -o obj/parser.o
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
+		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
+		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
+		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 src/contract.cpp -o obj/contract.o
+		g++ -c --std=c++17 src/verify.cpp -o obj/verify.o
+		g++ -c --std=c++17 src/check.cpp -o obj/check.o
 		ar -rcs Lib/libdorothy.a obj/*.o
+obj dist Lib:
+		mkdir -p $@
 
 clean:
 		rm -rf Lib obj dist

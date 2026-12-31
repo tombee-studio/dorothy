@@ -1,0 +1,8 @@
+// The design of the array demo.
+
+spec Item {
+    uses only printf;
+    exposes only describe;
+
+    func describe() { writes none; }
+}

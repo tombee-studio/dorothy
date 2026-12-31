@@ -1,0 +1,35 @@
+// The design of the trait demo.
+
+spec trait Shape { }
+
+spec Square {
+    uses only none;
+    exposes only {
+        grow
+        impl Shape
+    }
+
+    constructor(side: int) { ensures this.side == side; }
+    func grow(amount: int) { ensures this.side == old(this.side) + amount; }
+}
+
+spec Circle {
+    uses only none;
+    exposes only impl Shape;
+}
+
+spec func show(shape: any Shape) {
+    uses only {
+        Shape
+        Square
+        printf
+    }
+}
+
+example "a square grows" {
+    let square: Square = Square(10);
+    expect square.isLarge() == 0;
+    square.grow(5);
+    expect square.area() == 225;
+    expect square.isLarge() == 1;
+}

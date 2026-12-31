@@ -1,0 +1,352 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Munchkin",
+  "scopeName": "source.munchkin",
+  "fileTypes": ["mck"],
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#top-level-declaration" },
+    { "include": "#function-declaration" },
+    { "include": "#component-declaration" },
+    { "include": "#event-handler" },
+    { "include": "#when-trigger" },
+    { "include": "#variable-declaration" },
+    { "include": "#widget-declaration" },
+    { "include": "#property-key" },
+    { "include": "#named-argument" },
+    { "include": "#command" },
+    { "include": "#keywords" },
+    { "include": "#constants" },
+    { "include": "#types" },
+    { "include": "#support-functions" },
+    { "include": "#function-call" },
+    { "include": "#member-access" },
+    { "include": "#numbers" },
+    { "include": "#operators" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.munchkin",
+          "match": "(//).*$",
+          "captures": { "1": { "name": "punctuation.definition.comment.munchkin" } }
+        },
+        {
+          "name": "comment.line.number-sign.munchkin",
+          "match": "(#).*$",
+          "captures": { "1": { "name": "punctuation.definition.comment.munchkin" } }
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.munchkin",
+      "begin": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.munchkin" } },
+      "end": "\"",
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.munchkin" } },
+      "patterns": [
+        {
+          "name": "constant.character.escape.munchkin",
+          "match": "\\\\[\"\\\\ntr]"
+        }
+      ]
+    },
+    "top-level-declaration": {
+      "comment": "ui / entity / prefab / scenario <name>",
+      "match": "\\b(ui|entity|prefab|scenario)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.$1.munchkin" },
+        "2": { "name": "entity.name.type.$1.munchkin" }
+      }
+    },
+    "function-declaration": {
+      "match": "\\b(func)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.munchkin" },
+        "2": { "name": "entity.name.function.munchkin" }
+      }
+    },
+    "component-declaration": {
+      "comment": "component Transform { ... } / use Transform(...)",
+      "match": "\\b(component|use)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.other.$1.munchkin" },
+        "2": { "name": "support.class.component.munchkin" }
+      }
+    },
+    "event-handler": {
+      "comment": "on start / on update(dt) / on hit(target: brick, n: number = 1) / command say(text: string)",
+      "patterns": [
+        {
+          "begin": "\\b(on|command)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+          "beginCaptures": {
+            "1": { "name": "keyword.control.trigger.$1.munchkin" },
+            "2": { "name": "entity.name.function.event.munchkin" },
+            "3": { "name": "punctuation.definition.parameters.begin.munchkin" }
+          },
+          "end": "\\)|(?=\\{)",
+          "endCaptures": { "0": { "name": "punctuation.definition.parameters.end.munchkin" } },
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "match": "([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*(?:(string|number|int|float|bool)\\b|([A-Za-z_][A-Za-z0-9_]*))?",
+              "captures": {
+                "1": { "name": "variable.parameter.munchkin" },
+                "2": { "name": "punctuation.separator.key-value.munchkin" },
+                "3": { "name": "support.type.primitive.munchkin" },
+                "4": { "name": "entity.name.type.munchkin" }
+              }
+            },
+            {
+              "begin": "=",
+              "beginCaptures": { "0": { "name": "keyword.operator.assignment.munchkin" } },
+              "end": "(?=[,){])",
+              "patterns": [
+                { "include": "#strings" },
+                { "include": "#constants" },
+                { "include": "#parameter-parens" },
+                { "include": "#member-access" },
+                { "include": "#numbers" },
+                { "include": "#operators" }
+              ]
+            },
+            { "match": "[A-Za-z_][A-Za-z0-9_]*", "name": "variable.parameter.munchkin" },
+            { "match": ",", "name": "punctuation.separator.parameter.munchkin" }
+          ]
+        },
+        {
+          "match": "\\b(on|command)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:\\{|$))",
+          "captures": {
+            "1": { "name": "keyword.control.trigger.$1.munchkin" },
+            "2": { "name": "entity.name.function.event.munchkin" }
+          }
+        },
+        {
+          "match": "\\b(on)\\b",
+          "name": "keyword.control.trigger.on.munchkin"
+        }
+      ]
+    },
+    "parameter-parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        { "include": "#parameter-parens" },
+        { "include": "#strings" },
+        { "include": "#constants" },
+        { "include": "#numbers" },
+        { "include": "#operators" },
+        { "include": "#punctuation" }
+      ]
+    },
+    "when-trigger": {
+      "match": "\\bwhen\\b",
+      "name": "keyword.control.trigger.when.munchkin"
+    },
+    "variable-declaration": {
+      "comment": "var speed: float = 1.0; / let x = 1",
+      "match": "\\b(var|let)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.$1.munchkin" },
+        "2": { "name": "variable.other.declaration.munchkin" }
+      }
+    },
+    "widget-declaration": {
+      "patterns": [
+        {
+          "comment": "Built-in UI widgets: panel dialog_box { / hstack(gap: 16) { / spacer()",
+          "match": "\\b(panel|box|vstack|hstack|label|button|progress_bar|spacer|image)\\b(?:\\s+(?:([A-Za-z_][A-Za-z0-9_]*)|(\"[^\"]*\")))?(?=\\s*[{(])",
+          "captures": {
+            "1": { "name": "support.class.widget.munchkin" },
+            "2": { "name": "entity.name.tag.widget.munchkin" },
+            "3": { "name": "entity.name.tag.widget.munchkin" }
+          }
+        },
+        {
+          "comment": "Host-registered (custom) widgets: <widget_type> <node_name> {",
+          "match": "^\\s*(?!(?:if|else|while|for|loop|return|on|command|when|var|let|func|use|component|ui|entity|prefab|scenario|emit)\\b)([A-Za-z_][A-Za-z0-9_]*)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)|(\"[^\"]*\"))(?=\\s*\\{)",
+          "captures": {
+            "1": { "name": "support.class.widget.munchkin" },
+            "2": { "name": "entity.name.tag.widget.munchkin" },
+            "3": { "name": "entity.name.tag.widget.munchkin" }
+          }
+        }
+      ]
+    },
+    "property-key": {
+      "comment": "Block properties at line start: pos: [..] / tag: \"brick\" / x: 100.0",
+      "match": "^\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": { "name": "variable.other.property.key.munchkin" },
+        "2": { "name": "punctuation.separator.key-value.munchkin" }
+      }
+    },
+    "named-argument": {
+      "comment": "@tween(x, to: 160, duration: 40) / prefab brick(bx: int)",
+      "match": "(?<=[(,])\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(:)",
+      "captures": {
+        "1": { "name": "variable.parameter.named.munchkin" },
+        "2": { "name": "punctuation.separator.key-value.munchkin" }
+      }
+    },
+    "command": {
+      "comment": "@wait / @tween / @spawn ... (registered from the Glinda host)",
+      "patterns": [
+        {
+          "match": "(@)(wait|wait_event|wait_signal|wait_until|focus|unfocus|next_script|tween|show_ui|hide_ui|stop_timeline|emit|spawn|destroy|window|quit_app)\\b",
+          "captures": {
+            "0": { "name": "support.function.command.builtin.munchkin" },
+            "1": { "name": "punctuation.definition.command.munchkin" }
+          }
+        },
+        {
+          "match": "(@)[A-Za-z_][A-Za-z0-9_]*",
+          "captures": {
+            "0": { "name": "entity.name.function.command.munchkin" },
+            "1": { "name": "punctuation.definition.command.munchkin" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.conditional.munchkin",
+          "match": "\\b(if|else)\\b"
+        },
+        {
+          "name": "keyword.control.loop.munchkin",
+          "match": "\\b(for|while|loop)\\b"
+        },
+        {
+          "name": "keyword.control.flow.return.munchkin",
+          "match": "\\breturn\\b"
+        },
+        {
+          "name": "keyword.other.emit.munchkin",
+          "match": "\\bemit\\b"
+        },
+        {
+          "name": "keyword.other.tag.munchkin",
+          "match": "\\btag\\b(?=\\s*:)"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.munchkin",
+          "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "constant.language.null.munchkin",
+          "match": "\\bnull\\b"
+        },
+        {
+          "name": "variable.language.this.munchkin",
+          "match": "\\bthis\\b"
+        },
+        {
+          "comment": "ui.<ui>.<node>.<prop> path root",
+          "name": "variable.language.ui.munchkin",
+          "match": "\\bui\\b(?=\\s*\\.)"
+        },
+        {
+          "comment": "Tween easing names",
+          "name": "support.constant.easing.munchkin",
+          "match": "\\b(linear|ease_[A-Za-z0-9_]+)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "support.type.primitive.munchkin",
+      "match": "\\b(int|float|string|bool|number)\\b(?!\\s*[=.])"
+    },
+    "support-functions": {
+      "comment": "Glinda standard function set (registerStandardGlindaPlugin)",
+      "match": "\\b(key_down|collides|count_tag|abs|min|max|clamp|rgb|rgba)\\b(?=\\s*\\()",
+      "name": "support.function.builtin.munchkin"
+    },
+    "function-call": {
+      "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "entity.name.function.call.munchkin" }
+      }
+    },
+    "member-access": {
+      "patterns": [
+        {
+          "comment": "Component access: player.Transform.x",
+          "match": "(\\.)\\s*([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.munchkin" },
+            "2": { "name": "support.class.component.munchkin" }
+          }
+        },
+        {
+          "match": "(\\.)\\s*([a-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.munchkin" },
+            "2": { "name": "variable.other.property.munchkin" }
+          }
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.munchkin",
+          "match": "\\b\\d+\\.\\d+\\b"
+        },
+        {
+          "name": "constant.numeric.integer.munchkin",
+          "match": "\\b\\d+\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.assignment.compound.munchkin",
+          "match": "(\\+=|-=|\\*=|/=)"
+        },
+        {
+          "name": "keyword.operator.comparison.munchkin",
+          "match": "(==|!=|<=|>=|<|>)"
+        },
+        {
+          "name": "keyword.operator.logical.munchkin",
+          "match": "(&&|\\|\\||!)"
+        },
+        {
+          "name": "keyword.operator.assignment.munchkin",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.munchkin",
+          "match": "(\\+|-|\\*|/|%)"
+        },
+        {
+          "name": "keyword.operator.reference.munchkin",
+          "match": "&"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.terminator.statement.munchkin", "match": ";" },
+        { "name": "punctuation.separator.comma.munchkin", "match": "," },
+        { "name": "punctuation.separator.colon.munchkin", "match": ":" },
+        { "name": "punctuation.section.block.begin.munchkin", "match": "\\{" },
+        { "name": "punctuation.section.block.end.munchkin", "match": "\\}" },
+        { "name": "punctuation.section.brackets.begin.munchkin", "match": "\\[" },
+        { "name": "punctuation.section.brackets.end.munchkin", "match": "\\]" },
+        { "name": "punctuation.section.parens.begin.munchkin", "match": "\\(" },
+        { "name": "punctuation.section.parens.end.munchkin", "match": "\\)" }
+      ]
+    }
+  }
+}

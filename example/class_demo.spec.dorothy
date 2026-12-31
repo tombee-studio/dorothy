@@ -1,0 +1,47 @@
+// The design of the class demo.
+
+spec trait Shape { }
+
+spec Rectangle {
+    uses only printf;
+    exposes only impl Shape;
+}
+
+spec Square {
+    uses only printf;
+    exposes only impl Shape;
+}
+
+spec Counter {
+    uses only none;
+    exposes only {
+        increment
+        getCount
+    }
+
+    constructor(initial: int) { ensures this.count == initial; }
+    func increment(delta: int) { ensures this.count == old(this.count) + delta; }
+    func getCount() -> int {
+        writes none;
+        ensures result == this.count;
+    }
+}
+
+spec func modifyCounter(c: Counter, addVal: int) {
+    uses only Counter;
+}
+
+spec func printShapeInfo(s: any Shape) {
+    uses only {
+        Shape
+        Square
+        printf
+    }
+}
+
+example "both names see the change" {
+    let a: Counter = Counter(10);
+    let b: Counter = a;
+    modifyCounter(b, 20);
+    expect a.getCount() == 30;
+}

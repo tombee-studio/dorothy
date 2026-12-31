@@ -1,0 +1,67 @@
+// The design of the named places of a world.
+
+spec GlindaRegion {
+    uses only none;
+    exposes only none;
+
+    constructor(name: string, first: int, last: int) {
+        ensures this.first == first && this.last == last;
+    }
+}
+
+spec GlindaRegionMap {
+    uses only {
+        GlindaBuffer
+        GlindaMath
+        GlindaModel
+        GlindaRegion
+        calloc
+        free
+        memset
+        strchr
+        strcpy
+        strlen
+        strncmp
+        strstr
+    }
+    writes {
+        GlindaRegion.x
+        GlindaRegion.z
+    }
+    exposes only {
+        loadRegions
+        named
+        nameAfter
+        collect
+        find
+        contains
+        any
+        firstAt
+        nearest
+    }
+
+    func loadRegions(directory: string, name: string) -> int {
+        ensures result == 0 || result == 1;
+    }
+    func named(at: int, prefix: string) -> int {
+        writes none;
+        ensures result == 0 || result == 1;
+    }
+    func nameAfter(at: int, skip: int) -> string { writes none; }
+    func collect(list: Array<int>, prefix: string) { writes none; }
+    func find(prefix: string) -> int {
+        writes none;
+        ensures result >= -1;
+    }
+    func contains(at: int, x: double, z: double) -> int { ensures result == 0 || result == 1; }
+    func any(list: Array<int>, x: double, z: double) -> int {
+        ensures result == 0 || result == 1;
+    }
+    func firstAt(list: Array<int>, x: double, z: double) -> int;
+    func nearest(list: Array<int>, x: double, z: double) -> int { writes none; }
+
+    example "a map without regions finds nothing" {
+        let map: GlindaRegionMap = GlindaRegionMap();
+        expect map.find("walk_") == -1;
+    }
+}

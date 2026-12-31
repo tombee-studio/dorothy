@@ -74,6 +74,8 @@ std::string get_mnemonic(Code code) {
             return "FMUL";
         case Code::FDIV:
             return "FDIV";
+        case Code::CONTRACT:
+            return "CONTRACT";
         default:
             return "";
     }
@@ -109,6 +111,7 @@ Code::Mnemonic Code::getCodeFromName(std::string name) {
     if (name == "FSUB") return Code::FSUB;
     if (name == "FMUL") return Code::FMUL;
     if (name == "FDIV") return Code::FDIV;
+    if (name == "CONTRACT") return Code::CONTRACT;
     fprintf(stderr, "undefined mnemonic: %s\n", name.c_str());
     exit(-1);
 }

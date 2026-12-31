@@ -28,6 +28,8 @@ class CPU {
 
     vector<Code> _codes;
     unordered_set<int> _allocated;
+    bool _in_contract = false;
+    int _call_site = 0;
 
  public:
     CPU() : pc(0), _exit(false) {
@@ -48,6 +50,7 @@ class CPU {
 
  private:
     void run(Code);
+    void contract(Code);
     int allocate(int size);
 };
 

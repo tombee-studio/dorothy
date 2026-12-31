@@ -1,0 +1,159 @@
+// Glinda: places in a 3D world, drawn in a modelling tool.
+//
+// Every object (`o` line) of an OBJ file is one region, seen from above: the
+// point (x, z) is inside if some triangle of the object covers it. The game
+// decides what the names mean, usually by prefix (walk_, block_, area_...).
+import "stdio.h";
+import "string.h";
+import "model.dorothy";
+import "region.spec.dorothy";
+
+class GlindaRegion {
+    var name: string;
+    // Triangles first..last-1 of the model.
+    var first: int; var last: int;
+    // Middle of the bounding box.
+    var x: double; var z: double;
+    constructor(name: string, first: int, last: int) {
+        this.name = name; this.first = first; this.last = last; this.x = 0.0; this.z = 0.0;
+    }
+}
+
+class GlindaRegionMap {
+    var math: GlindaMath; var model: GlindaModel; var regions: Array<GlindaRegion>;
+    // Height of the triangle found by the last contains() or any() that was 1.
+    var ground: double;
+
+    constructor() {
+        this.math = GlindaMath(); this.model = GlindaModel(); this.regions = []; this.ground = 0.0;
+    }
+}
+
+impl GlindaRegionMap {
+    func loadRegions(directory: string, name: string) -> int {
+        var i: int = 0;
+        if (this.model.load(directory, name) == 0) { return 0; }
+        while (i < this.model.groupNames.length) { this.addRegion(i); i = i + 1; }
+        return 1;
+    }
+    func addRegion(at: int) {
+        let faces: GlindaBuffer = this.model.faces;
+        var last: int = this.model.count();
+        var i: int = 0;
+        var x0: double = 1000000000.0; var x1: double = -1000000000.0; var z0: double = 1000000000.0; var z1: double = -1000000000.0;
+        var x: double = 0.0; var z: double = 0.0;
+        if ((at + 1) < this.model.groupStarts.length) { last = this.model.groupStarts[at + 1]; }
+        var region: GlindaRegion = GlindaRegion(this.baseName(this.model.groupNames[at]), this.model.groupStarts[at], last);
+        i = region.first * 3;
+        while (i < (last * 3)) {
+            x = faces.get(((i / 3) * 13) + ((i % 3) * 3));
+            z = faces.get(((i / 3) * 13) + ((i % 3) * 3) + 2);
+            if (x < x0) { x0 = x; } if (x > x1) { x1 = x; }
+            if (z < z0) { z0 = z; } if (z > z1) { z1 = z; }
+            i = i + 1;
+        }
+        region.x = (x0 + x1) * 0.5;
+        region.z = (z0 + z1) * 0.5;
+        this.regions.push(region);
+    }
+    // Blender numbers objects of the same name: "walk.001" is "walk".
+    func baseName(name: string) -> string {
+        let text: pointer = calloc(1, strlen(name) + 1);
+        var dot: pointer = pointer.null;
+        var out: string = name;
+        if (text == null) { return name; }
+        strcpy(text, name);
+        dot = strchr(text, 46);
+        if (dot != null) { memset(dot, 0, 1); }
+        out = "" + text;
+        free(text);
+        return out;
+    }
+
+    // --- Names ---
+
+    func named(at: int, prefix: string) -> int {
+        let region: GlindaRegion = this.regions[at];
+        return strncmp(region.name, prefix, strlen(prefix)) == 0;
+    }
+    // The name without its first `skip` characters.
+    func nameAfter(at: int, skip: int) -> string {
+        let region: GlindaRegion = this.regions[at];
+        // The address of the name's first character
+        let name: pointer = strstr(region.name, "");
+        if (name == null) { return ""; }
+        if (strlen(name) <= skip) { return ""; }
+        return "" + (name + skip);
+    }
+    // Adds the numbers of the regions whose name starts with `prefix`.
+    func collect(list: Array<int>, prefix: string) {
+        var i: int = 0;
+        while (i < this.regions.length) {
+            if (this.named(i, prefix)) { list.push(i); }
+            i = i + 1;
+        }
+    }
+    // First region whose name starts with `prefix`, or -1.
+    func find(prefix: string) -> int {
+        var i: int = 0;
+        while (i < this.regions.length) {
+            if (this.named(i, prefix)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // --- Places ---
+
+    func contains(at: int, x: double, z: double) -> int {
+        if ((at < 0) + (at >= this.regions.length)) { return 0; }
+        let region: GlindaRegion = this.regions[at];
+        let last: int = region.last;
+        var i: int = region.first;
+        while (i < last) {
+            if (this.inFace(i * 13, x, z)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func inFace(at: int, x: double, z: double) -> int {
+        let f: GlindaBuffer = this.model.faces;
+        let ax: double = f.get(at); let ay: double = f.get(at + 1); let az: double = f.get(at + 2);
+        let bx: double = f.get(at + 3) - ax; let bz: double = f.get(at + 5) - az;
+        let cx: double = f.get(at + 6) - ax; let cz: double = f.get(at + 8) - az;
+        let px: double = x - ax; let pz: double = z - az;
+        let area: double = (bx * cz) - (bz * cx);
+        var u: double = 0.0; var v: double = 0.0;
+        // A vertical face is only a line when seen from above.
+        if ((area < 0.000000001) * (area > -0.000000001)) { return 0; }
+        u = ((px * cz) - (pz * cx)) / area;
+        v = ((bx * pz) - (bz * px)) / area;
+        if (u < -0.000001) { return 0; }
+        if (v < -0.000001) { return 0; }
+        if ((u + v) > 1.000001) { return 0; }
+        this.ground = ay + (u * (f.get(at + 4) - ay)) + (v * (f.get(at + 7) - ay));
+        return 1;
+    }
+    // 1 if the point is inside one of the listed regions.
+    func any(list: Array<int>, x: double, z: double) -> int { return this.firstAt(list, x, z) >= 0; }
+    // Index in `list` of the first region holding the point, or -1.
+    func firstAt(list: Array<int>, x: double, z: double) -> int {
+        var i: int = 0;
+        while (i < list.length) {
+            if (this.contains(list[i], x, z)) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+    // Index in `list` of the region whose middle is closest, or -1 if empty.
+    func nearest(list: Array<int>, x: double, z: double) -> int {
+        var i: int = 0; var best: int = -1; var d: double = 0.0; var least: double = 0.0;
+        while (i < list.length) {
+            let region: GlindaRegion = this.regions[list[i]];
+            d = ((region.x - x) * (region.x - x)) + ((region.z - z) * (region.z - z));
+            if ((best < 0) + (d < least)) { least = d; best = i; }
+            i = i + 1;
+        }
+        return best;
+    }
+}

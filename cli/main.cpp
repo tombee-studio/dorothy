@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../include/check.hpp"
 #include "../include/cpu.hpp"
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
@@ -152,10 +153,20 @@ static int compile_windows(const string &ir_file, const string &out_file) {
         return 1;
     }
 
+    string extra_libs = "";
+    ifstream ifs(ir_file);
+    string content((std::istreambuf_iterator<char>(ifs)),
+                   (std::istreambuf_iterator<char>()));
+    if (content.find("@SDL_") != string::npos) {
+        extra_libs = " -lmingw32 -lSDL2main -lSDL2";
+    }
+    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
     string gcc_cmd = find_mingw_gcc() +
                      " -o " + out_file +
-                     " " + obj_file;
+                     " " + obj_file +
+                     extra_libs;
     int ret = system(gcc_cmd.c_str());
     remove(obj_file.c_str());
     return ret == 0 ? 0 : 1;
@@ -163,11 +174,33 @@ static int compile_windows(const string &ir_file, const string &out_file) {
 
 static int compile_unix(const string &ir_file, const string &out_file,
                          Target target) {
+    string extra_libs = "";
+    ifstream ifs(ir_file);
+    string content((std::istreambuf_iterator<char>(ifs)),
+                   (std::istreambuf_iterator<char>()));
+    if (content.find("@SDL_") != string::npos) {
+        FILE *fp = popen("sdl2-config --libs 2>/dev/null", "r");
+        if (fp) {
+            char buf[512];
+            if (fgets(buf, sizeof(buf), fp)) {
+                string s(buf);
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                if (!s.empty()) extra_libs = " " + s;
+            }
+            pclose(fp);
+        }
+        if (extra_libs.empty()) {
+            extra_libs = " -lSDL2";
+        }
+    }
+    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+
     string cmd = find_llvm_clang() +
-                 " --target=" + get_triple(target) +
+                 (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +
                  " -Wno-override-module" +
-                 " -o " + out_file +
-                 " " + ir_file;
+                 " -o \"" + out_file +
+                 "\" \"" + ir_file + "\"" +
+                 extra_libs;
     return system(cmd.c_str()) == 0 ? 0 : 1;
 }
 
@@ -175,10 +208,19 @@ int main(int argc, char **argv) {
     bool emit_llvm = false;
     Target target = Target::NONE;
     const char *input_file = nullptr;
+    bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true;
+    CheckOptions options;
 
-    for (int i = 1; i < argc; i++) {
+    for (int i = check ? 2 : 1; i < argc; i++) {
         string arg(argv[i]);
-        if (arg == "--emit-llvm") {
+        if (check && arg == "--json") {
+            options.json = true;
+        } else if (check && arg.compare(0, 2, "--") == 0) {
+            cerr << "error: unknown option '" << arg << "' for check" << endl;
+            return 1;
+        } else if (arg == "--no-contracts") {
+            emit_runtime_checks = false;
+        } else if (arg == "--emit-llvm") {
             emit_llvm = true;
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) {
@@ -191,25 +233,30 @@ int main(int argc, char **argv) {
                      << "' (use: win, linux, macos)" << endl;
                 return 1;
             }
+        } else if (arg.compare(0, 2, "--") == 0) {
+            cerr << "error: unknown option '" << arg << "'" << endl;
+            return 1;
         } else {
             input_file = argv[i];
         }
     }
 
     if (input_file == nullptr) return 1;
-
-    string str;
-    ifstream ifs(input_file);
-    while (!ifs.fail()) {
-        string line;
-        getline(ifs, line);
-        str += line;
+    if (check) {
+        options.build = [](const string &ir, const string &exe) { return compile_unix(ir, exe, Target::NONE) == 0; };
+        return run_check(input_file, options, cout, cerr);
     }
 
-    Lexer lexer;
     Parser parser;
-    auto tokens  = lexer.lex(str.c_str());
-    auto program = parser.parse(tokens);
+    parser.setEmitRuntimeChecks(emit_runtime_checks);
+    vector<Function *> program;
+    try {
+        program = parser.parse_file(input_file);
+        for (auto &warning : parser.getWarnings()) cerr << warning << endl;
+    } catch (const std::exception &e) {
+        cerr << "error: " << e.what() << endl;
+        return 1;
+    }
 
     if (target != Target::NONE) {
         string tmp_file = string("/tmp/dorothy_") + file_stem(input_file) + ".ll";

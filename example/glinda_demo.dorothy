@@ -1,0 +1,237 @@
+// Glinda Framework - Entity Component System Demo
+import "stdio.h";
+import "string.h";
+import "SDL2/SDL.h";
+import "../frameworks/glinda/glinda.dorothy";
+import "glinda_demo.spec.dorothy";
+
+// ==========================================
+// 1. TransformComponent (位置・速度・サイズ)
+// ==========================================
+class TransformComponent {
+    var x: int;
+    var y: int;
+    var vx: int;
+    var vy: int;
+    var width: int;
+    var height: int;
+
+    constructor(x: int, y: int, vx: int, vy: int, w: int, h: int) {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+        this.width = w;
+        this.height = h;
+    }
+}
+
+impl Component for TransformComponent {
+    func getName() -> string {
+        return "Transform";
+    }
+
+    func update(owner: Entity) {
+        this.x = this.x + this.vx;
+        this.y = this.y + this.vy;
+    }
+}
+
+// ==========================================
+// 2. RectRendererComponent (描画)
+// ==========================================
+class RectRendererComponent {
+    var r: int;
+    var g: int;
+    var b: int;
+
+    constructor(r: int, g: int, b: int) {
+        this.r = r;
+        this.g = g;
+        this.b = b;
+    }
+}
+
+impl Component for RectRendererComponent {
+    func getName() -> string {
+        return "RectRenderer";
+    }
+
+    func render(owner: Entity, ren: pointer) {
+        let tName: string = "Transform";
+        var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
+        if (t != null) {
+            glinda_draw_rect(ren, t.x, t.y, t.width, t.height, this.r, this.g, this.b, 255);
+        }
+    }
+}
+
+// ==========================================
+// 3. BouncingPhysicsComponent (画面端での反射)
+// ==========================================
+class BouncingPhysicsComponent {
+    var screenW: int;
+    var screenH: int;
+
+    constructor(sw: int, sh: int) {
+        this.screenW = sw;
+        this.screenH = sh;
+    }
+}
+
+impl Component for BouncingPhysicsComponent {
+    func getName() -> string {
+        return "BouncingPhysics";
+    }
+
+    func update(owner: Entity) {
+        let tName: string = "Transform";
+        var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
+        if (t != null) {
+            if (t.x <= 0) {
+                t.x = 0;
+                if (t.vx < 0) {
+                    t.vx = 0 - t.vx;
+                }
+            }
+            if (t.x + t.width >= this.screenW) {
+                t.x = this.screenW - t.width;
+                if (t.vx > 0) {
+                    t.vx = 0 - t.vx;
+                }
+            }
+            if (t.y <= 0) {
+                t.y = 0;
+                if (t.vy < 0) {
+                    t.vy = 0 - t.vy;
+                }
+            }
+            if (t.y + t.height >= this.screenH) {
+                t.y = this.screenH - t.height;
+                if (t.vy > 0) {
+                    t.vy = 0 - t.vy;
+                }
+            }
+        }
+    }
+}
+
+// ==========================================
+// 4. PlayerControllerComponent (キーボード操作)
+// ==========================================
+class PlayerControllerComponent {
+    var speed: int;
+    var screenW: int;
+
+    constructor(spd: int, sw: int) {
+        this.speed = spd;
+        this.screenW = sw;
+    }
+}
+
+impl Component for PlayerControllerComponent {
+    func getName() -> string {
+        return "PlayerController";
+    }
+
+    func update(owner: Entity) {
+        let state: pointer = SDL_GetKeyboardState(pointer.null);
+        if (state != pointer.null) {
+            let tName: string = "Transform";
+            var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
+            if (t != null) {
+                // SDL_SCANCODE_LEFT = 80, SDL_SCANCODE_A = 4
+                var left_pressed: int = 0;
+                if (glinda_key_down(state, 80) != 0) left_pressed = 1;
+                if (glinda_key_down(state, 4) != 0) left_pressed = 1;
+
+                // SDL_SCANCODE_RIGHT = 79, SDL_SCANCODE_D = 7
+                var right_pressed: int = 0;
+                if (glinda_key_down(state, 79) != 0) right_pressed = 1;
+                if (glinda_key_down(state, 7) != 0) right_pressed = 1;
+
+                if (left_pressed == 1) {
+                    t.x = t.x - this.speed;
+                }
+                if (right_pressed == 1) {
+                    t.x = t.x + this.speed;
+                }
+
+                // Clamp to screen bounds
+                if (t.x < 0) t.x = 0;
+                if (t.x + t.width > this.screenW) t.x = this.screenW - t.width;
+            }
+        }
+    }
+}
+
+// ==========================================
+// Helper functions for building entities
+// ==========================================
+func create_ball(scene: Scene, x: int, y: int, vx: int, vy: int, size: int, r: int, g: int, b: int) {
+    let e: Entity = Entity();
+    let trans: TransformComponent = TransformComponent(x, y, vx, vy, size, size);
+    let bounce: BouncingPhysicsComponent = BouncingPhysicsComponent(640, 480);
+    let render: RectRendererComponent = RectRendererComponent(r, g, b);
+    e.addComponent(trans);
+    e.addComponent(bounce);
+    e.addComponent(render);
+    scene.addEntity(e);
+}
+
+func create_block(scene: Scene, x: int, y: int, w: int, h: int, r: int, g: int, b: int) {
+    let e: Entity = Entity();
+    let trans: TransformComponent = TransformComponent(x, y, 0, 0, w, h);
+    let render: RectRendererComponent = RectRendererComponent(r, g, b);
+    e.addComponent(trans);
+    e.addComponent(render);
+    scene.addEntity(e);
+}
+
+func main() -> int {
+    let msg_start: string = "=== Glinda Framework (Entity-Component System) Started! ===\n";
+    printf(msg_start);
+    let msg_ctrl: string = "Controls: [Left/Right] or [A/D] to move paddle, [ESC] to quit\n";
+    printf(msg_ctrl);
+
+    let app: GlindaApp = GlindaApp(640, 480);
+    let title: string = "Glinda ECS Framework Demo - Dorothy SDL2";
+    let err: int = app.initSDL(title);
+    if (err != 0) {
+        return 1;
+    }
+
+    let scene: Scene = Scene();
+
+    // 1. Create Player Paddle Entity (Transform + PlayerController + RectRenderer)
+    let player: Entity = Entity();
+    let pTrans: TransformComponent = TransformComponent(270, 440, 0, 0, 100, 16);
+    let pCtrl: PlayerControllerComponent = PlayerControllerComponent(8, 640);
+    let pRend: RectRendererComponent = RectRendererComponent(80, 180, 255);
+    player.addComponent(pTrans);
+    player.addComponent(pCtrl);
+    player.addComponent(pRend);
+    scene.addEntity(player);
+
+    // 2. Create Bouncing Balls Entities (Transform + BouncingPhysics + RectRenderer)
+    create_ball(scene, 100, 100, 4, 3, 14, 255, 80, 80);
+    create_ball(scene, 250, 150, 3, 5, 18, 80, 255, 120);
+    create_ball(scene, 400, 200, 5, 2, 12, 255, 220, 60);
+    create_ball(scene, 500, 120, 2, 4, 16, 220, 100, 255);
+    create_ball(scene, 320, 80, 4, 4, 10, 255, 150, 50);
+
+    // 3. Create Static Decorative Blocks
+    create_block(scene, 50, 40, 60, 16, 180, 80, 200);
+    create_block(scene, 150, 40, 60, 16, 80, 180, 200);
+    create_block(scene, 250, 40, 60, 16, 200, 180, 80);
+    create_block(scene, 350, 40, 60, 16, 200, 80, 80);
+    create_block(scene, 450, 40, 60, 16, 80, 200, 120);
+    create_block(scene, 550, 40, 60, 16, 200, 120, 200);
+
+    app.setScene(scene);
+    app.run();
+
+    let msg_end: string = "=== Glinda Framework Terminated Cleanly ===\n";
+    printf(msg_end);
+    return 0;
+}

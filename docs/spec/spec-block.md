@@ -1,0 +1,558 @@
+# spec 仕様書
+
+- 状態: 草案。8つの構文、JSON 診断（8章）、`dorothy check`（9章）を実装済み
+- 対象: Dorothy 言語コア
+- 前提: [class・impl・trait 仕様書](class-impl-trait.md)
+
+## 1. 概要
+
+`spec` は、詳細設計をコードとして書き、実装が従っているかを機械的に検査するための構文である。
+
+人が `class`、`struct`、`trait`、`spec` を承認し、AI または人が `impl` と関数を書く、という分担を想定する。
+
+### 1.1 8つの構文
+
+| 構文 | 役割 | 検査 |
+|---|---|---|
+| `requires` | 呼び出し側が守る事前条件 | 静的（判定できなければ実行時） |
+| `ensures` | 実装側が守る事後条件 | 静的（判定できなければ実行時） |
+| `invariant` | 型が常に守る条件 | 静的（判定できなければ実行時） |
+| `uses only` | 使ってよい型と関数 | 静的 |
+| `writes` | 書き換えてよいフィールド | 静的 |
+| `exposes only` | 外部に公開するメソッドと trait | 静的 |
+| `stereotype` | 静的な制約に名前を付けて再利用する | 静的 |
+| `example` | 具体例で動作を確かめる | テスト実行 |
+
+設計の説明や責務はコメントに書く。検査できないものは構文にしない。
+
+### 1.2 構文を増やす基準
+
+次の両方を満たすときだけ、新しい構文を追加する。
+
+1. 既存の構文では検査できない。
+2. 特定の設計パターンだけでなく、複数の設計で必要になる。
+
+## 2. 全体の例
+
+```dorothy
+// account.spec.dorothy
+stereotype DomainLogic {
+    uses only DomainLogic;
+}
+
+class Account {
+    var balance: int;
+    constructor(initial: int) { this.balance = initial; }
+}
+
+// 残高を管理する
+spec Account as DomainLogic {
+    exposes only withdraw;
+    invariant this.balance >= 0;
+
+    constructor(initial: int) {
+        requires initial >= 0;
+        ensures  this.balance == initial;
+    }
+
+    // 残高が足りなければ 0 を返し、何も変えない
+    func withdraw(amount: int) -> int {
+        requires amount > 0;
+        writes   this.balance;
+        ensures  result == (amount <= old(this.balance));
+        ensures  this.balance == old(this.balance) - amount * result;
+    }
+
+    example "引き出すと残高が減る" {
+        let account: Account = Account(100);
+        expect account.withdraw(30) == 1;
+        expect account.balance == 70;
+    }
+
+    example "残高を超える額は引き出せない" {
+        let account: Account = Account(100);
+        expect account.withdraw(101) == 0;
+        expect account.balance == 100;
+    }
+}
+```
+
+```dorothy
+// account.dorothy
+import "account.spec.dorothy";
+
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (amount > this.balance) { return 0; }
+        this.balance = this.balance - amount;
+        return 1;
+    }
+}
+```
+
+## 3. 文法
+
+`{ x }` は0回以上の繰り返し、`[ x ]` は省略可能を表す。`Signature`、`Params`、`Block`、`Expression` は既存の定義に従う。
+
+```ebnf
+TopLevel       = ... | SpecType | SpecTrait | SpecImpl | SpecFunc
+               | Stereotype | Example ;
+
+SpecType       = "spec" ID [ "as" ID ] "{" { TypeItem } "}" ;
+TypeItem       = Uses | Writes | Exposes | Invariant
+               | SpecConstructor | SpecMethod | Example ;
+SpecConstructor = "constructor" Params "{" { Requires | Ensures } "}" ;
+SpecMethod     = Signature ( ";" | "{" { Requires | Ensures | Writes } "}" ) ;
+
+SpecTrait      = "spec" "trait" ID "{" { TraitItem } "}" ;
+TraitItem      = Signature "{" { Requires | Ensures } "}" ;
+
+SpecImpl       = "spec" "impl" ID "for" ID "{" { ImplItem } "}" ;
+ImplItem       = Signature "{" { Ensures | Writes } "}" ;
+
+SpecFunc       = "spec" Signature
+                 ( ";" | "{" { Requires | Ensures | Uses | Writes } "}" ) ;
+
+Stereotype     = "stereotype" ID "{" { Uses | Writes | Exposes } "}" ;
+Example        = "example" STRING "{" { Statement | Expect } "}" ;
+
+Requires       = "requires" Expression ";" ;
+Ensures        = "ensures" Expression ";" ;
+Invariant      = "invariant" Expression ";" ;
+Expect         = "expect" Expression ";" ;
+
+Uses           = "uses" "only" ( "none" ";" | ID ";" | "{" ID { NEWLINE ID } "}" ) ;
+Writes         = "writes" ( "none" ";" | FieldRef ";" | "{" FieldRef { NEWLINE FieldRef } "}" ) ;
+FieldRef       = ( "this" | ID ) "." ID ;
+Exposes        = "exposes" "only" ( "none" ";" | Exposed ";" | "{" Exposed { NEWLINE Exposed } "}" ) ;
+Exposed        = ID | "impl" ID ;
+```
+
+`requires`、`ensures`、`invariant`、`expect` は何度でも書け、すべてを満たさなければならない。`uses only`、`writes`、`exposes only` は、1つのブロックに1つだけ書ける。
+
+`uses only`、`writes`、`exposes only` に複数の名前を書くときは、波かっこの中に1行に1つずつ書く。`,` や `;` で区切ることはできない。空のブロックは書けず、何も許可しない場合は `none` を使う。
+
+```dorothy
+writes {
+    this.balance
+    this.log
+}
+```
+
+### 3.1 予約語
+
+**新しい予約語はない。** `spec`、`example`、`old`、`result` などは、上の文法で現れる位置でだけ特別な意味を持ち、それ以外では識別子として使える。既存のコードがこれらを変数名などに使っているためである。
+
+- `result` と `old` は `ensures` の中でだけ特別な意味を持つ。`ensures` を書くメソッドや関数の引数に、この名前は使えない。
+- `example` の中では、文の先頭の `expect` は常に `Expect` である。
+
+### 3.2 書く場所
+
+`spec` と `stereotype` は、`.spec.dorothy` で終わるファイルにだけ書ける。このファイルに、`impl` と通常の関数は書けない。`class`、`struct`、`trait`、`import`、`example` は書ける。
+
+承認が必要な変更を、ファイル名だけで見分けられるようにするためである。承認済みの `spec` が変わったことの検出は、バージョン管理とコードレビューの設定で行う。
+
+`example` はどのファイルにも書ける。実装側が追加した例は、承認の対象にならない。
+
+### 3.3 対象との対応
+
+| 書き方 | 対象 |
+|---|---|
+| `spec T` | `class` か `struct` の `T` と、そのすべての `impl` |
+| `spec trait A` | `A` を実装するすべての `impl` |
+| `spec impl A for T` | その `impl` だけ |
+| `spec func f(...)` | 型に属さない関数 `f` |
+
+- 同じ対象の `spec` は、プログラム全体で1つだけである。
+- `spec T` に書けるメソッドは固有のメソッドだけである。trait のメソッドは `spec trait` か `spec impl` に書く。
+- シグネチャは、`class-impl-trait.md` の 5.3 と同じ基準で一致しなければならない。引数は順序で対応し、契約の中では `spec` 側の引数名を使う。
+- `;` で終えると、シグネチャだけを定める。
+- trait のデフォルト実装は、それを使う型の `impl` の一部とみなして検査する。
+- すべての `class`、`struct`、関数に `spec` が必要である。`main`、`trait`、C 関数は除く。なければ `spec.required` のエラーとし、通常のビルドでも `dorothy check` でも検査する。
+
+### 3.4 未実装
+
+`spec` にある型、メソッド、関数や、`exposes only` にある項目が存在しない場合は、**未実装**として、ほかのエラーと区別して報告する。未実装を含むプログラムから実行ファイルは作れない。
+
+## 4. 契約
+
+### 4.1 条件式
+
+`requires`、`ensures`、`invariant` の式は、次の規則に従う。
+
+- 値が0以外なら成り立つ。型は整数型でなければならない。
+- 代入は書けない。
+- 呼べるのは**純粋な**メソッドと関数だけである。
+- null 安全性の検査を受ける。前の条項で null でないと分かった値は、後の条項でそのまま使える。`requires p != null; requires p.hp > 0;` と書ける。
+
+次のすべてを満たすメソッドや関数を、純粋とみなす。コンパイラが本体から判定するので、宣言は不要である。
+
+- フィールドや配列の要素に書き込まず、`push` と `remove` を呼ばない。
+- C 関数を呼ばず、`&` と `*` によるポインタ操作をしない。
+- オブジェクトを生成しない。
+- 純粋なものだけを呼ぶ。`any` を通す呼び出しでは、すべての実装が純粋でなければならない。
+
+契約の評価中に呼ばれたメソッドや関数については、その契約を検査しない。無限に続くのを防ぐためである。
+
+### 4.2 requires
+
+- 引数と `this` を使える。コンストラクタでは `this` を使えない。
+- 違反の責任は**呼び出し側**にある。
+- `spec impl` には書けない。`any A` を通して呼ぶ側には `spec trait` の契約しか見えず、追加の条件を守れないためである。
+
+### 4.3 ensures
+
+- 引数、`this`、`result`、`old(式)` を使える。
+- 引数は、呼び出し時の値を指す。本体で再代入しても変わらない。
+- `result` は戻り値である。戻り値の型を明示したときだけ使える。
+- `old(式)` は、本体を実行する前の値である。式の型は数値か `string` に限る。オブジェクトや配列は、参照を残しても中身の変化を比べられないためである。
+- コンストラクタでは、`result` と `old` は使えない。
+- 違反の責任は**実装側**にある。
+
+結果によって条件を変えるには、`||` を使うか、2章の例のように比較の結果を式に使う。
+
+### 4.4 invariant
+
+- `spec T` にだけ書ける。
+- 使えるのは、`this` のフィールド、その中の `struct` のフィールド、配列の `length` である。他のオブジェクトのフィールドと、メソッドの呼び出しは使えない。
+- 使うフィールドは、`T` の `impl` とコンストラクタの中で、`this` を通してだけ書き込める。同じ型の別の実体への `other.balance = 0` もエラーになる。書き込みの後に検査されない経路をなくすためである。
+- 違反の責任は**実装側**にある。
+
+### 4.5 trait の契約
+
+- `spec trait A` の契約は、`A` のすべての `impl` に適用する。具体的な型から呼んでも、`any A` から呼んでも同じである。
+- `spec trait` の `this` で使えるのは、同じ trait の純粋なメソッドだけである。実際の型が分からないので、フィールドは使えない。
+- `spec impl A for T` では `T` のフィールドを使える。ここの `ensures` は、`spec trait` の `ensures` に追加される。
+
+```dorothy
+spec trait Shape {
+    func area() -> int { ensures result >= 0; }
+}
+spec impl Shape for Square {
+    func area() -> int { ensures result == this.side * this.side; }
+}
+```
+
+### 4.6 コンパイル時の検証
+
+契約はコンパイル時に検証する。関数やメソッドごとに、すべての経路をたどり、条項を次のどれかに分類する。
+
+| 結果 | 条件 | 扱い |
+|---|---|---|
+| 成り立つ | 反例がないことを示せた | 実行時の検査を生成しない |
+| 違反 | 反例が見つかった | エラー。反例の値を表示し、コンパイルを止める |
+| 判定できない | 分からない値に依存する | `contract.unproved` の警告を出し、実行時に検査する |
+
+**何を前提にするか**
+
+- 関数の中では、その関数の `requires` と、呼ばれた時点の `invariant` が成り立つとみなす。それ以外の引数やフィールドは、型の範囲で何でもありうるとみなす。
+- 副作用のない関数の呼び出しは、本体をたどる。再帰の呼び出しと、浮動小数点数を返す関数は、契約だけを使う。
+- 副作用のある関数の呼び出しは、契約だけを信用し、本体は見ない。その関数が書き換えうるフィールドは、`ensures` に書かれたこと以外は分からないとみなす。
+- `any` を通す呼び出しでは、`spec trait` の契約だけを信用する。
+- コンストラクタは本体をたどる。
+
+そのため、`requires amount > 0` のメソッドに引数をそのまま渡す関数は、値を確かめるか、自分も `requires` を持たなければエラーになる。
+
+```dorothy
+func pay(a: Account, n: int) { return a.withdraw(n); }               // エラー: n = 0 のとき成り立たない
+func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り立つ
+```
+
+**判定できないもの**
+
+- C 関数の結果、ポインタ、配列の要素、`weak` のフィールド、文字列の連結
+- 浮動小数点数の計算と比較
+- 定数でない値どうしの掛け算、正の定数以外での割り算
+- ループの結果のうち、変数が一方向に変わることと `i <= n` のような範囲、2つの変数の差が変わらないこと以外
+- 契約に書かれていない、副作用のある関数の結果
+- `as` で型が違った場合の `null`
+- 経路が多すぎるか、調べる手間が上限を超える関数
+
+分からない値でも、`if` で確かめた後は分かったことを使う。`let n: int = atoi(s); if (n > 0) a.withdraw(n);` は、コンパイル時に成り立つと分かる。
+
+**桁あふれ**: 整数は、桁あふれしないものとして検証する。桁あふれの可能性がある計算を経た条項は、成り立つと分かっても、警告なしに実行時の検査を残す。
+
+### 4.7 実行時の検査の順序
+
+コンパイル時に判定できなかった条項は、メソッドを呼んだときに次の順で検査する。
+
+1. 引数を評価する
+2. `invariant` を検査する
+3. `requires` を検査する
+4. `old` の値を保存する
+5. 本体を実行する
+6. `ensures` を検査する
+7. `invariant` を検査する
+
+- 6と7は、すべての終了経路で、戻り値が決まり、ローカル変数を解放した後に行う。
+- コンストラクタでは2と4を行わない。
+- 同じ種類の条項は、書いた順に検査する。`spec trait` の条項は `spec impl` より先に検査する。
+- 同じ型の `impl` の中で `this` に対して呼ぶ場合、2と7は行わない。途中で一時的に崩れた状態を許すためである。`requires` と `ensures` は常に検査する。
+- 違反があれば、内容を標準エラーに出力し、0以外の終了コードでプログラムを終了する。回復はできない。
+
+### 4.8 実行時検査の無効化
+
+`--no-contracts` を付けると、契約の実行時検査を生成しない。条件式は純粋なので、違反のないプログラムの結果は変わらない。コンパイル時の検証は、このオプションに関係なく行う。
+
+## 5. 静的な制約
+
+### 5.1 uses only
+
+`T` のコンストラクタと `impl`、または関数の本体とシグネチャで、使ってよい名前を定める。書かなければ制限しない。
+
+名前に書けるのは次のものである。
+
+- `class`、`struct`、`trait`
+- 型に属さない関数と、C 関数
+- `stereotype`。その `stereotype` を付けたすべての型を表す
+
+次のどれかがあれば、その型や関数を**使った**とみなす。
+
+- フィールド、引数、戻り値、変数の型、`any`、`as` に型の名前を書いた
+- その型の値のフィールドを参照した、またはメソッドを呼んだ。型を推論に任せた場合も含む
+- コンストラクタか関数を呼んだ
+
+自分自身、`exposes only` に書いた trait（`stereotype` のものを含む）、プリミティブ型、`string`、`Array` は、書かなくても使える。`Array` の要素の型は検査する。
+
+**検査するのは直接の使用だけである。** `Invoice` が `Helper` を使い、`Helper` が `fopen` を呼ぶ場合、`Invoice` の違反にはならない。ただし、`Helper` を使うこと自体が `Invoice` の `uses only` で許可されていなければならない。許可した相手が何をするかは、相手の `spec` で縛る。相手の `trait` に `spec` がなければ、`uses.unspecified` の警告を出す。C 関数は、この警告の対象にしない。
+
+C ヘッダーの関数は、コードを生成するまで分からない。そのため、C ヘッダーを import したプログラムでは、見つからない名前を C 関数とみなし、どこからも呼ばれていなければ `constraint.unknown` の警告を出す。
+
+```dorothy
+stereotype Repository {
+    uses only {
+        DomainLogic
+        fopen
+        fprintf
+        fclose
+    }
+}
+```
+
+### 5.2 writes
+
+書き込んでよいフィールドを定める。
+
+**型と関数の場合**
+
+- `T` のコンストラクタと `impl` は、`T` 自身のフィールドに書き込める。宣言は不要である。
+- 他の型のフィールドに書き込むには、`writes TransformComponent.x` のように宣言する。
+- 省略した場合は、他の型のフィールドに書き込めない。
+
+すべての型に `spec` が必要なので（3.3）、宣言のない外部からの書き込みはすべてエラーになる。`main` の `spec` は任意だが、他の型のフィールドに書き込むなら、`spec func main()` に `writes` を書く。
+
+**メソッドの場合**
+
+- `spec` のメソッドに書くと、そのメソッドが書き込めるフィールドを、書いたものだけに制限する。自身のフィールドは `this.balance` と書く。
+- `this` の別のメソッドを呼ぶ場合は、その中での書き込みも数える。
+- 省略した場合は、型の範囲で書き込める。
+- 他の型のフィールドを書く場合は、型の側の `writes` にも必要である。
+
+**書き込みとみなすもの**
+
+- フィールドへの代入
+- フィールドが持つ `struct` のフィールドへの代入。`this.pos.x = 1` は `this.pos` への書き込みであり、`Point` に `spec` があれば `Point.x` への書き込みでもある
+- フィールドが持つ配列への要素の代入、`push`、`remove`
+
+他のオブジェクトのメソッドを呼び、その中で書き込まれた場合は、呼び出し側の書き込みとはみなさない。
+
+次の書き込みは検出できない。
+
+- 配列を変数や引数に渡し、その名前を通して行う変更
+- `pointer` や C 関数を通す変更
+
+### 5.3 exposes only
+
+型の外から使えるメソッドと trait を定める。書かなければ制限しない。
+
+- 書いたメソッドと `impl` は、存在しなければならない。なければ未実装とする。
+- 書いていない固有のメソッドも定義できるが、呼べるのは同じ型の `impl` の中だけである。
+- 書いていない trait は実装できない。`any` を通して、外部から呼べてしまうためである。
+- コンストラクタは常に公開される。
+- フィールドの読み取りは制限しない。
+
+### 5.4 stereotype
+
+`uses only`、`writes`、`exposes only` をまとめ、名前を付ける。
+
+```dorothy
+stereotype GameComponent {
+    exposes only impl Component;
+}
+
+// 速度に応じて位置を更新する
+spec MoveComponent as GameComponent {
+    uses only {
+        Entity
+        TransformComponent
+    }
+    writes {
+        TransformComponent.x
+        TransformComponent.y
+    }
+}
+```
+
+- 1つの型に付けられるのは1つだけである。
+- `stereotype` と `spec` の制約は、**両方を満たさなければならない**。`spec` の側で制約を緩めることはできない。
+- `stereotype` の `writes` は上限を示すだけで、書き込みを許可しない。他の型への書き込みには `spec` 側の宣言も必要である。`stereotype` で省略すれば、上限はない。
+- `stereotype` の `writes` に `this` は使えない。
+- `stereotype` は別の `stereotype` を引き継げない。
+- 契約は書けない。契約は、個々の型のフィールドや引数に依存するためである。
+- 名前は、型や trait と同じ名前空間に属する。
+
+## 6. example
+
+```dorothy
+example "Player は位置を持つ" {
+    let player: Entity = createPlayer();
+    let found: TransformComponent? =
+        player.getComponent("Transform") as TransformComponent;
+    expect found != null;
+    expect found.x == 0;
+}
+```
+
+- トップレベルか `spec T` の中に書ける。どちらに書いても動作は同じである。
+- 1つ以上の `expect` が必要である。
+- `expect` の式は、値が0以外なら成り立つ。契約と違い、純粋でなくてよい。
+- 最初に成り立たなかった `expect` で終了する。そのため `expect found != null;` の後では、`found` を null でない値として扱う。
+- 契約を有効にして実行する。契約に違反しても失敗となる。
+- 例ごとに別のプロセスで実行する。契約違反がプログラムを終了させるためと、例どうしの影響を防ぐためである。
+- 時間の上限を設け、超えたら失敗とする。
+- 型の外にあるコードとして扱う。`exposes only` に従い、`spec` のある型のフィールドには書き込めない。`uses only` の制限は受けない。
+- 通常の実行ファイルには含めない。`main` がなくても実行できる。
+- 同じファイルの中で、名前を重複させることはできない。
+
+外部とのやり取りは、trait を実装した代役を使って確かめられる。
+
+## 7. エラー
+
+位置は `ファイル:行:列` で示す。
+
+| コード | 条件 |
+|---|---|
+| `spec.location` | `.spec.dorothy` 以外に `spec` か `stereotype` がある |
+| `spec.implementation` | `.spec.dorothy` に `impl` か通常の関数がある |
+| `spec.duplicate` | 同じ対象の `spec` が複数ある |
+| `spec.signature` | シグネチャが実装と一致しない |
+| `spec.trait_method` | `spec T` に trait のメソッドを書いた |
+| `spec.required` | `class`、`struct`、関数に `spec` がない（3.3） |
+| `unimplemented` | `spec` にあるものが実装されていない |
+| `contract.type` | 条件式が整数型ではない |
+| `contract.impure` | 条件式に代入か、純粋でない呼び出しがある |
+| `contract.name` | 引数でない名前を使った。`result`、`old`、`this` を使えない場所で使った。または引数の名前にした |
+| `contract.requires` | 呼び出しが `requires` を満たさない（呼び出し側の責任） |
+| `contract.ensures` | 実装が `ensures` を満たさない（実装側の責任） |
+| `contract.invariant` | 実装が `invariant` を満たさない（実装側の責任） |
+| `contract.unproved` | コンパイル時に判定できず、実行時に検査する（警告） |
+| `contract.old` | `old` の式が数値でも `string` でもない |
+| `contract.trait_field` | `spec trait` でフィールドを使った |
+| `invariant.expression` | `invariant` で許可されない式を使った |
+| `invariant.write` | `invariant` で使うフィールドに、許可されない経路で書き込んだ |
+| `uses.violation` | `uses only` にないものを使った |
+| `uses.unspecified` | `uses only` で許可した `trait` に `spec` がない（警告） |
+| `writes.violation` | 宣言のないフィールドに書き込んだ |
+| `exposes.call` | 公開していないメソッドを外部から呼んだ |
+| `exposes.trait` | `exposes only` にない trait を実装した |
+| `stereotype.unknown` | `as` の後の名前が `stereotype` ではない |
+| `constraint.unknown` | `uses only` や `writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
+| `example.no_expect` | `example` に `expect` がない |
+| `example.duplicate` | 同じファイルに同名の `example` がある |
+
+`requires` の `spec impl` への記述のように、3章の文法が許さないものは構文エラーとする。
+
+実行時の結果には、次のコードを使う。
+
+| コード | 条件 | 責任 |
+|---|---|---|
+| `contract.requires` | `requires` に違反した | 呼び出し側 |
+| `contract.ensures` | `ensures` に違反した | 実装側 |
+| `contract.invariant` | `invariant` に違反した | 実装側 |
+| `example.failed` | `expect` が成り立たなかった | — |
+| `example.crashed` | 契約違反以外の理由で異常終了した | — |
+| `example.timeout` | 時間の上限を超えた | — |
+
+## 8. 診断の形式
+
+`--json` を付けると、診断を1行に1つの JSON オブジェクトとして標準出力に書く。次の例は、見やすいように改行してある。
+
+```json
+{
+  "code": "contract.ensures",
+  "severity": "error",
+  "target": "Account.withdraw",
+  "message": "'this.balance == old(this.balance) - amount * result' of Account.withdraw does not hold in example \"引き出すと残高が減る\"",
+  "location": "account.spec.dorothy:26:9",
+  "clause": "this.balance == old(this.balance) - amount * result",
+  "blame": "implementation",
+  "values": { "this.balance": "100", "old(this.balance)": "100", "amount": "30", "result": "1" },
+  "example": "引き出すと残高が減る",
+  "related": ["account.dorothy:5:5"]
+}
+```
+
+| 項目 | 内容 |
+|---|---|
+| `code` | 7章のコード。コードのないエラーは `compile` |
+| `severity` | `error`、`warning`、`unimplemented` のいずれか |
+| `target` | 対象の型、メソッド、関数、`example` の名前 |
+| `message` | 人が読むための説明 |
+| `location` | 違反した条項か、違反しているコードの位置。`contract.requires` では呼び出しの位置 |
+| `clause` | 違反した条項。契約と `expect` の場合だけ |
+| `blame` | `caller` か `implementation`。契約の場合だけ |
+| `values` | 条項に現れる数値と `string` の値。コンパイル時のエラーでは反例の値で、文字列は省く。精度を保つため、すべて文字列で表す |
+| `example` | 実行中だった `example` の名前 |
+| `related` | 関連する位置。契約違反では、`caller` なら条項、`implementation` なら実装の位置 |
+
+該当しない項目は省く。項目は後から増えることがあるので、読み取る側は知らない項目を無視する。
+
+## 9. コマンド
+
+```text
+dorothy check <file> [--json]
+```
+
+1. ファイルと、そこから import されるすべてのファイルを読み込む。
+2. 静的な検査を行い、未実装を一覧にする。
+3. エラーも未実装もなければ、`example` を実行する。
+
+終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。
+
+`--no-contracts` は、実行ファイルや LLVM IR を作るときのオプションで、`check` には使えない。
+
+## 10. 保証の範囲
+
+- 契約は、コンパイル時に成り立つと分かれば、桁あふれを除いて**すべての入力**で成り立つ。`contract.unproved` の警告が出た条項は、**実際に実行した経路だけ**を実行時に確かめる。
+- `example` が確かめるのは、書いた例だけである。
+- 検証は各関数が必ず終わることを示さない。終わらない関数の `ensures` は検査されない。
+- C 関数やポインタを通してオブジェクトのフィールドを変えた場合と、`invariant` が一時的に崩れたまま `this` を他の関数に渡した場合は、検証の対象外である。
+- `spec trait` の契約は、実装する型がなければ、呼び出し側の検証にだけ使われる。
+- 契約の実行時検査を含むプログラムでは、`write` と `snprintf` という名前の関数を定義できない。
+- `uses only` は名前の使用を検査する。処理の内容が責務に合っているかは判定できない。
+- `spec` に書かなかった条件は検査されない。`spec` の妥当性は、人が確認する必要がある。
+- `class` を使う `example` は、LLVM ターゲットでだけ実行できる。`struct` と関数だけなら VM でも実行できる。
+
+## 11. 実装の状況
+
+検査は通常のコンパイルでも行う。宣言と実装の照合、コードの検査、契約の検証の順に進み、問題のあった段階で、見つかったものをまとめて報告する。
+
+契約の検証（`src/verify.cpp`）に、外部の証明器は使わない。整数の一次式の範囲で、反例があるかどうかを判定する。
+
+Glinda と Munchkin には、すべてのクラスと関数に `spec` がある。5.2 の規則があるので、これらを使うコードは、設定を `setStepDt()` などのメソッドで変えるか、自分の `spec` に `writes` を書く。
+
+## 12. 採用しなかった構文
+
+| 構文 | 代わりの書き方 | 失うもの |
+|---|---|---|
+| `responsibility` | コメント | なし（もともと検査できない） |
+| `owns` | `writes` の既定の規則 | なし |
+| `modifies` | メソッドの `writes` | なし |
+| `depends`、`effects`、`forbids` | `uses only` | ファイル操作などの種類をまとめて扱うこと。`stereotype` で補う |
+| `needs` | `uses only` と `example` | 「同じ `Entity` に必要」という条件の静的な検査 |
+| `assembly` | 構成する関数と `example` | 付け忘れの静的な検出 |
+| `case` | `\|\|` を使った `ensures` | 正常系と異常系の見やすさ、条件の漏れの検出 |
+| `states` | `ensures` と `example` | 遷移表と、書いた例以外の遷移の検査 |
+| `property` | `example` | 入力の自動生成 |
+
+後から追加する場合の候補は、詳細設計で使う場面が多い `case` と `states` である。1.2 の基準で判断する。

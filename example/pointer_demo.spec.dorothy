@@ -1,0 +1,5 @@
+// The design of the pointer demo.
+
+spec func identity(address: pointer) -> pointer {
+    uses only none;
+}

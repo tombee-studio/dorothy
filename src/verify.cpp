@@ -1,0 +1,1661 @@
+/* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
+// Runs each function on symbolic values, following every path. Integers and
+// references are linear expressions over unknowns ("atoms"), and a condition
+// is proved by showing that its negation contradicts the path that leads to it.
+//
+// An atom with a `tag` stands for something this analysis does not know, such
+// as the result of a C function. A counterexample that involves one is not
+// reported, as it may be impossible; the clause is left to run time instead.
+#include "../include/verify.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <tuple>
+
+namespace {
+
+struct TooComplex {};
+
+long long add(long long a, long long b) {
+    long long r;
+    if (__builtin_add_overflow(a, b, &r)) throw TooComplex();
+    return r;
+}
+long long mul(long long a, long long b) {
+    long long r;
+    if (__builtin_mul_overflow(a, b, &r)) throw TooComplex();
+    return r;
+}
+long long floor_div(long long a, long long b) { // b > 0
+    long long q = a / b;
+    return a % b < 0 ? q - 1 : q;
+}
+
+// ===== Linear expressions =====
+
+struct Lin {
+    map<int, long long> terms;
+    long long constant = 0;
+
+    bool is_constant() const { return terms.empty(); }
+    bool operator<(const Lin &o) const { return std::tie(constant, terms) < std::tie(o.constant, o.terms); }
+    bool operator==(const Lin &o) const { return constant == o.constant && terms == o.terms; }
+};
+Lin number(long long value) { Lin l; l.constant = value; return l; }
+Lin atom(int id) { Lin l; l.terms[id] = 1; return l; }
+// a + factor * b
+Lin combine(Lin a, const Lin &b, long long factor) {
+    a.constant = add(a.constant, mul(b.constant, factor));
+    for (auto &term : b.terms) {
+        long long c = add(a.terms[term.first], mul(term.second, factor));
+        if (c) a.terms[term.first] = c; else a.terms.erase(term.first);
+    }
+    return a;
+}
+Lin scaled(const Lin &a, long long factor) { return combine(Lin(), a, factor); }
+Lin replaced(const Lin &l, int id, const Lin &value) {
+    auto it = l.terms.find(id);
+    if (it == l.terms.end()) return l;
+    long long factor = it->second;
+    Lin rest = l;
+    rest.terms.erase(id);
+    return combine(rest, value, factor);
+}
+
+// ===== Solver =====
+
+enum Answer { IMPOSSIBLE, POSSIBLE, UNSURE };
+typedef map<int, long long> Model;
+
+long long value_in(const Lin &l, const Model &model) {
+    long long sum = l.constant;
+    for (auto &term : l.terms) {
+        auto it = model.find(term.first);
+        sum = add(sum, mul(term.second, it == model.end() ? 0 : it->second));
+    }
+    return sum;
+}
+
+// Whether integers exist that make every expression <= 0 (Fourier-Motzkin).
+Answer solve_le(vector<Lin> rows, Model &model) {
+    vector<pair<int, vector<Lin>>> eliminated;
+    while (true) {
+        std::set<Lin> unique;
+        for (auto row : rows) {
+            if (row.is_constant()) {
+                if (row.constant > 0) return IMPOSSIBLE;
+                continue;
+            }
+            long long divisor = 0;
+            for (auto &term : row.terms) divisor = std::__gcd(divisor, std::abs(term.second));
+            if (divisor > 1) {
+                for (auto &term : row.terms) term.second /= divisor;
+                row.constant = -floor_div(-row.constant, divisor); // the sum is an integer
+            }
+            unique.insert(row);
+        }
+        rows.assign(unique.begin(), unique.end());
+        if (rows.empty()) break;
+        if (rows.size() > 600) return UNSURE;
+        map<int, pair<long long, long long>> uses;
+        for (auto &row : rows)
+            for (auto &term : row.terms) (term.second > 0 ? uses[term.first].first : uses[term.first].second)++;
+        int best = -1;
+        long long cost = LLONG_MAX;
+        for (auto &use : uses) {
+            long long c = use.second.first * use.second.second - use.second.first - use.second.second;
+            if (c < cost) { cost = c; best = use.first; }
+        }
+        vector<Lin> with, next;
+        for (auto &row : rows) (row.terms.count(best) ? with : next).push_back(row);
+        for (auto &a : with) for (auto &b : with) {
+            long long p = a.terms.at(best), n = b.terms.at(best);
+            if (p > 0 && n < 0) next.push_back(combine(scaled(a, -n), b, p));
+        }
+        eliminated.push_back({best, with});
+        rows = next;
+    }
+    for (auto step = eliminated.rbegin(); step != eliminated.rend(); ++step) {
+        long long low = LLONG_MIN, high = LLONG_MAX;
+        for (auto row : step->second) {
+            long long c = row.terms.at(step->first);
+            row.terms.erase(step->first);
+            long long rest = value_in(row, model); // c * x <= -rest
+            if (c > 0) high = std::min(high, floor_div(-rest, c));
+            else low = std::max(low, -floor_div(-rest, -c));
+        }
+        if (low > high) return UNSURE; // only fractions would do
+        model[step->first] = low > 0 ? low : high < 0 ? high : 0;
+    }
+    return POSSIBLE;
+}
+
+Answer solve(vector<Lin> rows, const vector<Lin> &different, Model &model, int depth = 0) {
+    model.clear();
+    Answer answer = solve_le(rows, model);
+    if (answer != POSSIBLE) return answer;
+    for (auto &l : different) {
+        if (value_in(l, model) != 0) continue;
+        if (depth > 8) return UNSURE;
+        auto below = rows, above = rows;
+        below.push_back(combine(l, number(1), 1));
+        above.push_back(combine(scaled(l, -1), number(1), 1));
+        Answer a = solve(below, different, model, depth + 1);
+        if (a == POSSIBLE) return a;
+        Answer b = solve(above, different, model, depth + 1);
+        if (b == POSSIBLE) return b;
+        return a == IMPOSSIBLE && b == IMPOSSIBLE ? IMPOSSIBLE : UNSURE;
+    }
+    return POSSIBLE;
+}
+
+// ===== States =====
+
+const size_t kMostWork = 60000; // for one method; well under a second
+const long long kNewObject = 1LL << 40; // ids of objects made by the code
+const long long kLiteral = 1LL << 50;   // ids of the contents of strings
+const long long kNoLow = LLONG_MIN / 4, kNoHigh = LLONG_MAX / 4; // an atom without a limit
+
+struct Value {
+    Lin e;                         // the number, or the id of what is referred to; null is 0
+    VarType base = VarType::LONG;
+    string type;                   // class, trait or struct
+    string prefix;                 // STRUCT: the path inside object `e`, such as "pos."
+    string holder;                 // STRUCT: the class of object `e`, or ""
+    TypeInfo info;                 // ARRAY: the element type
+};
+
+struct Slot { // a field
+    Lin object;
+    string owner, path;
+    bool operator<(const Slot &o) const { return std::tie(owner, path, object) < std::tie(o.owner, o.path, o.object); }
+};
+
+struct State {
+    map<string, Value> vars, entry; // entry: the parameters when the function was called
+    map<Slot, Value> heap;
+    std::set<int> replaced_; // atoms that are now written as others
+    map<pair<string, string>, string> lost; // fields that a call or loop may have changed, with the reason
+    std::set<Lin> valid; // objects whose invariants are already assumed
+    vector<Lin> le, ne;  // each <= 0, and each != 0
+    string vague;        // why the path is not known exactly, or ""
+    bool overflow = false; // an integer may have wrapped around
+    bool returned = false;
+    Value result;
+};
+typedef vector<State> States;
+typedef vector<pair<State, Value>> Results;
+
+bool is_float_value(const Value &v) { return v.base == VarType::FLOAT || v.base == VarType::DOUBLE; }
+bool is_reference(VarType t) {
+    return t == VarType::CLASS || t == VarType::ARRAY || t == VarType::STRING || t == VarType::POINTER;
+}
+string source_name(const string &name) { return name.substr(0, name.find('$')); }
+
+class Verifier {
+    struct Atom { string tag; long long low, high; };
+    struct Written { std::set<pair<string, string>> fields; bool arrays = false; };
+
+    const VerifyInput &in;
+    vector<Atom> atoms;
+    map<string, long long> literals;
+    long long objects = kNewObject;
+    map<string, const Function *> functions;
+    map<string, string> labels; // of the examples
+    map<string, pair<const Statement *, vector<DeclVar *>>> bodies;
+    map<string, vector<const CodeFact *>> facts;
+    map<string, Written> written_by;
+    size_t work = 0;
+    std::set<string> following; // the methods being followed
+    map<string, std::set<string>> mentions; // what assigned() finds in a unit
+    std::set<string> weak; // methods called on `this` while its invariants may not hold
+    vector<Diagnostic> errors, warnings;
+    std::set<string> reported;
+    std::set<const ContractSt *> kept;
+    std::set<string> kept_requires, kept_invariants; // by clause location, and by type
+
+    string unit, unit_type, location;
+    int quiet = 0, depth = 0;
+
+    // ----- Values -----
+
+    int new_atom(const string &tag, long long low, long long high) {
+        atoms.push_back({tag, low, high});
+        return (int)atoms.size() - 1;
+    }
+    Value unknown(VarType base, const string &type, bool nullable, const string &tag, const TypeInfo &info = {}) {
+        Value v;
+        v.base = base; v.type = type; v.info = info;
+        long long low = kNoLow, high = kNoHigh;
+        if (base == VarType::CHAR) { low = -128; high = 127; }
+        if (base == VarType::INT) { low = INT_MIN; high = INT_MAX; }
+        if (is_reference(base)) {
+            low = nullable ? 0 : 1;
+            high = tag.empty() && base != VarType::STRING ? kNewObject - 1 : kNoHigh;
+        }
+        if (base == VarType::STRUCT) v.e = number(objects++);
+        else v.e = atom(new_atom(is_float_value(v) ? "it uses floating-point numbers" : tag, low, high));
+        return v;
+    }
+    Value unknown(const TypeInfo &t, const string &tag) {
+        return unknown(t.base_type, t.type_name, t.is_nullable, tag, t);
+    }
+    static TypeInfo declared(const DeclVar *d) {
+        auto t = d->getTypeInfo();
+        t.base_type = d->getType();
+        if (t.type_name.empty() || t.base_type == VarType::CLASS) t.type_name = d->getStructName();
+        t.is_nullable = d->isNullable();
+        return t;
+    }
+    static Value integer(const Lin &e) { Value v; v.e = e; return v; }
+
+    // ----- Constraints -----
+
+    // The constraints that have something to do with the atoms.
+    void related(const State &s, std::set<int> &ids, vector<Lin> &rows, vector<Lin> &different) const {
+        vector<bool> used(s.le.size() + s.ne.size());
+        for (bool grown = true; grown;) {
+            grown = false;
+            for (size_t i = 0; i < used.size(); ++i) {
+                auto &l = i < s.le.size() ? s.le[i] : s.ne[i - s.le.size()];
+                if (used[i]) continue;
+                bool touches = l.is_constant();
+                for (auto &term : l.terms) touches = touches || ids.count(term.first);
+                if (!touches) continue;
+                used[i] = grown = true;
+                for (auto &term : l.terms) ids.insert(term.first);
+                (i < s.le.size() ? rows : different).push_back(l);
+            }
+        }
+        for (int id : ids) {
+            if (atoms[id].low > kNoLow) rows.push_back(combine(number(atoms[id].low), atom(id), -1));
+            if (atoms[id].high < kNoHigh) rows.push_back(combine(number(-atoms[id].high), atom(id), 1));
+        }
+    }
+    Answer possible(const State &s, const Lin &about, Model *model = nullptr) const {
+        std::set<int> ids;
+        for (auto &term : about.terms) ids.insert(term.first);
+        return possible(s, ids, model);
+    }
+    Answer possible(const State &s, std::set<int> &ids, Model *model) const {
+        vector<Lin> rows, different;
+        related(s, ids, rows, different);
+        Model unused;
+        try {
+            return solve(rows, different, model ? *model : unused);
+        } catch (const TooComplex &) { // the numbers became too large
+            return UNSURE;
+        }
+    }
+    static void substitute(State &s, int id, const Lin &value) {
+        auto change = [&](Value &v) { v.e = replaced(v.e, id, value); };
+        for (auto &v : s.vars) change(v.second);
+        for (auto &v : s.entry) change(v.second);
+        change(s.result);
+        map<Slot, Value> heap;
+        for (auto &entry : s.heap) {
+            Slot slot = entry.first;
+            slot.object = replaced(slot.object, id, value);
+            change(entry.second);
+            heap[slot] = entry.second;
+        }
+        s.heap = heap;
+        std::set<Lin> valid;
+        for (auto &l : s.valid) valid.insert(replaced(l, id, value));
+        s.valid = valid;
+        for (auto &l : s.le) l = replaced(l, id, value);
+        for (auto &l : s.ne) l = replaced(l, id, value);
+    }
+    // These return false when the state becomes impossible.
+    bool assume_le(State &s, const Lin &l) const {
+        if (l.is_constant()) return l.constant <= 0;
+        s.le.push_back(l);
+        return possible(s, l) != IMPOSSIBLE;
+    }
+    bool assume_ne(State &s, const Lin &l) const {
+        if (l.is_constant()) return l.constant != 0;
+        s.ne.push_back(l);
+        return possible(s, l) != IMPOSSIBLE;
+    }
+    bool assume_eq(State &s, const Lin &l) const {
+        if (l.is_constant()) return l.constant == 0;
+        int chosen = -1;
+        for (auto &term : l.terms) // prefer to get rid of what is not known
+            if (std::abs(term.second) == 1 && (chosen < 0 || atoms[chosen].tag.empty())) chosen = term.first;
+        if (chosen < 0) {
+            s.le.push_back(l);
+            return assume_le(s, scaled(l, -1));
+        }
+        Lin rest = l;
+        long long sign = rest.terms.at(chosen);
+        rest.terms.erase(chosen);
+        Lin value = scaled(rest, -sign);
+        substitute(s, chosen, value);
+        // Values computed before this still use the atom.
+        Lin same = combine(atom(chosen), value, -1);
+        s.le.push_back(same);
+        s.le.push_back(scaled(same, -1));
+        s.replaced_.insert(chosen);
+        if (atoms[chosen].low > kNoLow) s.le.push_back(combine(number(atoms[chosen].low), value, -1));
+        if (atoms[chosen].high < kNoHigh) s.le.push_back(combine(number(-atoms[chosen].high), value, 1));
+        if (value.is_constant()) return value.constant >= atoms[chosen].low && value.constant <= atoms[chosen].high && possible(s, l) != IMPOSSIBLE;
+        return possible(s, value) != IMPOSSIBLE;
+    }
+    bool always_le(const State &s, const Lin &l) const {
+        if (l.is_constant()) return l.constant <= 0;
+        State opposite = s;
+        return !assume_le(opposite, combine(number(1), l, -1));
+    }
+    static void blur(State &s, const string &why) { if (s.vague.empty()) s.vague = why; }
+
+    // A value stored in a variable or field of a type.
+    Value converted(State &s, Value v, const TypeInfo &t) {
+        if (is_float_value(v) != (t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE))
+            return unknown(t, "it uses floating-point numbers");
+        if (t.base_type == VarType::INT || t.base_type == VarType::CHAR) {
+            long long low = t.base_type == VarType::INT ? INT_MIN : -128, high = t.base_type == VarType::INT ? INT_MAX : 127;
+            if (!always_le(s, combine(number(low), v.e, -1)) || !always_le(s, combine(number(-high), v.e, 1))) {
+                string tag;
+                for (auto &term : v.e.terms) if (tag.empty() && !s.replaced_.count(term.first)) tag = atoms[term.first].tag;
+                if (v.e.terms.size() == 1 && !tag.empty()) return unknown(t, tag);
+                s.overflow = true;
+            }
+        }
+        if (t.base_type == VarType::STRUCT) return copied(s, v);
+        v.base = t.base_type;
+        if (t.base_type == VarType::CLASS || t.base_type == VarType::ARRAY) { v.type = t.type_name; v.info = t; }
+        return v;
+    }
+    // Long values are not limited by their type before they are combined.
+    Value arithmetic(State &s, const Lin &e) {
+        long double low = e.constant, high = e.constant;
+        for (auto &term : e.terms) {
+            long double a = (long double)term.second * atoms[term.first].low, b = (long double)term.second * atoms[term.first].high;
+            low += std::min(a, b); high += std::max(a, b);
+        }
+        if (e.terms.size() + (e.constant != 0) > 1 && (low < (long double)LLONG_MIN / 2 || high > (long double)LLONG_MAX / 2)) s.overflow = true;
+        for (auto &term : e.terms)
+            if (e.terms.size() + (e.constant != 0) > 1 && atoms[term.first].high > INT_MAX) s.overflow = true;
+        return integer(e);
+    }
+
+    // ----- Fields -----
+
+    static const vector<FieldInfo> *fields_of(const string &type) {
+        auto s = g_struct_defs.find(type);
+        if (s != g_struct_defs.end()) return &s->second.fields;
+        auto c = g_class_defs.find(type);
+        return c == g_class_defs.end() ? nullptr : &c->second.fields;
+    }
+    static TypeInfo field_type(const FieldInfo &f) {
+        auto t = f.type_info;
+        t.base_type = f.type; t.is_nullable = f.is_nullable;
+        if (f.type == VarType::CLASS || f.type == VarType::STRUCT) t.type_name = f.struct_name;
+        return t;
+    }
+    bool same_possible(const State &s, const Lin &a, const Lin &b) const {
+        State equal = s;
+        return assume_eq(equal, combine(a, b, -1));
+    }
+    // A struct value has no owner type: its slots belong to the object it is in.
+    static Slot slot_of(const Value &object, const string &field) {
+        return {object.e, object.base == VarType::STRUCT ? object.holder : object.type, object.prefix + field};
+    }
+    Value read_slot(State &s, const Slot &slot, const TypeInfo &t) {
+        auto it = s.heap.find(slot);
+        if (it != s.heap.end()) return it->second;
+        string tag;
+        for (auto &entry : s.heap)
+            if (entry.first.path == slot.path && !(entry.first.object == slot.object) &&
+                !(entry.first.owner.empty() && slot.owner.empty()) && same_possible(s, entry.first.object, slot.object))
+                tag = "two references may be to the same object";
+        auto lost = s.lost.find({slot.owner, slot.path.substr(0, slot.path.find('.'))});
+        if (tag.empty() && lost != s.lost.end()) tag = lost->second;
+        return s.heap[slot] = unknown(t, tag);
+    }
+    Value read_field(State &s, const Value &object, const string &name) {
+        auto fields = fields_of(object.type);
+        if (fields) for (auto &f : *fields) {
+            if (f.name != name) continue;
+            auto t = field_type(f);
+            if (f.type == VarType::STRUCT) {
+                Value v;
+                v.base = VarType::STRUCT; v.type = f.struct_name; v.e = object.e; v.prefix = object.prefix + name + ".";
+                v.holder = object.base == VarType::STRUCT ? object.holder : object.type;
+                return v;
+            }
+            if (f.is_weak) return unknown(t, "a weak reference can become null");
+            return read_slot(s, slot_of(object, name), t);
+        }
+        throw TooComplex();
+    }
+    void write_slot(State &s, const Slot &slot, const Value &value) {
+        if (slot.object.is_constant() || !slot.owner.empty())
+            for (auto &entry : s.heap)
+                if (entry.first.path == slot.path && !(entry.first.object == slot.object) &&
+                    !(entry.first.object.is_constant() && slot.object.is_constant()) &&
+                    same_possible(s, entry.first.object, slot.object))
+                    entry.second = unknown(entry.second.base, entry.second.type, true, "two references may be to the same object",
+                                           entry.second.info);
+        s.heap[slot] = value;
+    }
+    void write_field(State &s, const Value &object, const string &name, const Value &value) {
+        auto fields = fields_of(object.type);
+        if (fields) for (auto &f : *fields)
+            if (f.name == name && f.type == VarType::STRUCT) {
+                Value target = read_field(s, object, name);
+                copy_fields(s, value, target);
+                return;
+            }
+        write_slot(s, slot_of(object, name), value);
+    }
+    void copy_fields(State &s, const Value &from, const Value &to) {
+        for (auto &f : *fields_of(from.type)) write_field(s, to, f.name, read_field(s, from, f.name));
+    }
+    Value copied(State &s, const Value &v) {
+        Value copy = v;
+        copy.e = number(objects++);
+        copy.prefix.clear();
+        copy.holder.clear();
+        copy_fields(s, v, copy);
+        return copy;
+    }
+    static Slot length_of(const Value &array) { return {array.e, "Array", "length"}; }
+    Value read_length(State &s, const Value &array) {
+        auto slot = length_of(array);
+        if (!s.heap.count(slot)) {
+            TypeInfo t;
+            t.base_type = VarType::INT;
+            auto v = read_slot(s, slot, t);
+            assume_le(s, scaled(v.e, -1));
+            return s.heap[slot] = v;
+        }
+        return s.heap[slot];
+    }
+    // Follow the case where the object is one whose field is already known, and
+    // the case where it is another one. `pinned` is the variable that has it.
+    void separate(const State &s, const string &pinned, const string &member, States &out) {
+        const Value &object = s.vars.at(pinned);
+        auto slot = slot_of(object, member);
+        for (auto &entry : s.heap) {
+            auto &other = entry.first;
+            if (other.owner != slot.owner || other.object == slot.object || (slot.object.is_constant() && other.object.is_constant()) ||
+                !(other.path == slot.path || other.path.compare(0, slot.path.size() + 1, slot.path + ".") == 0)) continue;
+            Lin difference = combine(slot.object, other.object, -1);
+            State same = s, different = s;
+            if (!assume_eq(same, difference)) continue;
+            separate(same, pinned, member, out);
+            if (assume_ne(different, difference)) separate(different, pinned, member, out);
+            return limit(out.size());
+        }
+        out.push_back(s);
+    }
+    // The state of an object that this unit can rely on.
+    States with_invariants(State s, const Value &object) {
+        if (object.base != VarType::CLASS && object.base != VarType::STRUCT) return {s};
+        auto info = in.contracts.find(object.type + ".constructor");
+        if (info == in.contracts.end() || info->second.exit.empty() || object.type == unit_type || !object.prefix.empty() ||
+            !s.valid.insert(object.e).second) return {s};
+        return assuming({s}, info->second.exit, {{"this", object}});
+    }
+
+    // ----- Effects of calls -----
+
+    vector<string> units_behind(const string &type, const string &name) const {
+        if (type.empty() || g_struct_defs.count(type)) return {type.empty() ? name : type + "." + name};
+        vector<string> units;
+        for (auto &entry : g_class_defs) {
+            auto &c = entry.second;
+            if (c.is_trait || !(c.name == type || c.traits.count(type))) continue;
+            auto method = c.getMethod(name);
+            if (method) units.push_back(method->class_name + "." + name);
+        }
+        return units;
+    }
+    string label_of(const string &name) const { return labels.count(name) ? labels.at(name) : name; }
+    // Using an object is not the same as making one.
+    bool constructs(const string &name, const string &type) {
+        auto body = bodies.find(name);
+        if (body == bodies.end() || g_struct_defs.count(type)) return true;
+        auto known = mentions.find(name);
+        if (known == mentions.end()) {
+            known = mentions.insert({name, {}}).first;
+            assigned(body->second.first, known->second);
+        }
+        return known->second.count("()" + type) > 0;
+    }
+    const Written &written(const string &start) {
+        auto known = written_by.find(start);
+        if (known != written_by.end()) return known->second;
+        Written w;
+        std::set<string> seen{start};
+        vector<string> pending{start};
+        while (!pending.empty()) {
+            string name = pending.back();
+            pending.pop_back();
+            auto it = facts.find(name);
+            if (it == facts.end()) continue;
+            for (auto fact : it->second) {
+                vector<string> next;
+                if (fact->kind == CodeFact::WRITE_FIELD || fact->kind == CodeFact::FIELD_CALL) w.fields.insert({fact->type, fact->name});
+                if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = true;
+                if (fact->kind == CodeFact::USE_FUNCTION) next = {fact->name};
+                if (fact->kind == CodeFact::CALL_METHOD) next = units_behind(fact->type, fact->name);
+                if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) next = {fact->type + ".constructor"};
+                for (auto &n : next) if (seen.insert(n).second) pending.push_back(n);
+            }
+        }
+        return written_by[start] = w;
+    }
+    // The part of what the unit writes that is written inside a loop. `names`
+    // comes from assigned().
+    Written written_in_loop(const std::set<string> &names) {
+        Written w;
+        auto it = facts.find(label_of(unit));
+        if (it == facts.end()) return w;
+        for (auto fact : it->second) {
+            vector<string> called;
+            bool here = names.count("()" + fact->name) > 0;
+            if ((fact->kind == CodeFact::WRITE_FIELD || fact->kind == CodeFact::FIELD_CALL) && names.count("." + fact->name))
+                w.fields.insert({fact->type, fact->name});
+            if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = w.arrays || names.count("[]");
+            if (fact->kind == CodeFact::USE_FUNCTION && here) called = {fact->name};
+            if (fact->kind == CodeFact::CALL_METHOD && here) called = units_behind(fact->type, fact->name);
+            if (fact->kind == CodeFact::USE_TYPE && (names.count("()" + fact->type) || g_struct_defs.count(fact->type)))
+                called = {fact->type + ".constructor"};
+            for (auto &name : called) {
+                auto &more = written(name);
+                w.fields.insert(more.fields.begin(), more.fields.end());
+                w.arrays = w.arrays || more.arrays;
+            }
+        }
+        return w;
+    }
+    void forget(State &s, const Written &w, const Value *receiver, const string &tag, bool structs = false) {
+        for (auto &entry : s.heap) {
+            auto &slot = entry.first;
+            string top = slot.path.substr(0, slot.path.find('.'));
+            bool changed = slot.owner == "Array" ? w.arrays : w.fields.count({slot.owner, top}) > 0;
+            if (slot.owner.empty()) changed = structs;
+            {
+                if (receiver && receiver->base == VarType::STRUCT && slot.object == receiver->e)
+                    for (auto &f : w.fields)
+                        if (f.first == receiver->type && slot.path.compare(0, receiver->prefix.size() + f.second.size(),
+                                                                           receiver->prefix + f.second) == 0) changed = true;
+            }
+            if (!changed) continue;
+            auto &v = entry.second;
+            v = unknown(v.base, v.type, true, tag, v.info);
+            if (slot.owner == "Array") s.le.push_back(scaled(v.e, -1));
+        }
+        for (auto &field : w.fields) s.lost[field] = tag;
+        if (w.arrays) s.lost[{"Array", "length"}] = tag;
+        s.valid.clear();
+    }
+
+    // ----- Conditions -----
+
+    void branch(const Expression *e, const State &s, States &yes, States &no) {
+        if (auto logical = dynamic_cast<const LogicalExp *>(e)) {
+            States left_yes, left_no;
+            branch(logical->getLeft(), s, left_yes, left_no);
+            if (logical->getOp() == LogicalExp::NOT) {
+                yes.insert(yes.end(), left_no.begin(), left_no.end());
+                no.insert(no.end(), left_yes.begin(), left_yes.end());
+                return;
+            }
+            bool both = logical->getOp() == LogicalExp::AND;
+            auto &decided = both ? left_no : left_yes;
+            (both ? no : yes).insert((both ? no : yes).end(), decided.begin(), decided.end());
+            for (auto &state : both ? left_yes : left_no) branch(logical->getRight(), state, yes, no);
+            return limit(yes.size() + no.size());
+        }
+        const Expression *left = nullptr, *right = nullptr;
+        enum { NONE, EQ, NE, LT, LE } op = NONE;
+        if (auto x = dynamic_cast<const EQExp *>(e)) { op = EQ; left = x->children()[0]; right = x->children()[1]; }
+        if (auto x = dynamic_cast<const NEExp *>(e)) { op = NE; left = x->children()[0]; right = x->children()[1]; }
+        if (auto x = dynamic_cast<const LTExp *>(e)) { op = LT; left = x->children()[0]; right = x->children()[1]; }
+        if (auto x = dynamic_cast<const LEExp *>(e)) { op = LE; left = x->children()[0]; right = x->children()[1]; }
+        if (auto x = dynamic_cast<const GTExp *>(e)) { op = LT; right = x->children()[0]; left = x->children()[1]; }
+        if (auto x = dynamic_cast<const GEExp *>(e)) { op = LE; right = x->children()[0]; left = x->children()[1]; }
+        if (op == NONE) {
+            for (auto &r : eval(e, s)) split(r.first, r.second, integer(number(0)), NE, yes, no);
+            return limit(yes.size() + no.size());
+        }
+        vector<Value> lefts;
+        auto rights = eval_both(left, right, s, lefts);
+        for (size_t i = 0; i < rights.size(); ++i) split(rights[i].first, lefts[i], rights[i].second, op, yes, no);
+        limit(yes.size() + no.size());
+    }
+    // `op` is one of the operators of branch().
+    void split(const State &s, const Value &a, const Value &b, int op, States &yes, States &no) {
+        State t = s, f = s;
+        if (is_float_value(a) || is_float_value(b)) {
+            blur(t, "it uses floating-point numbers");
+            blur(f, "it uses floating-point numbers");
+            yes.push_back(t); no.push_back(f);
+            return;
+        }
+        Lin d = combine(a.e, b.e, -1);
+        bool can_be = true, can_fail = true;
+        if (op == 1 || op == 2) {
+            bool equal = assume_eq(op == 1 ? t : f, d), differs = assume_ne(op == 1 ? f : t, d);
+            can_be = op == 1 ? equal : differs; can_fail = op == 1 ? differs : equal;
+        } else {
+            can_be = assume_le(t, op == 3 ? combine(d, number(1), 1) : d);
+            can_fail = assume_le(f, op == 3 ? scaled(d, -1) : combine(number(1), d, -1));
+        }
+        if (can_be) yes.push_back(t);
+        if (can_fail) no.push_back(f);
+    }
+    void limit(size_t states) const { if (states > 256) throw TooComplex(); }
+
+    States assuming(States states, const vector<ContractSt *> &clauses, const map<string, Value> &scope) {
+        for (auto clause : clauses) {
+            States next;
+            for (auto &s : states) {
+                State inner = s;
+                enter(inner, scope);
+                States yes, no;
+                branch(clause->getCond(), inner, yes, no);
+                for (auto &y : yes) { leave(y); next.push_back(y); }
+            }
+            states = next;
+            limit(states.size());
+        }
+        return states;
+    }
+    // The names of a clause replace those of the code. The old ones are kept
+    // under other names so that substitutions still reach them.
+    void enter(State &s, const map<string, Value> &scope) {
+        map<string, Value> vars = scope;
+        string mark = "|";
+        for (auto &v : s.vars) vars[mark + v.first] = v.second;
+        s.vars = vars;
+    }
+    static void leave(State &s) {
+        map<string, Value> vars;
+        for (auto &v : s.vars) if (v.first[0] == '|') vars[v.first.substr(1)] = v.second;
+        s.vars = vars;
+    }
+
+    // ----- Expressions -----
+
+    // Keep a value up to date while other expressions are evaluated.
+    static string pin(State &s, const Value &v) {
+        string name = "#" + to_string(s.vars.size());
+        while (s.vars.count(name)) name += "#";
+        s.vars[name] = v;
+        return name;
+    }
+    static Value unpin(State &s, const string &name) {
+        Value v = s.vars.at(name);
+        s.vars.erase(name);
+        return v;
+    }
+    Results eval_both(const Expression *a, const Expression *b, const State &s, vector<Value> &lefts) {
+        Results out;
+        for (auto &l : eval(a, s)) {
+            string name = pin(l.first, l.second);
+            for (auto &r : eval(b, l.first)) {
+                lefts.push_back(unpin(r.first, name));
+                out.push_back(r);
+            }
+        }
+        return out;
+    }
+    typedef vector<pair<State, vector<Value>>> Lists;
+    Lists eval_all(const vector<Expression *> &expressions, const State &s) {
+        vector<pair<State, vector<string>>> partial{{s, {}}};
+        for (auto e : expressions) {
+            vector<pair<State, vector<string>>> next;
+            for (auto &p : partial)
+                for (auto &r : eval(e, p.first)) {
+                    auto names = p.second;
+                    names.push_back(pin(r.first, r.second));
+                    next.push_back({r.first, names});
+                }
+            partial = next;
+            limit(partial.size());
+        }
+        Lists out;
+        for (auto &p : partial) {
+            vector<Value> values;
+            for (auto &name : p.second) values.push_back(unpin(p.first, name));
+            out.push_back({p.first, values});
+        }
+        return out;
+    }
+
+    Results eval(const Expression *e, const State &start) {
+        // Counted instead of timed, so that the outcome is always the same.
+        work += 1 + (start.heap.size() + start.vars.size() + start.le.size()) / 8;
+        if (work > kMostWork) throw TooComplex();
+        State s = start;
+        if (!e) return {{s, integer(number(0))}};
+        if (auto x = dynamic_cast<const IntExp *>(e)) return {{s, integer(number(x->getValue()))}};
+        if (dynamic_cast<const NullExp *>(e)) {
+            Value v;
+            v.base = VarType::POINTER;
+            return {{s, v}};
+        }
+        if (auto x = dynamic_cast<const StringExp *>(e)) {
+            auto known = literals.insert({x->getString(), kLiteral + (long long)literals.size()});
+            Value v = integer(number(known.first->second));
+            v.base = VarType::STRING;
+            return {{s, v}};
+        }
+        if (dynamic_cast<const FloatExp *>(e)) return {{s, unknown(VarType::DOUBLE, "", false, "")}};
+        if (dynamic_cast<const ThisExpr *>(e)) return {{s, s.vars.at("this")}};
+        if (auto x = dynamic_cast<const Variable *>(e)) {
+            auto it = s.vars.find(x->getVarName());
+            if (it != s.vars.end()) return {{s, it->second}};
+            keep_function(x->getVarName());
+            return {{s, unknown(VarType::LONG, "", true, "'" + x->getVarName() + "' is not known")}};
+        }
+        if (auto x = dynamic_cast<const Address *>(e)) {
+            auto target = x->children()[0];
+            if (auto v = dynamic_cast<const Variable *>(target)) {
+                auto it = s.vars.find(v->getVarName());
+                if (it != s.vars.end())
+                    it->second = unknown(it->second.base, it->second.type, true, "'" + v->getVarName() + "' is changed through a pointer",
+                                         it->second.info);
+                else keep_function(v->getVarName());
+            } else blur(s, "it depends on a pointer");
+            return {{s, unknown(VarType::POINTER, "", true, "it depends on a pointer")}};
+        }
+        if (auto x = dynamic_cast<const Access *>(e)) {
+            Results out = eval(x->children()[0], s);
+            for (auto &r : out) r.second = unknown(VarType::LONG, "", true, "it depends on a pointer");
+            return out;
+        }
+        if (auto x = dynamic_cast<const MemberAccess *>(e)) {
+            Results out;
+            for (auto &object : eval(x->getObject(), s)) {
+                State state = object.first;
+                Value o = object.second;
+                if (o.base == VarType::ARRAY) {
+                    auto length = read_length(state, o);
+                    out.push_back({state, length});
+                    continue;
+                }
+                if (o.base == VarType::CLASS && !assume_ne(state, o.e)) continue;
+                string name = pin(state, o);
+                States separated;
+                for (auto &ready : with_invariants(state, o)) separate(ready, name, x->getMember(), separated);
+                for (auto &ready : separated) {
+                    Value current = unpin(ready, name);
+                    auto v = read_field(ready, current, x->getMember());
+                    out.push_back({ready, v});
+                }
+            }
+            return out;
+        }
+        if (auto x = dynamic_cast<const ArrayIndex *>(e)) {
+            vector<Value> arrays;
+            auto out = eval_both(x->getPointer(), x->getIndex(), s, arrays);
+            for (size_t i = 0; i < out.size(); ++i) {
+                TypeInfo t;
+                if (arrays[i].base == VarType::ARRAY) t = arrays[i].info.get_element_type();
+                out[i].second = unknown(t, "the elements of arrays are not followed");
+            }
+            return out;
+        }
+        if (auto x = dynamic_cast<const ArrayLiteralExp *>(e)) {
+            Results out;
+            for (auto &r : eval_all(x->getElements(), s)) {
+                Value v = integer(number(objects++));
+                v.base = VarType::ARRAY;
+                r.first.heap[length_of(v)] = integer(number((long long)x->getElements().size()));
+                out.push_back({r.first, v});
+            }
+            return out;
+        }
+        if (auto x = dynamic_cast<const AsExp *>(e)) {
+            Results out;
+            for (auto &r : eval(x->getValue(), s)) {
+                Value none, same = r.second;
+                none.base = same.base = VarType::CLASS;
+                none.type = same.type = x->getClassName();
+                State other = r.first;
+                blur(other, "it depends on the type of an object");
+                out.push_back({other, none});
+                State found = r.first;
+                if (assume_ne(found, same.e)) out.push_back({found, same});
+            }
+            return out;
+        }
+        if (auto x = dynamic_cast<const Assign *>(e)) return assign(x, s);
+        if (auto x = dynamic_cast<const ClassInit *>(e)) return create(x->getClassName(), VarType::CLASS, x->getArgs(), x->location, s);
+        if (auto x = dynamic_cast<const StructInit *>(e)) return create(x->getStructName(), VarType::STRUCT, x->getArgs(), x->location, s);
+        if (auto x = dynamic_cast<const CallFuncExp *>(e)) return call_function(x, s);
+        if (auto x = dynamic_cast<const CallMethodExp *>(e)) return call_method(x, s);
+        auto children = e->children();
+        bool condition = dynamic_cast<const LogicalExp *>(e) || dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e) ||
+                         dynamic_cast<const LTExp *>(e) || dynamic_cast<const LEExp *>(e) || dynamic_cast<const GTExp *>(e) ||
+                         dynamic_cast<const GEExp *>(e);
+        if (condition) {
+            States yes, no;
+            branch(e, s, yes, no);
+            Results out;
+            for (auto &y : yes) out.push_back({y, integer(number(1))});
+            for (auto &n : no) out.push_back({n, integer(number(0))});
+            return out;
+        }
+        if (children.size() != 2) throw TooComplex();
+        vector<Value> lefts;
+        Results out;
+        auto rights = eval_both(children[0], children[1], s, lefts);
+        for (size_t i = 0; i < rights.size(); ++i) operate(e, rights[i].first, lefts[i], rights[i].second, out);
+        return out;
+    }
+
+    void operate(const Expression *e, State s, const Value &a, const Value &b, Results &out) {
+        if (is_float_value(a) || is_float_value(b)) return out.push_back({s, unknown(VarType::DOUBLE, "", false, "")});
+        if (is_reference(a.base) || is_reference(b.base)) {
+            bool text = a.base == VarType::STRING || b.base == VarType::STRING;
+            return out.push_back({s, unknown(text ? VarType::STRING : VarType::POINTER, "", !text,
+                                             text ? "the contents of strings are not followed" : "it depends on a pointer")});
+        }
+        if (dynamic_cast<const AddExp *>(e)) { auto v = arithmetic(s, combine(a.e, b.e, 1)); return out.push_back({s, v}); }
+        if (dynamic_cast<const SubExp *>(e)) { auto v = arithmetic(s, combine(a.e, b.e, -1)); return out.push_back({s, v}); }
+        if (dynamic_cast<const MulExp *>(e)) {
+            if (a.e.is_constant() || b.e.is_constant()) {
+                auto v = arithmetic(s, a.e.is_constant() ? scaled(b.e, a.e.constant) : scaled(a.e, b.e.constant));
+                return out.push_back({s, v});
+            }
+            return out.push_back({s, unknown(VarType::LONG, "", true, "it multiplies two values that are not constant")});
+        }
+        bool remainder = dynamic_cast<const ModExp *>(e);
+        if (b.e.is_constant() && b.e.constant > 0) {
+            if (a.e.is_constant()) {
+                long long x = a.e.constant, y = b.e.constant;
+                return out.push_back({s, integer(number(remainder ? x % y : x / y))});
+            }
+            // a = divisor * q + r, where r has the sign of a
+            for (int sign : {1, -1}) {
+                State state = s;
+                if (!assume_le(state, sign > 0 ? scaled(a.e, -1) : combine(a.e, number(1), 1))) continue;
+                Lin q = atom(new_atom("", kNoLow, kNoHigh));
+                Lin r = combine(a.e, q, -b.e.constant);
+                state.le.push_back(scaled(r, -sign));
+                state.le.push_back(combine(scaled(r, sign), number(b.e.constant - 1), -1));
+                out.push_back({state, integer(remainder ? r : q)});
+            }
+            return;
+        }
+        out.push_back({s, unknown(VarType::LONG, "", true, "it divides by a value that is not a positive constant")});
+    }
+
+    Results assign(const Assign *x, const State &s) {
+        Results out;
+        auto target = x->getLeftSide();
+        if (auto variable = dynamic_cast<const Variable *>(target)) {
+            for (auto &r : eval(x->getExpr(), s)) {
+                auto it = r.first.vars.find(variable->getVarName());
+                Value v = r.second;
+                if (it != r.first.vars.end()) {
+                    TypeInfo t = it->second.info;
+                    t.base_type = it->second.base; t.type_name = it->second.type;
+                    v = converted(r.first, v, t);
+                    r.first.vars[variable->getVarName()] = v;
+                }
+                out.push_back({r.first, v});
+            }
+            return out;
+        }
+        if (auto member = dynamic_cast<const MemberAccess *>(target)) {
+            vector<Value> objects_;
+            auto values = eval_both(member->getObject(), x->getExpr(), s, objects_);
+            for (size_t i = 0; i < values.size(); ++i) {
+                State state = values[i].first;
+                Value object = objects_[i], v = values[i].second;
+                if (object.base == VarType::CLASS && !assume_ne(state, object.e)) continue;
+                auto fields = fields_of(object.type);
+                if (fields) for (auto &f : *fields)
+                    if (f.name == member->getMember() && f.type != VarType::STRUCT) v = converted(state, v, field_type(f));
+                string pinned = pin(state, object), value = pin(state, v);
+                States separated;
+                separate(state, pinned, member->getMember(), separated);
+                for (auto &ready : separated) {
+                    v = unpin(ready, value);
+                    write_field(ready, unpin(ready, pinned), member->getMember(), v);
+                    out.push_back({ready, v});
+                }
+            }
+            return out;
+        }
+        vector<Value> unused;
+        out = eval_both(target, x->getExpr(), s, unused); // an array element or a pointer
+        if (dynamic_cast<const Access *>(target)) for (auto &r : out) blur(r.first, "it depends on a pointer");
+        return out;
+    }
+
+    // ----- Calls -----
+
+    void keep_function(const string &name) {
+        auto it = in.contracts.find(name);
+        if (it != in.contracts.end()) for (auto clause : it->second.requires_) kept_requires.insert(clause->location);
+    }
+    map<string, Value> scope_for(const ContractInfo &info, const vector<Value> &args, const Value *self) const {
+        map<string, Value> scope;
+        for (size_t i = 0; i < info.params.size() && i < args.size(); ++i) {
+            scope[info.params[i]->getId()] = args[i];
+            scope[info.params[i]->getId() + "$in"] = args[i];
+        }
+        if (self) scope["this"] = *self;
+        return scope;
+    }
+    // Run the code of a function instead of using its contract.
+    Results inlined(const State &s, const string &name, map<string, Value> scope) {
+        auto &body = bodies.at(name);
+        State inner = s;
+        enter(inner, scope);
+        string saved_unit = unit, saved_type = unit_type, saved_location = location;
+        unit = name; unit_type = name.find('.') == string::npos ? "" : name.substr(0, name.find('.'));
+        quiet++; depth++;
+        following.insert(name);
+        Results out;
+        auto restore = [&]() { quiet--; depth--; following.erase(name); unit = saved_unit; unit_type = saved_type; location = saved_location; };
+        try {
+            for (auto &end : exec(body.first, {inner})) {
+                Value v = end.returned ? end.result : integer(number(0));
+                end.returned = false;
+                leave(end);
+                out.push_back({end, v});
+            }
+        } catch (...) { restore(); throw; }
+        restore();
+        return out;
+    }
+    // `name` is the key of the contract; the code behind it is in `units`.
+    Results invoke(State s, const string &name, const vector<string> &units, vector<Value> args, const vector<DeclVar *> &params,
+                   const Value *self, bool on_this, const TypeInfo &type, const string &site) {
+        for (size_t i = 0; i < args.size() && i < params.size(); ++i) args[i] = converted(s, args[i], declared(params[i]));
+        static const ContractInfo none;
+        auto found = in.contracts.find(name);
+        const ContractInfo &info = found == in.contracts.end() ? none : found->second;
+        const auto scope = scope_for(info, args, self);
+        States states{s};
+        for (auto clause : info.requires_) states = demand(states, clause, scope, site);
+        if (on_this && !info.entry.empty() && !weak.count(name)) {
+            for (auto clause : info.entry)
+                for (auto &state : states) {
+                    State inner = state;
+                    enter(inner, scope);
+                    States yes, no;
+                    branch(clause->getCond(), inner, yes, no);
+                    if (!no.empty()) weak.insert(name);
+                }
+        }
+        // Effect-free code can be followed instead of described, but nothing is
+        // known about a fraction either way.
+        size_t dot = name.find('.');
+        string owner = dot == string::npos ? "" : name.substr(0, dot);
+        bool fraction = type.base_type == VarType::FLOAT || type.base_type == VarType::DOUBLE;
+        bool follow = !fraction && !following.count(name) && name != unit && units.size() == 1 && bodies.count(units[0]) && depth < 4 && !(self && is_trait_name(self->type)) &&
+                      in.impurity(owner, name.substr(dot == string::npos ? 0 : dot + 1)).empty();
+        Results out;
+        for (auto &state : states) {
+            auto values = scope;
+            State current = state;
+            // Arguments may have been replaced while the clauses were checked.
+            vector<string> names;
+            if (follow) {
+                map<string, Value> locals;
+                auto &own = bodies.at(units[0]).second;
+                for (size_t i = 0; i < own.size() && i < args.size(); ++i) locals[own[i]->getId()] = args[i];
+                if (self) locals["this"] = *self;
+                try {
+                    auto results = inlined(current, units[0], locals);
+                    if (results.size() <= 16) {
+                        out.insert(out.end(), results.begin(), results.end());
+                        continue;
+                    }
+                } catch (const TooComplex &) {}
+            }
+            enter(current, values);
+            States saved = info.ensures.empty() ? States{current} : exec_olds(info.olds, current);
+            for (auto &before : saved) {
+                Written w;
+                for (auto &u : units) {
+                    auto &more = written(u);
+                    w.fields.insert(more.fields.begin(), more.fields.end());
+                    w.arrays = w.arrays || more.arrays;
+                }
+                string text = "'" + name + "'";
+                forget(before, w, self, text + " may change a value and its contract does not say how");
+                Value result = unknown(type, "the contract of " + text + " does not say enough about its result");
+                before.vars["result$"] = result;
+                States after{before};
+                auto inside = [&](const vector<ContractSt *> &clauses) {
+                    for (auto clause : clauses) {
+                        States next;
+                        for (auto &state_ : after) { States no; branch(clause->getCond(), state_, next, no); }
+                        after = next;
+                    }
+                };
+                inside(info.ensures);
+                if (!on_this) inside(info.exit);
+                for (auto &end : after) {
+                    Value v = end.vars.at("result$");
+                    leave(end);
+                    out.push_back({end, v});
+                }
+            }
+        }
+        limit(out.size());
+        return out;
+    }
+    States exec_olds(const vector<Statement *> &olds, const State &s) {
+        States states{s};
+        for (auto old : olds) states = exec(old, states);
+        return states;
+    }
+
+    Results call_function(const CallFuncExp *x, const State &s) {
+        Results out;
+        auto it = functions.find(x->getId());
+        for (auto &r : eval_all(x->getArgs(), s)) {
+            if (it == functions.end() || it->second->isImport()) {
+                out.push_back({r.first, unknown(VarType::LONG, "", true, "it depends on the C function '" + x->getId() + "'")});
+                continue;
+            }
+            auto f = it->second;
+            TypeInfo t = f->getReturnTypeInfo();
+            t.base_type = f->getRetType(); t.type_name = f->getRetStructName(); t.is_nullable = f->isRetNullable();
+            auto results = invoke(r.first, x->getId(), {x->getId()}, r.second, f->getArgs(), nullptr, false, t, x->location);
+            out.insert(out.end(), results.begin(), results.end());
+        }
+        return out;
+    }
+    Results call_method(const CallMethodExp *x, const State &s) {
+        vector<Expression *> all = x->getArgs();
+        all.insert(all.begin(), x->getObject());
+        Results out;
+        for (auto &r : eval_all(all, s)) {
+            State state = r.first;
+            Value object = r.second[0];
+            vector<Value> args(r.second.begin() + 1, r.second.end());
+            const string &name = x->getMethodName();
+            if (object.base == VarType::ARRAY) {
+                auto length = read_length(state, object);
+                Value result = integer(number(0));
+                if (name == "push") write_slot(state, length_of(object), integer(combine(length.e, number(1), 1)));
+                else if (name == "remove") {
+                    // At most one element goes away.
+                    Lin removed = atom(new_atom("the elements of arrays are not followed", 0, 1));
+                    write_slot(state, length_of(object), integer(combine(length.e, removed, -1)));
+                    result = unknown(VarType::LONG, "", true, "the elements of arrays are not followed");
+                } else result = length;
+                out.push_back({state, result});
+                continue;
+            }
+            auto methods = methods_of(object.type);
+            if (!methods || !methods->count(name)) throw TooComplex();
+            if (object.base == VarType::CLASS && !assume_ne(state, object.e)) continue;
+            auto method = methods->at(name);
+            TypeInfo t = method->ret_type_info;
+            t.base_type = method->ret_type; t.is_nullable = method->is_ret_nullable;
+            if (t.base_type == VarType::CLASS) t.type_name = method->ret_type_name;
+            bool on_this = dynamic_cast<const ThisExpr *>(x->getObject()) && object.type == unit_type;
+            string pinned = pin(state, object);
+            for (auto &ready : with_invariants(state, object)) {
+                Value self = unpin(ready, pinned);
+                auto results = invoke(ready, object.type + "." + name, units_behind(object.type, name), args, method->params, &self,
+                                      on_this, t, x->location);
+                out.insert(out.end(), results.begin(), results.end());
+            }
+        }
+        return out;
+    }
+    Results create(const string &type, VarType base, const vector<Expression *> &arguments, const string &site, const State &s) {
+        auto constructor = base == VarType::STRUCT ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
+        string name = type + ".constructor";
+        auto found = in.contracts.find(name);
+        Results out;
+        for (auto &r : eval_all(arguments, s)) {
+            auto args = r.second;
+            State state = r.first;
+            if (constructor)
+                for (size_t i = 0; i < args.size() && i < constructor->param_decls.size(); ++i)
+                    args[i] = converted(state, args[i], declared(constructor->param_decls[i]));
+            Value object = integer(number(objects++));
+            object.base = base; object.type = type;
+            States states{state};
+            map<string, Value> scope;
+            if (found != in.contracts.end()) {
+                scope = scope_for(found->second, args, &object);
+                for (auto clause : found->second.requires_) states = demand(states, clause, scope, site);
+            }
+            for (auto &ready : states) {
+                clear_fields(ready, object);
+                Results ends;
+                if (bodies.count(name) && depth < 4) {
+                    map<string, Value> locals{{"this", object}};
+                    for (size_t i = 0; i < args.size(); ++i) locals[constructor->param_decls[i]->getId()] = args[i];
+                    ends = inlined(ready, name, locals);
+                } else {
+                    if (bodies.count(name)) for (auto &f : *fields_of(type))
+                        if (f.type != VarType::STRUCT)
+                            ready.heap[slot_of(object, f.name)] = unknown(field_type(f), "the constructor of " + type + " is not followed");
+                    ends.push_back({ready, object});
+                }
+                for (auto &end : ends) {
+                    end.first.valid.insert(object.e);
+                    if (found == in.contracts.end()) { out.push_back({end.first, object}); continue; }
+                    auto clauses = found->second.ensures;
+                    clauses.insert(clauses.end(), found->second.exit.begin(), found->second.exit.end());
+                    for (auto &valid : assuming({end.first}, clauses, scope)) out.push_back({valid, object});
+                }
+            }
+        }
+        limit(out.size());
+        return out;
+    }
+    void clear_fields(State &s, const Value &object) {
+        for (auto &f : *fields_of(object.type)) {
+            if (f.type == VarType::STRUCT) { clear_fields(s, read_field(s, object, f.name)); continue; }
+            auto t = field_type(f);
+            Value v = t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE ? unknown(t, "") : integer(number(0));
+            v.base = t.base_type; v.type = t.type_name; v.info = t;
+            s.heap[slot_of(object, f.name)] = v;
+        }
+    }
+
+    // ----- Obligations -----
+
+    static string shown(const Value &v, const Model &model) {
+        long long n = value_in(v.e, model);
+        if (!is_reference(v.base)) return to_string(n);
+        return n ? "" : "null";
+    }
+    // Check that a clause holds, and continue as if it did.
+    States demand(const States &states, const ContractSt *clause, const map<string, Value> &scope, const string &site) {
+        States out;
+        for (auto &s : states) {
+            State inner = s;
+            enter(inner, scope);
+            States yes, no;
+            branch(clause->getCond(), inner, yes, no);
+            if (!quiet) {
+                for (auto &failing : no) judge(inner, failing, clause, site);
+                if (s.overflow) keep(clause); // it was proved for numbers without a limit
+            }
+            for (auto &y : yes) { leave(y); out.push_back(y); }
+        }
+        limit(out.size());
+        return out;
+    }
+    void keep(const ContractSt *clause) {
+        kept.insert(clause);
+        if (clause->getKind() == ContractSt::REQUIRES) kept_requires.insert(clause->location);
+        if (clause->getKind() == ContractSt::INVARIANT) kept_invariants.insert(clause->target.substr(0, clause->target.find('.')));
+    }
+    void judge(const State &before, State &failing, const ContractSt *clause, const string &site) {
+        std::set<int> ids;
+        auto collect = [&](const Lin &l) { for (auto &term : l.terms) ids.insert(term.first); };
+        vector<pair<string, Value>> values;
+        auto shown_values = clause->values;
+        if (shown_values.empty()) // the clause of a trait is not part of any code
+            for (auto &name : clause->shown)
+                if (name.first.compare(0, 4, "old$")) shown_values.push_back({name.second, new Variable(name.first), VarType::LONG});
+        for (auto &v : shown_values) {
+            quiet++;
+            Results r;
+            try { r = eval(v.exp, failing); } catch (const TooComplex &) {}
+            quiet--;
+            if (r.size() != 1) continue;
+            collect(r[0].second.e);
+            values.push_back({v.text, r[0].second});
+        }
+        std::set<Lin> known(before.le.begin(), before.le.end());
+        known.insert(before.ne.begin(), before.ne.end());
+        for (auto &l : failing.le) if (!known.count(l)) collect(l);
+        for (auto &l : failing.ne) if (!known.count(l)) collect(l);
+        Model model;
+        Answer answer = possible(failing, ids, &model);
+        if (answer == IMPOSSIBLE) return;
+        string reason = failing.vague;
+        // What the clause itself assumed about an unknown value is no knowledge.
+        for (int id : ids) if (reason.empty() && !before.replaced_.count(id)) reason = atoms[id].tag;
+        if (reason.empty() && clause->getKind() == ContractSt::INVARIANT && weak.count(unit)) reason = "it may not hold when '" + unit + "' is called";
+        if (reason.empty() && answer == UNSURE) reason = "the condition is too complex";
+        keep(clause);
+
+        Diagnostic d;
+        bool caller = clause->getKind() == ContractSt::REQUIRES;
+        d.location = caller ? site : clause->location;
+        d.target = clause->target;
+        d.clause = clause->clause;
+        d.blame = caller ? "caller" : "implementation";
+        string related = caller ? clause->location : clause->related;
+        if (!related.empty()) d.related.push_back(related);
+        string subject = "'" + clause->clause + "'" + (caller ? " of " : " in ") + clause->target;
+        if (!reason.empty()) {
+            d.severity = "warning"; d.code = "contract.unproved";
+            d.message = subject + " will be checked when the program runs, because " + reason;
+            if (reported.insert(d.code + d.location + d.clause + d.target).second) warnings.push_back(d);
+            return;
+        }
+        d.severity = "error"; d.code = clause->code();
+        string example;
+        for (auto &v : values) {
+            string text = is_float_value(v.second) ? "" : shown(v.second, model);
+            if (text.empty()) continue;
+            d.values.push_back({v.first, text});
+            example += (example.empty() ? "" : ", ") + v.first + " = " + text;
+        }
+        d.message = subject + " does not hold" + (example.empty() ? "" : " when " + example) +
+                    (caller ? "" : clause->related.empty() ? "" : " (implemented at " + clause->related + ")");
+        if (reported.insert(d.code + d.location + d.clause + d.target).second) errors.push_back(d);
+    }
+
+    // ----- Statements -----
+
+    States exec(const Statement *statement, const States &states) {
+        States out;
+        for (auto &s : states) {
+            if (s.returned || !statement) { out.push_back(s); continue; }
+            auto ends = exec_one(statement, s);
+            out.insert(out.end(), ends.begin(), ends.end());
+            limit(out.size());
+        }
+        return out;
+    }
+    static States without_values(const Results &results) {
+        States states;
+        for (auto &r : results) states.push_back(r.first);
+        return states;
+    }
+    States exec_one(const Statement *statement, State s) {
+        if (dynamic_cast<const ContractBlock *>(statement)) return {s}; // checked separately
+        if (auto x = dynamic_cast<const Block *>(statement)) {
+            // Keep the variables that inner ones hide.
+            std::set<string> names;
+            for (auto child : x->getStatements())
+                if (auto d = dynamic_cast<const DeclVarSt *>(child)) names.insert(d->getDecl()->getId());
+            string mark = "^" + to_string((long long)(size_t)x) + "^";
+            for (auto &name : names) if (s.vars.count(name)) s.vars[mark + name] = s.vars.at(name);
+            States states{s};
+            for (auto child : x->getStatements()) states = exec(child, states);
+            for (auto &end : states)
+                for (auto &name : names) {
+                    end.vars.erase(name);
+                    if (end.vars.count(mark + name)) { end.vars[name] = end.vars.at(mark + name); end.vars.erase(mark + name); }
+                }
+            return states;
+        }
+        if (auto x = dynamic_cast<const DeclVarSt *>(statement)) {
+            auto d = x->getDecl();
+            auto t = declared(d);
+            auto initialized = dynamic_cast<const InitializedDeclVar *>(d);
+            if (!initialized) {
+                Value v = integer(number(0));
+                if (dynamic_cast<const DeclArrayVar *>(d)) v = unknown(VarType::POINTER, "", false, "the elements of arrays are not followed");
+                else if (t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE) v = unknown(t, "");
+                v.base = dynamic_cast<const DeclArrayVar *>(d) ? VarType::POINTER : t.base_type;
+                s.vars[d->getId()] = v;
+                return {s};
+            }
+            States out;
+            for (auto &r : eval(initialized->getInit(), s)) {
+                Value v = r.second;
+                if (t.base_type != VarType::INFERRED) v = converted(r.first, v, t);
+                else if (v.base == VarType::STRUCT) v = copied(r.first, v);
+                r.first.vars[d->getId()] = v;
+                out.push_back(r.first);
+            }
+            return out;
+        }
+        if (auto x = dynamic_cast<const IfSt *>(statement)) {
+            States yes, no;
+            branch(x->getCond(), s, yes, no);
+            auto out = exec(x->getTrueSt(), yes), other = exec(x->getFalseSt(), no);
+            out.insert(out.end(), other.begin(), other.end());
+            return out;
+        }
+        if (auto x = dynamic_cast<const WhileSt *>(statement)) return loop(x->getCond(), x->getBody(), nullptr, {s});
+        if (auto x = dynamic_cast<const ForSt *>(statement))
+            return loop(x->getCond(), x->getBody(), x->getProceed(), without_values(eval(x->getInit(), s)));
+        if (auto x = dynamic_cast<const ReturnSt *>(statement)) {
+            States out;
+            for (auto &r : eval(x->getExpr(), s)) {
+                r.first.result = r.second.base == VarType::STRUCT ? copied(r.first, r.second) : r.second;
+                r.first.returned = true;
+                out.push_back(r.first);
+            }
+            return out;
+        }
+        if (auto x = dynamic_cast<const ExpressionSt *>(statement)) return without_values(eval(x->getExpr(), s));
+        if (auto x = dynamic_cast<const CallMethodSt *>(statement)) return without_values(eval(x->getCall(), s));
+        if (auto x = dynamic_cast<const CallFuncSt *>(statement)) {
+            CallFuncExp call(x->getId(), x->getArgs());
+            return without_values(eval(&call, s));
+        }
+        if (auto x = dynamic_cast<const ContractSt *>(statement)) { // `expect`
+            States yes, no;
+            branch(x->getCond(), s, yes, no);
+            return yes;
+        }
+        throw TooComplex();
+    }
+    // Collects the assigned variables, and also ".field" for assigned fields,
+    // "()name" for calls and "[]" for what may change an array.
+    static void changed_members(const Expression *e, std::set<string> &names) {
+        for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
+            names.insert("." + m->getMember());
+    }
+    static void assigned(const Expression *e, std::set<string> &names) {
+        if (!e) return;
+        if (auto x = dynamic_cast<const Assign *>(e)) {
+            if (auto v = dynamic_cast<const Variable *>(x->getLeftSide())) names.insert(v->getVarName());
+            else names.insert("[]");
+            changed_members(x->getLeftSide(), names);
+            assigned(x->getLeftSide(), names); assigned(x->getExpr(), names);
+        }
+        if (auto x = dynamic_cast<const Address *>(e))
+            if (auto v = dynamic_cast<const Variable *>(x->children()[0])) names.insert(v->getVarName());
+        if (auto x = dynamic_cast<const Address *>(e)) changed_members(x->children()[0], names);
+        if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
+            names.insert("()" + x->getMethodName()); names.insert("[]");
+            changed_members(x->getObject(), names);
+        }
+        if (auto x = dynamic_cast<const CallFuncExp *>(e)) names.insert("()" + x->getId());
+        if (auto x = dynamic_cast<const ClassInit *>(e)) names.insert("()" + x->getClassName());
+        auto parts = e->children();
+        if (auto x = dynamic_cast<const MemberAccess *>(e)) parts = {x->getObject()};
+        if (auto x = dynamic_cast<const CallFuncExp *>(e)) parts = x->getArgs();
+        if (auto x = dynamic_cast<const CallMethodExp *>(e)) { parts = x->getArgs(); parts.push_back(x->getObject()); }
+        if (auto x = dynamic_cast<const ClassInit *>(e)) parts = x->getArgs();
+        if (auto x = dynamic_cast<const StructInit *>(e)) parts = x->getArgs();
+        if (auto x = dynamic_cast<const ArrayLiteralExp *>(e)) parts = x->getElements();
+        if (auto x = dynamic_cast<const ArrayIndex *>(e)) parts = {x->getPointer(), x->getIndex()};
+        for (auto part : parts) assigned(part, names);
+    }
+    static void assigned(const Statement *s, std::set<string> &names) {
+        if (auto x = dynamic_cast<const Block *>(s)) for (auto child : x->getStatements()) assigned(child, names);
+        if (auto x = dynamic_cast<const DeclVarSt *>(s))
+            if (auto d = dynamic_cast<const InitializedDeclVar *>(x->getDecl())) assigned(d->getInit(), names);
+        if (auto x = dynamic_cast<const IfSt *>(s)) { assigned(x->getCond(), names); assigned(x->getTrueSt(), names); assigned(x->getFalseSt(), names); }
+        if (auto x = dynamic_cast<const WhileSt *>(s)) { assigned(x->getCond(), names); assigned(x->getBody(), names); }
+        if (auto x = dynamic_cast<const ForSt *>(s)) {
+            assigned(x->getInit(), names); assigned(x->getCond(), names); assigned(x->getProceed(), names); assigned(x->getBody(), names);
+        }
+        if (auto x = dynamic_cast<const ReturnSt *>(s)) assigned(x->getExpr(), names);
+        if (auto x = dynamic_cast<const ExpressionSt *>(s)) assigned(x->getExpr(), names);
+        if (auto x = dynamic_cast<const CallMethodSt *>(s)) assigned(x->getCall(), names);
+        if (auto x = dynamic_cast<const ContractSt *>(s)) assigned(x->getCond(), names);
+    }
+    // Gives an expression that is always <= 0 where the condition of a loop is
+    // checked. Returns false if it cannot tell.
+    typedef std::function<bool(State &, Lin &)> Bound;
+    // Simple facts that may hold in every iteration: a variable only grows or
+    // only shrinks, two variables change together, and `i <= n` for `i < n`.
+    vector<Bound> guesses(const Expression *cond, const std::set<string> &names, const State &start) {
+        vector<Bound> out;
+        vector<string> numbers;
+        for (auto &name : names) {
+            auto it = start.vars.find(name);
+            if (it != start.vars.end() && !is_reference(it->second.base) && !is_float_value(it->second) && it->second.base != VarType::STRUCT)
+                numbers.push_back(name);
+        }
+        auto add_bound = [&](const string &a, const string &b, int sign) {
+            Lin first = start.vars.at(a).e;
+            if (!b.empty()) first = combine(first, start.vars.at(b).e, -1);
+            out.push_back([=](State &s, Lin &l) {
+                Lin now = s.vars.at(a).e;
+                if (!b.empty()) now = combine(now, s.vars.at(b).e, -1);
+                l = scaled(combine(now, first, -1), sign);
+                return true;
+            });
+        };
+        for (auto &name : numbers)
+            out.push_back([=](State &s, Lin &l) { l = scaled(s.vars.at(name).e, -1); return true; }); // never negative
+        for (size_t i = 0; i < numbers.size(); ++i)
+            for (int sign : {1, -1}) {
+                add_bound(numbers[i], "", sign);
+                for (size_t j = i + 1; j < numbers.size() && numbers.size() <= 6; ++j) add_bound(numbers[i], numbers[j], sign);
+            }
+        const Expression *low = nullptr, *high = nullptr;
+        if (auto x = dynamic_cast<const LTExp *>(cond)) { low = x->getLeft(); high = x->getRight(); }
+        if (auto x = dynamic_cast<const GTExp *>(cond)) { low = x->getRight(); high = x->getLeft(); }
+        long long slack = 0;
+        if (auto x = dynamic_cast<const LEExp *>(cond)) { low = x->getLeft(); high = x->getRight(); slack = 1; }
+        if (auto x = dynamic_cast<const GEExp *>(cond)) { low = x->getRight(); high = x->getLeft(); slack = 1; }
+        if (low)
+            out.push_back([=](State &s, Lin &l) {
+                vector<Value> lefts;
+                auto rights = eval_both(low, high, s, lefts);
+                if (rights.size() != 1 || is_float_value(lefts[0]) || is_float_value(rights[0].second)) return false;
+                s = rights[0].first;
+                l = combine(combine(lefts[0].e, rights[0].second.e, -1), number(slack), -1);
+                return true;
+            });
+        return out;
+    }
+    bool bounded(State s, const Bound &bound) {
+        Lin l;
+        return bound(s, l) && always_le(s, l);
+    }
+    // The state before any iteration, where all that the loop changes is unknown.
+    bool some_iteration(State &s, const std::set<string> &names, const vector<Bound> &bounds) {
+        for (auto &name : names) {
+            auto it = s.vars.find(name);
+            if (it == s.vars.end()) continue;
+            auto &v = it->second;
+            v = unknown(v.base, v.type, true, "a loop changes '" + name + "'", v.info);
+        }
+        forget(s, written_in_loop(names), nullptr, "a loop may change a value", true);
+        for (auto &bound : bounds) {
+            Lin l;
+            if (bound(s, l) && !assume_le(s, l)) return false;
+        }
+        return true;
+    }
+    vector<Bound> loop_bounds(const Expression *cond, const Statement *body, const Expression *step, const std::set<string> &names,
+                              const State &start) {
+        vector<Bound> bounds;
+        quiet++;
+        try {
+            for (auto &bound : guesses(cond, names, start)) if (bounded(start, bound)) bounds.push_back(bound);
+            while (!bounds.empty()) { // drop those that an iteration breaks
+                State s = start;
+                if (!some_iteration(s, names, bounds)) break;
+                States yes, no;
+                if (cond) branch(cond, s, yes, no); else yes.push_back(s);
+                vector<bool> holds(bounds.size(), true);
+                for (auto &end : exec(body, yes)) {
+                    if (end.returned) continue;
+                    for (auto &r : eval(step, end))
+                        for (size_t i = 0; i < bounds.size(); ++i) holds[i] = holds[i] && bounded(r.first, bounds[i]);
+                }
+                vector<Bound> kept_bounds;
+                for (size_t i = 0; i < bounds.size(); ++i) if (holds[i]) kept_bounds.push_back(bounds[i]);
+                if (kept_bounds.size() == bounds.size()) break;
+                bounds = kept_bounds;
+            }
+        } catch (const TooComplex &) {
+            bounds.clear();
+        }
+        quiet--;
+        return bounds;
+    }
+    // One iteration stands for all of them.
+    States loop(const Expression *cond, const Statement *body, const Expression *step, const States &states) {
+        std::set<string> names;
+        assigned(cond, names); assigned(step, names); assigned(body, names);
+        States out;
+        for (auto s : states) {
+            auto bounds = loop_bounds(cond, body, step, names, s);
+            if (!some_iteration(s, names, bounds)) continue;
+            States yes, no;
+            if (cond) branch(cond, s, yes, no); else yes.push_back(s);
+            for (auto &end : exec(body, yes)) {
+                if (end.returned) out.push_back(end);
+                else eval(step, end);
+            }
+            out.insert(out.end(), no.begin(), no.end());
+        }
+        return out;
+    }
+
+    // ----- Units -----
+
+    void check_unit(const string &name, const string &type, bool constructor) {
+        auto &body = bodies.at(name);
+        unit = name; unit_type = type;
+        work = 0;
+        location.clear();
+        auto found = in.contracts.find(name);
+        static const ContractInfo none;
+        const ContractInfo &info = found == in.contracts.end() ? none : found->second;
+        try {
+            State s;
+            if (!type.empty()) {
+                bool is_struct = g_struct_defs.count(type) > 0;
+                Value self;
+                self.base = is_struct ? VarType::STRUCT : VarType::CLASS;
+                self.type = type;
+                self.e = constructor || is_struct ? number(objects++) : atom(new_atom("", 1, kNewObject - 1));
+                if (constructor) clear_fields(s, self);
+                s.vars["this"] = s.entry["this"] = self;
+            }
+            for (auto p : body.second) {
+                Value v = unknown(declared(p), "");
+                s.vars[p->getId()] = s.entry[p->getId()] = v;
+            }
+            States states{s};
+            if (!weak.count(name)) states = assuming(states, info.entry, s.vars);
+            states = assuming(states, info.requires_, s.vars);
+            // The values for `old`, which the body cannot change.
+            States ready;
+            for (auto &state : states)
+                for (auto &before : exec_olds(info.olds, state)) {
+                    State begin = before;
+                    for (auto &v : before.vars) begin.entry[v.first] = v.second;
+                    ready.push_back(begin);
+                }
+            for (auto &end : exec(body.first, ready)) {
+                map<string, Value> scope = end.entry;
+                for (auto p : body.second) scope[p->getId() + "$in"] = end.entry.at(p->getId());
+                scope["result$"] = end.returned ? end.result : integer(number(0));
+                State last = end;
+                last.returned = false;
+                last.vars = scope;
+                States finished{last};
+                auto clauses = info.ensures;
+                clauses.insert(clauses.end(), info.exit.begin(), info.exit.end());
+                for (auto clause : clauses) {
+                    States next;
+                    for (auto &state : finished) {
+                        auto more = demand({state}, clause, state.vars, "");
+                        next.insert(next.end(), more.begin(), more.end());
+                    }
+                    finished = next;
+                }
+            }
+        } catch (const TooComplex &) {
+            give_up(name, info);
+        }
+        quiet = depth = 0;
+    }
+    void give_up(const string &name, const ContractInfo &info) {
+        bool relevant = !info.ensures.empty() || !info.exit.empty();
+        for (auto clause : info.ensures) keep(clause);
+        for (auto clause : info.exit) keep(clause);
+        for (auto &contract : in.contracts)
+            for (auto clause : contract.second.requires_) keep(clause);
+        auto known = facts.find(name);
+        if (known != facts.end())
+            for (auto fact : known->second) {
+                string callee;
+                if (fact->kind == CodeFact::USE_FUNCTION) callee = fact->name;
+                if (fact->kind == CodeFact::CALL_METHOD) callee = fact->type + "." + fact->name;
+                if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) callee = fact->type + ".constructor";
+                auto contract = in.contracts.find(callee);
+                relevant = relevant || (contract != in.contracts.end() && !contract->second.requires_.empty());
+            }
+        for (auto &contract : in.contracts)
+            if (unit_type == contract.second.self && !contract.second.entry.empty()) weak.insert(contract.first);
+        if (!relevant || !reported.insert("complex " + name).second) return;
+        Diagnostic d;
+        d.severity = "warning"; d.code = "contract.unproved"; d.target = name;
+        auto function = functions.find(name);
+        if (function != functions.end()) d.location = function->second->location;
+        d.message = (labels.count(name) ? labels.at(name) : "'" + name + "'") + " is too complex to follow, so the contracts it uses will be checked when the program runs";
+        warnings.push_back(d);
+    }
+    // Whether the unit has a contract or uses something that has one.
+    bool concerned(const string &name) const {
+        if (in.contracts.count(name)) return true;
+        auto it = facts.find(name);
+        if (it == facts.end()) return false;
+        for (auto fact : it->second) {
+            if (fact->kind == CodeFact::USE_FUNCTION && in.contracts.count(fact->name)) return true;
+            if (fact->kind == CodeFact::CALL_METHOD && in.contracts.count(fact->type + "." + fact->name)) return true;
+            if (fact->kind == CodeFact::USE_TYPE && in.contracts.count(fact->type + ".constructor")) return true;
+        }
+        return false;
+    }
+
+public:
+    explicit Verifier(const VerifyInput &in) : in(in) {
+        for (auto f : in.functions) {
+            functions[f->getName()] = f;
+            if (f->isImport() || f->generated) continue;
+            bodies[f->label.empty() ? source_name(f->getName()) : f->getName()] = {f->getBody(), f->getArgs()};
+            if (!f->label.empty()) labels[f->getName()] = "example \"" + f->label + "\"";
+        }
+        for (auto &entry : g_class_defs) {
+            auto &c = entry.second;
+            if (c.is_trait) continue;
+            for (auto &m : c.methods)
+                if (m.second->class_name == c.name && !m.second->generated && m.second->body)
+                    bodies[c.name + "." + source_name(m.first)] = {m.second->body, m.second->params};
+        }
+        for (auto &fact : in.record.code)
+            facts[fact.unit_type.empty() ? fact.unit : fact.unit_type + "." + fact.unit].push_back(&fact);
+    }
+    // The code of a constructor without the checks around it.
+    void add_constructor(const string &type, const ConstructorInfo *constructor) {
+        if (constructor && constructor->body) bodies[type + ".constructor"] = {constructor->body, constructor->param_decls};
+    }
+    void run() {
+        size_t known;
+        do { // what a method can rely on depends on how others call it
+            known = weak.size();
+            errors.clear(); warnings.clear(); reported.clear();
+            kept.clear(); kept_requires.clear(); kept_invariants.clear();
+            for (auto &body : bodies) {
+                const string &name = body.first;
+                size_t dot = name.find('.');
+                string type = dot == string::npos ? "" : name.substr(0, dot);
+                if (!concerned(label_of(name))) continue;
+                check_unit(name, type, dot != string::npos && name.substr(dot + 1) == "constructor");
+            }
+        } while (weak.size() != known);
+
+        for (auto &contract : in.contracts) {
+            auto &c = contract.second;
+            // Nothing in the program calls `main`.
+            for (auto clause : c.requires_) clause->needed = contract.first == "main" || kept_requires.count(clause->location) > 0;
+            for (auto clause : c.ensures) clause->needed = kept.count(clause) > 0;
+            for (auto clause : c.exit) clause->needed = kept.count(clause) > 0;
+            // Nothing else changes the fields, except arrays that are shared.
+            for (auto clause : c.entry)
+                clause->needed = kept_invariants.count(c.self) > 0 || clause->clause.find(".length") != string::npos;
+        }
+        in.warnings.insert(in.warnings.end(), warnings.begin(), warnings.end());
+        if (!errors.empty()) throw SpecError(errors);
+    }
+};
+} // namespace
+
+void verify_contracts(const VerifyInput &in) {
+    if (in.contracts.empty()) return;
+    Verifier verifier(in);
+    for (auto &entry : g_class_defs) verifier.add_constructor(entry.first, entry.second.constructor);
+    for (auto &entry : g_struct_defs) verifier.add_constructor(entry.first, entry.second.constructor);
+    verifier.run();
+}

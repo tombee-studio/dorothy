@@ -1,10 +1,836 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
+#include <cstdio>
 #include <cstring>
+#include <map>
+#include <cstdint>
+#include <cstdlib>
+#include <iomanip>
+#include <sstream>
+#include <unistd.h>
+#ifdef _WIN32
+#include <process.h>
+#endif
 #include "../include/ast.hpp"
+#include "../include/contract.hpp"
 
 using std::to_string;
 using std::string;
 using std::vector;
+
+// ===== C header import: type conversion and clang AST parsing =====
+
+static string trim_str(const string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return (a == string::npos) ? "" : s.substr(a, b - a + 1);
+}
+
+// Convert a C type string (e.g. "const char *restrict") to an LLVM type.
+static string c_type_to_llvm(string t) {
+    t = trim_str(t);
+    // Pointer: any type containing '*' or '[]'
+    if (t.find('*') != string::npos || t.find('[') != string::npos) return "ptr";
+    // Remove qualifiers
+    for (const char* q : {"const ", "volatile ", "restrict ", "__restrict__ ",
+                           "__restrict ", "unsigned ", "signed ", "struct ", "enum ", "union "}) {
+        size_t pos;
+        string qw(q);
+        while ((pos = t.find(qw)) != string::npos) t.erase(pos, qw.size());
+    }
+    t = trim_str(t);
+    if (t == "void")   return "void";
+    if (t == "_Bool" || t == "bool") return "i1";
+    if (t == "char" || t == "Uint8" || t == "Sint8" || t == "uint8_t" || t == "int8_t"
+     || t == "int8" || t == "uint8") return "i8";
+    if (t == "short" || t == "short int" || t == "Uint16" || t == "Sint16"
+     || t == "uint16_t" || t == "int16_t" || t == "int16" || t == "uint16") return "i16";
+    if (t == "int" || t == "int32_t" || t == "uint32_t" || t == "Uint32" || t == "Sint32"
+     || t == "int32" || t == "uint32" || t == "wchar_t"
+     || t == "__int32_t" || t == "__uint32_t") return "i32";
+#ifdef _WIN32
+    // Windows (LLP64): C long is 32-bit
+    if (t == "long" || t == "long int" || t == "unsigned long" || t == "unsigned long int") return "i32";
+#endif
+    if (t == "long" || t == "long int" || t == "long long" || t == "long long int"
+     || t == "Uint64" || t == "Sint64" || t == "int64_t" || t == "uint64_t"
+     || t == "int64" || t == "uint64"
+     || t == "size_t" || t == "__SIZE_TYPE__" || t == "ssize_t" || t == "__SSIZE_TYPE__"
+     || t == "__size_t" || t == "__ssize_t" || t == "__ptrdiff_t" || t == "__int64"
+     || t == "ptrdiff_t" || t == "__PTRDIFF_TYPE__" || t == "intptr_t" || t == "uintptr_t"
+     || t == "time_t" || t == "__time64_t"
+     || t == "off_t" || t == "__off_t" || t == "__off64_t") return "i64";
+    if (t == "float")  return "float";
+    if (t == "double" || t == "long double") return "double";
+    if (t.rfind("SDL_", 0) == 0) return "i32";  // SDL enums and scalar typedefs
+    return "i32";  // default unknown C scalar/enum types to i32
+}
+
+// Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}
+static std::pair<string, vector<string>> parse_c_func_type(const string& type_str) {
+    size_t lp = type_str.find('(');
+    if (lp == string::npos) return {"i64", {}};
+    string ret_c = trim_str(type_str.substr(0, lp));
+    string ret_llvm = c_type_to_llvm(ret_c);
+
+    // Find the ')' matching the parameter list's '(' (the type may be followed
+    // by attributes such as "__attribute__((cdecl))" on Windows).
+    size_t rp = string::npos;
+    {
+        int d = 0;
+        for (size_t i = lp; i < type_str.size(); i++) {
+            if (type_str[i] == '(') d++;
+            else if (type_str[i] == ')' && --d == 0) { rp = i; break; }
+        }
+    }
+    if (rp == string::npos || rp <= lp) return {ret_llvm, {}};
+    string params_str = trim_str(type_str.substr(lp + 1, rp - lp - 1));
+
+    vector<string> params;
+    if (params_str.empty() || params_str == "void") return {ret_llvm, params};
+
+    int depth = 0;
+    string cur;
+    for (char c : params_str) {
+        if (c == '(' || c == '<') { depth++; cur += c; }
+        else if (c == ')' || c == '>') { depth--; cur += c; }
+        else if (c == ',' && depth == 0) {
+            string p = trim_str(cur);
+            params.push_back(p == "..." ? "..." : c_type_to_llvm(p));
+            cur.clear();
+        } else {
+            cur += c;
+        }
+    }
+    if (!cur.empty()) {
+        string p = trim_str(cur);
+        params.push_back(p == "..." ? "..." : c_type_to_llvm(p));
+    }
+    return {ret_llvm, params};
+}
+
+// Escape raw characters for LLVM IR string literal constant
+static string llvm_escape_string(const string& s) {
+    string out;
+    for (unsigned char c : s) {
+        if (c >= 32 && c <= 126 && c != '\\' && c != '"') {
+            out += c;
+        } else {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "\\%02X", c);
+            out += buf;
+        }
+    }
+    return out;
+}
+
+// Header of a string created at runtime (see emit_string_runtime).
+static const int kStrHeaderSize = 24;
+static const char* const kStrMagic = "4931285939461059105";  // "DoroStr!"
+
+// Class instances start with { ptr vtable, i64 strong_rc, i64 weak_rc };
+// field i of a class is at index kClassFieldBase + i.
+static const int kClassFieldBase = 3;
+
+// Element kind stored in an array header: which elements the array owns.
+static const int kElemOther = 0;
+static const int kElemString = 1;
+static const int kElemClass = 2;
+static const int kElemArray = 3;
+
+static int elem_kind_of(VarType type) {
+    switch (type) {
+        case VarType::STRING: return kElemString;
+        case VarType::CLASS:  return kElemClass;
+        case VarType::ARRAY:  return kElemArray;
+        default:              return kElemOther;
+    }
+}
+
+static VarType type_of_elem_kind(int kind) {
+    switch (kind) {
+        case kElemString: return VarType::STRING;
+        case kElemClass:  return VarType::CLASS;
+        case kElemArray:  return VarType::ARRAY;
+        default:          return VarType::LONG;
+    }
+}
+
+// True for the types whose values are references the holder owns.
+static bool is_owned_ref_type(VarType type) {
+    return elem_kind_of(type) != kElemOther;
+}
+
+static void emit_string_runtime(LLVMGenCtx& ctx) {
+    if (ctx.str_runtime_emitted) return;
+    ctx.str_runtime_emitted = true;
+
+    if (!ctx.c_imported_funcs.count("malloc")) {
+        ctx.out << "declare ptr @malloc(i64)\n\n";
+        ctx.c_imported_funcs["malloc"] = {"ptr", {"i64"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("strlen")) {
+        ctx.out << "declare i64 @strlen(ptr)\n\n";
+        ctx.c_imported_funcs["strlen"] = {"i64", {"ptr"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("strcpy")) {
+        ctx.out << "declare ptr @strcpy(ptr, ptr)\n\n";
+        ctx.c_imported_funcs["strcpy"] = {"ptr", {"ptr", "ptr"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("strcat")) {
+        ctx.out << "declare ptr @strcat(ptr, ptr)\n\n";
+        ctx.c_imported_funcs["strcat"] = {"ptr", {"ptr", "ptr"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("strcmp")) {
+        ctx.out << "declare i32 @strcmp(ptr, ptr)\n\n";
+        ctx.c_imported_funcs["strcmp"] = {"i32", {"ptr", "ptr"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("free")) {
+        ctx.out << "declare void @free(ptr)\n\n";
+        ctx.c_imported_funcs["free"] = {"void", {"ptr"}, false};
+    }
+
+    ctx.out << "@.str.empty = private unnamed_addr constant [1 x i8] c\"\\00\", align 1\n\n";
+
+    // Strings created at runtime carry a 24-byte header in front of their
+    // characters, so a `string` is still a plain `char*` for C functions:
+    //
+    //   base + 0   (unused, keeps the characters at 8 mod 16)
+    //   base + 8   i64 reference count      (chars - 16)
+    //   base + 16  i64 magic number         (chars - 8)
+    //   base + 24  characters, NUL-terminated
+    //
+    // String literals and pointers that came from C have no header, and
+    // retain/release must leave them alone. malloc returns 16-byte aligned
+    // memory, so runtime strings are the only ones that are *guaranteed* to
+    // sit at 8 mod 16; anything else is skipped without reading memory. For a
+    // pointer at 8 mod 16, chars - 8 is in the same page as chars, so checking
+    // the magic number never touches an unmapped page.
+    // For a literal that read is still out of bounds, which the optimizer may
+    // treat as undefined and then free the literal. The empty asm hides where
+    // the pointer came from.
+    ctx.out << "define ptr @_dorothy_str_concat(ptr %s1, ptr %s2) {\n"
+            << "entry:\n"
+            << "  %s1_null = icmp eq ptr %s1, null\n"
+            << "  %s1_safe = select i1 %s1_null, ptr @.str.empty, ptr %s1\n"
+            << "  %s2_null = icmp eq ptr %s2, null\n"
+            << "  %s2_safe = select i1 %s2_null, ptr @.str.empty, ptr %s2\n"
+            << "  %l1 = call i64 @strlen(ptr %s1_safe)\n"
+            << "  %l2 = call i64 @strlen(ptr %s2_safe)\n"
+            << "  %tot = add i64 %l1, %l2\n"
+            << "  %tot1 = add i64 %tot, " << (kStrHeaderSize + 1) << "\n"
+            << "  %base = call ptr @malloc(i64 %tot1)\n"
+            << "  %rc_slot = getelementptr i8, ptr %base, i64 8\n"
+            << "  store i64 1, ptr %rc_slot\n"
+            << "  %magic_slot = getelementptr i8, ptr %base, i64 16\n"
+            << "  store i64 " << kStrMagic << ", ptr %magic_slot\n"
+            << "  %mem = getelementptr i8, ptr %base, i64 " << kStrHeaderSize << "\n"
+            << "  %c1 = call ptr @strcpy(ptr %mem, ptr %s1_safe)\n"
+            << "  %c2 = call ptr @strcat(ptr %mem, ptr %s2_safe)\n"
+            << "  ret ptr %mem\n"
+            << "}\n\n";
+
+    // Returns true when %s points at the characters of a runtime string.
+    ctx.out << "define i1 @_dorothy_str_is_managed(ptr %s) {\n"
+            << "entry:\n"
+            << "  %addr = ptrtoint ptr %s to i64\n"
+            << "  %low = and i64 %addr, 15\n"
+            << "  %aligned = icmp eq i64 %low, 8\n"
+            << "  br i1 %aligned, label %check, label %no\n"
+            << "check:\n"
+            << "  %opaque = call ptr asm \"\", \"=r,0\"(ptr %s)\n"
+            << "  %magic_slot = getelementptr i8, ptr %opaque, i64 -8\n"
+            << "  %magic = load i64, ptr %magic_slot\n"
+            << "  %ours = icmp eq i64 %magic, " << kStrMagic << "\n"
+            << "  ret i1 %ours\n"
+            << "no:\n"
+            << "  ret i1 false\n"
+            << "}\n\n";
+
+    ctx.out << "define void @_dorothy_str_retain(ptr %s) {\n"
+            << "entry:\n"
+            << "  %managed = call i1 @_dorothy_str_is_managed(ptr %s)\n"
+            << "  br i1 %managed, label %inc, label %done\n"
+            << "inc:\n"
+            << "  %rc_slot = getelementptr i8, ptr %s, i64 -16\n"
+            << "  %rc = load i64, ptr %rc_slot\n"
+            << "  %next = add i64 %rc, 1\n"
+            << "  store i64 %next, ptr %rc_slot\n"
+            << "  br label %done\n"
+            << "done:\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    ctx.out << "define void @_dorothy_str_release(ptr %s) {\n"
+            << "entry:\n"
+            << "  %managed = call i1 @_dorothy_str_is_managed(ptr %s)\n"
+            << "  br i1 %managed, label %dec, label %done\n"
+            << "dec:\n"
+            << "  %rc_slot = getelementptr i8, ptr %s, i64 -16\n"
+            << "  %rc = load i64, ptr %rc_slot\n"
+            << "  %next = sub i64 %rc, 1\n"
+            << "  store i64 %next, ptr %rc_slot\n"
+            << "  %is_zero = icmp eq i64 %next, 0\n"
+            << "  br i1 %is_zero, label %do_free, label %done\n"
+            << "do_free:\n"
+            << "  %magic_slot = getelementptr i8, ptr %s, i64 -8\n"
+            << "  store i64 0, ptr %magic_slot\n"
+            << "  %base = getelementptr i8, ptr %s, i64 -" << kStrHeaderSize << "\n"
+            << "  call void @free(ptr %base)\n"
+            << "  br label %done\n"
+            << "done:\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    ctx.out << "define i32 @_dorothy_str_cmp(ptr %s1, ptr %s2) {\n"
+            << "entry:\n"
+            << "  %s1_null = icmp eq ptr %s1, null\n"
+            << "  %s1_safe = select i1 %s1_null, ptr @.str.empty, ptr %s1\n"
+            << "  %s2_null = icmp eq ptr %s2, null\n"
+            << "  %s2_safe = select i1 %s2_null, ptr @.str.empty, ptr %s2\n"
+            << "  %res = call i32 @strcmp(ptr %s1_safe, ptr %s2_safe)\n"
+            << "  ret i32 %res\n"
+            << "}\n\n";
+}
+
+static void emit_null_check_runtime(LLVMGenCtx& ctx) {
+    if (ctx.null_check_emitted) return;
+    ctx.null_check_emitted = true;
+
+    if (!ctx.c_imported_funcs.count("puts")) {
+        ctx.out << "declare i32 @puts(ptr)\n\n";
+        ctx.c_imported_funcs["puts"] = {"i32", {"ptr"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("exit")) {
+        ctx.out << "declare void @exit(i32)\n\n";
+        ctx.c_imported_funcs["exit"] = {"void", {"i32"}, false};
+    }
+
+    ctx.out << "@.str.npe = private unnamed_addr constant [57 x i8] c\"NullPointerException: Attempted to access null reference\\00\", align 1\n\n";
+
+    ctx.out << "define void @_dorothy_check_null(ptr %obj) {\n"
+            << "entry:\n"
+            << "  %is_null = icmp eq ptr %obj, null\n"
+            << "  br i1 %is_null, label %npe, label %ok\n"
+            << "npe:\n"
+            << "  %msg = getelementptr [57 x i8], ptr @.str.npe, i32 0, i32 0\n"
+            << "  call i32 @puts(ptr %msg)\n"
+            << "  call void @exit(i32 1)\n"
+            << "  unreachable\n"
+            << "ok:\n"
+            << "  ret void\n"
+            << "}\n\n";
+}
+
+static void emit_array_runtime(LLVMGenCtx& ctx) {
+    if (ctx.array_runtime_emitted) return;
+    ctx.array_runtime_emitted = true;
+
+    emit_null_check_runtime(ctx);
+
+    if (!ctx.c_imported_funcs.count("malloc")) {
+        ctx.out << "declare ptr @malloc(i64)\n\n";
+        ctx.c_imported_funcs["malloc"] = {"ptr", {"i64"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("free")) {
+        ctx.out << "declare void @free(ptr)\n\n";
+        ctx.c_imported_funcs["free"] = {"void", {"ptr"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("realloc")) {
+        ctx.out << "declare ptr @realloc(ptr, i64)\n\n";
+        ctx.c_imported_funcs["realloc"] = {"ptr", {"ptr", "i64"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("exit")) {
+        ctx.out << "declare void @exit(i32)\n\n";
+        ctx.c_imported_funcs["exit"] = {"void", {"i32"}, false};
+    }
+    if (!ctx.c_imported_funcs.count("printf")) {
+        ctx.out << "declare i32 @printf(ptr, ...)\n\n";
+        ctx.c_imported_funcs["printf"] = {"i32", {"ptr"}, true};
+    }
+
+    // Array header (see the ownership rules above flush_ref_temps):
+    //   0: ptr data, 1: i64 size, 2: i64 capacity,
+    //   3: i64 reference count, 4: i64 element kind (kElemKind*)
+    // Elements are untyped i64 slots; the element kind says which of them are
+    // references the array owns. An array starts with the kind of its
+    // static element type when it is known, and takes the kind of the first
+    // push/set that knows it otherwise.
+    ctx.out << "%struct._dorothy_array = type { ptr, i64, i64, i64, i64 }\n\n";
+
+    ctx.out << "@.str.bounds_err = private unnamed_addr constant [38 x i8] c\"IndexOutOfBoundsException: index %ld\\0A\\00\", align 1\n\n";
+
+    ctx.out << "define void @_dorothy_panic_bounds(i64 %idx) {\n"
+            << "entry:\n"
+            << "  %p = call i32 (ptr, ...) @printf(ptr @.str.bounds_err, i64 %idx)\n"
+            << "  call void @exit(i32 1)\n"
+            << "  unreachable\n"
+            << "}\n\n";
+
+    // Retain/release one element according to the array's element kind.
+    for (const char* op : {"retain", "release"}) {
+        string o(op);
+        ctx.out << "define void @_dorothy_array_" << o << "_elem(i64 %kind, i64 %val) {\n"
+                << "entry:\n"
+                << "  %p = inttoptr i64 %val to ptr\n"
+                << "  switch i64 %kind, label %done [ i64 " << kElemString << ", label %str"
+                << " i64 " << kElemClass << ", label %cls i64 " << kElemArray << ", label %arr ]\n"
+                << "str:\n"
+                << "  call void @_dorothy_str_" << o << "(ptr %p)\n"
+                << "  br label %done\n"
+                << "cls:\n"
+                << "  call void @_dorothy_" << o << "(ptr %p)\n"
+                << "  br label %done\n"
+                << "arr:\n"
+                << "  call void @_dorothy_array_" << o << "(ptr %p)\n"
+                << "  br label %done\n"
+                << "done:\n"
+                << "  ret void\n"
+                << "}\n\n";
+    }
+
+    // Returns the element kind of %arr, adopting %kind if it had none yet.
+    ctx.out << "define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind) {\n"
+            << "entry:\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  %cur = load i64, ptr %kind_ptr\n"
+            << "  %unset = icmp eq i64 %cur, 0\n"
+            << "  %res = select i1 %unset, i64 %kind, i64 %cur\n"
+            << "  store i64 %res, ptr %kind_ptr\n"
+            << "  ret i64 %res\n"
+            << "}\n\n";
+
+    ctx.out << "define ptr @_dorothy_array_new(i64 %cap, i64 %kind) {\n"
+            << "entry:\n"
+            << "  %arr = call ptr @malloc(i64 40)\n"
+            << "  %c_zero = icmp sle i64 %cap, 0\n"
+            << "  %real_cap = select i1 %c_zero, i64 4, i64 %cap\n"
+            << "  %bytes = mul i64 %real_cap, 8\n"
+            << "  %buf = call ptr @malloc(i64 %bytes)\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  store ptr %buf, ptr %data_ptr\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  store i64 0, ptr %size_ptr\n"
+            << "  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n"
+            << "  store i64 %real_cap, ptr %cap_ptr\n"
+            << "  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n"
+            << "  store i64 1, ptr %rc_ptr\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  store i64 %kind, ptr %kind_ptr\n"
+            << "  ret ptr %arr\n"
+            << "}\n\n";
+
+    ctx.out << "define void @_dorothy_array_retain(ptr %arr) {\n"
+            << "entry:\n"
+            << "  %is_null = icmp eq ptr %arr, null\n"
+            << "  br i1 %is_null, label %done, label %inc\n"
+            << "inc:\n"
+            << "  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n"
+            << "  %rc = load i64, ptr %rc_ptr\n"
+            << "  %next = add i64 %rc, 1\n"
+            << "  store i64 %next, ptr %rc_ptr\n"
+            << "  br label %done\n"
+            << "done:\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    // When the last reference goes away, the array releases the elements it
+    // owns and frees its buffer and header.
+    ctx.out << "define void @_dorothy_array_release(ptr %arr) {\n"
+            << "entry:\n"
+            << "  %is_null = icmp eq ptr %arr, null\n"
+            << "  br i1 %is_null, label %done, label %dec\n"
+            << "dec:\n"
+            << "  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n"
+            << "  %rc = load i64, ptr %rc_ptr\n"
+            << "  %next = sub i64 %rc, 1\n"
+            << "  store i64 %next, ptr %rc_ptr\n"
+            << "  %is_zero = icmp eq i64 %next, 0\n"
+            << "  br i1 %is_zero, label %destroy, label %done\n"
+            << "destroy:\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  %kind = load i64, ptr %kind_ptr\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  %size = load i64, ptr %size_ptr\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %buf = load ptr, ptr %data_ptr\n"
+            << "  %owns = icmp ne i64 %kind, 0\n"
+            << "  br i1 %owns, label %loop, label %free_buf\n"
+            << "loop:\n"
+            << "  %i = phi i64 [ 0, %destroy ], [ %next_i, %body ]\n"
+            << "  %more = icmp slt i64 %i, %size\n"
+            << "  br i1 %more, label %body, label %free_buf\n"
+            << "body:\n"
+            << "  %slot = getelementptr i64, ptr %buf, i64 %i\n"
+            << "  %val = load i64, ptr %slot\n"
+            << "  call void @_dorothy_array_release_elem(i64 %kind, i64 %val)\n"
+            << "  %next_i = add i64 %i, 1\n"
+            << "  br label %loop\n"
+            << "free_buf:\n"
+            << "  call void @free(ptr %buf)\n"
+            << "  call void @free(ptr %arr)\n"
+            << "  br label %done\n"
+            << "done:\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    // The array takes its own reference to %val (by element kind).
+    ctx.out << "define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) {\n"
+            << "entry:\n"
+            << "  call void @_dorothy_check_null(ptr %arr)\n"
+            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
+            << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  %size = load i64, ptr %size_ptr\n"
+            << "  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n"
+            << "  %cap = load i64, ptr %cap_ptr\n"
+            << "  %full = icmp sge i64 %size, %cap\n"
+            << "  br i1 %full, label %grow, label %store\n"
+            << "grow:\n"
+            << "  %new_cap = mul i64 %cap, 2\n"
+            << "  store i64 %new_cap, ptr %cap_ptr\n"
+            << "  %new_bytes = mul i64 %new_cap, 8\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %old_buf = load ptr, ptr %data_ptr\n"
+            << "  %new_buf = call ptr @realloc(ptr %old_buf, i64 %new_bytes)\n"
+            << "  store ptr %new_buf, ptr %data_ptr\n"
+            << "  br label %store\n"
+            << "store:\n"
+            << "  %data_ptr2 = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %buf2 = load ptr, ptr %data_ptr2\n"
+            << "  %slot = getelementptr i64, ptr %buf2, i64 %size\n"
+            << "  store i64 %val, ptr %slot\n"
+            << "  %new_size = add i64 %size, 1\n"
+            << "  store i64 %new_size, ptr %size_ptr\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    ctx.out << "define i64 @_dorothy_array_size(ptr %arr) {\n"
+            << "entry:\n"
+            << "  call void @_dorothy_check_null(ptr %arr)\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  %size = load i64, ptr %size_ptr\n"
+            << "  ret i64 %size\n"
+            << "}\n\n";
+
+    ctx.out << "define i64 @_dorothy_array_get(ptr %arr, i64 %idx) {\n"
+            << "entry:\n"
+            << "  call void @_dorothy_check_null(ptr %arr)\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  %size = load i64, ptr %size_ptr\n"
+            << "  %neg = icmp slt i64 %idx, 0\n"
+            << "  %oob = icmp sge i64 %idx, %size\n"
+            << "  %bad = or i1 %neg, %oob\n"
+            << "  br i1 %bad, label %err, label %ok\n"
+            << "err:\n"
+            << "  call void @_dorothy_panic_bounds(i64 %idx)\n"
+            << "  unreachable\n"
+            << "ok:\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %buf = load ptr, ptr %data_ptr\n"
+            << "  %slot = getelementptr i64, ptr %buf, i64 %idx\n"
+            << "  %val = load i64, ptr %slot\n"
+            << "  ret i64 %val\n"
+            << "}\n\n";
+
+    // Retains the new element before releasing the one it replaces, so
+    // `a[i] = a[i]` keeps the element alive.
+    ctx.out << "define void @_dorothy_array_set(ptr %arr, i64 %idx, i64 %val, i64 %static_kind) {\n"
+            << "entry:\n"
+            << "  call void @_dorothy_check_null(ptr %arr)\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  %size = load i64, ptr %size_ptr\n"
+            << "  %neg = icmp slt i64 %idx, 0\n"
+            << "  %oob = icmp sge i64 %idx, %size\n"
+            << "  %bad = or i1 %neg, %oob\n"
+            << "  br i1 %bad, label %err, label %ok\n"
+            << "err:\n"
+            << "  call void @_dorothy_panic_bounds(i64 %idx)\n"
+            << "  unreachable\n"
+            << "ok:\n"
+            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
+            << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %buf = load ptr, ptr %data_ptr\n"
+            << "  %slot = getelementptr i64, ptr %buf, i64 %idx\n"
+            << "  %old = load i64, ptr %slot\n"
+            << "  store i64 %val, ptr %slot\n"
+            << "  call void @_dorothy_array_release_elem(i64 %kind, i64 %old)\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    // Removes the first element equal to %val and releases the array's
+    // reference to it.
+    ctx.out << "define i64 @_dorothy_array_remove(ptr %arr, i64 %val) {\n"
+            << "entry:\n"
+            << "  call void @_dorothy_check_null(ptr %arr)\n"
+            << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
+            << "  %size = load i64, ptr %size_ptr\n"
+            << "  br label %loop_cond\n"
+            << "loop_cond:\n"
+            << "  %i = phi i64 [ 0, %entry ], [ %next_i, %loop_step ]\n"
+            << "  %has_more = icmp slt i64 %i, %size\n"
+            << "  br i1 %has_more, label %loop_body, label %not_found\n"
+            << "loop_body:\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %buf = load ptr, ptr %data_ptr\n"
+            << "  %slot = getelementptr i64, ptr %buf, i64 %i\n"
+            << "  %cur_val = load i64, ptr %slot\n"
+            << "  %match = icmp eq i64 %cur_val, %val\n"
+            << "  br i1 %match, label %found, label %loop_step\n"
+            << "loop_step:\n"
+            << "  %next_i = add i64 %i, 1\n"
+            << "  br label %loop_cond\n"
+            << "found:\n"
+            << "  %shift_start = add i64 %i, 1\n"
+            << "  br label %shift_cond\n"
+            << "shift_cond:\n"
+            << "  %si = phi i64 [ %shift_start, %found ], [ %next_si, %shift_body ]\n"
+            << "  %shift_more = icmp slt i64 %si, %size\n"
+            << "  br i1 %shift_more, label %shift_body, label %done_shift\n"
+            << "shift_body:\n"
+            << "  %src_slot = getelementptr i64, ptr %buf, i64 %si\n"
+            << "  %elem = load i64, ptr %src_slot\n"
+            << "  %prev_si = sub i64 %si, 1\n"
+            << "  %dst_slot = getelementptr i64, ptr %buf, i64 %prev_si\n"
+            << "  store i64 %elem, ptr %dst_slot\n"
+            << "  %next_si = add i64 %si, 1\n"
+            << "  br label %shift_cond\n"
+            << "done_shift:\n"
+            << "  %new_size = sub i64 %size, 1\n"
+            << "  store i64 %new_size, ptr %size_ptr\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  %kind = load i64, ptr %kind_ptr\n"
+            << "  call void @_dorothy_array_release_elem(i64 %kind, i64 %cur_val)\n"
+            << "  ret i64 1\n"
+            << "not_found:\n"
+            << "  ret i64 0\n"
+            << "}\n\n";
+}
+
+// Strip ANSI escape codes from a string.
+static string strip_ansi(const string& s) {
+    string out;
+    bool esc = false;
+    for (char c : s) {
+        if (c == '\033') { esc = true; continue; }
+        if (esc) { if (c == 'm') esc = false; continue; }
+        out += c;
+    }
+    return out;
+}
+
+// Run `clang -Xclang -ast-dump -fsyntax-only` on a C header and return
+// a map of public function name → CImportedFunc.
+static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header_path) {
+    std::map<string, CImportedFunc> result;
+
+    // Write a small C file that includes the header. The name is unique so
+    // that several compilers can run at the same time.
+#ifdef _WIN32
+    const char* tmp_dir = getenv("TEMP");
+    if (!tmp_dir) tmp_dir = getenv("TMP");
+    if (!tmp_dir) tmp_dir = ".";
+    string tmp_c_path = string(tmp_dir) + "\\_dorothy_hdr_import_" + to_string(_getpid()) + ".c";
+    const char* tmp_c = tmp_c_path.c_str();
+    const char* null_dev = "NUL";
+    {
+        FILE* f = fopen(tmp_c, "w");
+        if (!f) return result;
+#else
+    char tmp_c[] = "/tmp/_dorothy_hdr_import_XXXXXX.c";
+    const char* null_dev = "/dev/null";
+    {
+        int fd = mkstemps(tmp_c, 2);
+        if (fd < 0) return result;
+        FILE* f = fdopen(fd, "w");
+        if (!f) { close(fd); remove(tmp_c); return result; }
+#endif
+        if (header_path.rfind("./", 0) == 0 || header_path.rfind("../", 0) == 0 || header_path[0] == '/')
+            fprintf(f, "#include \"%s\"\n", header_path.c_str());
+        else
+            fprintf(f, "#include <%s>\n", header_path.c_str());
+        fclose(f);
+    }
+
+    string cmd = "clang -Xclang -ast-dump -fsyntax-only -I. -I./include -I/opt/homebrew/include -I/opt/homebrew/include/SDL2 -I/usr/local/include -I/usr/local/include/SDL2 -I/usr/include \"" + string(tmp_c) + "\" 2>" + null_dev;
+    FILE* pipe = popen(cmd.c_str(), "r");
+    if (!pipe) { remove(tmp_c); return result; }
+
+    char buf[8192];
+    while (fgets(buf, sizeof(buf), pipe)) {
+        string line = strip_ansi(string(buf));
+
+        size_t fd_pos = line.find("FunctionDecl");
+        if (fd_pos == string::npos) continue;
+
+        // Find the type string in single quotes: 'int (const char *, ...)'
+        size_t q1 = line.find('\'', fd_pos);
+        if (q1 == string::npos) continue;
+        size_t q2 = line.find('\'', q1 + 1);
+        if (q2 == string::npos) continue;
+        string type_str = line.substr(q1 + 1, q2 - q1 - 1);
+
+        // Extract function name: last word before the opening quote
+        string before_quote = line.substr(fd_pos, q1 - fd_pos);
+        size_t name_end = before_quote.find_last_not_of(" \t");
+        if (name_end == string::npos) continue;
+        size_t name_start = before_quote.find_last_of(" \t", name_end);
+        if (name_start == string::npos) continue;
+        string func_name = before_quote.substr(name_start + 1, name_end - name_start);
+
+        // Skip internal/compiler-private names
+        if (func_name.empty() || func_name[0] == '_') continue;
+        // Must look like a C identifier
+        bool valid = true;
+        for (char c : func_name)
+            if (!isalnum(c) && c != '_') { valid = false; break; }
+        if (!valid) continue;
+
+        // Only add the first (most general) declaration for each name
+        if (result.count(func_name)) continue;
+
+        auto parsed_sig = parse_c_func_type(type_str);
+        CImportedFunc info;
+        info.ret_type = parsed_sig.first;
+        info.is_variadic = false;
+        for (const auto& p : parsed_sig.second) {
+            if (p == "...") info.is_variadic = true;
+            else            info.param_types.push_back(p);
+        }
+        result[func_name] = info;
+    }
+
+    pclose(pipe);
+    remove(tmp_c);
+    return result;
+}
+
+static void hold_argument(LLVMGenCtx&, const vector<Expression*>&, size_t, const string&);
+
+// Emit a call to a C-imported function using the raw Expression objects.
+// Applies C default argument promotions for variadic arguments.
+// Returns the i64 result register (or "0" for void).
+static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
+                                const CImportedFunc& info,
+                                const vector<Expression*>& args) {
+    vector<std::pair<string, string>> final_args;
+
+    for (int i = 0; i < (int)args.size(); i++) {
+        string val = args[i]->llvm_rval(ctx);      // canonical form (i64 or double)
+        hold_argument(ctx, args, i, val);
+        VarType canonical = args[i]->llvm_etype(ctx);
+
+        if (i < (int)info.param_types.size()) {
+            // Known parameter: convert to the declared C type
+            const string& ptype = info.param_types[i];
+            if (ptype == "ptr") {
+                // Prefer the raw alloca ptr for array variables (better provenance)
+                const string& varname = args[i]->getVarName();
+                auto it = ctx.array_data_ptrs.find(varname);
+                if (it != ctx.array_data_ptrs.end()) {
+                    final_args.push_back({"ptr", it->second});
+                } else {
+                    string r = ctx.fresh("arg.ptr");
+                    ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
+                    final_args.push_back({"ptr", r});
+                }
+            } else if (ptype == "i8" || ptype == "i16" || ptype == "i32") {
+                string r = ctx.fresh("arg." + ptype);
+                ctx.out << "  " << r << " = trunc i64 " << val << " to " << ptype << "\n";
+                final_args.push_back({ptype, r});
+            } else if (ptype == "float") {
+                string r = ctx.fresh("arg.float");
+                ctx.out << "  " << r << " = fptrunc double " << val << " to float\n";
+                final_args.push_back({ptype, r});
+            } else {
+                final_args.push_back({ptype, val});
+            }
+        } else {
+            // Variadic argument: apply C default argument promotions.
+            //   float  → double (already double in canonical form)
+            //   char/int/short → int (i32)
+            //   long   → i64
+            //   address-of (&var) → ptr (use raw alloca when available)
+            if (canonical == VarType::DOUBLE) {
+                final_args.push_back({"double", val});
+            } else {
+                // Check if this is an address-of expression pointing to an array
+                // or a scalar variable: prefer passing as ptr for better provenance
+                auto* addr_expr = dynamic_cast<Address*>(args[i]);
+                if (addr_expr) {
+                    // &expr: pass as ptr using llvm_lval for provenance safety
+                    string ptr_reg = addr_expr->llvm_ptr(ctx);
+                    if (!ptr_reg.empty()) {
+                        final_args.push_back({"ptr", ptr_reg});
+                    } else {
+                        // Fallback: inttoptr (loses provenance)
+                        string r = ctx.fresh("va.ptr");
+                        ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
+                        final_args.push_back({"ptr", r});
+                    }
+                } else {
+                    VarType declared = args[i]->llvm_declared_type(ctx);
+                    if (declared == VarType::STRING || declared == VarType::POINTER || dynamic_cast<StringExp*>(args[i])) {
+                        string r = ctx.fresh("va.ptr");
+                        ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
+                        final_args.push_back({"ptr", r});
+                    } else if (declared == VarType::LONG) {
+                        // Explicitly long — keep as i64
+                        final_args.push_back({"i64", val});
+                    } else {
+                        // char/int/literal integer → promote to i32
+                        string r = ctx.fresh("va.i32");
+                        ctx.out << "  " << r << " = trunc i64 " << val << " to i32\n";
+                        final_args.push_back({"i32", r});
+                    }
+                }
+            }
+        }
+    }
+
+    const string& ret = info.ret_type;
+    string tmp = (ret != "void") ? ctx.fresh("call.c") : "";
+
+    // Build the explicit function type annotation required for correct AArch64 ABI.
+    // Without it, variadic calls misbehave on macOS ARM64.
+    string fn_type = ret + " (";
+    for (int i = 0; i < (int)info.param_types.size(); i++) {
+        if (i > 0) fn_type += ", ";
+        fn_type += info.param_types[i];
+    }
+    if (info.is_variadic) {
+        if (!info.param_types.empty()) fn_type += ", ";
+        fn_type += "...";
+    }
+    fn_type += ")";
+
+    ctx.out << "  ";
+    if (ret != "void") ctx.out << tmp << " = ";
+    ctx.out << "call " << fn_type << " @" << id << "(";
+    for (int i = 0; i < (int)final_args.size(); i++) {
+        if (i > 0) ctx.out << ", ";
+        ctx.out << final_args[i].first << " " << final_args[i].second;
+    }
+    ctx.out << ")\n";
+
+    if (ret == "void")   return "0";
+    if (ret == "i32") {
+        string r = ctx.fresh("sext");
+        ctx.out << "  " << r << " = sext i32 " << tmp << " to i64\n";
+        return r;
+    }
+    if (ret == "ptr") {
+        string r = ctx.fresh("ptrtoint");
+        ctx.out << "  " << r << " = ptrtoint ptr " << tmp << " to i64\n";
+        return r;
+    }
+    if (ret == "float" || ret == "double") {
+        string r = ctx.fresh("fptosi");
+        ctx.out << "  " << r << " = fptosi " << ret << " " << tmp << " to i64\n";
+        return r;
+    }
+    return tmp;  // i64
+}
 
 static std::vector<std::pair<string, string>>
 prepareCallArgs(LLVMGenCtx&, const string&, const vector<Expression*>&);
@@ -29,6 +855,16 @@ static vector<LeafField> get_leaf_fields(const string& struct_name, const string
         }
     }
     return result;
+}
+
+static string struct_storage_type(const string &name) {
+    string result = "{ ";
+    auto leaves = get_leaf_fields(name);
+    for (size_t i = 0; i < leaves.size(); ++i) {
+        if (i) result += ", ";
+        result += llvm_type_str(leaves[i].type);
+    }
+    return result + " }";
 }
 
 // Resolve the VarType at a dotted path within a struct hierarchy.
@@ -63,6 +899,56 @@ static string resolve_path_struct_name(const string& struct_name, const string& 
     return resolve_path_struct_name(sdef.fields[idx].struct_name, tail);
 }
 
+// Emits a function body with every alloca placed at the top of the entry block.
+// An alloca inside a loop body would otherwise grow the stack on each iteration
+// (LLVM only frees allocas when the function returns). Construct it right after
+// writing "entry:"; finish() writes the allocas followed by the body. If code
+// generation throws, the destructor restores the original output stream.
+class FunctionBodyBuffer {
+    LLVMGenCtx& _ctx;
+    std::ostringstream _body;
+    std::ostringstream _allocas;
+    std::streambuf* _saved_buf;
+    std::ostringstream* _saved_allocas;
+    bool _restored = false;
+
+    void restore() {
+        if (_restored) return;
+        _ctx.out.rdbuf(_saved_buf);
+        _ctx.alloca_out = _saved_allocas;
+        _restored = true;
+    }
+
+public:
+    explicit FunctionBodyBuffer(LLVMGenCtx& ctx)
+        : _ctx(ctx), _saved_buf(ctx.out.rdbuf(_body.rdbuf())), _saved_allocas(ctx.alloca_out) {
+        _ctx.alloca_out = &_allocas;
+    }
+    ~FunctionBodyBuffer() { restore(); }
+
+    void finish() {
+        restore();
+        _ctx.out << _allocas.str() << _body.str();
+    }
+};
+
+// Variable tables are keyed by name, so a new declaration of a name must drop
+// whatever an earlier variable of another type used.
+static void forget_binding(LLVMGenCtx& ctx, const string& id) {
+    ctx.vars.erase(id); ctx.var_types.erase(id); ctx.const_vars.erase(id);
+    ctx.struct_field_ptrs.erase(id); ctx.struct_var_types.erase(id); ctx.struct_subfield_types.erase(id);
+    ctx.class_var_types.erase(id); ctx.class_var_nullable.erase(id);
+    ctx.array_var_typeinfo.erase(id);
+    ctx.array_elem_types.erase(id);
+    ctx.array_data_ptrs.erase(id);
+}
+
+static void clear_array_vars(LLVMGenCtx& ctx) {
+    ctx.array_var_typeinfo.clear();
+    ctx.array_elem_types.clear();
+    ctx.array_data_ptrs.clear();
+}
+
 // Allocate all leaf allocas for a struct variable (recursive).
 static void alloc_struct_fields(LLVMGenCtx& ctx, const string& var_id,
                                  const string& struct_name, const string& prefix) {
@@ -76,9 +962,11 @@ static void alloc_struct_fields(LLVMGenCtx& ctx, const string& var_id,
             int n = ctx.counter++;
             string tstr = llvm_type_str(field.type);
             string ptr = "%" + var_id + "." + full + ".addr." + to_string(n);
-            ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+            ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
             if (is_float_type(field.type))
                 ctx.out << "  store " << tstr << " 0.0, ptr " << ptr << "\n";
+            else if (field.type == VarType::CLASS || field.type == VarType::STRING || field.type == VarType::ARRAY || field.type == VarType::POINTER)
+                ctx.out << "  store ptr null, ptr " << ptr << "\n";
             else
                 ctx.out << "  store " << tstr << " 0, ptr " << ptr << "\n";
             ctx.struct_field_ptrs[var_id][full] = ptr;
@@ -89,6 +977,11 @@ static void alloc_struct_fields(LLVMGenCtx& ctx, const string& var_id,
 // Convert a value in canonical form to the declared target LLVM type.
 static string llvm_coerce(LLVMGenCtx& ctx, const string& val,
                           VarType from_canonical, VarType to_declared) {
+    if (to_declared == VarType::POINTER) {
+        string ptr = ctx.fresh("pointer");
+        ctx.out << "  " << ptr << " = inttoptr i64 " << val << " to ptr\n";
+        return ptr;
+    }
     if (from_canonical == VarType::DOUBLE && !is_float_type(to_declared)) {
         // double → integer
         string conv = ctx.fresh("conv");
@@ -125,6 +1018,11 @@ static string llvm_coerce(LLVMGenCtx& ctx, const string& val,
 // Ensure a value is in its canonical form (i64 for ints, double for floats).
 static string llvm_to_canonical(LLVMGenCtx& ctx, const string& val,
                                 VarType declared) {
+    if (declared == VarType::CLASS || declared == VarType::STRING || declared == VarType::ARRAY || declared == VarType::POINTER) {
+        string r = ctx.fresh("reference.i64");
+        ctx.out << "  " << r << " = ptrtoint ptr " << val << " to i64\n";
+        return r;
+    }
     if (declared == VarType::CHAR) {
         string r = ctx.fresh("sext");
         ctx.out << "  " << r << " = sext i8 " << val << " to i64\n";
@@ -154,6 +1052,1019 @@ static string llvm_promote_to_double(LLVMGenCtx& ctx, const string& val,
     return val;
 }
 
+// ===== Scope & ARC helper implementations =====
+
+// Retain/release a reference held in a `ptr` register, by the kind of
+// reference (STRING, CLASS or ARRAY). Other types are not owned.
+static void emit_ref_retain(LLVMGenCtx &ctx, VarType type, const string &ptr) {
+    switch (type) {
+        case VarType::STRING: ctx.out << "  call void @_dorothy_str_retain(ptr " << ptr << ")\n"; break;
+        case VarType::CLASS:  ctx.out << "  call void @_dorothy_retain(ptr " << ptr << ")\n"; break;
+        case VarType::ARRAY:  ctx.out << "  call void @_dorothy_array_retain(ptr " << ptr << ")\n"; break;
+        default: break;
+    }
+}
+
+static void emit_ref_release(LLVMGenCtx &ctx, VarType type, const string &ptr) {
+    switch (type) {
+        case VarType::STRING: ctx.out << "  call void @_dorothy_str_release(ptr " << ptr << ")\n"; break;
+        case VarType::CLASS:  ctx.out << "  call void @_dorothy_release(ptr " << ptr << ")\n"; break;
+        case VarType::ARRAY:  ctx.out << "  call void @_dorothy_array_release(ptr " << ptr << ")\n"; break;
+        default: break;
+    }
+}
+
+// Same, for a value in canonical (i64) form.
+static void emit_ref_retain_i64(LLVMGenCtx &ctx, VarType type, const string &value) {
+    if (!is_owned_ref_type(type)) return;
+    string ptr = ctx.fresh("ref.retain");
+    ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
+    emit_ref_retain(ctx, type, ptr);
+}
+
+static void emit_ref_release_i64(LLVMGenCtx &ctx, VarType type, const string &value) {
+    if (!is_owned_ref_type(type)) return;
+    string ptr = ctx.fresh("ref.release");
+    ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
+    emit_ref_release(ctx, type, ptr);
+}
+
+void LLVMGenCtx::emit_release_scope(const LLVMGenCtx::Scope& scope) {
+    for (auto it = scope.owned.rbegin(); it != scope.owned.rend(); ++it) {
+        string loaded = fresh(it->type == VarType::STRING ? "rel.str" : "rel.var");
+        out << "  " << loaded << " = load ptr, ptr " << it->addr << "\n";
+        emit_ref_release(*this, it->type, loaded);
+    }
+}
+
+void LLVMGenCtx::pop_scope() {
+    if (!scopes.empty()) {
+        emit_release_scope(scopes.back());
+        scopes.pop_back();
+    }
+}
+
+void LLVMGenCtx::emit_release_all_scopes() {
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
+        emit_release_scope(*it);
+    }
+}
+
+// ===== Class resolution helpers =====
+
+static TypeInfo method_return_type(const MethodInfo *method) {
+    TypeInfo result = method->ret_type_info;
+    result.base_type = method->ret_type;
+    result.type_name = method->ret_type == VarType::ARRAY ? "Array" : method->ret_type_name;
+    result.is_nullable = method->is_ret_nullable;
+    return result;
+}
+
+// Resolve the complete receiver expression, including mixed struct/class paths.
+// Looking up only getVarName() loses the type of every nested field.
+static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
+    auto make_type = [](VarType type, const string &name = "") {
+        return TypeInfo{type, name, false, {}};
+    };
+    if (!expr) return make_type(VarType::LONG);
+    if (dynamic_cast<const ThisExpr *>(expr)) {
+        if (!ctx.this_class.empty()) return make_type(VarType::CLASS, ctx.this_class);
+        string root = ctx.this_var.empty() ? "$this" : ctx.this_var;
+        auto it = ctx.struct_var_types.find(root);
+        if (it != ctx.struct_var_types.end()) return make_type(VarType::STRUCT, it->second);
+    }
+    if (auto variable = dynamic_cast<const Variable *>(expr)) {
+        const string &name = variable->getVarName();
+        if (ctx.class_var_types.count(name)) return make_type(VarType::CLASS, ctx.class_var_types.at(name));
+        if (ctx.struct_var_types.count(name)) return make_type(VarType::STRUCT, ctx.struct_var_types.at(name));
+        if (ctx.array_var_typeinfo.count(name)) return ctx.array_var_typeinfo.at(name);
+        auto it = ctx.var_types.find(name);
+        if (it != ctx.var_types.end()) return make_type(it->second);
+    }
+    if (auto member = dynamic_cast<const MemberAccess *>(expr)) {
+        auto object = resolve_expr_type(ctx, member->getObject());
+        if (object.base_type == VarType::ARRAY &&
+            (member->getMember() == "length" || member->getMember() == "size"))
+            return make_type(VarType::LONG);
+        const vector<FieldInfo> *fields = nullptr;
+        if (object.base_type == VarType::CLASS && g_class_defs.count(object.type_name))
+            fields = &g_class_defs.at(object.type_name).fields;
+        if (object.base_type == VarType::STRUCT && g_struct_defs.count(object.type_name))
+            fields = &g_struct_defs.at(object.type_name).fields;
+        if (fields) {
+            for (const auto &field : *fields) {
+                if (field.name != member->getMember()) continue;
+                auto result = field.type_info;
+                result.base_type = field.type;
+                if (result.type_name.empty()) result.type_name = field.struct_name;
+                result.is_nullable = field.is_nullable;
+                return result;
+            }
+            throw CompileError(("no field '" + member->getMember() + "' in " + object.type_name).c_str());
+        }
+        throw CompileError(("cannot access field '" + member->getMember() + "' on a primitive receiver").c_str());
+    }
+    if (auto index = dynamic_cast<const ArrayIndex *>(expr)) {
+        auto array = resolve_expr_type(ctx, index->getPointer());
+        if (array.base_type == VarType::ARRAY) return array.get_element_type();
+    }
+    if (auto call = dynamic_cast<const CallMethodExp *>(expr)) {
+        auto receiver = resolve_expr_type(ctx, call->getObject());
+        if (receiver.base_type == VarType::STRUCT && g_struct_defs.count(receiver.type_name)) {
+            const auto &methods = g_struct_defs.at(receiver.type_name).methods;
+            auto method = methods.find(call->getMethodName());
+            if (method != methods.end()) return method_return_type(method->second);
+        }
+        if (receiver.base_type == VarType::CLASS && g_class_defs.count(receiver.type_name)) {
+            auto method = g_class_defs.at(receiver.type_name).getMethod(call->getMethodName());
+            if (method) return method_return_type(method);
+        }
+    }
+    if (auto call = dynamic_cast<const CallFuncExp *>(expr)) {
+        auto it = ctx.func_return_array.find(call->getId());
+        if (it != ctx.func_return_array.end()) return it->second;
+    }
+    if (auto init = dynamic_cast<const ClassInit *>(expr)) return make_type(VarType::CLASS, init->getClassName());
+    if (auto cast = dynamic_cast<const AsExp *>(expr)) {
+        auto result = make_type(VarType::CLASS, cast->getClassName());
+        result.is_nullable = true;
+        return result;
+    }
+    if (auto init = dynamic_cast<const StructInit *>(expr)) return make_type(VarType::STRUCT, init->getStructName());
+    if (dynamic_cast<const StringExp *>(expr)) return make_type(VarType::STRING);
+    if (dynamic_cast<const FloatExp *>(expr)) return make_type(VarType::DOUBLE);
+    return make_type(VarType::LONG);
+}
+
+static string resolve_expr_class_name(LLVMGenCtx &ctx, const Expression *expr) {
+    auto type = resolve_expr_type(ctx, expr);
+    return type.base_type == VarType::CLASS ? type.type_name : "";
+}
+
+// Select the actual flattened leaf addresses of a value receiver. A nested
+// struct aliases its owner's storage; it is never copied for a method call.
+static void register_struct_subfields(LLVMGenCtx &ctx, const string &root,
+                                     const string &name, const string &prefix = "") {
+    for (const auto &field : g_struct_defs.at(name).fields) {
+        if (field.type != VarType::STRUCT) continue;
+        string path = prefix.empty() ? field.name : prefix + "." + field.name;
+        ctx.struct_subfield_types[root][path] = field.struct_name;
+        register_struct_subfields(ctx, root, field.struct_name, path);
+    }
+}
+
+static void pin_class_owner(LLVMGenCtx &, Expression *, const string &, vector<string> &);
+static void release_class_owners(LLVMGenCtx &, const vector<string> &);
+static void own_class_temporary(LLVMGenCtx &, Expression *, const string &);
+
+static map<string, string> struct_receiver_fields(LLVMGenCtx &ctx, Expression *expr,
+                                                 vector<string> *owners = nullptr) {
+    auto receiver = resolve_expr_type(ctx, expr);
+    if (receiver.base_type != VarType::STRUCT || !g_struct_defs.count(receiver.type_name))
+        throw CompileError("method receiver is not a struct value");
+    auto leaves = get_leaf_fields(receiver.type_name);
+    map<string, string> result;
+    if (dynamic_cast<Variable *>(expr) || dynamic_cast<ThisExpr *>(expr)) {
+        string root = expr->getVarName();
+        if (dynamic_cast<ThisExpr *>(expr)) root = ctx.this_var.empty() ? "$this" : ctx.this_var;
+        auto found = ctx.struct_field_ptrs.find(root);
+        if (found == ctx.struct_field_ptrs.end() && !leaves.empty())
+            throw CompileError("cannot locate struct receiver storage");
+        for (const auto &leaf : leaves) {
+            auto field = found->second.find(leaf.path);
+            if (field == found->second.end()) throw CompileError("missing struct receiver field storage");
+            result[leaf.path] = field->second;
+        }
+        return result;
+    }
+    if (auto member = dynamic_cast<MemberAccess *>(expr)) {
+        auto parent = resolve_expr_type(ctx, member->getObject());
+        if (parent.base_type == VarType::STRUCT) {
+            auto parent_fields = struct_receiver_fields(ctx, member->getObject(), owners);
+            for (const auto &leaf : leaves) {
+                string key = member->getMember() + "." + leaf.path;
+                auto field = parent_fields.find(key);
+                if (field == parent_fields.end()) throw CompileError("missing nested struct receiver field storage");
+                result[leaf.path] = field->second;
+            }
+            return result;
+        }
+        if (parent.base_type == VarType::CLASS && g_class_defs.count(parent.type_name)) {
+            const auto &definition = g_class_defs.at(parent.type_name);
+            int field = definition.fieldIndex(member->getMember());
+            string value = member->getObject()->llvm_rval(ctx);
+            string object = ctx.fresh("receiver.object");
+            ctx.out << "  " << object << " = inttoptr i64 " << value << " to ptr\n";
+            ctx.out << "  call void @_dorothy_check_null(ptr " << object << ")\n";
+            if (owners) pin_class_owner(ctx, member->getObject(), object, *owners);
+            else own_class_temporary(ctx, member->getObject(), value);
+            string slot = ctx.fresh("receiver.slot");
+            ctx.out << "  " << slot << " = getelementptr %class." << parent.type_name
+                    << ", ptr " << object << ", i32 0, i32 " << (field + kClassFieldBase) << "\n";
+            string storage = ctx.fresh("receiver.storage");
+            ctx.out << "  " << storage << " = load ptr, ptr " << slot << "\n";
+            string layout = struct_storage_type(receiver.type_name);
+            for (size_t i = 0; i < leaves.size(); ++i) {
+                string pointer = ctx.fresh("receiver.field");
+                ctx.out << "  " << pointer << " = getelementptr " << layout << ", ptr " << storage
+                        << ", i32 0, i32 " << i << "\n";
+                result[leaves[i].path] = pointer;
+            }
+            return result;
+        }
+    }
+    throw CompileError("struct method receiver must be a variable, this, or a struct field");
+}
+
+static bool is_class_expr(LLVMGenCtx& ctx, Expression* expr) {
+    if (!expr) return false;
+    if (expr->llvm_declared_type(ctx) == VarType::CLASS || expr->llvm_etype(ctx) == VarType::CLASS) return true;
+    if (!resolve_expr_class_name(ctx, expr).empty()) return true;
+    return false;
+}
+
+static bool is_class_returning_call(LLVMGenCtx& ctx, Expression* expr) {
+    if (!expr) return false;
+    if (dynamic_cast<ClassInit*>(expr)) return true;
+    if (auto* cfe = dynamic_cast<CallFuncExp*>(expr)) {
+        if (ctx.func_return_class.count(cfe->getId())) return true;
+    }
+    if (auto* cme = dynamic_cast<CallMethodExp*>(expr)) {
+        if (cme->llvm_declared_type(ctx) == VarType::CLASS) return true;
+        string cname = resolve_expr_class_name(ctx, cme->getObject());
+        if (!cname.empty() && g_class_defs.count(cname)) {
+            auto* minfo = g_class_defs[cname].getMethod(cme->getMethodName());
+            if (minfo && minfo->ret_type == VarType::CLASS) return true;
+        }
+    }
+    return false;
+}
+
+// Capture the actual owning instance before argument/RHS evaluation can replace
+// an alias to it. Calls returning a class already transfer an owned reference.
+static void pin_class_owner(LLVMGenCtx &ctx, Expression *source, const string &object,
+                            vector<string> &owners) {
+    if (!is_class_returning_call(ctx, source))
+        ctx.out << "  call void @_dorothy_retain(ptr " << object << ")\n";
+    owners.push_back(object);
+}
+
+static void release_class_owners(LLVMGenCtx &ctx, const vector<string> &owners) {
+    for (auto it = owners.rbegin(); it != owners.rend(); ++it)
+        ctx.out << "  call void @_dorothy_release(ptr " << *it << ")\n";
+}
+
+// ===== Reference counting helpers for strings, arrays and structs =====
+//
+// Ownership rules for runtime strings (see emit_string_runtime) and arrays
+// (see emit_array_runtime). Classes follow the same rules, except that a new
+// or returned instance hands its +1 reference to the consumer that stores it
+// (see is_class_returning_call). One that is only used by the statement, as an
+// argument, receiver or operand, belongs to it (see own_class_temporary).
+//  - Variables, parameters, class fields and the leaves of struct variables
+//    own a reference: a store retains the new value and releases the old
+//    one, and the owner releases its value when it goes away (end of scope,
+//    destructor). Copying a struct retains each reference leaf.
+//  - An array owns the references among its elements (by element kind).
+//  - A concatenation, an array literal, or a call to a Dorothy
+//    function/method returning `string` or `Array` yields a new reference
+//    that belongs to the current statement. It is registered with
+//    track_temp and released when the statement ends (flush_ref_temps),
+//    after every use of the value.
+//  - Every other value is borrowed. When it is used after evaluating something
+//    that may release it (see may_release), the statement keeps it alive.
+//  - A string or array stored where its type is not tracked (a `long`
+//    variable, a `pointer` parameter, an array with no element kind, ...)
+//    is retained and never released ("pinned"), so it stays alive however
+//    the untracked value is copied afterwards.
+
+// True when the expression's value is a string pointer (possibly null).
+static bool is_string_valued(LLVMGenCtx &ctx, Expression *expr) {
+    if (!expr || dynamic_cast<NullExp *>(expr)) return false;
+    if (dynamic_cast<StringExp *>(expr)) return true;
+    if (auto assign = dynamic_cast<Assign *>(expr)) return is_string_valued(ctx, assign->getExpr());
+    if (auto call = dynamic_cast<CallFuncExp *>(expr))
+        return !ctx.c_imported_funcs.count(call->getId()) && ctx.func_return_string.count(call->getId());
+    try {
+        if (dynamic_cast<AddExp *>(expr)) return expr->llvm_etype(ctx) == VarType::STRING;
+        if (dynamic_cast<Variable *>(expr) || dynamic_cast<MemberAccess *>(expr) ||
+            dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr))
+            return expr->llvm_declared_type(ctx) == VarType::STRING;
+    } catch (const CompileError &) {
+    }
+    return false;
+}
+
+// True when the expression's value is an Array pointer (possibly null).
+static bool is_array_valued(LLVMGenCtx &ctx, Expression *expr) {
+    if (!expr || dynamic_cast<NullExp *>(expr)) return false;
+    if (dynamic_cast<ArrayLiteralExp *>(expr)) return true;
+    if (auto assign = dynamic_cast<Assign *>(expr)) return is_array_valued(ctx, assign->getExpr());
+    if (auto call = dynamic_cast<CallFuncExp *>(expr))
+        return !ctx.c_imported_funcs.count(call->getId()) && ctx.func_return_array.count(call->getId());
+    try {
+        if (dynamic_cast<Variable *>(expr) || dynamic_cast<MemberAccess *>(expr) ||
+            dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr))
+            return expr->llvm_declared_type(ctx) == VarType::ARRAY;
+    } catch (const CompileError &) {
+    }
+    return false;
+}
+
+// The kind of reference an expression's value is (kElem*).
+static int value_ref_kind(LLVMGenCtx &ctx, Expression *expr) {
+    if (!expr || dynamic_cast<NullExp *>(expr)) return kElemOther;
+    if (is_string_valued(ctx, expr)) return kElemString;
+    if (is_array_valued(ctx, expr)) return kElemArray;
+    try {
+        if (is_class_expr(ctx, expr) || is_class_returning_call(ctx, expr)) return kElemClass;
+    } catch (const CompileError &) {
+    }
+    return kElemOther;
+}
+
+// The element kind of an array expression's static type (kElemOther when
+// it is unknown or not a reference type).
+static int array_elem_kind(LLVMGenCtx &ctx, Expression *array) {
+    try {
+        auto type = resolve_expr_type(ctx, array);
+        if (type.base_type == VarType::ARRAY) return elem_kind_of(type.get_element_type().base_type);
+    } catch (const CompileError &) {
+    }
+    return kElemOther;
+}
+
+static void emit_str_retain(LLVMGenCtx &ctx, const string &ptr) {
+    emit_ref_retain(ctx, VarType::STRING, ptr);
+}
+
+static void emit_str_retain_i64(LLVMGenCtx &ctx, const string &value) {
+    emit_ref_retain_i64(ctx, VarType::STRING, value);
+}
+
+// Retain a string or array that is stored in a slot of type `target`, when
+// that slot does not track it.
+static void pin_if_ref(LLVMGenCtx &ctx, Expression *expr, const string &value, VarType target) {
+    if (target != VarType::STRING && is_string_valued(ctx, expr))
+        emit_ref_retain_i64(ctx, VarType::STRING, value);
+    else if (target != VarType::ARRAY && is_array_valued(ctx, expr))
+        emit_ref_retain_i64(ctx, VarType::ARRAY, value);
+}
+
+// Register a new reference owned by the current statement.
+static void track_temp(LLVMGenCtx &ctx, const string &ptr, VarType type) {
+    ctx.ref_temps.push_back({ptr, type});
+}
+
+static void track_temp_i64(LLVMGenCtx &ctx, const string &value, VarType type) {
+    string ptr = ctx.fresh(type == VarType::STRING ? "str.temp" : "ref.temp");
+    ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
+    track_temp(ctx, ptr, type);
+}
+
+static void track_str_temp(LLVMGenCtx &ctx, const string &ptr) {
+    track_temp(ctx, ptr, VarType::STRING);
+}
+
+static void track_str_temp_i64(LLVMGenCtx &ctx, const string &value) {
+    track_temp_i64(ctx, value, VarType::STRING);
+}
+
+// Give the statement a new or returned instance that nothing else takes over.
+static void own_class_temporary(LLVMGenCtx &ctx, Expression *source, const string &value) {
+    if (is_class_returning_call(ctx, source)) track_temp_i64(ctx, value, VarType::CLASS);
+}
+
+// Whether evaluating the expression can run code that releases a reference held
+// elsewhere. Dorothy calls and assignments can; imported C functions cannot.
+static bool may_release(LLVMGenCtx &ctx, const Expression *expr) {
+    if (!expr) return false;
+    auto any = [&](const vector<Expression *> &list) {
+        for (auto item : list) if (may_release(ctx, item)) return true;
+        return false;
+    };
+    if (auto call = dynamic_cast<const CallFuncExp *>(expr))
+        return !ctx.c_imported_funcs.count(call->getId()) || any(call->getArgs());
+    if (auto call = dynamic_cast<const CallMethodExp *>(expr)) {
+        const string &name = call->getMethodName();
+        return !((name == "size" || name == "length") && is_array_valued(ctx, call->getObject())) ||
+               may_release(ctx, call->getObject());
+    }
+    if (dynamic_cast<const Assign *>(expr) || dynamic_cast<const ClassInit *>(expr) ||
+        dynamic_cast<const StructInit *>(expr)) return true;
+    if (auto member = dynamic_cast<const MemberAccess *>(expr)) return may_release(ctx, member->getObject());
+    if (auto index = dynamic_cast<const ArrayIndex *>(expr))
+        return may_release(ctx, index->getPointer()) || may_release(ctx, index->getIndex());
+    if (auto literal = dynamic_cast<const ArrayLiteralExp *>(expr)) return any(literal->getElements());
+    return any(expr->children());
+}
+
+// Keep a borrowed value alive until the end of the statement.
+static void hold_ref(LLVMGenCtx &ctx, const string &ptr, VarType type) {
+    emit_ref_retain(ctx, type, ptr);
+    track_temp(ctx, ptr, type);
+}
+
+// `expr` was evaluated to `value` and is used after evaluating `next`.
+static void hold_across(LLVMGenCtx &ctx, Expression *expr, const string &value, const Expression *next) {
+    if (is_class_returning_call(ctx, expr) || !may_release(ctx, next)) return;
+    VarType type = type_of_elem_kind(value_ref_kind(ctx, expr));
+    if (!is_owned_ref_type(type)) return;
+    string ptr = ctx.fresh("held.ref");
+    ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
+    hold_ref(ctx, ptr, type);
+}
+
+// An argument is borrowed until the callee retains it, so it must survive the
+// evaluation of the arguments after it.
+static bool later_args_may_release(LLVMGenCtx &ctx, const vector<Expression *> &args, size_t index) {
+    for (size_t i = index + 1; i < args.size(); ++i) if (may_release(ctx, args[i])) return true;
+    return false;
+}
+
+static void hold_argument(LLVMGenCtx &ctx, const vector<Expression *> &args, size_t index,
+                          const string &value) {
+    for (size_t i = index + 1; i < args.size(); ++i) {
+        if (!may_release(ctx, args[i])) continue;
+        hold_across(ctx, args[index], value, args[i]);
+        break;
+    }
+}
+
+// The variable indexed directly by `name[i]`. getVarName() names the root of a
+// whole path, so it would confuse `grid[0][1]` or `list[0].items[1]` with `grid[1]`.
+static string indexed_variable(const Expression *pointer) {
+    auto variable = dynamic_cast<const Variable *>(pointer);
+    return variable ? variable->getVarName() : "";
+}
+
+// Release the statement's temporaries registered after `mark`. Must be called
+// in the block where the statement's expressions were evaluated.
+static void flush_ref_temps(LLVMGenCtx &ctx, size_t mark) {
+    if (mark >= ctx.ref_temps.size()) return;
+    if (!ctx.terminated) {
+        for (size_t i = ctx.ref_temps.size(); i-- > mark;)
+            emit_ref_release(ctx, ctx.ref_temps[i].type, ctx.ref_temps[i].addr);
+    }
+    ctx.ref_temps.resize(mark);
+}
+
+// Release every pending temporary before leaving the function.
+static void release_pending_ref_temps(LLVMGenCtx &ctx) {
+    for (size_t i = ctx.ref_temps.size(); i-- > 0;)
+        emit_ref_release(ctx, ctx.ref_temps[i].type, ctx.ref_temps[i].addr);
+}
+
+// Releases the temporaries of one statement when it goes out of scope.
+class RefTempScope {
+    LLVMGenCtx &_ctx;
+    size_t _mark;
+    bool _done = false;
+
+public:
+    explicit RefTempScope(LLVMGenCtx &ctx) : _ctx(ctx), _mark(ctx.ref_temps.size()) {}
+    void flush() {
+        if (_done) return;
+        _done = true;
+        flush_ref_temps(_ctx, _mark);
+    }
+    ~RefTempScope() {
+        // On a CompileError just drop the registrations.
+        if (!_done && _ctx.ref_temps.size() > _mark) _ctx.ref_temps.resize(_mark);
+    }
+};
+
+// Register the reference leaves of a struct variable with the current
+// scope, so they are released (the struct is destroyed) when it ends.
+static void register_struct_var(LLVMGenCtx &ctx, const string &var_id, const string &struct_name) {
+    for (auto &leaf : get_leaf_fields(struct_name))
+        if (is_owned_ref_type(leaf.type))
+            ctx.register_owned(ctx.struct_field_ptrs[var_id][leaf.path], leaf.type);
+}
+
+// Copy one struct leaf: the copy takes its own reference.
+static void copy_struct_leaf(LLVMGenCtx &ctx, VarType type, const string &src, const string &dst) {
+    string tstr = llvm_type_str(type);
+    string val = ctx.fresh("copy.field");
+    ctx.out << "  " << val << " = load " << tstr << ", ptr " << src << "\n";
+    emit_ref_retain(ctx, type, val);
+    ctx.out << "  store " << tstr << " " << val << ", ptr " << dst << "\n";
+}
+
+// ===== Class emission helpers =====
+
+// The destructor releases what the fields own; the memory itself is freed by
+// _dorothy_weak_release once no weak reference is left.
+static void emit_class_destructor(LLVMGenCtx& ctx, const string& cname, const ClassDefInfo& cdef) {
+    ctx.out << "define void @" << cname << ".destructor(ptr %this) {\nentry:\n";
+    for (int fi = 0; fi < (int)cdef.fields.size(); fi++) {
+        const auto &field = cdef.fields[fi];
+        if (!is_owned_ref_type(field.type)) continue;
+        string fptr = ctx.fresh("dtor.fptr");
+        ctx.out << "  " << fptr << " = getelementptr %class." << cname
+                << ", ptr %this, i32 0, i32 " << (fi + kClassFieldBase) << "\n";
+        string child = ctx.fresh("dtor.child");
+        ctx.out << "  " << child << " = load ptr, ptr " << fptr << "\n";
+        if (field.is_weak)
+            ctx.out << "  call void @_dorothy_weak_release(ptr " << child << ")\n";
+        else
+            emit_ref_release(ctx, field.type, child);
+    }
+    for (int fi = 0; fi < (int)cdef.fields.size(); ++fi) {
+        const auto &field = cdef.fields[fi];
+        if (field.type != VarType::STRUCT) continue;
+        string slot = ctx.fresh("dtor.struct.slot");
+        ctx.out << "  " << slot << " = getelementptr %class." << cname
+                << ", ptr %this, i32 0, i32 " << (fi + kClassFieldBase) << "\n";
+        string storage = ctx.fresh("dtor.struct");
+        ctx.out << "  " << storage << " = load ptr, ptr " << slot << "\n";
+        auto leaves = get_leaf_fields(field.struct_name, "");
+        string layout = struct_storage_type(field.struct_name);
+        for (size_t i = 0; i < leaves.size(); ++i) {
+            if (!is_owned_ref_type(leaves[i].type)) continue;
+            string pointer = ctx.fresh("dtor.struct.field");
+            ctx.out << "  " << pointer << " = getelementptr " << layout << ", ptr " << storage
+                    << ", i32 0, i32 " << i << "\n";
+            string child = ctx.fresh("dtor.struct.child");
+            ctx.out << "  " << child << " = load ptr, ptr " << pointer << "\n";
+            emit_ref_release(ctx, leaves[i].type, child);
+        }
+        ctx.out << "  call void @free(ptr " << storage << ")\n";
+    }
+    ctx.out << "  ret void\n";
+    ctx.out << "}\n\n";
+}
+
+static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const ClassDefInfo& cdef) {
+    if (!cdef.constructor) return;
+    ctx.vars.clear();
+    ctx.var_types.clear();
+    ctx.const_vars.clear();
+    clear_array_vars(ctx);
+    ctx.struct_field_ptrs.clear();
+    ctx.struct_var_types.clear();
+    ctx.struct_subfield_types.clear();
+    ctx.class_var_types.clear();
+    ctx.this_var.clear();
+    ctx.this_ptr_reg = "%this";
+    ctx.this_class = cname;
+    ctx.sret_field_ptrs.clear();
+    ctx.current_ret_struct.clear();
+    ctx.current_ret_is_class = false;
+    ctx.current_ret_is_pointer = false;
+    ctx.current_ret_is_string = false;
+    ctx.current_ret_is_array = false;
+    ctx.current_method_ret_type = VarType::LONG;
+    ctx.terminated = false;
+    ctx.current_function = cname + ".constructor";
+    ctx.scopes.clear();
+    ctx.ref_temps.clear();
+    ctx.push_scope();
+
+    vector<pair<string, string>> fn_params;
+    fn_params.push_back({"ptr", "%this"});
+    int flat_idx = 0;
+    for (auto& p : cdef.constructor->params) {
+        fn_params.push_back({llvm_type_str(p.second), "%param." + to_string(flat_idx++)});
+    }
+
+    ctx.out << "define void @" << cname << ".constructor(";
+    for (int i = 0; i < (int)fn_params.size(); i++) {
+        if (i > 0) ctx.out << ", ";
+        ctx.out << fn_params[i].first << " " << fn_params[i].second;
+    }
+    ctx.out << ") {\nentry:\n";
+    FunctionBodyBuffer body_buffer(ctx);
+
+    // Allocate and store parameters
+    flat_idx = 0;
+    for (auto& p : cdef.constructor->params) {
+        int n = ctx.counter++;
+        string tstr = llvm_type_str(p.second);
+        string ptr = "%" + p.first + ".addr." + to_string(n);
+        string param_reg = "%param." + to_string(flat_idx++);
+        ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
+        ctx.out << "  store " << tstr << " " << param_reg << ", ptr " << ptr << "\n";
+        ctx.vars[p.first] = ptr;
+        ctx.var_types[p.first] = p.second;
+        const auto &decls = cdef.constructor->param_decls;
+        if (flat_idx <= (int)decls.size()) {
+            auto decl = decls[flat_idx - 1];
+            if (p.second == VarType::CLASS) {
+                ctx.class_var_types[p.first] = decl->getClassName();
+                ctx.class_var_nullable[p.first] = decl->isNullable();
+            }
+            if (p.second == VarType::ARRAY) ctx.array_var_typeinfo[p.first] = decl->getTypeInfo();
+        }
+        if (p.second == VarType::CLASS) {
+            ctx.out << "  call void @_dorothy_retain(ptr " << param_reg << ")\n";
+            ctx.register_class_var(ptr);
+        }
+        if (p.second == VarType::STRING || p.second == VarType::ARRAY) {
+            emit_ref_retain(ctx, p.second, param_reg);
+            ctx.register_owned(ptr, p.second);
+        }
+    }
+
+    cdef.constructor->body->llvm_emit(ctx);
+
+    if (!ctx.terminated) {
+        ctx.pop_scope();
+        ctx.out << "  ret void\n";
+    }
+    body_buffer.finish();
+    ctx.out << "}\n\n";
+}
+
+static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* m) {
+    if (!m->body) return;
+    ctx.vars.clear();
+    ctx.var_types.clear();
+    ctx.const_vars.clear();
+    clear_array_vars(ctx);
+    ctx.struct_field_ptrs.clear();
+    ctx.struct_var_types.clear();
+    ctx.struct_subfield_types.clear();
+    ctx.class_var_types.clear();
+    ctx.this_var.clear();
+    ctx.this_ptr_reg = "%this";
+    ctx.this_class = cname;
+    ctx.sret_field_ptrs.clear();
+    ctx.current_ret_struct = (m->ret_type == VarType::STRUCT) ? m->ret_type_name : "";
+    ctx.current_ret_is_class = (m->ret_type == VarType::CLASS);
+    ctx.current_ret_is_pointer = (m->ret_type == VarType::POINTER);
+    ctx.current_ret_is_string = (m->ret_type == VarType::STRING);
+    ctx.current_ret_is_array = (m->ret_type == VarType::ARRAY);
+    ctx.current_method_ret_type = canonical_type(m->ret_type);
+    ctx.terminated = false;
+    ctx.current_function = cname + "." + m->name;
+    ctx.scopes.clear();
+    ctx.ref_temps.clear();
+    ctx.push_scope();
+
+    string ret_llvm = (m->ret_type == VarType::STRUCT) ? "void" :
+                      (m->ret_type == VarType::POINTER ? "ptr" :
+                       (is_float_type(m->ret_type) ? "double" : "i64"));
+
+    vector<pair<string, string>> fn_params;
+    fn_params.push_back({"ptr", "%this"});
+    int flat_idx = 0;
+    for (auto* p : m->params) {
+        fn_params.push_back({llvm_type_str(p->getType()), "%param." + to_string(flat_idx++)});
+    }
+
+    ctx.out << "define " << ret_llvm << " @" << cname << "." << m->name << "(";
+    for (int i = 0; i < (int)fn_params.size(); i++) {
+        if (i > 0) ctx.out << ", ";
+        ctx.out << fn_params[i].first << " " << fn_params[i].second;
+    }
+    ctx.out << ") {\nentry:\n";
+    FunctionBodyBuffer body_buffer(ctx);
+
+    // Allocate and store parameters
+    flat_idx = 0;
+    for (auto* p : m->params) {
+        p->llvm_param(ctx, "%param." + to_string(flat_idx++));
+    }
+
+    m->body->llvm_emit(ctx);
+
+    if (!ctx.terminated) {
+        ctx.pop_scope();
+        if (m->ret_type == VarType::STRUCT) {
+            ctx.out << "  ret void\n";
+        } else {
+            ctx.out << "  ret " << ret_llvm << (m->ret_type == VarType::POINTER ? " null\n" :
+                (is_float_type(m->ret_type) ? " 0.0\n" : " 0\n"));
+        }
+    }
+    body_buffer.finish();
+    ctx.out << "}\n\n";
+}
+
+// ===== Contracts =====
+
+static void collect_diag_literal(LLVMGenCtx& ctx, const string& text) {
+    if (ctx.diag_literals.count(text)) return;
+    string name = "@.diag." + to_string(ctx.diag_literals.size());
+    ctx.diag_literals[text] = name;
+    ctx.out << name << " = private unnamed_addr constant [" << text.size() + 1 << " x i8] c\""
+            << llvm_escape_string(text) << "\\00\", align 1\n";
+}
+
+static void collect_call_site(LLVMGenCtx& ctx, const string& callee, const string& location) {
+    if (!location.empty() && g_contracts.required.count(callee)) collect_diag_literal(ctx, location);
+}
+
+static void emit_call_site(LLVMGenCtx& ctx, const string& callee, const string& location) {
+    if (location.empty() || !g_contracts.required.count(callee)) return;
+    ctx.out << "  call void @_dorothy_set_call_site(ptr " << ctx.diag_literals.at(location) << ")\n";
+}
+
+static void emit_contract_runtime(LLVMGenCtx& ctx) {
+    if (!g_contracts.active) return;
+    auto declare = [&](const string& name, const string& ret, const string& params, bool variadic) {
+        if (ctx.defined_funcs.count(name))
+            throw CompileError(("a program with contracts cannot define a function named '" + name + "'").c_str());
+        if (ctx.c_imported_funcs.count(name)) return;
+        ctx.out << "declare " << ret << " @" << name << "(" << params << (variadic ? ", ..." : "") << ")\n";
+        ctx.c_imported_funcs[name] = {ret, {}, variadic};
+        std::istringstream types(params);
+        for (string type; std::getline(types, type, ',');)
+            ctx.c_imported_funcs[name].param_types.push_back(type[0] == ' ' ? type.substr(1) : type);
+    };
+    declare("write", "i64", "i32, ptr, i64", false);
+    declare("snprintf", "i32", "ptr, i64, ptr", true);
+    // Use the declared types, which a C header may have given differently.
+    string write_ret = ctx.c_imported_funcs["write"].ret_type;
+    auto& write_params = ctx.c_imported_funcs["write"].param_types;
+    string count_type = write_params.size() == 3 ? write_params[2] : "i64";
+    string count = "%n";
+    ctx.out << R"(
+@.diag.none = private unnamed_addr constant [1 x i8] zeroinitializer
+@.diag.null = private unnamed_addr constant [5 x i8] c"null\00"
+@.diag.int = private unnamed_addr constant [5 x i8] c"%lld\00"
+@.diag.float = private unnamed_addr constant [6 x i8] c"%.17g\00"
+@_dorothy_in_contract = internal global i64 0
+@_dorothy_call_site = internal global ptr @.diag.none
+define internal void @_dorothy_set_call_site(ptr %site) {
+entry:
+  %busy = load i64, ptr @_dorothy_in_contract
+  %free = icmp eq i64 %busy, 0
+  br i1 %free, label %set, label %end
+set:
+  store ptr %site, ptr @_dorothy_call_site
+  br label %end
+end:
+  ret void
+}
+define internal void @_dorothy_diag_str(ptr %s) {
+entry:
+  %null = icmp eq ptr %s, null
+  %text = select i1 %null, ptr @.diag.null, ptr %s
+  %n = call i64 @strlen(ptr %text)
+)";
+    if (count_type != "i64") {
+        ctx.out << "  %n.arg = trunc i64 %n to " << count_type << "\n";
+        count = "%n.arg";
+    }
+    ctx.out << "  " << (write_ret == "void" ? "" : "%r = ") << "call " << write_ret << " @write(i32 2, ptr %text, "
+            << count_type << " " << count << ")\n" << R"(  ret void
+}
+define internal void @_dorothy_diag_int(i64 %v) {
+entry:
+  %b = alloca [64 x i8]
+  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %b, i64 64, ptr @.diag.int, i64 %v)
+  call void @_dorothy_diag_str(ptr %b)
+  ret void
+}
+define internal void @_dorothy_diag_float(double %v) {
+entry:
+  %b = alloca [64 x i8]
+  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %b, i64 64, ptr @.diag.float, double %v)
+  call void @_dorothy_diag_str(ptr %b)
+  ret void
+}
+
+)";
+}
+
+void ContractSt::collect_strings(LLVMGenCtx& ctx) {
+    if (!needed) return;
+    _cond->collect_strings(ctx);
+    for (auto& piece : contract_report(*this, g_contracts.records))
+        if (piece.kind == ContractPiece::TEXT) collect_diag_literal(ctx, piece.text);
+}
+
+void ContractSt::llvm_emit(LLVMGenCtx& ctx) {
+    if (!needed) return;
+    string fails = ctx.freshLabel("contract.fails"), holds = ctx.freshLabel("contract.holds");
+    {
+        RefTempScope temps(ctx);
+        if (_kind != EXPECT) ctx.out << "  store i64 1, ptr @_dorothy_in_contract\n";
+        string value = _cond->llvm_rval(ctx);
+        if (_kind != EXPECT) ctx.out << "  store i64 0, ptr @_dorothy_in_contract\n";
+        string test = ctx.fresh("contract");
+        ctx.out << "  " << test << " = icmp ne i64 " << value << ", 0\n";
+        temps.flush();
+        ctx.out << "  br i1 " << test << ", label %" << holds << ", label %" << fails << "\n";
+    }
+    ctx.startBlock(fails);
+    {
+        RefTempScope unused(ctx); // the program ends here
+        for (auto& piece : contract_report(*this, g_contracts.records)) {
+            if (piece.kind == ContractPiece::TEXT) {
+                ctx.out << "  call void @_dorothy_diag_str(ptr " << ctx.diag_literals.at(piece.text) << ")\n";
+            } else if (piece.kind == ContractPiece::CALL_SITE) {
+                string site = ctx.fresh("site");
+                ctx.out << "  " << site << " = load ptr, ptr @_dorothy_call_site\n"
+                        << "  call void @_dorothy_diag_str(ptr " << site << ")\n";
+            } else {
+                string value = piece.value->exp->llvm_rval(ctx);
+                if (piece.value->type == VarType::STRING) {
+                    string text = ctx.fresh("text");
+                    ctx.out << "  " << text << " = inttoptr i64 " << value << " to ptr\n"
+                            << "  call void @_dorothy_diag_str(ptr " << text << ")\n";
+                } else if (piece.value->exp->llvm_etype(ctx) == VarType::DOUBLE) {
+                    ctx.out << "  call void @_dorothy_diag_float(double " << value << ")\n";
+                } else {
+                    ctx.out << "  call void @_dorothy_diag_int(i64 " << value << ")\n";
+                }
+            }
+        }
+    }
+    ctx.out << "  call void @exit(i32 1)\n  unreachable\n";
+    ctx.startBlock(holds);
+}
+
+void ContractModeSt::llvm_emit(LLVMGenCtx& ctx) {
+    ctx.out << "  store i64 " << _on << ", ptr @_dorothy_in_contract\n";
+}
+
+string InContractExp::llvm_rval(LLVMGenCtx& ctx) {
+    string value = ctx.fresh("in.contract");
+    ctx.out << "  " << value << " = load i64, ptr @_dorothy_in_contract\n";
+    return value;
+}
+
+static void emit_all_classes(LLVMGenCtx& ctx) {
+    if (ctx.classes_emitted) return;
+    ctx.classes_emitted = true;
+
+    emit_string_runtime(ctx);
+    emit_array_runtime(ctx);
+
+    for (const auto& pair : g_class_defs) {
+        const auto& cdef = pair.second;
+        if (cdef.constructor && cdef.constructor->body) {
+            cdef.constructor->body->collect_strings(ctx);
+        }
+        for (auto* m : cdef.vtable_methods) {
+            if (m && m->body) m->body->collect_strings(ctx);
+        }
+        for (const auto& mp : cdef.methods) {
+            if (mp.second && mp.second->body) mp.second->body->collect_strings(ctx);
+        }
+    }
+    // Struct constructors are expanded inside function bodies, so their
+    // literals must be emitted before any function.
+    for (const auto& pair : g_struct_defs) {
+        const auto& sdef = pair.second;
+        if (sdef.constructor && sdef.constructor->body) sdef.constructor->body->collect_strings(ctx);
+    }
+
+    emit_null_check_runtime(ctx);
+    emit_contract_runtime(ctx);
+
+    {
+        // ARC helper functions. They are emitted even without classes, as
+        // arrays refer to them when releasing their elements.
+        //
+        // A class instance starts with { ptr vtable, i64 strong, i64 weak }.
+        // The strong references collectively hold one weak reference, so the
+        // weak count starts at 1. When the strong count reaches 0 the
+        // destructor releases the fields, and that implicit weak reference is
+        // dropped; the memory is freed when the weak count reaches 0. Until
+        // then, weak references see strong == 0 and read null.
+        ctx.out << "define void @_dorothy_weak_retain(ptr %obj) {\n"
+                << "entry:\n"
+                << "  %is_null = icmp eq ptr %obj, null\n"
+                << "  br i1 %is_null, label %ret, label %inc\n"
+                << "inc:\n"
+                << "  %weak_slot = getelementptr { ptr, i64, i64 }, ptr %obj, i32 0, i32 2\n"
+                << "  %cnt = load i64, ptr %weak_slot\n"
+                << "  %next = add i64 %cnt, 1\n"
+                << "  store i64 %next, ptr %weak_slot\n"
+                << "  br label %ret\n"
+                << "ret:\n"
+                << "  ret void\n"
+                << "}\n\n";
+
+        ctx.out << "define void @_dorothy_weak_release(ptr %obj) {\n"
+                << "entry:\n"
+                << "  %is_null = icmp eq ptr %obj, null\n"
+                << "  br i1 %is_null, label %ret, label %dec\n"
+                << "dec:\n"
+                << "  %weak_slot = getelementptr { ptr, i64, i64 }, ptr %obj, i32 0, i32 2\n"
+                << "  %cnt = load i64, ptr %weak_slot\n"
+                << "  %next = sub i64 %cnt, 1\n"
+                << "  store i64 %next, ptr %weak_slot\n"
+                << "  %is_zero = icmp eq i64 %next, 0\n"
+                << "  br i1 %is_zero, label %do_free, label %ret\n"
+                << "do_free:\n"
+                << "  call void @free(ptr %obj)\n"
+                << "  br label %ret\n"
+                << "ret:\n"
+                << "  ret void\n"
+                << "}\n\n";
+
+        // Reads a weak reference: null once the object has been destroyed.
+        ctx.out << "define ptr @_dorothy_weak_load(ptr %obj) {\n"
+                << "entry:\n"
+                << "  %is_null = icmp eq ptr %obj, null\n"
+                << "  br i1 %is_null, label %dead, label %check\n"
+                << "check:\n"
+                << "  %ref_slot = getelementptr { ptr, i64, i64 }, ptr %obj, i32 0, i32 1\n"
+                << "  %cnt = load i64, ptr %ref_slot\n"
+                << "  %alive = icmp sgt i64 %cnt, 0\n"
+                << "  br i1 %alive, label %live, label %dead\n"
+                << "live:\n"
+                << "  ret ptr %obj\n"
+                << "dead:\n"
+                << "  ret ptr null\n"
+                << "}\n\n";
+
+        ctx.out << "define void @_dorothy_retain(ptr %obj) {\n"
+                << "entry:\n"
+                << "  %is_null = icmp eq ptr %obj, null\n"
+                << "  br i1 %is_null, label %ret, label %retain.body\n"
+                << "retain.body:\n"
+                << "  %ref_slot = getelementptr { ptr, i64 }, ptr %obj, i32 0, i32 1\n"
+                << "  %cnt = load i64, ptr %ref_slot\n"
+                << "  %next = add i64 %cnt, 1\n"
+                << "  store i64 %next, ptr %ref_slot\n"
+                << "  br label %ret\n"
+                << "ret:\n"
+                << "  ret void\n"
+                << "}\n\n";
+
+        ctx.out << "define void @_dorothy_release(ptr %obj) {\n"
+                << "entry:\n"
+                << "  %is_null = icmp eq ptr %obj, null\n"
+                << "  br i1 %is_null, label %ret, label %rel.body\n"
+                << "rel.body:\n"
+                << "  %ref_slot = getelementptr { ptr, i64 }, ptr %obj, i32 0, i32 1\n"
+                << "  %cnt = load i64, ptr %ref_slot\n"
+                << "  %next = sub i64 %cnt, 1\n"
+                << "  store i64 %next, ptr %ref_slot\n"
+                << "  %is_zero = icmp eq i64 %next, 0\n"
+                << "  br i1 %is_zero, label %do_dtor, label %ret\n"
+                << "do_dtor:\n"
+                << "  %vtable_slot = getelementptr { ptr, i64 }, ptr %obj, i32 0, i32 0\n"
+                << "  %vtable_ptr = load ptr, ptr %vtable_slot\n"
+                << "  %dtor_slot = getelementptr ptr, ptr %vtable_ptr, i32 0\n"
+                << "  %dtor_fn = load ptr, ptr %dtor_slot\n"
+                << "  call void %dtor_fn(ptr %obj)\n"
+                << "  call void @_dorothy_weak_release(ptr %obj)\n"
+                << "  br label %ret\n"
+                << "ret:\n"
+                << "  ret void\n"
+                << "}\n\n";
+    }
+
+    if (!g_class_defs.empty()) {
+        // Class struct type definitions:
+        //   %class.ClassName = type { ptr vtable, i64 strong, i64 weak, ...fields }
+        for (auto& pair : g_class_defs) {
+            const auto& cname = pair.first;
+            auto& cdef = pair.second;
+            ctx.out << "%class." << cname << " = type { ptr, i64, i64";
+            for (auto& f : cdef.fields) {
+                ctx.out << ", " << llvm_type_str(f.type);
+            }
+            ctx.out << " }\n";
+        }
+        ctx.out << "\n";
+
+        // Class vtables: slot 0 is always destructor, slot 1..N are methods
+        for (auto& pair : g_class_defs) {
+            const auto& cname = pair.first;
+            auto& cdef = pair.second;
+            if (cdef.is_trait) continue;
+            int n_methods = (int)cdef.vtable_methods.size();
+            ctx.out << "@vtable." << cname << " = global [" << (n_methods + 1) << " x ptr] [";
+            ctx.out << "ptr @" << cname << ".destructor";
+            for (int i = 0; i < n_methods; i++) {
+                ctx.out << ", ";
+                auto* m = cdef.vtable_methods[i];
+                // Slots of traits the class does not implement stay empty.
+                if (m->name.empty()) ctx.out << "ptr null";
+                else ctx.out << "ptr @" << m->class_name << "." << m->name;
+            }
+            ctx.out << "]\n";
+        }
+        ctx.out << "\n";
+
+        // Destructors, Constructors and methods
+        for (auto& pair : g_class_defs) {
+            const auto& cname = pair.first;
+            auto& cdef = pair.second;
+            if (!cdef.is_trait) {
+                emit_class_destructor(ctx, cname, cdef);
+            }
+            if (cdef.constructor) {
+                emit_class_constructor(ctx, cname, cdef);
+            }
+            for (auto& mpair : cdef.methods) {
+                auto* minfo = mpair.second;
+                if (minfo->class_name == cname) {
+                    emit_class_method(ctx, cname, minfo);
+                }
+            }
+        }
+    }
+}
+
 // ===== Expression base =====
 
 string Expression::llvm_lval(LLVMGenCtx& ctx) {
@@ -163,18 +2074,58 @@ string Expression::llvm_lval(LLVMGenCtx& ctx) {
 // ===== DeclVar =====
 
 void DeclVar::llvm_emit(LLVMGenCtx& ctx) {
+    forget_binding(ctx, _id);
+    if (_type == VarType::CLASS) {
+        if (!g_class_defs.count(_struct_name))
+            throw CompileError(("undefined class type: " + _struct_name).c_str());
+        int n = ctx.counter++;
+        string ptr = "%" + _id + ".addr." + to_string(n);
+        ctx.allocas() << "  " << ptr << " = alloca ptr\n";
+        ctx.out << "  store ptr null, ptr " << ptr << "\n";
+        ctx.vars[_id] = ptr;
+        ctx.var_types[_id] = VarType::CLASS;
+        ctx.class_var_types[_id] = _struct_name;
+        ctx.class_var_nullable[_id] = _is_nullable;
+        if (_is_const) ctx.const_vars.insert(_id);
+        ctx.register_class_var(ptr);
+        return;
+    }
+    if (_type == VarType::STRING || _type == VarType::POINTER) {
+        int n = ctx.counter++;
+        string ptr = "%" + _id + ".addr." + to_string(n);
+        ctx.allocas() << "  " << ptr << " = alloca ptr\n";
+        ctx.out << "  store ptr null, ptr " << ptr << "\n";
+        ctx.vars[_id] = ptr;
+        ctx.var_types[_id] = _type;
+        if (_is_const) ctx.const_vars.insert(_id);
+        if (_type == VarType::STRING) ctx.register_string_var(ptr);
+        return;
+    }
+    if (_type == VarType::ARRAY) {
+        int n = ctx.counter++;
+        string ptr = "%" + _id + ".addr." + to_string(n);
+        ctx.allocas() << "  " << ptr << " = alloca ptr\n";
+        ctx.out << "  store ptr null, ptr " << ptr << "\n";
+        ctx.vars[_id] = ptr;
+        ctx.var_types[_id] = VarType::ARRAY;
+        ctx.array_var_typeinfo[_id] = _type_info;
+        if (_is_const) ctx.const_vars.insert(_id);
+        ctx.register_array_var(ptr);
+        return;
+    }
     if (_type == VarType::STRUCT) {
         if (!g_struct_defs.count(_struct_name))
             throw CompileError(("undefined struct type: " + _struct_name).c_str());
         ctx.struct_var_types[_id] = _struct_name;
         if (_is_const) ctx.const_vars.insert(_id);
         alloc_struct_fields(ctx, _id, _struct_name, "");
+        register_struct_var(ctx, _id, _struct_name);
         return;
     }
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
     string ptr = "%" + _id + ".addr." + to_string(n);
-    ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+    ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
     if (is_float_type(_type)) {
         ctx.out << "  store " << tstr << " 0.0, ptr " << ptr << "\n";
     } else {
@@ -188,7 +2139,86 @@ void DeclVar::llvm_emit(LLVMGenCtx& ctx) {
 // ===== InitializedDeclVar =====
 
 void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
+    // ===== Type inference: resolve INFERRED before allocating =====
+    if (_type == VarType::INFERRED) {
+        auto* ci = dynamic_cast<ClassInit*>(_init);
+        if (ci) {
+            _type = VarType::CLASS;
+            _struct_name = ci->getClassName();
+        } else if (dynamic_cast<StringExp*>(_init)) {
+            _type = VarType::STRING;
+        } else if (auto* literal = dynamic_cast<ArrayLiteralExp*>(_init)) {
+            _type = VarType::ARRAY;
+            _struct_name = "Array<long>";
+            // The element type comes from the first element, so the variable
+            // knows which elements its array owns.
+            TypeInfo element{VarType::LONG, "", false, {}};
+            if (!literal->getElements().empty())
+                element = resolve_expr_type(ctx, literal->getElements()[0]);
+            _type_info = TypeInfo{VarType::ARRAY, "Array", false, {element}};
+        } else if (auto* cfe = dynamic_cast<CallFuncExp*>(_init)) {
+            if (ctx.func_return_struct.count(cfe->getId())) {
+                _type = VarType::STRUCT;
+                _struct_name = ctx.func_return_struct[cfe->getId()];
+            }
+        } else if (auto* var_expr = dynamic_cast<Variable*>(_init)) {
+            if (ctx.class_var_types.count(var_expr->getVarName())) {
+                _type = VarType::CLASS;
+                _struct_name = ctx.class_var_types[var_expr->getVarName()];
+            } else if (ctx.struct_var_types.count(var_expr->getVarName())) {
+                _type = VarType::STRUCT;
+                _struct_name = ctx.struct_var_types[var_expr->getVarName()];
+            } else {
+                _type = _init->llvm_etype(ctx);
+            }
+        } else {
+            _type = _init->llvm_etype(ctx);
+        }
+    }
+    // ===== End type inference =====
+
     DeclVar::llvm_emit(ctx);  // alloca + zero-init + type/const tracking
+
+    if (_type == VarType::CLASS) {
+        string val = _init->llvm_rval(ctx);
+        string ptr_val = ctx.fresh("init.ptr");
+        ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
+        bool rhs_is_new_or_returned = is_class_returning_call(ctx, _init);
+        if (!rhs_is_new_or_returned) {
+            ctx.out << "  call void @_dorothy_retain(ptr " << ptr_val << ")\n";
+        }
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[_id] << "\n";
+        return;
+    }
+
+    if (_type == VarType::STRING) {
+        string val = _init->llvm_rval(ctx);
+        string ptr_val = ctx.fresh("init.str");
+        ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
+        emit_str_retain(ctx, ptr_val);
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[_id] << "\n";
+        return;
+    }
+
+    if (_type == VarType::ARRAY) {
+        // An unannotated literal is typed Array<long>; use its elements' real type.
+        auto literal = dynamic_cast<ArrayLiteralExp *>(_init);
+        auto &info = ctx.array_var_typeinfo[_id];
+        if (literal && info.get_element_type().base_type == VarType::LONG) {
+            for (auto element : literal->getElements()) {
+                if (dynamic_cast<NullExp *>(element)) continue;
+                auto type = resolve_expr_type(ctx, element);
+                if (type.base_type == VarType::CLASS || type.base_type == VarType::ARRAY) info.generic_args = {type};
+                break;
+            }
+        }
+        string val = _init->llvm_rval(ctx);
+        string ptr_val = ctx.fresh("init.arr");
+        ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
+        emit_ref_retain(ctx, VarType::ARRAY, ptr_val);
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[_id] << "\n";
+        return;
+    }
 
     if (_type == VarType::STRUCT) {
         // struct-returning function call: call void @func(ptr %sret..., args...)
@@ -200,6 +2230,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
                 all_args.push_back({"ptr", ctx.struct_field_ptrs[_id][leaf.path]});
             for (auto& p : prepareCallArgs(ctx, cfe->getId(), cfe->getArgs()))
                 all_args.push_back(p);
+            emit_call_site(ctx, cfe->getId(), cfe->location);
             ctx.out << "  call void ";
             if (is_imported) ctx.out << "(...) ";
             ctx.out << "@" << cfe->getId() << "(";
@@ -222,16 +2253,14 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
                 if (src_struct != _struct_name)
                     throw CompileError(("cannot copy struct '" + src_struct +
                                         "' into variable of type '" + _struct_name + "'").c_str());
-                for (auto& leaf : get_leaf_fields(_struct_name)) {
-                    string tstr = llvm_type_str(leaf.type);
-                    string src_ptr = ctx.struct_field_ptrs[root_var][src_path + "." + leaf.path];
-                    string dst_ptr = ctx.struct_field_ptrs[_id][leaf.path];
-                    string val = ctx.fresh("copy.field");
-                    ctx.out << "  " << val << " = load " << tstr << ", ptr " << src_ptr << "\n";
-                    ctx.out << "  store " << tstr << " " << val << ", ptr " << dst_ptr << "\n";
-                }
+                for (auto& leaf : get_leaf_fields(_struct_name))
+                    copy_struct_leaf(ctx, leaf.type,
+                                     ctx.struct_field_ptrs[root_var][src_path + "." + leaf.path],
+                                     ctx.struct_field_ptrs[_id][leaf.path]);
                 return;
             }
+            if (resolve_expr_type(ctx, ma_src).base_type == VarType::STRUCT)
+                throw CompileError("copying class-owned struct fields is not supported; copy individual fields instead");
         }
 
         // struct-to-struct copy: var a: P = b;
@@ -242,14 +2271,9 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             if (src_struct != _struct_name)
                 throw CompileError(("cannot copy struct '" + src_struct +
                                     "' into variable of type '" + _struct_name + "'").c_str());
-            for (auto& leaf : get_leaf_fields(_struct_name)) {
-                string tstr = llvm_type_str(leaf.type);
-                string src_ptr = ctx.struct_field_ptrs[src_var][leaf.path];
-                string dst_ptr = ctx.struct_field_ptrs[_id][leaf.path];
-                string val = ctx.fresh("copy.field");
-                ctx.out << "  " << val << " = load " << tstr << ", ptr " << src_ptr << "\n";
-                ctx.out << "  store " << tstr << " " << val << ", ptr " << dst_ptr << "\n";
-            }
+            for (auto& leaf : get_leaf_fields(_struct_name))
+                copy_struct_leaf(ctx, leaf.type, ctx.struct_field_ptrs[src_var][leaf.path],
+                                 ctx.struct_field_ptrs[_id][leaf.path]);
             return;
         }
 
@@ -258,51 +2282,56 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             throw CompileError("struct variable must be initialized with struct literal, struct-returning function, or another struct variable");
         const auto& sdef = g_struct_defs[_struct_name];
 
-        // Save and set 'this' context
-        string prev_this_var = ctx.this_var;
-        ctx.this_var = _id;
-
-        // Execute constructor: allocate param allocas, assign values, compile body
-        if (sdef.constructor) {
-            const auto& call_args = si->getArgs();
-            for (int pi = 0; pi < (int)sdef.constructor->params.size(); pi++) {
-                const string& pname = sdef.constructor->params[pi].first;
-                VarType ptype = sdef.constructor->params[pi].second;
-                int n = ctx.counter++;
-                string tstr = llvm_type_str(ptype);
-                string ptr = "%" + pname + ".param." + to_string(n);
-                ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
-                if (is_float_type(ptype)) {
-                    ctx.out << "  store " << tstr << " 0.0, ptr " << ptr << "\n";
-                } else {
-                    ctx.out << "  store " << tstr << " 0, ptr " << ptr << "\n";
-                }
-                ctx.vars[pname] = ptr;
-                ctx.var_types[pname] = ptype;
-
-                // Store positional arg value
-                if (pi < (int)call_args.size()) {
-                    string val = call_args[pi]->llvm_rval(ctx);
-                    VarType src_c = call_args[pi]->llvm_etype(ctx);
-                    string store_val = llvm_coerce(ctx, val, src_c, ptype);
-                    ctx.out << "  store " << tstr << " " << store_val
-                            << ", ptr " << ptr << "\n";
-                }
+        const auto ctor = sdef.constructor;
+        if (!ctor) return;
+        LLVMGenCtx saved = ctx;
+        auto restore = [&]() {
+            ctx.vars = saved.vars; ctx.var_types = saved.var_types; ctx.const_vars = saved.const_vars;
+            ctx.struct_field_ptrs = saved.struct_field_ptrs; ctx.struct_var_types = saved.struct_var_types;
+            ctx.struct_subfield_types = saved.struct_subfield_types; ctx.class_var_types = saved.class_var_types;
+            ctx.class_var_nullable = saved.class_var_nullable; ctx.array_var_typeinfo = saved.array_var_typeinfo;
+            ctx.array_data_ptrs = saved.array_data_ptrs; ctx.array_elem_types = saved.array_elem_types;
+            ctx.this_var = saved.this_var; ctx.this_class = saved.this_class; ctx.this_ptr_reg = saved.this_ptr_reg;
+            ctx.scopes = saved.scopes;
+        };
+        try {
+            vector<string> values;
+            for (int pi = 0; pi < (int)ctor->params.size(); ++pi) {
+                auto arg = si->getArgs().at(pi);
+                auto ptype = ctor->params[pi].second;
+                string value = arg->llvm_rval(ctx);
+                pin_if_ref(ctx, arg, value, ptype);
+                own_class_temporary(ctx, arg, value);
+                hold_argument(ctx, si->getArgs(), pi, value);
+                if (ptype == VarType::CLASS || ptype == VarType::STRING || ptype == VarType::ARRAY) {
+                    string ptr = ctx.fresh("ctor.argument");
+                    ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
+                    value = ptr;
+                } else value = llvm_coerce(ctx, value, arg->llvm_etype(ctx), ptype);
+                values.push_back(value);
             }
-            sdef.constructor->body->llvm_emit(ctx);
-
-            // Remove param vars from context
-            for (auto& [pname, ptype] : sdef.constructor->params) {
-                ctx.vars.erase(pname);
-                ctx.var_types.erase(pname);
-            }
-        }
-
-        ctx.this_var = prev_this_var;
+            emit_call_site(ctx, _struct_name, si->location);
+            string receiver = "$ctor.this." + to_string(ctx.counter++);
+            ctx.vars.clear(); ctx.var_types.clear(); ctx.const_vars.clear();
+            ctx.struct_field_ptrs.clear(); ctx.struct_var_types.clear(); ctx.struct_subfield_types.clear();
+            ctx.class_var_types.clear(); ctx.class_var_nullable.clear(); ctx.array_var_typeinfo.clear();
+            ctx.array_data_ptrs.clear(); ctx.array_elem_types.clear();
+            ctx.this_var = receiver; ctx.this_class.clear(); ctx.this_ptr_reg.clear();
+            ctx.struct_field_ptrs[receiver] = saved.struct_field_ptrs[_id];
+            ctx.struct_var_types[receiver] = _struct_name;
+            ctx.struct_subfield_types[receiver] = saved.struct_subfield_types[_id];
+            ctx.push_scope();
+            for (int pi = 0; pi < (int)values.size(); ++pi)
+                ctor->param_decls.at(pi)->llvm_param(ctx, values[pi]);
+            ctor->body->llvm_emit(ctx);
+            ctx.pop_scope();
+        } catch (...) { restore(); throw; }
+        restore();
         return;
     }
 
     string val = _init->llvm_rval(ctx);
+    pin_if_ref(ctx, _init, val, _type);
     VarType src_canonical = _init->llvm_etype(ctx);
     string tstr = llvm_type_str(_type);
     string store_val = llvm_coerce(ctx, val, src_canonical, _type);
@@ -311,29 +2340,45 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
 }
 
 void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
+    forget_binding(ctx, _id);
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
     string ptr = "%" + _id + ".addr." + to_string(n);
-    ctx.out << "  " << ptr << " = alloca " << tstr << "\n";
+    ctx.allocas() << "  " << ptr << " = alloca " << tstr << "\n";
     ctx.out << "  store " << tstr << " " << param_reg << ", ptr " << ptr << "\n";
     ctx.vars[_id] = ptr;
     ctx.var_types[_id] = _type;
+    if (_type == VarType::ARRAY) ctx.array_var_typeinfo[_id] = _type_info;
+    if (_type == VarType::CLASS) {
+        ctx.class_var_types[_id] = _struct_name;
+        ctx.class_var_nullable[_id] = _is_nullable;
+        ctx.out << "  call void @_dorothy_retain(ptr " << param_reg << ")\n";
+        ctx.register_class_var(ptr);
+    }
+    if (_type == VarType::STRING || _type == VarType::ARRAY) {
+        emit_ref_retain(ctx, _type, param_reg);
+        ctx.register_owned(ptr, _type);
+    }
 }
 
 // ===== DeclArrayVar =====
 
 void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
+    forget_binding(ctx, _id);
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
     string data = "%" + _id + ".data." + to_string(n);
     string base = "%" + _id + ".base." + to_string(n);
     string ptr = "%" + _id + ".addr." + to_string(n);
-    ctx.out << "  " << data << " = alloca " << tstr << ", i64 " << _num << "\n";
+    // Use typed array alloca [N x T] for correct AArch64 ABI handling.
+    ctx.allocas() << "  " << data << " = alloca [" << _num << " x " << tstr << "]\n";
     ctx.out << "  " << base << " = ptrtoint ptr " << data << " to i64\n";
-    ctx.out << "  " << ptr << " = alloca i64\n";
+    ctx.allocas() << "  " << ptr << " = alloca i64\n";
     ctx.out << "  store i64 " << base << ", ptr " << ptr << "\n";
     ctx.vars[_id] = ptr;
     ctx.var_types[_id] = VarType::LONG;  // pointer (address) is i64
+    ctx.array_data_ptrs[_id] = data;     // raw alloca ptr for provenance-safe access
+    ctx.array_elem_types[_id] = _type;   // element type (e.g. i32, i8)
 }
 
 // ===== InitializedDeclArrayVar =====
@@ -341,30 +2386,85 @@ void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
 void InitializedDeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
     DeclArrayVar::llvm_emit(ctx);
 
-    string base = ctx.fresh(_id + ".init.base");
-    ctx.out << "  " << base << " = load i64, ptr " << ctx.vars[_id] << "\n";
-    string arr_ptr = ctx.fresh(_id + ".init.ptr");
-    ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
+    // Use the raw alloca pointer directly to preserve LLVM pointer provenance.
+    string arr_ptr = ctx.array_data_ptrs[_id];
 
+    string tstr = llvm_type_str(_type);
     for (int i = 0; i < (int)_values.size(); i++) {
         string val = _values[i]->llvm_rval(ctx);
         string elem = ctx.fresh("elem");
-        ctx.out << "  " << elem << " = getelementptr i64, ptr " << arr_ptr
+        ctx.out << "  " << elem << " = getelementptr " << tstr << ", ptr " << arr_ptr
                 << ", i64 " << i << "\n";
-        ctx.out << "  store i64 " << val << ", ptr " << elem << "\n";
+        string store_val = llvm_coerce(ctx, val, VarType::LONG, _type);
+        ctx.out << "  store " << tstr << " " << store_val << ", ptr " << elem << "\n";
     }
 }
 
 // ===== DeclVarSt =====
 
-void DeclVarSt::llvm_emit(LLVMGenCtx& ctx) { _decl->llvm_emit(ctx); }
+void DeclVarSt::llvm_emit(LLVMGenCtx& ctx) {
+    RefTempScope temps(ctx);
+    _decl->llvm_emit(ctx);
+    temps.flush();
+}
 
 // ===== Block =====
 
+// Emit a branch or loop body in its own scope even when it has no braces.
+static void emit_body(LLVMGenCtx& ctx, Statement* body) {
+    if (body && !dynamic_cast<Block *>(body)) Block({body}).llvm_emit(ctx);
+    else if (body) body->llvm_emit(ctx);
+}
+
+template <typename T>
+static void restore_entry(map<string, T>& current, const map<string, T>& saved, const string& id) {
+    auto it = saved.find(id);
+    if (it == saved.end()) current.erase(id);
+    else current[id] = it->second;
+}
+
 void Block::llvm_emit(LLVMGenCtx& ctx) {
+    // An inner declaration's value is released with the block, so an outer
+    // variable it shadows must be visible again afterwards.
+    vector<string> shadowed;
+    for (auto st : _statements) {
+        auto decl = dynamic_cast<DeclVarSt *>(st);
+        if (!decl) continue;
+        const string &id = decl->getDecl()->getId();
+        if (ctx.vars.count(id) || ctx.struct_var_types.count(id)) shadowed.push_back(id);
+    }
+    if (shadowed.empty()) {
+        emit_statements(ctx);
+        return;
+    }
+    const LLVMGenCtx saved = ctx;
+    emit_statements(ctx);
+    for (const auto &id : shadowed) {
+        restore_entry(ctx.vars, saved.vars, id);
+        restore_entry(ctx.var_types, saved.var_types, id);
+        restore_entry(ctx.struct_field_ptrs, saved.struct_field_ptrs, id);
+        restore_entry(ctx.struct_var_types, saved.struct_var_types, id);
+        restore_entry(ctx.struct_subfield_types, saved.struct_subfield_types, id);
+        restore_entry(ctx.class_var_types, saved.class_var_types, id);
+        restore_entry(ctx.class_var_nullable, saved.class_var_nullable, id);
+        restore_entry(ctx.array_var_typeinfo, saved.array_var_typeinfo, id);
+        restore_entry(ctx.array_data_ptrs, saved.array_data_ptrs, id);
+        restore_entry(ctx.array_elem_types, saved.array_elem_types, id);
+        if (saved.const_vars.count(id)) ctx.const_vars.insert(id);
+        else ctx.const_vars.erase(id);
+    }
+}
+
+void Block::emit_statements(LLVMGenCtx& ctx) {
+    ctx.push_scope();
     for (auto st : _statements) {
         if (ctx.terminated) break;
         st->llvm_emit(ctx);
+    }
+    if (!ctx.terminated) {
+        ctx.pop_scope();
+    } else {
+        if (!ctx.scopes.empty()) ctx.scopes.pop_back();
     }
 }
 
@@ -375,14 +2475,16 @@ void IfSt::llvm_emit(LLVMGenCtx& ctx) {
     string else_label = _falsest ? ctx.freshLabel("if.else") : "";
     string end_label = ctx.freshLabel("if.end");
 
+    RefTempScope temps(ctx);
     string cond = _cond->llvm_rval(ctx);
     string cond_bool = ctx.fresh("cond.br");
     ctx.out << "  " << cond_bool << " = icmp ne i64 " << cond << ", 0\n";
+    temps.flush();
     ctx.out << "  br i1 " << cond_bool << ", label %" << then_label
             << ", label %" << (_falsest ? else_label : end_label) << "\n";
 
     ctx.startBlock(then_label);
-    _truest->llvm_emit(ctx);
+    emit_body(ctx, _truest);
     bool then_terminated = ctx.terminated;
     if (!then_terminated) {
         ctx.out << "  br label %" << end_label << "\n";
@@ -392,7 +2494,7 @@ void IfSt::llvm_emit(LLVMGenCtx& ctx) {
     bool else_terminated = false;
     if (_falsest) {
         ctx.startBlock(else_label);
-        _falsest->llvm_emit(ctx);
+        emit_body(ctx, _falsest);
         else_terminated = ctx.terminated;
         if (!else_terminated) {
             ctx.out << "  br label %" << end_label << "\n";
@@ -417,14 +2519,16 @@ void WhileSt::llvm_emit(LLVMGenCtx& ctx) {
     ctx.out << "  br label %" << cond_label << "\n";
 
     ctx.startBlock(cond_label);
+    RefTempScope temps(ctx);
     string cond = _cond->llvm_rval(ctx);
     string cond_bool = ctx.fresh("cond.br");
     ctx.out << "  " << cond_bool << " = icmp ne i64 " << cond << ", 0\n";
+    temps.flush();
     ctx.out << "  br i1 " << cond_bool << ", label %" << body_label
             << ", label %" << end_label << "\n";
 
     ctx.startBlock(body_label);
-    _body->llvm_emit(ctx);
+    emit_body(ctx, _body);
     if (!ctx.terminated) {
         ctx.out << "  br label %" << cond_label << "\n";
     }
@@ -440,24 +2544,34 @@ void ForSt::llvm_emit(LLVMGenCtx& ctx) {
     string step_label = ctx.freshLabel("for.step");
     string end_label = ctx.freshLabel("for.end");
 
-    _init->llvm_rval(ctx);
+    {
+        RefTempScope temps(ctx);
+        _init->llvm_rval(ctx);
+        temps.flush();
+    }
     ctx.out << "  br label %" << cond_label << "\n";
 
     ctx.startBlock(cond_label);
+    RefTempScope cond_temps(ctx);
     string cond = _cond->llvm_rval(ctx);
     string cond_bool = ctx.fresh("cond.br");
     ctx.out << "  " << cond_bool << " = icmp ne i64 " << cond << ", 0\n";
+    cond_temps.flush();
     ctx.out << "  br i1 " << cond_bool << ", label %" << body_label
             << ", label %" << end_label << "\n";
 
     ctx.startBlock(body_label);
-    _body->llvm_emit(ctx);
+    emit_body(ctx, _body);
     if (!ctx.terminated) {
         ctx.out << "  br label %" << step_label << "\n";
     }
 
     ctx.startBlock(step_label);
-    _proceed->llvm_rval(ctx);
+    {
+        RefTempScope temps(ctx);
+        _proceed->llvm_rval(ctx);
+        temps.flush();
+    }
     ctx.out << "  br label %" << cond_label << "\n";
 
     ctx.startBlock(end_label);
@@ -466,6 +2580,9 @@ void ForSt::llvm_emit(LLVMGenCtx& ctx) {
 // ===== ReturnSt =====
 
 void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
+    // Every pending temporary is released right before `ret`; the scope only
+    // drops this statement's registrations afterwards.
+    RefTempScope temps(ctx);
     // Struct return: copy each field to the caller's sret pointers
     if (!ctx.current_ret_struct.empty()) {
         const string& varname = _exp->getVarName();
@@ -476,14 +2593,13 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
             throw CompileError(("cannot return struct '" + var_struct +
                                 "' from function expecting '" + ctx.current_ret_struct + "'").c_str());
         auto leaves = get_leaf_fields(ctx.current_ret_struct);
-        for (int fi = 0; fi < (int)leaves.size(); fi++) {
-            string tstr = llvm_type_str(leaves[fi].type);
-            string ptr = ctx.struct_field_ptrs[varname][leaves[fi].path];
-            string val = ctx.fresh("ret.field");
-            ctx.out << "  " << val << " = load " << tstr << ", ptr " << ptr << "\n";
-            ctx.out << "  store " << tstr << " " << val
-                    << ", ptr " << ctx.sret_field_ptrs[fi] << "\n";
-        }
+        // The caller's struct gets its own reference to each leaf; the local
+        // struct is destroyed with the other locals below.
+        for (int fi = 0; fi < (int)leaves.size(); fi++)
+            copy_struct_leaf(ctx, leaves[fi].type, ctx.struct_field_ptrs[varname][leaves[fi].path],
+                             ctx.sret_field_ptrs[fi]);
+        ctx.emit_release_all_scopes();
+        release_pending_ref_temps(ctx);
         ctx.out << "  ret void\n";
         ctx.terminated = true;
         return;
@@ -491,7 +2607,47 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
 
     string val = _exp->llvm_rval(ctx);
     VarType etype = _exp->llvm_etype(ctx);
-    // All non-main functions return i64; convert float if needed
+
+    // A string-returning function hands the caller a reference of its own,
+    // taken before the locals that may hold the value are released. Any
+    // other function that returns a string pins it (see is_string_valued).
+    // Same for an array-returning function.
+    VarType ret_ref = ctx.current_ret_is_string ? VarType::STRING :
+                      (ctx.current_ret_is_array ? VarType::ARRAY : VarType::LONG);
+    emit_ref_retain_i64(ctx, ret_ref, val);
+    pin_if_ref(ctx, _exp, val, ret_ref);
+
+    if (ctx.current_ret_is_pointer) {
+        string pointer = llvm_coerce(ctx, val, etype, VarType::POINTER);
+        ctx.emit_release_all_scopes();
+        release_pending_ref_temps(ctx);
+        ctx.out << "  ret ptr " << pointer << "\n";
+        ctx.terminated = true;
+        return;
+    }
+
+    // If returning a CLASS, retain it before releasing local scopes
+    if (ctx.current_ret_is_class) {
+        string ret_ptr = ctx.fresh("ret.class.ptr");
+        ctx.out << "  " << ret_ptr << " = inttoptr i64 " << val << " to ptr\n";
+        // A new or returned instance already carries the caller's reference.
+        if (!is_class_returning_call(ctx, _exp))
+            ctx.out << "  call void @_dorothy_retain(ptr " << ret_ptr << ")\n";
+    }
+
+    if (is_float_type(ctx.current_method_ret_type)) {
+        val = llvm_coerce(ctx, val, etype, VarType::DOUBLE);
+        ctx.emit_release_all_scopes();
+        release_pending_ref_temps(ctx);
+        ctx.out << "  ret double " << val << "\n";
+        ctx.terminated = true;
+        return;
+    }
+
+    ctx.emit_release_all_scopes();
+    release_pending_ref_temps(ctx);
+
+    // Non-floating methods and non-main functions return i64.
     if (is_float_type(etype)) {
         string conv = ctx.fresh("ret.i64");
         ctx.out << "  " << conv << " = fptosi double " << val << " to i64\n";
@@ -528,15 +2684,28 @@ prepareCallArgs(LLVMGenCtx& ctx, const std::string& id,
                 string ptr = ctx.struct_field_ptrs[varname][leaf.path];
                 string val = ctx.fresh("arg.field");
                 ctx.out << "  " << val << " = load " << tstr << ", ptr " << ptr << "\n";
+                if (is_owned_ref_type(leaf.type) && later_args_may_release(ctx, args, i))
+                    hold_ref(ctx, val, leaf.type);
                 result.push_back({tstr, val});
             }
         } else {
             string val = args[i]->llvm_rval(ctx);
+            // Foreign code may keep an instance it was given: never release that one.
+            if (ctx.defined_funcs.count(id)) own_class_temporary(ctx, args[i], val);
+            hold_argument(ctx, args, i, val);
             VarType src_c = args[i]->llvm_etype(ctx);
             if (pit != ctx.func_param_info.end() && i < (int)pit->second.size()) {
                 VarType tgt = pit->second[i].type;
-                val = llvm_coerce(ctx, val, src_c, tgt);
-                result.push_back({llvm_type_str(tgt), val});
+                if (tgt == VarType::CLASS || tgt == VarType::STRING || tgt == VarType::ARRAY || tgt == VarType::POINTER) {
+                    pin_if_ref(ctx, args[i], val, tgt);
+                    string r = ctx.fresh("arg.ptr");
+                    ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
+                    result.push_back({"ptr", r});
+                } else {
+                    pin_if_ref(ctx, args[i], val, tgt);
+                    val = llvm_coerce(ctx, val, src_c, tgt);
+                    result.push_back({llvm_type_str(tgt), val});
+                }
             } else {
                 result.push_back({"i64", val});
             }
@@ -550,31 +2719,70 @@ prepareCallArgs(LLVMGenCtx& ctx, const std::string& id,
 void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
     if (ctx.func_return_struct.count(_id))
         throw CompileError(("struct-returning function result must be assigned to a struct variable: " + _id).c_str());
-    string reg = ctx.fresh("call");
-    bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
+    RefTempScope temps(ctx);
+    // C-imported function: use correct signature with C arg promotions
+    auto cit = ctx.c_imported_funcs.find(_id);
+    if (cit != ctx.c_imported_funcs.end()) {
+        emitCImportedCall(ctx, _id, cit->second, _args);
+        temps.flush();
+        return;
+    }
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
+    emit_call_site(ctx, _id, location);
+    string reg = ctx.fresh("call");
+    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
+                         (ctx.func_return_float.count(_id) ? "double" : "i64");
+    bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
     if (is_imported) {
-        ctx.out << "  " << reg << " = call i64 (...) @" << _id << "(";
+        ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
     } else {
-        ctx.out << "  " << reg << " = call i64 @" << _id << "(";
+        ctx.out << "  " << reg << " = call " << return_type << " @" << _id << "(";
     }
     for (int i = 0; i < (int)prepared.size(); i++) {
         if (i > 0) ctx.out << ", ";
         ctx.out << prepared[i].first << " " << prepared[i].second;
     }
     ctx.out << ")\n";
+
+    if (ctx.func_return_class.count(_id)) {
+        string ret_ptr = ctx.fresh("unused.class.ptr");
+        ctx.out << "  " << ret_ptr << " = inttoptr i64 " << reg << " to ptr\n";
+        ctx.out << "  call void @_dorothy_release(ptr " << ret_ptr << ")\n";
+    }
+    if (ctx.func_return_string.count(_id) && return_type == "i64") track_str_temp_i64(ctx, reg);
+    if (ctx.func_return_array.count(_id) && return_type == "i64") track_temp_i64(ctx, reg, VarType::ARRAY);
+    temps.flush();
 }
 
 // ===== ExpressionSt =====
 
-void ExpressionSt::llvm_emit(LLVMGenCtx& ctx) { _exp->llvm_rval(ctx); }
+void ExpressionSt::llvm_emit(LLVMGenCtx& ctx) {
+    RefTempScope temps(ctx);
+    string val = _exp->llvm_rval(ctx);
+    if (is_class_returning_call(ctx, _exp)) {
+        string ret_ptr = ctx.fresh("unused.class.ptr");
+        ctx.out << "  " << ret_ptr << " = inttoptr i64 " << val << " to ptr\n";
+        ctx.out << "  call void @_dorothy_release(ptr " << ret_ptr << ")\n";
+    }
+    temps.flush();
+}
 
 // ===== Function =====
 
 void Function::llvm_pre_register(LLVMGenCtx& ctx) {
-    if (!_ret_struct_name.empty())
+    if (_ret_type == VarType::STRUCT && !_ret_struct_name.empty())
         ctx.func_return_struct[_id] = _ret_struct_name;
+    if (_ret_type == VarType::CLASS)
+        ctx.func_return_class.insert(_id);
+    if (_ret_type == VarType::POINTER)
+        ctx.func_return_pointer.insert(_id);
+    if (_ret_type == VarType::STRING && !isImport())
+        ctx.func_return_string.insert(_id);
+    if (_ret_type == VarType::ARRAY && !isImport())
+        (ctx.func_return_array[_id] = _return_type_info).base_type = VarType::ARRAY;
+    if (_id != "main" && _receiver_struct.empty() && is_float_type(_ret_type))
+        ctx.func_return_float.insert(_id);
     vector<ParamInfo> pinfo;
     vector<VarType> flat_types;
     for (auto* arg : _args) {
@@ -591,25 +2799,48 @@ void Function::llvm_pre_register(LLVMGenCtx& ctx) {
 }
 
 void Function::llvm_emit(LLVMGenCtx& ctx) {
+    emit_all_classes(ctx);
+    if (_body) _body->collect_strings(ctx);
+
     ctx.vars.clear();
     ctx.var_types.clear();
     ctx.const_vars.clear();
+    clear_array_vars(ctx);
     ctx.struct_field_ptrs.clear();
     ctx.struct_var_types.clear();
     ctx.struct_subfield_types.clear();
+    ctx.class_var_types.clear();
     ctx.this_var.clear();
+    ctx.this_ptr_reg.clear();
+    ctx.this_class.clear();
     ctx.sret_field_ptrs.clear();
-    ctx.current_ret_struct = _ret_struct_name;
+    ctx.current_ret_struct = (_ret_type == VarType::STRUCT) ? _ret_struct_name : "";
+    ctx.current_ret_is_class = (_ret_type == VarType::CLASS);
+    ctx.current_ret_is_pointer = (_ret_type == VarType::POINTER);
+    ctx.current_ret_is_string = (_ret_type == VarType::STRING);
+    ctx.current_ret_is_array = (_ret_type == VarType::ARRAY);
+    // Free functions return i64 unless declared float/double (main always returns i32).
+    if (!_receiver_struct.empty())
+        ctx.current_method_ret_type = canonical_type(_ret_type);
+    else if (_id != "main" && is_float_type(_ret_type))
+        ctx.current_method_ret_type = VarType::DOUBLE;
+    else
+        ctx.current_method_ret_type = VarType::LONG;
     ctx.terminated = false;
     ctx.current_function = _id;
+    ctx.scopes.clear();
+    ctx.ref_temps.clear();
+    ctx.push_scope();
 
     bool is_main = (_id == "main");
-    bool returns_struct = !_ret_struct_name.empty();
+    bool returns_struct = (_ret_type == VarType::STRUCT && !_ret_struct_name.empty());
 
     // Register signatures (also done by pre_register, but ensure consistency)
     llvm_pre_register(ctx);
 
-    string ret_llvm = is_main ? "i32" : (returns_struct ? "void" : "i64");
+    string ret_llvm = is_main ? "i32" : (returns_struct ? "void" :
+        (ctx.current_ret_is_pointer ? "ptr" :
+         (is_float_type(ctx.current_method_ret_type) ? "double" : "i64")));
 
     // Build LLVM param list: [sret ptrs...] [expanded field params...]
     vector<pair<string, string>> llvm_params;
@@ -620,6 +2851,18 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
             string reg = "%sret." + to_string(fi);
             llvm_params.push_back({"ptr", reg});
             ctx.sret_field_ptrs.push_back(reg);
+        }
+    }
+
+    if (!_receiver_struct.empty()) {
+        int receiver_index = 0;
+        ctx.this_var = "$this";
+        ctx.struct_var_types["$this"] = _receiver_struct;
+        register_struct_subfields(ctx, "$this", _receiver_struct);
+        for (auto &leaf : get_leaf_fields(_receiver_struct)) {
+            string reg = "%receiver." + to_string(receiver_index++);
+            llvm_params.push_back({"ptr", reg});
+            ctx.struct_field_ptrs["$this"][leaf.path] = reg;
         }
     }
 
@@ -641,6 +2884,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
         ctx.out << llvm_params[i].first << " " << llvm_params[i].second;
     }
     ctx.out << ") {\nentry:\n";
+    FunctionBodyBuffer body_buffer(ctx);
 
     // Allocate and initialize parameters
     flat_idx = 0;
@@ -652,13 +2896,17 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
             if (arg->isConst()) ctx.const_vars.insert(pname);
             // Allocate all leaf fields (recursive) and populate subfield types
             alloc_struct_fields(ctx, pname, sname, "");
-            // Overwrite zero-initialized values with parameter values
+            // Overwrite zero-initialized values with parameter values. The
+            // parameter is a copy of the caller's struct: it owns a reference
+            // to each reference leaf until the function returns.
             for (auto& leaf : get_leaf_fields(sname)) {
                 string tstr = llvm_type_str(leaf.type);
                 string ptr = ctx.struct_field_ptrs[pname][leaf.path];
                 string flat_reg = "%param." + to_string(flat_idx++);
+                emit_ref_retain(ctx, leaf.type, flat_reg);
                 ctx.out << "  store " << tstr << " " << flat_reg << ", ptr " << ptr << "\n";
             }
+            register_struct_var(ctx, pname, sname);
         } else {
             arg->llvm_param(ctx, "%param." + to_string(flat_idx++));
         }
@@ -667,34 +2915,189 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     _body->llvm_emit(ctx);
 
     if (!ctx.terminated) {
+        ctx.pop_scope();
         if (returns_struct)
             ctx.out << "  ret void\n";
         else
-            ctx.out << (is_main ? "  ret i32 0\n" : "  ret i64 0\n");
+            ctx.out << "  ret " << ret_llvm << (ret_llvm == "ptr" ? " null\n" : (ret_llvm == "double" ? " 0.0\n" : " 0\n"));
     }
-
+    body_buffer.finish();
     ctx.out << "}\n\n";
+}
+
+// ===== ImportCHeader =====
+
+void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
+    auto funcs = parse_c_header_funcs(_header_path);
+    for (auto& pair : funcs) {
+        const auto& name = pair.first;
+        auto& info = pair.second;
+        if (ctx.c_imported_funcs.count(name)) continue;
+        ctx.c_imported_funcs[name] = info;
+        ctx.out << "declare " << info.ret_type << " @" << name << "(";
+        for (int i = 0; i < (int)info.param_types.size(); i++) {
+            if (i > 0) ctx.out << ", ";
+            ctx.out << info.param_types[i];
+        }
+        if (info.is_variadic) {
+            if (!info.param_types.empty()) ctx.out << ", ";
+            ctx.out << "...";
+        }
+        ctx.out << ")\n";
+    }
+    ctx.out << "\n";
 }
 
 // ===== ImportFunction =====
 
 void ImportFunction::llvm_emit(LLVMGenCtx& ctx) {
+    // Skip if already declared via a C header import
+    if (ctx.c_imported_funcs.count(_id)) return;
     ctx.out << "declare i64 @" << _id << "(...)\n\n";
 }
 
 // ===== Assign =====
 
+// Store `expr` (already evaluated to `val`) into an array element through
+// `call` (push or set, whose argument list is completed here). The runtime
+// retains the value when the array owns elements of its kind; a reference
+// the array does not track is pinned, and a class returned at +1 by a call is
+// handed to the array.
+static void emit_array_store(LLVMGenCtx &ctx, Expression *array, Expression *expr,
+                             const string &val, const string &call) {
+    int kind = array_elem_kind(ctx, array);
+    int value_kind = value_ref_kind(ctx, expr);
+    bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, expr);
+    if (value_kind != kElemOther && value_kind != kind && !returned_class)
+        emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), val);
+    VarType et = expr->llvm_etype(ctx);
+    string val_i64 = val;
+    if (et == VarType::DOUBLE || et == VarType::FLOAT) {
+        val_i64 = ctx.fresh("elem.bitcast");
+        ctx.out << "  " << val_i64 << " = bitcast double " << val << " to i64\n";
+    }
+    ctx.out << "  " << call << "i64 " << val_i64 << ", i64 " << kind << ")\n";
+    if (returned_class && kind == kElemClass) emit_ref_release_i64(ctx, VarType::CLASS, val);
+}
+
 string Assign::llvm_rval(LLVMGenCtx& ctx) {
     const string& varname = _leftside->getVarName();
     if (!varname.empty() && ctx.const_vars.count(varname))
         throw CompileError(("cannot assign to constant: " + varname).c_str());
-    string ptr = _leftside->llvm_lval(ctx);
+
+    auto* ai = dynamic_cast<ArrayIndex*>(_leftside);
+    if (ai) {
+        const string vname = indexed_variable(ai->getPointer());
+        bool array_var = ctx.var_types.count(vname) && ctx.var_types[vname] == VarType::ARRAY;
+        if (array_var || (ai->getPointer() && ai->getPointer()->llvm_declared_type(ctx) == VarType::ARRAY)) {
+            string arr_ptr;
+            if (array_var) {
+                arr_ptr = ctx.fresh("arr.load");
+                ctx.out << "  " << arr_ptr << " = load ptr, ptr " << ctx.vars[vname] << "\n";
+            } else {
+                string base = ai->getPointer()->llvm_rval(ctx);
+                arr_ptr = ctx.fresh("arr.ptr");
+                ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
+            }
+            if (may_release(ctx, ai->getIndex()) || may_release(ctx, _expr))
+                hold_ref(ctx, arr_ptr, VarType::ARRAY);
+            string idx = ai->getIndex()->llvm_rval(ctx);
+            string val = _expr->llvm_rval(ctx);
+            emit_array_store(ctx, ai->getPointer(), _expr, val,
+                             "call void @_dorothy_array_set(ptr " + arr_ptr + ", i64 " + idx + ", ");
+            return val;
+        }
+    }
+
+    vector<string> owners;
+    string ptr;
+    bool weak_field = false;
+    auto member = dynamic_cast<MemberAccess *>(_leftside);
+    auto receiver = member ? resolve_expr_type(ctx, member->getObject()) : TypeInfo{};
+    if (member && receiver.base_type == VarType::STRUCT) {
+        auto fields = struct_receiver_fields(ctx, member->getObject(), &owners);
+        auto field = fields.find(member->getMember());
+        if (field == fields.end()) throw CompileError("struct fields must be assigned field-by-field");
+        ptr = field->second;
+    } else if (member && receiver.base_type == VarType::CLASS && g_class_defs.count(receiver.type_name)) {
+        const auto &definition = g_class_defs.at(receiver.type_name);
+        int field = definition.fieldIndex(member->getMember());
+        if (field < 0) throw CompileError("unknown assignment field");
+        if (definition.fields[field].type == VarType::STRUCT)
+            throw CompileError("struct fields must be assigned field-by-field");
+        weak_field = definition.fields[field].is_weak;
+        string value = member->getObject()->llvm_rval(ctx);
+        string object = ctx.fresh("assign.owner");
+        ctx.out << "  " << object << " = inttoptr i64 " << value << " to ptr\n";
+        ctx.out << "  call void @_dorothy_check_null(ptr " << object << ")\n";
+        pin_class_owner(ctx, member->getObject(), object, owners);
+        ptr = ctx.fresh("assign.field");
+        ctx.out << "  " << ptr << " = getelementptr %class." << receiver.type_name
+                << ", ptr " << object << ", i32 0, i32 " << (field + kClassFieldBase) << "\n";
+    } else ptr = _leftside->llvm_lval(ctx);
     string val = _expr->llvm_rval(ctx);  // in canonical form
-    VarType src_canonical = _expr->llvm_etype(ctx);
     VarType tgt_declared = _leftside->llvm_declared_type(ctx);
+    if (tgt_declared == VarType::CLASS) {
+        // Only a variable itself (not `v.field`) is checked here; fields are
+        // checked by the null-safety pass.
+        if (dynamic_cast<NullExp*>(_expr) && dynamic_cast<Variable*>(_leftside)) {
+            if (!varname.empty() && ctx.class_var_nullable.count(varname) && !ctx.class_var_nullable[varname]) {
+                throw CompileError(("cannot assign null to non-nullable variable: " + varname).c_str());
+            }
+        }
+        string ptr_val = ctx.fresh("assign.ptr");
+        ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
+        bool rhs_is_new_or_returned = is_class_returning_call(ctx, _expr);
+        string old_val = ctx.fresh("old.ptr");
+        if (weak_field) {
+            // A weak field keeps the memory, not the object, alive. A +1
+            // value from a call is released once the field refers to it.
+            ctx.out << "  call void @_dorothy_weak_retain(ptr " << ptr_val << ")\n";
+            ctx.out << "  " << old_val << " = load ptr, ptr " << ptr << "\n";
+            ctx.out << "  store ptr " << ptr_val << ", ptr " << ptr << "\n";
+            ctx.out << "  call void @_dorothy_weak_release(ptr " << old_val << ")\n";
+            if (rhs_is_new_or_returned)
+                ctx.out << "  call void @_dorothy_release(ptr " << ptr_val << ")\n";
+            release_class_owners(ctx, owners);
+            return val;
+        }
+        if (!rhs_is_new_or_returned) {
+            ctx.out << "  call void @_dorothy_retain(ptr " << ptr_val << ")\n";
+        }
+        ctx.out << "  " << old_val << " = load ptr, ptr " << ptr << "\n";
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ptr << "\n";
+        ctx.out << "  call void @_dorothy_release(ptr " << old_val << ")\n";
+        release_class_owners(ctx, owners);
+        return val;
+    }
+    if (tgt_declared == VarType::STRING || tgt_declared == VarType::ARRAY) {
+        // Variables, class fields and struct fields own their value. Any
+        // other slot is untracked, so its value is pinned.
+        auto variable = dynamic_cast<Variable *>(_leftside);
+        bool owned = (variable && ctx.vars.count(varname) && ctx.var_types.count(varname) &&
+                      ctx.var_types[varname] == tgt_declared) ||
+                     (member && (receiver.base_type == VarType::CLASS ||
+                                 receiver.base_type == VarType::STRUCT));
+        string ptr_val = ctx.fresh(tgt_declared == VarType::STRING ? "assign.str" : "assign.arr");
+        ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
+        emit_ref_retain(ctx, tgt_declared, ptr_val);
+        if (owned) {
+            string old_val = ctx.fresh(tgt_declared == VarType::STRING ? "old.str" : "old.arr");
+            ctx.out << "  " << old_val << " = load ptr, ptr " << ptr << "\n";
+            ctx.out << "  store ptr " << ptr_val << ", ptr " << ptr << "\n";
+            emit_ref_release(ctx, tgt_declared, old_val);
+        } else {
+            ctx.out << "  store ptr " << ptr_val << ", ptr " << ptr << "\n";
+        }
+        release_class_owners(ctx, owners);
+        return val;
+    }
+    pin_if_ref(ctx, _expr, val, tgt_declared);
+    VarType src_canonical = _expr->llvm_etype(ctx);
     string tstr = llvm_type_str(tgt_declared);
     string store_val = llvm_coerce(ctx, val, src_canonical, tgt_declared);
     ctx.out << "  store " << tstr << " " << store_val << ", ptr " << ptr << "\n";
+    release_class_owners(ctx, owners);
     return val;  // return canonical source value for chained assignment
 }
 
@@ -720,6 +3123,23 @@ static string emitBinOp(LLVMGenCtx& ctx, Expression* left, Expression* right,
 }
 
 string AddExp::llvm_rval(LLVMGenCtx& ctx) {
+    VarType lt = _left->llvm_etype(ctx);
+    VarType rt = _right->llvm_etype(ctx);
+    if (lt == VarType::STRING || rt == VarType::STRING) {
+        string l = _left->llvm_rval(ctx);
+        hold_across(ctx, _left, l, _right);
+        string r = _right->llvm_rval(ctx);
+        string l_ptr = ctx.fresh("str.l");
+        string r_ptr = ctx.fresh("str.r");
+        ctx.out << "  " << l_ptr << " = inttoptr i64 " << l << " to ptr\n";
+        ctx.out << "  " << r_ptr << " = inttoptr i64 " << r << " to ptr\n";
+        string res_ptr = ctx.fresh("str.concat");
+        ctx.out << "  " << res_ptr << " = call ptr @_dorothy_str_concat(ptr " << l_ptr << ", ptr " << r_ptr << ")\n";
+        track_str_temp(ctx, res_ptr);
+        string res_i64 = ctx.fresh("str.concat.i64");
+        ctx.out << "  " << res_i64 << " = ptrtoint ptr " << res_ptr << " to i64\n";
+        return res_i64;
+    }
     return emitBinOp(ctx, _left, _right, "add", "fadd");
 }
 
@@ -744,13 +3164,24 @@ string ModExp::llvm_rval(LLVMGenCtx& ctx) {
 static string emitCmp(LLVMGenCtx& ctx, Expression* left, Expression* right,
                       const string& ipred, const string& fpred) {
     string l = left->llvm_rval(ctx);
+    own_class_temporary(ctx, left, l);
+    hold_across(ctx, left, l, right);
     string r = right->llvm_rval(ctx);
+    own_class_temporary(ctx, right, r);
     VarType lt = left->llvm_etype(ctx);
     VarType rt = right->llvm_etype(ctx);
     VarType et = promote_canonical(lt, rt);
     string cmp = ctx.fresh("cmp");
     string reg = ctx.fresh();
-    if (et == VarType::DOUBLE) {
+    if (et == VarType::STRING && !dynamic_cast<NullExp *>(left) && !dynamic_cast<NullExp *>(right)) {
+        string l_ptr = ctx.fresh("str.cmp.l");
+        string r_ptr = ctx.fresh("str.cmp.r");
+        ctx.out << "  " << l_ptr << " = inttoptr i64 " << l << " to ptr\n";
+        ctx.out << "  " << r_ptr << " = inttoptr i64 " << r << " to ptr\n";
+        string diff = ctx.fresh("str.diff");
+        ctx.out << "  " << diff << " = call i32 @_dorothy_str_cmp(ptr " << l_ptr << ", ptr " << r_ptr << ")\n";
+        ctx.out << "  " << cmp << " = icmp " << ipred << " i32 " << diff << ", 0\n";
+    } else if (et == VarType::DOUBLE) {
         if (lt != VarType::DOUBLE) l = llvm_promote_to_double(ctx, l, lt);
         if (rt != VarType::DOUBLE) r = llvm_promote_to_double(ctx, r, rt);
         ctx.out << "  " << cmp << " = fcmp " << fpred << " double " << l << ", " << r << "\n";
@@ -759,6 +3190,46 @@ static string emitCmp(LLVMGenCtx& ctx, Expression* left, Expression* right,
     }
     ctx.out << "  " << reg << " = zext i1 " << cmp << " to i64\n";
     return reg;
+}
+
+// An i1 that tells whether the operand of a logical expression is not zero.
+static string emit_truth(LLVMGenCtx& ctx, Expression* operand) {
+    string value = operand->llvm_rval(ctx);
+    string truth = ctx.fresh("truth");
+    if (operand->llvm_etype(ctx) == VarType::DOUBLE)
+        ctx.out << "  " << truth << " = fcmp une double " << value << ", 0.0\n";
+    else
+        ctx.out << "  " << truth << " = icmp ne i64 " << value << ", 0\n";
+    return truth;
+}
+
+string LogicalExp::llvm_rval(LLVMGenCtx& ctx) {
+    string left = emit_truth(ctx, _left);
+    string result = ctx.fresh("logical");
+    if (_op == NOT) {
+        string inverted = ctx.fresh("not");
+        ctx.out << "  " << inverted << " = xor i1 " << left << ", true\n";
+        ctx.out << "  " << result << " = zext i1 " << inverted << " to i64\n";
+        return result;
+    }
+    string slot = ctx.fresh("logical.slot");
+    string right_label = ctx.freshLabel("logical.right"), end_label = ctx.freshLabel("logical.end");
+    ctx.allocas() << "  " << slot << " = alloca i1\n";
+    ctx.out << "  store i1 " << left << ", ptr " << slot << "\n";
+    ctx.out << "  br i1 " << left << ", label %" << (_op == AND ? right_label : end_label)
+            << ", label %" << (_op == AND ? end_label : right_label) << "\n";
+    ctx.startBlock(right_label);
+    // The right side may not run, so its temporaries cannot outlive this block.
+    RefTempScope temps(ctx);
+    string right = emit_truth(ctx, _right);
+    ctx.out << "  store i1 " << right << ", ptr " << slot << "\n";
+    temps.flush();
+    ctx.out << "  br label %" << end_label << "\n";
+    ctx.startBlock(end_label);
+    string value = ctx.fresh("logical.value");
+    ctx.out << "  " << value << " = load i1, ptr " << slot << "\n";
+    ctx.out << "  " << result << " = zext i1 " << value << " to i64\n";
+    return result;
 }
 
 string EQExp::llvm_rval(LLVMGenCtx& ctx) {
@@ -801,41 +3272,148 @@ static VarType member_field_type(LLVMGenCtx& ctx, const string& varname,
 }
 
 string MemberAccess::llvm_rval(LLVMGenCtx& ctx) {
-    string varname = resolve_struct_var(ctx, _object->getVarName());
-    string path = getFieldPath();
-    string ptr = ctx.struct_field_ptrs[varname][path];
-    if (ptr.empty())
-        throw CompileError(("struct field '" + path + "' is a struct type and cannot be used as a primitive value").c_str());
-    VarType ftype = member_field_type(ctx, varname, path);
-    string tstr = llvm_type_str(ftype);
-    string reg = ctx.fresh(varname + "_" + path);
-    ctx.out << "  " << reg << " = load " << tstr << ", ptr " << ptr << "\n";
+    if (_member == "length" || _member == "size") {
+        auto* var_expr_check = dynamic_cast<Variable*>(_object);
+        if (var_expr_check && ctx.var_types.count(var_expr_check->getVarName()) && ctx.var_types[var_expr_check->getVarName()] == VarType::ARRAY) {
+            string loaded = ctx.fresh("arr.ptr");
+            ctx.out << "  " << loaded << " = load ptr, ptr " << ctx.vars[var_expr_check->getVarName()] << "\n";
+            string res = ctx.fresh("arr.len");
+            ctx.out << "  " << res << " = call i64 @_dorothy_array_size(ptr " << loaded << ")\n";
+            return res;
+        } else if (_object->llvm_declared_type(ctx) == VarType::ARRAY) {
+            string obj_i64 = _object->llvm_rval(ctx);
+            string arr_ptr = ctx.fresh("arr.ptr");
+            ctx.out << "  " << arr_ptr << " = inttoptr i64 " << obj_i64 << " to ptr\n";
+            string res = ctx.fresh("arr.len");
+            ctx.out << "  " << res << " = call i64 @_dorothy_array_size(ptr " << arr_ptr << ")\n";
+            return res;
+        }
+    }
+
+    string cname = resolve_expr_class_name(ctx, _object);
+    if (!cname.empty() && g_class_defs.count(cname)) {
+        string obj_ptr;
+        auto* this_expr = dynamic_cast<ThisExpr*>(_object);
+        auto* var_expr = dynamic_cast<Variable*>(_object);
+        if (this_expr || (var_expr && (var_expr->getVarName() == "$this" || var_expr->getVarName() == "this"))) {
+            obj_ptr = ctx.this_ptr_reg;
+        } else if (var_expr && ctx.class_var_types.count(var_expr->getVarName())) {
+            const string& varname = var_expr->getVarName();
+            string loaded = ctx.fresh("obj.ptr");
+            ctx.out << "  " << loaded << " = load ptr, ptr " << ctx.vars[varname] << "\n";
+            obj_ptr = loaded;
+        } else {
+            string obj_i64 = _object->llvm_rval(ctx);
+            own_class_temporary(ctx, _object, obj_i64);
+            obj_ptr = ctx.fresh("obj.ptr");
+            ctx.out << "  " << obj_ptr << " = inttoptr i64 " << obj_i64 << " to ptr\n";
+        }
+        ctx.out << "  call void @_dorothy_check_null(ptr " << obj_ptr << ")\n";
+
+        const auto& cdef = g_class_defs[cname];
+        int fidx = cdef.fieldIndex(_member);
+        if (fidx < 0) throw CompileError(("no field '" + _member + "' in class " + cname).c_str());
+        VarType ftype = cdef.fields[fidx].type;
+        if (cdef.fields[fidx].type == VarType::STRUCT)
+            throw CompileError("struct fields must be accessed or assigned field-by-field");
+        string fptr = ctx.fresh("field.ptr");
+        ctx.out << "  " << fptr << " = getelementptr %class." << cname
+                << ", ptr " << obj_ptr << ", i32 0, i32 " << (fidx + kClassFieldBase) << "\n";
+        if (ftype == VarType::CLASS || ftype == VarType::STRING || ftype == VarType::ARRAY || ftype == VarType::POINTER) {
+            string reg = ctx.fresh("field.ptr");
+            ctx.out << "  " << reg << " = load ptr, ptr " << fptr << "\n";
+            if (cdef.fields[fidx].is_weak) {
+                // A weak field reads null once its object has been destroyed.
+                string live = ctx.fresh("field.weak");
+                ctx.out << "  " << live << " = call ptr @_dorothy_weak_load(ptr " << reg << ")\n";
+                reg = live;
+            }
+            string r_i64 = ctx.fresh("field.i64");
+            ctx.out << "  " << r_i64 << " = ptrtoint ptr " << reg << " to i64\n";
+            return r_i64;
+        }
+        string tstr = llvm_type_str(ftype);
+        string reg = ctx.fresh(cname + "_" + _member);
+        ctx.out << "  " << reg << " = load " << tstr << ", ptr " << fptr << "\n";
+        return llvm_to_canonical(ctx, reg, ftype);
+    }
+
+    auto object = resolve_expr_type(ctx, _object);
+    if (object.base_type != VarType::STRUCT)
+        throw CompileError(("cannot access field '" + _member + "' on a primitive receiver").c_str());
+    auto fields = struct_receiver_fields(ctx, _object);
+    auto pointer = fields.find(_member);
+    if (pointer == fields.end())
+        throw CompileError(("struct field '" + _member + "' is a struct type and cannot be used as a primitive value").c_str());
+    VarType ftype = resolve_expr_type(ctx, this).base_type;
+    string reg = ctx.fresh("struct.field");
+    ctx.out << "  " << reg << " = load " << llvm_type_str(ftype) << ", ptr " << pointer->second << "\n";
+    if (ftype == VarType::CLASS || ftype == VarType::STRING || ftype == VarType::ARRAY || ftype == VarType::POINTER) {
+        string value = ctx.fresh("field.i64");
+        ctx.out << "  " << value << " = ptrtoint ptr " << reg << " to i64\n";
+        return value;
+    }
     return llvm_to_canonical(ctx, reg, ftype);
 }
 
 string MemberAccess::llvm_lval(LLVMGenCtx& ctx) {
-    string varname = resolve_struct_var(ctx, _object->getVarName());
-    string path = getFieldPath();
-    string ptr = ctx.struct_field_ptrs[varname][path];
-    if (ptr.empty())
-        throw CompileError(("struct field '" + path + "' is a struct type; assign field-by-field").c_str());
-    return ptr;
-}
+    string cname = resolve_expr_class_name(ctx, _object);
+    if (!cname.empty() && g_class_defs.count(cname)) {
+        string obj_ptr;
+        auto* this_expr = dynamic_cast<ThisExpr*>(_object);
+        auto* var_expr = dynamic_cast<Variable*>(_object);
+        if (this_expr || (var_expr && (var_expr->getVarName() == "$this" || var_expr->getVarName() == "this"))) {
+            obj_ptr = ctx.this_ptr_reg;
+        } else if (var_expr && ctx.class_var_types.count(var_expr->getVarName())) {
+            const string& varname = var_expr->getVarName();
+            string loaded = ctx.fresh("obj.ptr");
+            ctx.out << "  " << loaded << " = load ptr, ptr " << ctx.vars[varname] << "\n";
+            obj_ptr = loaded;
+        } else {
+            string obj_i64 = _object->llvm_rval(ctx);
+            obj_ptr = ctx.fresh("obj.ptr");
+            ctx.out << "  " << obj_ptr << " = inttoptr i64 " << obj_i64 << " to ptr\n";
+        }
+        ctx.out << "  call void @_dorothy_check_null(ptr " << obj_ptr << ")\n";
 
-VarType MemberAccess::llvm_etype(LLVMGenCtx& ctx) const {
-    string varname = resolve_struct_var(ctx, _object->getVarName());
-    return canonical_type(member_field_type(ctx, varname, getFieldPath()));
+        const auto& cdef = g_class_defs[cname];
+        int fidx = cdef.fieldIndex(_member);
+        if (fidx < 0) throw CompileError(("no field '" + _member + "' in class " + cname).c_str());
+        if (cdef.fields[fidx].type == VarType::STRUCT)
+            throw CompileError("struct fields must be accessed or assigned field-by-field");
+        string fptr = ctx.fresh("field.ptr");
+        ctx.out << "  " << fptr << " = getelementptr %class." << cname
+                << ", ptr " << obj_ptr << ", i32 0, i32 " << (fidx + kClassFieldBase) << "\n";
+        return fptr;
+    }
+
+    auto object = resolve_expr_type(ctx, _object);
+    if (object.base_type != VarType::STRUCT)
+        throw CompileError(("cannot access field '" + _member + "' on a primitive receiver").c_str());
+    auto fields = struct_receiver_fields(ctx, _object);
+    auto pointer = fields.find(_member);
+    if (pointer == fields.end())
+        throw CompileError(("struct field '" + _member + "' is a struct type; assign field-by-field").c_str());
+    return pointer->second;
 }
 
 VarType MemberAccess::llvm_declared_type(LLVMGenCtx& ctx) const {
-    string varname = resolve_struct_var(ctx, _object->getVarName());
-    return member_field_type(ctx, varname, getFieldPath());
+    return resolve_expr_type(ctx, this).base_type;
+}
+
+VarType MemberAccess::llvm_etype(LLVMGenCtx& ctx) const {
+    return canonical_type(llvm_declared_type(ctx));
 }
 
 // ===== ThisExpr =====
 
 string ThisExpr::llvm_rval(LLVMGenCtx& ctx) {
-    throw CompileError("'this' cannot be used as a standalone rvalue");
+    if (!ctx.this_ptr_reg.empty()) {
+        string r = ctx.fresh("this.i64");
+        ctx.out << "  " << r << " = ptrtoint ptr " << ctx.this_ptr_reg << " to i64\n";
+        return r;
+    }
+    throw CompileError("'this' cannot be used as a standalone rvalue in this context");
 }
 
 string ThisExpr::llvm_lval(LLVMGenCtx& ctx) {
@@ -845,22 +3423,46 @@ string ThisExpr::llvm_lval(LLVMGenCtx& ctx) {
 // ===== FloatExp =====
 
 string FloatExp::llvm_rval(LLVMGenCtx& ctx) {
-    // Emit as a double literal; LLVM requires hex float or decimal for doubles.
+    // Exact IEEE-754 hex literals stay valid even for integral values such as 2.0.
+    std::uint64_t bits;
+    std::memcpy(&bits, &_float_val, sizeof(bits));
+    std::ostringstream literal;
+    literal << "0x" << std::uppercase << std::hex << std::setw(16) << std::setfill('0') << bits;
     string reg = ctx.fresh("flit");
-    ctx.out << "  " << reg << " = fadd double 0.0, " << _float_val << "\n";
+    ctx.out << "  " << reg << " = fadd double 0.0, " << literal.str() << "\n";
     return reg;
 }
 
 // ===== Variable =====
+
+VarType Variable::llvm_declared_type(LLVMGenCtx& ctx) const {
+    if (ctx.class_var_types.count(_id)) return VarType::CLASS;
+    auto it = ctx.var_types.find(_id);
+    return (it != ctx.var_types.end()) ? it->second : VarType::LONG;
+}
 
 string Variable::llvm_rval(LLVMGenCtx& ctx) {
     auto it = ctx.vars.find(_id);
     if (it == ctx.vars.end()) {
         if (ctx.struct_var_types.count(_id))
             throw CompileError(("struct variable cannot be used as a value: " + _id).c_str());
+        if (_id == "$this" || _id == "this") {
+            if (!ctx.this_ptr_reg.empty()) {
+                string r = ctx.fresh("this.i64");
+                ctx.out << "  " << r << " = ptrtoint ptr " << ctx.this_ptr_reg << " to i64\n";
+                return r;
+            }
+        }
         throw CompileError(("undefined variable: " + _id).c_str());
     }
     VarType declared = llvm_declared_type(ctx);
+    if (declared == VarType::CLASS || declared == VarType::STRING || declared == VarType::ARRAY || declared == VarType::POINTER) {
+        string reg = ctx.fresh(_id + ".ptr");
+        ctx.out << "  " << reg << " = load ptr, ptr " << it->second << "\n";
+        string int_reg = ctx.fresh(_id + ".i64");
+        ctx.out << "  " << int_reg << " = ptrtoint ptr " << reg << " to i64\n";
+        return int_reg;
+    }
     string tstr = llvm_type_str(declared);
     string reg = ctx.fresh(_id);
     ctx.out << "  " << reg << " = load " << tstr << ", ptr " << it->second << "\n";
@@ -879,26 +3481,108 @@ string Variable::llvm_lval(LLVMGenCtx& ctx) {
 
 // ===== ArrayIndex =====
 
+VarType ArrayIndex::llvm_declared_type(LLVMGenCtx& ctx) const {
+    if (_pointer->llvm_declared_type(ctx) == VarType::POINTER) return VarType::LONG;
+    auto indexed = resolve_expr_type(ctx, _pointer);
+    if (indexed.base_type == VarType::ARRAY) return indexed.get_element_type().base_type;
+    // Indexing a string reads a byte, whatever an array of the same name held.
+    if (indexed.base_type == VarType::STRING) return VarType::CHAR;
+    auto it = ctx.array_elem_types.find(indexed_variable(_pointer));
+    if (it != ctx.array_elem_types.end()) return it->second;
+    return VarType::CHAR;
+}
+
+VarType ArrayIndex::llvm_etype(LLVMGenCtx& ctx) const {
+    return canonical_type(llvm_declared_type(ctx));
+}
+
 string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
-    string base = _pointer->llvm_rval(ctx);
+    const string varname = indexed_variable(_pointer);
+    if (ctx.var_types.count(varname) && ctx.var_types[varname] == VarType::ARRAY) {
+        string loaded_arr = ctx.fresh("arr.load");
+        ctx.out << "  " << loaded_arr << " = load ptr, ptr " << ctx.vars[varname] << "\n";
+        if (may_release(ctx, _index)) hold_ref(ctx, loaded_arr, VarType::ARRAY);
+        string idx = _index->llvm_rval(ctx);
+        string raw_val = ctx.fresh("arr.get");
+        ctx.out << "  " << raw_val << " = call i64 @_dorothy_array_get(ptr " << loaded_arr << ", i64 " << idx << ")\n";
+        VarType elem_type = llvm_declared_type(ctx);
+        if (elem_type == VarType::DOUBLE || elem_type == VarType::FLOAT) {
+            string dbl_reg = ctx.fresh("get.dbl");
+            ctx.out << "  " << dbl_reg << " = bitcast i64 " << raw_val << " to double\n";
+            return dbl_reg;
+        }
+        return raw_val;
+    }
+    if (_pointer->llvm_declared_type(ctx) == VarType::ARRAY) {
+        string base = _pointer->llvm_rval(ctx);
+        hold_across(ctx, _pointer, base, _index);
+        string arr_ptr = ctx.fresh("arr.ptr");
+        ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
+        string idx = _index->llvm_rval(ctx);
+        string raw_val = ctx.fresh("arr.get");
+        ctx.out << "  " << raw_val << " = call i64 @_dorothy_array_get(ptr " << arr_ptr << ", i64 " << idx << ")\n";
+        VarType elem_type = llvm_declared_type(ctx);
+        if (elem_type == VarType::DOUBLE || elem_type == VarType::FLOAT) {
+            string dbl_reg = ctx.fresh("get.dbl");
+            ctx.out << "  " << dbl_reg << " = bitcast i64 " << raw_val << " to double\n";
+            return dbl_reg;
+        }
+        return raw_val;
+    }
+
+    VarType elem_type = llvm_declared_type(ctx);
+    string tstr = llvm_type_str(elem_type);
+    string arr_ptr;
+    auto it = ctx.array_data_ptrs.find(varname);
+    if (it != ctx.array_data_ptrs.end()) {
+        arr_ptr = it->second;
+    } else {
+        string base = _pointer->llvm_rval(ctx);
+        hold_across(ctx, _pointer, base, _index);
+        arr_ptr = ctx.fresh("arr.ptr");
+        ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
+    }
     string idx = _index->llvm_rval(ctx);
-    string arr_ptr = ctx.fresh("arr.ptr");
     string elem_ptr = ctx.fresh("elem.ptr");
-    string reg = ctx.fresh();
-    ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
-    ctx.out << "  " << elem_ptr << " = getelementptr i64, ptr " << arr_ptr
+    ctx.out << "  " << elem_ptr << " = getelementptr " << tstr << ", ptr " << arr_ptr
             << ", i64 " << idx << "\n";
-    ctx.out << "  " << reg << " = load i64, ptr " << elem_ptr << "\n";
-    return reg;
+    string loaded = ctx.fresh();
+    ctx.out << "  " << loaded << " = load " << tstr << ", ptr " << elem_ptr << "\n";
+    if (is_float_type(elem_type)) {
+        if (elem_type == VarType::FLOAT) {
+            return llvm_promote_to_double(ctx, loaded, VarType::FLOAT);
+        }
+        return loaded;
+    }
+    if (elem_type == VarType::CHAR) {
+        string reg = ctx.fresh("zext");
+        ctx.out << "  " << reg << " = zext i8 " << loaded << " to i64\n";
+        return reg;
+    }
+    if (elem_type != VarType::LONG) {
+        string reg = ctx.fresh("sext");
+        ctx.out << "  " << reg << " = sext " << tstr << " " << loaded << " to i64\n";
+        return reg;
+    }
+    return loaded;
 }
 
 string ArrayIndex::llvm_lval(LLVMGenCtx& ctx) {
-    string base = _pointer->llvm_rval(ctx);
+    VarType elem_type = llvm_declared_type(ctx);
+    string tstr = llvm_type_str(elem_type);
+    const string varname = indexed_variable(_pointer);
+    string arr_ptr;
+    auto it = ctx.array_data_ptrs.find(varname);
+    if (it != ctx.array_data_ptrs.end()) {
+        arr_ptr = it->second;
+    } else {
+        string base = _pointer->llvm_rval(ctx);
+        arr_ptr = ctx.fresh("arr.ptr");
+        ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
+    }
     string idx = _index->llvm_rval(ctx);
-    string arr_ptr = ctx.fresh("arr.ptr");
     string elem_ptr = ctx.fresh("elem.ptr");
-    ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
-    ctx.out << "  " << elem_ptr << " = getelementptr i64, ptr " << arr_ptr
+    ctx.out << "  " << elem_ptr << " = getelementptr " << tstr << ", ptr " << arr_ptr
             << ", i64 " << idx << "\n";
     return elem_ptr;
 }
@@ -939,19 +3623,609 @@ string Access::llvm_lval(LLVMGenCtx& ctx) {
 string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
     if (ctx.func_return_struct.count(_id))
         throw CompileError(("struct-returning function result must be assigned to a struct variable: " + _id).c_str());
-    string reg = ctx.fresh("call");
-    bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
+    // C-imported function: use correct signature with C arg promotions
+    auto cit = ctx.c_imported_funcs.find(_id);
+    if (cit != ctx.c_imported_funcs.end())
+        return emitCImportedCall(ctx, _id, cit->second, _args);
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
+    emit_call_site(ctx, _id, location);
+    string reg = ctx.fresh("call");
+    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
+                         (ctx.func_return_float.count(_id) ? "double" : "i64");
+    bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
     if (is_imported) {
-        ctx.out << "  " << reg << " = call i64 (...) @" << _id << "(";
+        ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
     } else {
-        ctx.out << "  " << reg << " = call i64 @" << _id << "(";
+        ctx.out << "  " << reg << " = call " << return_type << " @" << _id << "(";
     }
     for (int i = 0; i < (int)prepared.size(); i++) {
         if (i > 0) ctx.out << ", ";
         ctx.out << prepared[i].first << " " << prepared[i].second;
     }
     ctx.out << ")\n";
+    if (return_type == "ptr") return llvm_to_canonical(ctx, reg, VarType::POINTER);
+    if (ctx.func_return_string.count(_id)) track_str_temp_i64(ctx, reg);
+    if (ctx.func_return_array.count(_id)) track_temp_i64(ctx, reg, VarType::ARRAY);
     return reg;
+}
+
+// ===== ClassInit =====
+
+string ClassInit::llvm_rval(LLVMGenCtx& ctx) {
+    if (!g_class_defs.count(_class_name))
+        throw CompileError(("undefined class: " + _class_name).c_str());
+    const auto& cdef = g_class_defs[_class_name];
+
+    // Allocate memory via malloc
+    string size_ptr = ctx.fresh("size.ptr");
+    ctx.out << "  " << size_ptr << " = getelementptr %class." << _class_name << ", ptr null, i32 1\n";
+    string size_i64 = ctx.fresh("size.i64");
+    ctx.out << "  " << size_i64 << " = ptrtoint ptr " << size_ptr << " to i64\n";
+    string raw_mem = ctx.fresh("raw.inst");
+    ctx.out << "  " << raw_mem << " = call ptr @malloc(i64 " << size_i64 << ")\n";
+
+    // Store vtable pointer into slot 0
+    string vtable_gep = ctx.fresh("vtable.slot");
+    ctx.out << "  " << vtable_gep << " = getelementptr %class." << _class_name
+            << ", ptr " << raw_mem << ", i32 0, i32 0\n";
+    ctx.out << "  store ptr @vtable." << _class_name << ", ptr " << vtable_gep << "\n";
+
+    // Store initial reference count = 1 into slot 1
+    string ref_slot = ctx.fresh("ref.slot");
+    ctx.out << "  " << ref_slot << " = getelementptr %class." << _class_name
+            << ", ptr " << raw_mem << ", i32 0, i32 1\n";
+    ctx.out << "  store i64 1, ptr " << ref_slot << "\n";
+
+    // Weak reference count = 1 into slot 2 (held by the strong references)
+    string weak_slot = ctx.fresh("weak.slot");
+    ctx.out << "  " << weak_slot << " = getelementptr %class." << _class_name
+            << ", ptr " << raw_mem << ", i32 0, i32 2\n";
+    ctx.out << "  store i64 1, ptr " << weak_slot << "\n";
+
+    // Initialize fields to 0 (starting at slot kClassFieldBase)
+    for (int fi = 0; fi < (int)cdef.fields.size(); fi++) {
+        string fptr = ctx.fresh("init.fptr");
+        string tstr = llvm_type_str(cdef.fields[fi].type);
+        ctx.out << "  " << fptr << " = getelementptr %class." << _class_name
+                << ", ptr " << raw_mem << ", i32 0, i32 " << (fi + kClassFieldBase) << "\n";
+        if (cdef.fields[fi].type == VarType::STRUCT) {
+            const string &name = cdef.fields[fi].struct_name;
+            string layout = struct_storage_type(name);
+            string end = ctx.fresh("struct.end");
+            string size = ctx.fresh("struct.size");
+            string storage = ctx.fresh("struct.storage");
+            ctx.out << "  " << end << " = getelementptr " << layout << ", ptr null, i32 1\n";
+            ctx.out << "  " << size << " = ptrtoint ptr " << end << " to i64\n";
+            ctx.out << "  " << storage << " = call ptr @malloc(i64 " << size << ")\n";
+            ctx.out << "  store ptr " << storage << ", ptr " << fptr << "\n";
+            auto leaves = get_leaf_fields(name);
+            for (size_t i = 0; i < leaves.size(); ++i) {
+                string pointer = ctx.fresh("struct.init.field");
+                string type = llvm_type_str(leaves[i].type);
+                ctx.out << "  " << pointer << " = getelementptr " << layout << ", ptr " << storage
+                        << ", i32 0, i32 " << i << "\n";
+                string zero = is_float_type(leaves[i].type) ? "0.0" : type == "ptr" ? "null" : "0";
+                ctx.out << "  store " << type << " " << zero << ", ptr " << pointer << "\n";
+            }
+        } else if (is_float_type(cdef.fields[fi].type)) {
+            ctx.out << "  store " << tstr << " 0.0, ptr " << fptr << "\n";
+        } else if (cdef.fields[fi].type == VarType::CLASS || cdef.fields[fi].type == VarType::STRING || cdef.fields[fi].type == VarType::ARRAY || cdef.fields[fi].type == VarType::POINTER) {
+            ctx.out << "  store ptr null, ptr " << fptr << "\n";
+        } else {
+            ctx.out << "  store " << tstr << " 0, ptr " << fptr << "\n";
+        }
+    }
+
+    // Call constructor if exists
+    if (cdef.constructor) {
+        vector<pair<string, string>> ctor_args;
+        ctor_args.push_back({"ptr", raw_mem});
+        for (int i = 0; i < (int)_args.size(); i++) {
+            string aval = _args[i]->llvm_rval(ctx);
+            own_class_temporary(ctx, _args[i], aval);
+            hold_argument(ctx, _args, i, aval);
+            VarType ac = _args[i]->llvm_etype(ctx);
+            if (i < (int)cdef.constructor->params.size()) {
+                VarType pt = cdef.constructor->params[i].second;
+                pin_if_ref(ctx, _args[i], aval, pt);
+                if (pt == VarType::CLASS || pt == VarType::STRING || pt == VarType::ARRAY || pt == VarType::POINTER) {
+                    string r = ctx.fresh("ctor.ptr");
+                    ctx.out << "  " << r << " = inttoptr i64 " << aval << " to ptr\n";
+                    ctor_args.push_back({"ptr", r});
+                } else {
+                    aval = llvm_coerce(ctx, aval, ac, pt);
+                    ctor_args.push_back({llvm_type_str(pt), aval});
+                }
+            } else {
+                ctor_args.push_back({"i64", aval});
+            }
+        }
+        emit_call_site(ctx, _class_name, location);
+        ctx.out << "  call void @" << _class_name << ".constructor(";
+        for (int i = 0; i < (int)ctor_args.size(); i++) {
+            if (i > 0) ctx.out << ", ";
+            ctx.out << ctor_args[i].first << " " << ctor_args[i].second;
+        }
+        ctx.out << ")\n";
+    }
+
+    // Return instance pointer as i64 (canonical)
+    string ret_i64 = ctx.fresh("inst.i64");
+    ctx.out << "  " << ret_i64 << " = ptrtoint ptr " << raw_mem << " to i64\n";
+    return ret_i64;
+}
+
+// ===== ArrayLiteralExp =====
+
+string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
+    int count = (int)_elements.size();
+    int cap = count > 4 ? count : 4;
+    // The literal owns elements of the kind its elements have.
+    int kind = kElemOther;
+    for (auto element : _elements) {
+        kind = value_ref_kind(ctx, element);
+        if (kind != kElemOther) break;
+    }
+    string arr_reg = ctx.fresh("arr.inst");
+    ctx.out << "  " << arr_reg << " = call ptr @_dorothy_array_new(i64 " << cap << ", i64 " << kind << ")\n";
+    for (int i = 0; i < count; i++) {
+        string elem_rval = _elements[i]->llvm_rval(ctx);
+        int value_kind = value_ref_kind(ctx, _elements[i]);
+        bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, _elements[i]);
+        if (value_kind != kElemOther && value_kind != kind && !returned_class)
+            emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), elem_rval);
+        VarType et = _elements[i]->llvm_etype(ctx);
+        string val_i64 = elem_rval;
+        if (et == VarType::DOUBLE || et == VarType::FLOAT) {
+            val_i64 = ctx.fresh("elem.bitcast");
+            ctx.out << "  " << val_i64 << " = bitcast double " << elem_rval << " to i64\n";
+        }
+        ctx.out << "  call void @_dorothy_array_push(ptr " << arr_reg << ", i64 " << val_i64
+                << ", i64 " << kind << ")\n";
+        if (returned_class && kind == kElemClass) emit_ref_release_i64(ctx, VarType::CLASS, elem_rval);
+    }
+    // The new array belongs to the statement until something stores it.
+    track_temp(ctx, arr_reg, VarType::ARRAY);
+    string ret_i64 = ctx.fresh("arr.i64");
+    ctx.out << "  " << ret_i64 << " = ptrtoint ptr " << arr_reg << " to i64\n";
+    return ret_i64;
+}
+
+// ===== AsExp =====
+
+string AsExp::llvm_rval(LLVMGenCtx& ctx) {
+    string value = _value->llvm_rval(ctx);
+    // The result is borrowed: a new or returned instance stays with the statement.
+    own_class_temporary(ctx, _value, value);
+    // Each class has one vtable, so its address identifies the class.
+    string object = ctx.fresh("as.obj");
+    string is_null = ctx.fresh("as.null");
+    string check = ctx.freshLabel("as.check"), done = ctx.freshLabel("as.done");
+    string slot = ctx.fresh("as.slot");
+    ctx.allocas() << "  " << slot << " = alloca i64\n";
+    ctx.out << "  " << object << " = inttoptr i64 " << value << " to ptr\n";
+    ctx.out << "  store i64 0, ptr " << slot << "\n";
+    ctx.out << "  " << is_null << " = icmp eq ptr " << object << ", null\n";
+    ctx.out << "  br i1 " << is_null << ", label %" << done << ", label %" << check << "\n";
+    ctx.startBlock(check);
+    string vtable = ctx.fresh("as.vtable"), same = ctx.fresh("as.same"), result = ctx.fresh("as.value");
+    ctx.out << "  " << vtable << " = load ptr, ptr " << object << "\n";
+    ctx.out << "  " << same << " = icmp eq ptr " << vtable << ", @vtable." << _class_name << "\n";
+    ctx.out << "  " << result << " = select i1 " << same << ", i64 " << value << ", i64 0\n";
+    ctx.out << "  store i64 " << result << ", ptr " << slot << "\n";
+    ctx.out << "  br label %" << done << "\n";
+    ctx.startBlock(done);
+    string loaded = ctx.fresh("as.result");
+    ctx.out << "  " << loaded << " = load i64, ptr " << slot << "\n";
+    return loaded;
+}
+
+// ===== CallMethodExp =====
+
+string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
+    auto receiver = resolve_expr_type(ctx, _object);
+    if (receiver.base_type == VarType::STRUCT && g_struct_defs.count(receiver.type_name)) {
+        const auto &def = g_struct_defs.at(receiver.type_name);
+        auto method = def.methods.find(_method_name);
+        if (method == def.methods.end()) throw CompileError(("unknown struct method: " + _method_name).c_str());
+        if (_args.size() != method->second->params.size()) throw CompileError("incorrect struct method argument count");
+        vector<pair<string, string>> args;
+        vector<string> owners;
+        auto fields = struct_receiver_fields(ctx, _object, &owners);
+        for (auto &leaf : get_leaf_fields(def.name))
+            args.push_back({"ptr", fields.at(leaf.path)});
+        auto user_args = prepareCallArgs(ctx, def.name + "." + _method_name, _args);
+        args.insert(args.end(), user_args.begin(), user_args.end());
+        emit_call_site(ctx, _method_name, location);
+        string result = ctx.fresh("struct.method");
+        string ret_llvm = method->second->ret_type == VarType::POINTER ? "ptr" :
+            (is_float_type(method->second->ret_type) ? "double" : "i64");
+        ctx.out << "  " << result << " = call " << ret_llvm << " @" << def.name << "." << callee() << "(";
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i) ctx.out << ", ";
+            ctx.out << args[i].first << " " << args[i].second;
+        }
+        ctx.out << ")\n";
+        release_class_owners(ctx, owners);
+        if (ret_llvm == "ptr") return llvm_to_canonical(ctx, result, VarType::POINTER);
+        if (method->second->ret_type == VarType::STRING) track_str_temp_i64(ctx, result);
+        if (method->second->ret_type == VarType::ARRAY) track_temp_i64(ctx, result, VarType::ARRAY);
+        return result;
+    }
+
+    auto* var_expr_check = dynamic_cast<Variable*>(_object);
+    bool is_arr = false;
+    if (var_expr_check && ctx.var_types.count(var_expr_check->getVarName()) && ctx.var_types[var_expr_check->getVarName()] == VarType::ARRAY) {
+        is_arr = true;
+    }
+    if (_object->llvm_declared_type(ctx) == VarType::ARRAY) {
+        is_arr = true;
+    }
+
+    if (is_arr) {
+        string obj_ptr;
+        if (var_expr_check && ctx.vars.count(var_expr_check->getVarName())) {
+            string loaded_ptr = ctx.fresh("arr.obj");
+            ctx.out << "  " << loaded_ptr << " = load ptr, ptr " << ctx.vars[var_expr_check->getVarName()] << "\n";
+            obj_ptr = loaded_ptr;
+        } else {
+            string obj_i64 = _object->llvm_rval(ctx);
+            obj_ptr = ctx.fresh("arr.obj");
+            ctx.out << "  " << obj_ptr << " = inttoptr i64 " << obj_i64 << " to ptr\n";
+        }
+        ctx.out << "  call void @_dorothy_check_null(ptr " << obj_ptr << ")\n";
+        for (auto arg : _args) {
+            if (!may_release(ctx, arg)) continue;
+            hold_ref(ctx, obj_ptr, VarType::ARRAY);
+            break;
+        }
+
+        if (_method_name == "push") {
+            if (_args.empty()) throw CompileError("arr.push() requires an argument");
+            string val = _args[0]->llvm_rval(ctx);
+            emit_array_store(ctx, _object, _args[0], val,
+                             "call void @_dorothy_array_push(ptr " + obj_ptr + ", ");
+            return "0";
+        }
+        if (_method_name == "remove") {
+            // The runtime releases the array's reference to the removed element.
+            if (_args.empty()) throw CompileError("arr.remove() requires an argument");
+            string val = _args[0]->llvm_rval(ctx);
+            own_class_temporary(ctx, _args[0], val);
+            VarType et = _args[0]->llvm_etype(ctx);
+            string val_i64 = val;
+            if (et == VarType::DOUBLE || et == VarType::FLOAT) {
+                val_i64 = ctx.fresh("remove.bitcast");
+                ctx.out << "  " << val_i64 << " = bitcast double " << val << " to i64\n";
+            }
+            string res = ctx.fresh("arr.rm_res");
+            ctx.out << "  " << res << " = call i64 @_dorothy_array_remove(ptr " << obj_ptr << ", i64 " << val_i64 << ")\n";
+            return res;
+        }
+        if (_method_name == "size" || _method_name == "length") {
+            string res = ctx.fresh("arr.len");
+            ctx.out << "  " << res << " = call i64 @_dorothy_array_size(ptr " << obj_ptr << ")\n";
+            return res;
+        }
+        throw CompileError(("unknown array method: " + _method_name).c_str());
+    }
+
+    string obj_ptr;
+    string cname = resolve_expr_class_name(ctx, _object);
+
+    auto* this_expr = dynamic_cast<ThisExpr*>(_object);
+    auto* var_expr = dynamic_cast<Variable*>(_object);
+    if (this_expr || (var_expr && (var_expr->getVarName() == "$this" || var_expr->getVarName() == "this"))) {
+        obj_ptr = ctx.this_ptr_reg;
+    } else if (var_expr && ctx.class_var_types.count(var_expr->getVarName())) {
+        const string& varname = var_expr->getVarName();
+        string loaded_ptr = ctx.fresh("obj.ptr");
+        ctx.out << "  " << loaded_ptr << " = load ptr, ptr " << ctx.vars[varname] << "\n";
+        obj_ptr = loaded_ptr;
+    } else {
+        string obj_i64 = _object->llvm_rval(ctx);
+        obj_ptr = ctx.fresh("obj.ptr");
+        ctx.out << "  " << obj_ptr << " = inttoptr i64 " << obj_i64 << " to ptr\n";
+    }
+    ctx.out << "  call void @_dorothy_check_null(ptr " << obj_ptr << ")\n";
+
+    if (cname.empty() || !g_class_defs.count(cname)) {
+        throw CompileError(("cannot resolve class for method call: " + _method_name).c_str());
+    }
+
+    const auto& cdef = g_class_defs[cname];
+    int vtable_idx = cdef.getMethodVtableIndex(_method_name);
+    if (vtable_idx < 0) {
+        throw CompileError(("no method '" + _method_name + "' in class " + cname).c_str());
+    }
+    auto* minfo = cdef.getMethod(_method_name);
+
+    string fn_ptr;
+    if (!target.empty()) {
+        fn_ptr = "@" + minfo->class_name + "." + target;
+    } else {
+        // Load vtable pointer from %obj_ptr (index 0)
+        string vtable_addr = ctx.fresh("vtable.addr");
+        ctx.out << "  " << vtable_addr << " = getelementptr ptr, ptr " << obj_ptr << ", i32 0\n";
+        string vtable_ptr = ctx.fresh("vtable.ptr");
+        ctx.out << "  " << vtable_ptr << " = load ptr, ptr " << vtable_addr << "\n";
+
+        // Load function pointer from vtable at vtable_idx + 1 (slot 0 is destructor)
+        string fn_addr = ctx.fresh("fn.addr");
+        ctx.out << "  " << fn_addr << " = getelementptr ptr, ptr " << vtable_ptr << ", i32 " << (vtable_idx + 1) << "\n";
+        fn_ptr = ctx.fresh("fn.ptr");
+        ctx.out << "  " << fn_ptr << " = load ptr, ptr " << fn_addr << "\n";
+
+    }
+
+    vector<string> owners;
+    pin_class_owner(ctx, _object, obj_ptr, owners);
+
+    // Build signature and call
+    string ret_str = (minfo->ret_type == VarType::STRUCT) ? "void" :
+                     (minfo->ret_type == VarType::POINTER ? "ptr" :
+                      (is_float_type(minfo->ret_type) ? "double" : "i64"));
+    string fn_sig = ret_str + " (ptr";
+    for (auto* p : minfo->params) {
+        fn_sig += ", " + llvm_type_str(p->getType());
+    }
+    fn_sig += ")";
+
+    vector<pair<string, string>> call_args;
+    call_args.push_back({"ptr", obj_ptr});
+    for (int i = 0; i < (int)_args.size(); i++) {
+        string aval = _args[i]->llvm_rval(ctx);
+        own_class_temporary(ctx, _args[i], aval);
+        hold_argument(ctx, _args, i, aval);
+        VarType ac = _args[i]->llvm_etype(ctx);
+        if (i < (int)minfo->params.size()) {
+            VarType pt = minfo->params[i]->getType();
+            pin_if_ref(ctx, _args[i], aval, pt);
+            if (pt == VarType::CLASS || pt == VarType::STRING || pt == VarType::ARRAY || pt == VarType::POINTER) {
+                string r = ctx.fresh("arg.ptr");
+                ctx.out << "  " << r << " = inttoptr i64 " << aval << " to ptr\n";
+                call_args.push_back({"ptr", r});
+            } else {
+                aval = llvm_coerce(ctx, aval, ac, pt);
+                call_args.push_back({llvm_type_str(pt), aval});
+            }
+        } else {
+            call_args.push_back({"i64", aval});
+        }
+    }
+
+    emit_call_site(ctx, _method_name, location);
+    string call_res = (ret_str != "void") ? ctx.fresh("call.res") : "";
+    ctx.out << "  ";
+    if (ret_str != "void") ctx.out << call_res << " = ";
+    ctx.out << "call " << fn_sig << " " << fn_ptr << "(";
+    for (int i = 0; i < (int)call_args.size(); i++) {
+        if (i > 0) ctx.out << ", ";
+        ctx.out << call_args[i].first << " " << call_args[i].second;
+    }
+    ctx.out << ")\n";
+
+    release_class_owners(ctx, owners);
+    if (ret_str == "void") return "0";
+    if (ret_str == "ptr") return llvm_to_canonical(ctx, call_res, VarType::POINTER);
+    if (minfo->ret_type == VarType::STRING) track_str_temp_i64(ctx, call_res);
+    if (minfo->ret_type == VarType::ARRAY) track_temp_i64(ctx, call_res, VarType::ARRAY);
+    return call_res;
+}
+
+VarType CallMethodExp::llvm_declared_type(LLVMGenCtx &ctx) const {
+    return resolve_expr_type(ctx, this).base_type;
+}
+
+// ===== CallMethodSt =====
+
+void CallMethodSt::llvm_emit(LLVMGenCtx& ctx) {
+    RefTempScope temps(ctx);
+    string value = _call->llvm_rval(ctx);
+    if (is_class_returning_call(ctx, _call)) {
+        string ptr = ctx.fresh("unused.method.ptr");
+        ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
+        ctx.out << "  call void @_dorothy_release(ptr " << ptr << ")\n";
+    }
+    temps.flush();
+}
+
+// ===== ClassDef =====
+
+void ClassDef::llvm_emit(LLVMGenCtx& ctx) {
+    emit_all_classes(ctx);
+}
+
+// ===== NullExp =====
+
+string NullExp::llvm_rval(LLVMGenCtx&) {
+    return "0";
+}
+
+// ===== StringExp =====
+
+void StringExp::collect_strings(LLVMGenCtx& ctx) {
+    emit_string_runtime(ctx);
+    if (!ctx.str_literal_map.count(_str_val)) {
+        string name = "@.str." + to_string(ctx.str_lit_counter++);
+        ctx.str_literal_map[_str_val] = name;
+        int len = (int)_str_val.length() + 1;
+        string esc = llvm_escape_string(_str_val);
+        ctx.out << name << " = private unnamed_addr constant [" << len << " x i8] c\"" << esc << "\\00\", align 1\n\n";
+    }
+}
+
+string StringExp::llvm_rval(LLVMGenCtx& ctx) {
+    collect_strings(ctx);
+    string global_name = ctx.str_literal_map[_str_val];
+    int len = (int)_str_val.length() + 1;
+    string reg = ctx.fresh("str.ptr");
+    ctx.out << "  " << reg << " = getelementptr [" << len << " x i8], ptr " << global_name << ", i64 0, i64 0\n";
+    string r_i64 = ctx.fresh("str.i64");
+    ctx.out << "  " << r_i64 << " = ptrtoint ptr " << reg << " to i64\n";
+    return r_i64;
+}
+
+// ===== collect_strings implementations =====
+
+void InitializedDeclVar::collect_strings(LLVMGenCtx& ctx) {
+    if (_init) _init->collect_strings(ctx);
+}
+
+void InitializedDeclArrayVar::collect_strings(LLVMGenCtx& ctx) {
+    for (auto* v : _values) if (v) v->collect_strings(ctx);
+}
+
+void DeclVarSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_decl) _decl->collect_strings(ctx);
+}
+
+void IfSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_cond) _cond->collect_strings(ctx);
+    if (_truest) _truest->collect_strings(ctx);
+    if (_falsest) _falsest->collect_strings(ctx);
+}
+
+void WhileSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_cond) _cond->collect_strings(ctx);
+    if (_body) _body->collect_strings(ctx);
+}
+
+void ForSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_init) _init->collect_strings(ctx);
+    if (_cond) _cond->collect_strings(ctx);
+    if (_proceed) _proceed->collect_strings(ctx);
+    if (_body) _body->collect_strings(ctx);
+}
+
+void CallFuncSt::collect_strings(LLVMGenCtx& ctx) {
+    for (auto* a : _args) if (a) a->collect_strings(ctx);
+}
+
+void ReturnSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_exp) _exp->collect_strings(ctx);
+}
+
+void Block::collect_strings(LLVMGenCtx& ctx) {
+    for (auto* s : _statements) if (s) s->collect_strings(ctx);
+}
+
+void ExpressionSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_exp) _exp->collect_strings(ctx);
+}
+
+void Assign::collect_strings(LLVMGenCtx& ctx) {
+    if (_leftside) _leftside->collect_strings(ctx);
+    if (_expr) _expr->collect_strings(ctx);
+}
+
+void AddExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void SubExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void MulExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void DivExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void ModExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void EQExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void NEExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void LTExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void LEExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void GTExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void GEExp::collect_strings(LLVMGenCtx& ctx) {
+    if (_left) _left->collect_strings(ctx);
+    if (_right) _right->collect_strings(ctx);
+}
+
+void ArrayIndex::collect_strings(LLVMGenCtx& ctx) {
+    if (_pointer) _pointer->collect_strings(ctx);
+    if (_index) _index->collect_strings(ctx);
+}
+
+void Address::collect_strings(LLVMGenCtx& ctx) {
+    if (_exp) _exp->collect_strings(ctx);
+}
+
+void Access::collect_strings(LLVMGenCtx& ctx) {
+    if (_rightside) _rightside->collect_strings(ctx);
+}
+
+void CallFuncExp::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _id, location);
+    for (auto* a : _args) if (a) a->collect_strings(ctx);
+}
+
+void StructInit::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _struct_name, location);
+    for (auto* a : _args) if (a) a->collect_strings(ctx);
+}
+
+void MemberAccess::collect_strings(LLVMGenCtx& ctx) {
+    if (_object) _object->collect_strings(ctx);
+}
+
+void ClassInit::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _class_name, location);
+    for (auto* a : _args) if (a) a->collect_strings(ctx);
+}
+
+void CallMethodExp::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _method_name, location);
+    if (_object) _object->collect_strings(ctx);
+    for (auto* a : _args) if (a) a->collect_strings(ctx);
+}
+
+void CallMethodSt::collect_strings(LLVMGenCtx& ctx) {
+    if (_call) _call->collect_strings(ctx);
+}
+
+
+
+VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
+    if (ctx.func_return_pointer.count(_id)) return VarType::POINTER;
+    if (ctx.func_return_float.count(_id)) return VarType::DOUBLE;
+    if (ctx.func_return_array.count(_id)) return VarType::ARRAY;
+    return VarType::LONG;
+}
+
+VarType CallFuncExp::llvm_etype(LLVMGenCtx &ctx) const {
+    return ctx.func_return_float.count(_id) ? VarType::DOUBLE : VarType::LONG;
 }

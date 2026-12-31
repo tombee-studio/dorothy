@@ -24,7 +24,8 @@ struct Token {
         KW_RETURN = 11,
         KW_FUNC = 12,
         KW_IMPORT = 13,
-        KW_FOR,
+        // Operators such as '+' use their character code, so the rest starts above.
+        KW_FOR = 256,
         KW_CHAR,
         KW_LONG,
         KW_FLOAT,
@@ -35,12 +36,37 @@ struct Token {
         KW_STRUCT,
         KW_CONSTRUCTOR,
         KW_THIS,
-        TK_ARROW,   // ->
+        KW_SUPER,
+        KW_CLASS,
+        KW_ABSTRACT,
+        KW_OVERRIDE,
+        KW_NULL,
+        KW_STRING,
+        KW_POINTER,
+        TK_ARROW,     // ->
+        TK_RAWSTRING, // "string literal" (raw content, not expanded to char array)
+        KW_WEAK,
+        TK_AND,
+        TK_OR,
+        KW_TRAIT,
+        KW_IMPL,
     } type;
 
     int int_val;
     double float_val;
     string id;
+    // Where the token starts (1-based), or 0 when it is unknown. `file` is
+    // empty for source that was not read from a file.
+    int line = 0;
+    int column = 0;
+    string file;
+
+    // "file:line:column", "line:column" or "" when the position is unknown.
+    string location() const {
+        if (line == 0) return "";
+        string position = std::to_string(line) + ":" + std::to_string(column);
+        return file.empty() ? position : file + ":" + position;
+    }
 
     static Token make_int(int value) {
         Token token;
@@ -66,6 +92,13 @@ struct Token {
     static Token make_operator(int type) {
         Token token;
         token.type = (Token::Type)type;
+        return token;
+    }
+
+    static Token make_string(string value) {
+        Token token;
+        token.type = TK_RAWSTRING;
+        token.id = value;
         return token;
     }
 

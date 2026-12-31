@@ -1,0 +1,25 @@
+import "stdio.h";
+import "account.spec.dorothy";
+
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (!this.covers(amount)) return 0;
+        this.balance = this.balance - amount;
+        return 1;
+    }
+
+    // Not in `exposes only`, so only this impl can call it.
+    func covers(amount: int) -> int { return amount > 0 && amount <= this.balance; }
+}
+
+func report(account: Account) {
+    printf("balance %d\n", account.balance);
+    return 0;
+}
+
+func main() {
+    let account: Account = Account(100);
+    printf("%d %d\n", account.withdraw(30), account.withdraw(101));
+    report(account);
+    return 0;
+}

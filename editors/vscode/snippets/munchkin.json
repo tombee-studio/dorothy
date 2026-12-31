@@ -1,0 +1,323 @@
+{
+  "Wait": {
+    "prefix": "@wait",
+    "body": ["@wait ${1:0.5};"],
+    "description": "指定した秒数だけ待つ"
+  },
+  "Wait Event": {
+    "prefix": "@wait_event",
+    "body": ["@wait_event \"${1:event_name}\";"],
+    "description": "イベントが起きるまで待つ"
+  },
+  "Wait Signal": {
+    "prefix": "@wait_signal",
+    "body": ["@wait_signal \"${1:event_name}\";"],
+    "description": "イベントが起きるまで待つ（ほかの命令で止まっている間に起きた分も届く）"
+  },
+  "Wait Until": {
+    "prefix": "@wait_until",
+    "body": ["@wait_until (${1:condition});"],
+    "description": "条件が成り立つまで待つ"
+  },
+  "Emit Command": {
+    "prefix": "@emit",
+    "body": ["@emit \"${1:event_name}\"${2:, ${3:value}};"],
+    "description": "イベントを起こす（値は省略でき、on 名前(引数) で受け取る）"
+  },
+  "Focus": {
+    "prefix": "@focus",
+    "body": ["@focus;"],
+    "description": "この流れの scenario 以外を止める"
+  },
+  "Unfocus": {
+    "prefix": "@unfocus",
+    "body": ["@unfocus;"],
+    "description": "@focus で止めたものを再開する"
+  },
+  "Stop Timeline": {
+    "prefix": "@stop_timeline",
+    "body": ["@stop_timeline ${1:event_name};"],
+    "description": "指定したイベントの流れを止める"
+  },
+  "Next Script": {
+    "prefix": "@next_script",
+    "body": ["@next_script \"${1:script_name}\";"],
+    "description": "フレームの終わりに別の .mck へ切り替える（拡張子なし）"
+  },
+  "Tween": {
+    "prefix": "@tween",
+    "body": ["@tween ${1:target.Transform.x}, ${2:100.0}, ${3:0.5};"],
+    "description": "プロパティを目標値まで動かす（対象, 目標値, 秒数）"
+  },
+  "Show UI": {
+    "prefix": "@show_ui",
+    "body": ["@show_ui ${1:ui_name};"],
+    "description": "ui を表示する"
+  },
+  "Hide UI": {
+    "prefix": "@hide_ui",
+    "body": ["@hide_ui ${1:ui_name};"],
+    "description": "ui を隠す"
+  },
+  "Spawn": {
+    "prefix": "@spawn",
+    "body": ["@spawn ${1:prefab_name}, [${2:0.0}, ${3:0.0}];"],
+    "description": "prefab を指定した位置に生成する"
+  },
+  "Destroy": {
+    "prefix": "@destroy",
+    "body": ["@destroy ${1:this};"],
+    "description": "entity を破棄する"
+  },
+
+  "UI": {
+    "prefix": "ui",
+    "body": ["ui ${1:hud} {", "\t$0", "}"],
+    "description": "ui ブロック"
+  },
+  "Scenario": {
+    "prefix": "scenario",
+    "body": ["scenario ${1:game} {", "\ton start {", "\t\t$0", "\t}", "}"],
+    "description": "scenario ブロック"
+  },
+  "Entity": {
+    "prefix": "entity",
+    "body": [
+      "entity ${1:player} {",
+      "\tcomponent Transform {",
+      "\t\tx: ${2:0.0}",
+      "\t\ty: ${3:0.0}",
+      "\t}",
+      "\tcomponent RectRenderer {",
+      "\t\tw: ${4:32}",
+      "\t\th: ${5:32}",
+      "\t\tcolor: [${6:255, 255, 255, 255}]",
+      "\t}",
+      "\t$0",
+      "}"
+    ],
+    "description": "entity ブロック（開始時に 1 つ作られる）"
+  },
+  "Prefab": {
+    "prefix": "prefab",
+    "body": [
+      "prefab ${1:enemy} {",
+      "\ttag: \"${2:$1}\"",
+      "",
+      "\tcomponent Transform {",
+      "\t\tx: 0.0",
+      "\t\ty: 0.0",
+      "\t}",
+      "\tcomponent RectRenderer {",
+      "\t\tw: ${3:32}",
+      "\t\th: ${4:32}",
+      "\t\tcolor: [${5:255, 255, 255, 255}]",
+      "\t}",
+      "\t$0",
+      "}"
+    ],
+    "description": "prefab ブロック（@spawn で生成する）"
+  },
+  "Component Transform": {
+    "prefix": "component-transform",
+    "body": ["component Transform {", "\tx: ${1:0.0}", "\ty: ${2:0.0}", "}"],
+    "description": "位置のコンポーネント"
+  },
+  "Component RectRenderer": {
+    "prefix": "component-rect",
+    "body": [
+      "component RectRenderer {",
+      "\tw: ${1:32}",
+      "\th: ${2:32}",
+      "\tcolor: [${3:255, 255, 255, 255}]",
+      "}"
+    ],
+    "description": "矩形を描くコンポーネント"
+  },
+
+  "On Start": {
+    "prefix": "on-start",
+    "body": ["on start {", "\t$0", "}"],
+    "description": "開始時に動くハンドラ"
+  },
+  "On Update": {
+    "prefix": "on-update",
+    "body": ["on update(${1:dt}) {", "\t$0", "}"],
+    "description": "毎フレーム動くハンドラ（引数は経過秒数）"
+  },
+  "On Event": {
+    "prefix": "on",
+    "body": ["on \"${1:event_name}\" {", "\t$0", "}"],
+    "description": "イベントを受け取るハンドラ"
+  },
+  "On Click": {
+    "prefix": "on-click",
+    "body": ["on click {", "\temit(\"${1:event_name}\");", "}"],
+    "description": "button が押された時のハンドラ"
+  },
+  "Command": {
+    "prefix": "command",
+    "body": ["command ${1:name}(${2:text: string}) {", "\t$0", "}"],
+    "description": "@命令 をスクリプトで定義する"
+  },
+  "When": {
+    "prefix": "when",
+    "body": ["when (${1:condition}) {", "\t$0", "}"],
+    "description": "条件が成り立った時に動く"
+  },
+
+  "Variable": {
+    "prefix": "var",
+    "body": ["var ${1:name}: ${2|int,float,string,bool|} = ${3:0};"],
+    "description": "変数の宣言"
+  },
+  "If": {
+    "prefix": "if",
+    "body": ["if (${1:condition}) {", "\t$0", "}"],
+    "description": "if 文"
+  },
+  "If Else": {
+    "prefix": "ifelse",
+    "body": ["if (${1:condition}) {", "\t$2", "} else {", "\t$0", "}"],
+    "description": "if / else 文"
+  },
+  "While": {
+    "prefix": "while",
+    "body": ["while (${1:condition}) {", "\t$0", "}"],
+    "description": "while 文"
+  },
+  "For": {
+    "prefix": "for",
+    "body": ["for (var ${1:i}: int = 0; $1 < ${2:10}; $1 += 1) {", "\t$0", "}"],
+    "description": "for 文"
+  },
+
+  "Panel": {
+    "prefix": "panel",
+    "body": [
+      "panel ${1:panel_name} {",
+      "\tpos: [${2:0.0}, ${3:0.0}]",
+      "\tsize: [${4:320.0}, ${5:120.0}]",
+      "\tpadding: ${6:16.0}",
+      "\tbg: [${7:20, 24, 38, 230}]",
+      "\t$0",
+      "}"
+    ],
+    "description": "背景つきの入れ物"
+  },
+  "Box": {
+    "prefix": "box",
+    "body": [
+      "box ${1:box_name} {",
+      "\tpos: [${2:0.0}, ${3:0.0}]",
+      "\tsize: [${4:64.0}, ${5:64.0}]",
+      "\tcolor: [${6:255, 255, 255, 255}]",
+      "}"
+    ],
+    "description": "矩形"
+  },
+  "VStack": {
+    "prefix": "vstack",
+    "body": ["vstack ${1:column} {", "\tspacing: ${2:10.0}", "\t$0", "}"],
+    "description": "縦に並べる"
+  },
+  "HStack": {
+    "prefix": "hstack",
+    "body": ["hstack ${1:row} {", "\tspacing: ${2:12.0}", "\t$0", "}"],
+    "description": "横に並べる"
+  },
+  "Label": {
+    "prefix": "label",
+    "body": [
+      "label ${1:label_name} {",
+      "\twidth: ${2:160.0}",
+      "\theight: ${3:28.0}",
+      "\ttext: ${4:\"text\"}",
+      "\tcolor: [${5:255, 255, 255, 255}]",
+      "}"
+    ],
+    "description": "文字"
+  },
+  "Button": {
+    "prefix": "button",
+    "body": [
+      "button ${1:button_name} {",
+      "\twidth: ${2:120.0}",
+      "\theight: ${3:32.0}",
+      "\ttext: \"${4:OK}\"",
+      "\ton click {",
+      "\t\temit(\"${5:event_name}\");",
+      "\t}",
+      "}"
+    ],
+    "description": "ボタン"
+  },
+  "Progress Bar": {
+    "prefix": "progress_bar",
+    "body": [
+      "progress_bar ${1:bar_name} {",
+      "\twidth: ${2:160.0}",
+      "\theight: ${3:14.0}",
+      "\tvalue: ${4:0.5}",
+      "\tmax: ${5:1.0}",
+      "}"
+    ],
+    "description": "進み具合の棒"
+  },
+
+  "Emit": {
+    "prefix": "emit",
+    "body": ["emit(\"${1:event_name}\");"],
+    "description": "イベントを起こす"
+  },
+  "Key Down": {
+    "prefix": "key_down",
+    "body": ["key_down(\"${1|Left,Right,Space|}\")"],
+    "description": "キーが押されているか"
+  },
+  "Collides": {
+    "prefix": "collides",
+    "body": ["collides(${1:this}, ${2:target})"],
+    "description": "2 つの entity が重なっているか"
+  },
+  "Count Tag": {
+    "prefix": "count_tag",
+    "body": ["count_tag(\"${1:tag}\")"],
+    "description": "tag を持つ entity の数"
+  },
+  "Clamp": {
+    "prefix": "clamp",
+    "body": ["clamp(${1:value}, ${2:min}, ${3:max})"],
+    "description": "値を範囲に収める"
+  },
+  "Abs": {
+    "prefix": "abs",
+    "body": ["abs(${1:value})"],
+    "description": "絶対値"
+  },
+  "Event Count": {
+    "prefix": "event_count",
+    "body": ["event_count(\"${1:event_name}\")"],
+    "description": "イベントが起きた回数"
+  },
+  "Argument": {
+    "prefix": "arg",
+    "body": ["arg(${1:0})"],
+    "description": "on command_… の引数をそのまま読む"
+  },
+  "Argument Text": {
+    "prefix": "arg_text",
+    "body": ["arg_text(${1:0})"],
+    "description": "on command_… の引数を文字列で読む"
+  },
+  "Argument Number": {
+    "prefix": "arg_number",
+    "body": ["arg_number(${1:0}, ${2:1.0})"],
+    "description": "on command_… の引数を数で読む（2 つ目は省略時の値）"
+  },
+  "Argument Count": {
+    "prefix": "arg_count",
+    "body": ["arg_count()"],
+    "description": "on command_… の引数の個数"
+  }
+}

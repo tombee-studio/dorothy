@@ -39,7 +39,16 @@ struct Code {
         FSUB,
         FMUL,
         FDIV,
+        CONTRACT, // see Code::Contract
     } mnemonic;
+    // The operations of CONTRACT, in op1. The index is in op2.
+    enum Contract {
+        LEAVE = 0,  // contracts are checked again
+        ENTER,      // a contract is being evaluated
+        ENTERED,    // push whether one is being evaluated
+        CALL_SITE,  // remember where the next call is
+        FAIL,       // report a violation and exit; pops the values to show
+    };
     int op1;
     int op2;
     void print(std::ostream&);

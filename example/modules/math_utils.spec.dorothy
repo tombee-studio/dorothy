@@ -1,0 +1,21 @@
+// The design of the vector helpers.
+
+spec Vector2 {
+    uses only none;
+
+    constructor(x: int, y: int) { ensures this.x == x && this.y == y; }
+}
+
+spec func add_vec(a: Vector2, b: Vector2) -> Vector2 { uses only Vector2; }
+spec func scale_vec(v: Vector2, factor: int) -> Vector2 { uses only Vector2; }
+spec func dot_vec(a: Vector2, b: Vector2) -> int { uses only Vector2; }
+
+example "vectors" {
+    let a: Vector2 = Vector2(3, 4);
+    let b: Vector2 = Vector2(1, 2);
+    let sum: Vector2 = add_vec(a, b);
+    expect sum.x == 4 && sum.y == 6;
+    let scaled: Vector2 = scale_vec(a, 3);
+    expect scaled.x == 9 && scaled.y == 12;
+    expect dot_vec(a, b) == 11;
+}

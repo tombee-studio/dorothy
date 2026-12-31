@@ -1,0 +1,281 @@
+// Glinda: Entity-Component SDL2 Game Framework for Dorothy
+import "stdio.h";
+import "string.h";
+import "SDL2/SDL.h";
+import "glinda.spec.dorothy";
+
+// What an entity is made of. `owner` is the entity the component was added to;
+// a component does not keep it, so that both are freed together.
+trait Component {
+    func getName() -> string;
+    // Called once, when the component is added.
+    func init(owner: Entity) {}
+    // Called every frame while the entity is active.
+    func update(owner: Entity) {}
+    func render(owner: Entity, ren: pointer) {}
+}
+
+class Entity {
+    var active: int;
+    var components: Array<any Component>;
+    var next: Entity?;
+
+    constructor() {
+        this.active = 1;
+        this.components = [];
+        this.next = null;
+    }
+}
+
+impl Entity {
+    // 0 stops updating and drawing the entity; 1 starts it again.
+    func setActive(on: int) { this.active = on; }
+
+    func addComponent(c: any Component) {
+        c.init(this);
+        this.components.push(c);
+    }
+
+    // Use `as` to get the class: entity.getComponent("Transform") as TransformComponent
+    func getComponent(name: string) -> any Component? {
+        var i: int = 0;
+        while (i < this.components.length) {
+            let c: any Component = this.components[i];
+            if (c.getName() == name) {
+                return c;
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    func update() {
+        if (this.active == 1) {
+            var i: int = 0;
+            while (i < this.components.length) {
+                let c: any Component = this.components[i];
+                c.update(this);
+                i = i + 1;
+            }
+        }
+    }
+
+    func render(ren: pointer) {
+        if (this.active == 1) {
+            var i: int = 0;
+            while (i < this.components.length) {
+                let c: any Component = this.components[i];
+                c.render(this, ren);
+                i = i + 1;
+            }
+        }
+    }
+}
+
+class Scene {
+    var firstEntity: Entity?;
+
+    constructor() {
+        this.firstEntity = null;
+    }
+}
+
+impl Scene {
+    func addEntity(e: Entity) {
+        if (this.firstEntity == null) {
+            this.firstEntity = e;
+        } else {
+            var curr: Entity = this.firstEntity;
+            while (curr.next != null) {
+                curr = curr.next;
+            }
+            curr.next = e;
+        }
+    }
+
+    // Removes e from the scene. Returns 1 if it was found.
+    func removeEntity(e: Entity) -> int {
+        if (this.firstEntity == null) {
+            return 0;
+        }
+        var head: Entity = this.firstEntity;
+        if (head == e) {
+            this.firstEntity = head.next;
+            e.next = null;
+            return 1;
+        }
+        var prev: Entity = head;
+        while (prev.next != null) {
+            var curr: Entity = prev.next;
+            if (curr == e) {
+                prev.next = curr.next;
+                e.next = null;
+                return 1;
+            }
+            prev = curr;
+        }
+        return 0;
+    }
+
+    func update() {
+        var curr: Entity? = this.firstEntity;
+        while (curr != null) {
+            curr.update();
+            curr = curr.next;
+        }
+    }
+
+    func render(ren: pointer) {
+        var curr: Entity? = this.firstEntity;
+        while (curr != null) {
+            curr.render(ren);
+            curr = curr.next;
+        }
+    }
+}
+
+// Helper: draw filled rectangle
+func glinda_draw_rect(ren: pointer, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int) {
+    if (ren == pointer.null) { return 0; }
+    var rect: int[4];
+    rect[0] = x;
+    rect[1] = y;
+    rect[2] = w;
+    rect[3] = h;
+    SDL_SetRenderDrawColor(ren, r, g, b, a);
+    SDL_RenderFillRect(ren, rect);
+}
+
+// SDL keyboard state contains bytes; raw pointer indexing reads long-sized values.
+func glinda_key_down(state: pointer, scancode: int) -> int {
+    if (state == pointer.null) { return 0; }
+    if (scancode < 0) { return 0; }
+    if (scancode >= 512) { return 0; }
+    var key: char = 0;
+    memcpy(&key, state + scancode, 1);
+    return key;
+}
+
+class GlindaApp {
+    var window: pointer;
+    var renderer: pointer;
+    var running: int;
+    var screenWidth: int;
+    var screenHeight: int;
+    var frameDelay: int;
+    var scene: Scene?;
+    var bgR: int;
+    var bgG: int;
+    var bgB: int;
+
+    constructor(w: int, h: int) {
+        this.window = pointer.null;
+        this.renderer = pointer.null;
+        this.running = 0;
+        this.screenWidth = w;
+        this.screenHeight = h;
+        this.frameDelay = 16;
+        this.scene = null;
+        this.bgR = 24;
+        this.bgG = 24;
+        this.bgB = 32;
+    }
+}
+
+impl GlindaApp {
+    func setScene(s: Scene) {
+        this.scene = s;
+    }
+
+    func setBackgroundColor(r: int, g: int, b: int) {
+        this.bgR = r;
+        this.bgG = g;
+        this.bgB = b;
+    }
+
+    func setFrameDelay(ms: int) {
+        this.frameDelay = ms;
+    }
+
+    func initSDL(title: string) -> int {
+        let init_res: int = SDL_Init(32);
+        if (init_res < 0) {
+            let err_init: string = "Glinda: Failed to init SDL: %s\n";
+            printf(err_init, SDL_GetError());
+            return 1;
+        }
+
+        this.window = SDL_CreateWindow(title, 100, 100, this.screenWidth, this.screenHeight, 4);
+        if (this.window == pointer.null) {
+            let err_win: string = "Glinda: Failed to create window: %s\n";
+            printf(err_win, SDL_GetError());
+            SDL_Quit();
+            return 1;
+        }
+
+        this.renderer = SDL_CreateRenderer(this.window, 0 - 1, 2);
+        if (this.renderer == pointer.null) {
+            this.renderer = SDL_CreateRenderer(this.window, 0 - 1, 0);
+            if (this.renderer == pointer.null) {
+                let err_ren: string = "Glinda: Failed to create renderer: %s\n";
+                printf(err_ren, SDL_GetError());
+                SDL_DestroyWindow(this.window);
+                SDL_Quit();
+                return 1;
+            }
+        }
+
+        this.running = 1;
+        return 0;
+    }
+
+    func stop() {
+        this.running = 0;
+    }
+
+    func run() {
+        var event: int[24];
+        while (this.running == 1) {
+            while (SDL_PollEvent(event) != 0) {
+                let eventType: int = event[0];
+                if (eventType == 256) {
+                    this.running = 0;
+                }
+                if (eventType == 768) {
+                    let keycode: int = event[5];
+                    if (keycode == 27) {
+                        this.running = 0;
+                    }
+                }
+            }
+
+            if (this.scene != null) {
+                this.scene.update();
+            }
+
+            SDL_SetRenderDrawColor(this.renderer, this.bgR, this.bgG, this.bgB, 255);
+            SDL_RenderClear(this.renderer);
+
+            if (this.scene != null) {
+                this.scene.render(this.renderer);
+            }
+
+            SDL_RenderPresent(this.renderer);
+            SDL_Delay(this.frameDelay);
+        }
+
+        this.cleanup();
+    }
+
+    func cleanup() {
+        if (this.renderer != pointer.null) {
+            SDL_DestroyRenderer(this.renderer);
+            this.renderer = pointer.null;
+        }
+        if (this.window != pointer.null) {
+            SDL_DestroyWindow(this.window);
+            this.window = pointer.null;
+        }
+        SDL_Quit();
+    }
+}

@@ -1,0 +1,13 @@
+// The design of the prime number demo.
+
+// 1 for a prime number, 0 otherwise.
+spec func is_prime(n: int) {
+    uses only none;
+}
+
+example "small numbers" {
+    expect is_prime(1) == 0;
+    expect is_prime(2) == 1;
+    expect is_prime(9) == 0;
+    expect is_prime(47) == 1;
+}

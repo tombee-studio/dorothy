@@ -1,0 +1,81 @@
+// The design of the sound mixer.
+
+spec trait GlindaAmbient { }
+
+spec GlindaSilence {
+    uses only {
+        GlindaAudio
+        memset
+    }
+    exposes only impl GlindaAmbient;
+}
+
+// The only part that talks to the sound device.
+spec GlindaAudio {
+    uses only {
+        GlindaAmbient
+        GlindaMath
+        GlindaRandom
+        GlindaSilence
+        calloc
+        free
+        memcpy
+        memset
+        SDL_AudioStreamAvailable
+        SDL_AudioStreamFlush
+        SDL_AudioStreamGet
+        SDL_AudioStreamPut
+        SDL_CloseAudioDevice
+        SDL_FreeAudioStream
+        SDL_FreeWAV
+        SDL_GetQueuedAudioSize
+        SDL_InitSubSystem
+        SDL_LoadWAV_RW
+        SDL_NewAudioStream
+        SDL_OpenAudioDevice
+        SDL_PauseAudioDevice
+        SDL_QueueAudio
+        SDL_RWFromFile
+    }
+    exposes only {
+        setAmbient
+        open
+        close
+        clipIndex
+        reserve
+        loadWav
+        addImpact
+        play
+        stop
+        playing
+        mix
+        pump
+    }
+
+    func setAmbient(sound: any GlindaAmbient) { writes this.ambient; }
+    func open() -> int { ensures result == 0 || result == 1; }
+    func close();
+    func clipIndex(name: string) -> int {
+        writes none;
+        ensures result >= -1;
+        ensures result < this.names.length;
+    }
+    func reserve(name: string, count: int) -> pointer { requires count >= 0; }
+    func loadWav(name: string, path: string) -> int { ensures result == 0 || result == 1; }
+    func addImpact(name: string, frequency: double, decay: double, seconds: double, strength: double, grit: double, seed: int);
+    func play(name: string, pan: double);
+    func stop(name: string);
+    func playing() -> int {
+        writes none;
+        ensures result >= 0;
+    }
+    func mix(frames: int) { requires frames >= 0; }
+    func pump();
+
+    example "a missing clip is not played" {
+        let audio: GlindaAudio = GlindaAudio();
+        expect audio.clipIndex("bell") == -1;
+        audio.play("bell", 0.0);
+        expect audio.playing() == 0;
+    }
+}

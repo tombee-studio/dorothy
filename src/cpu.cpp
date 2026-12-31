@@ -1,5 +1,6 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include <cstring>
+#include "../include/contract.hpp"
 #include "../include/cpu.hpp"
 
 void CPU::set(vector<Code>& codes) { _codes = codes; }
@@ -14,6 +15,42 @@ void CPU::run() {
 }
 
 void CPU::add(int (*func)(int, int*)) { funcs.push_back(func); }
+
+void CPU::contract(Code code) {
+    int *sp = &reg[SP_INDEX];
+    switch (code.op1) {
+        case Code::LEAVE:
+        case Code::ENTER:
+            _in_contract = code.op1 == Code::ENTER;
+            break;
+        case Code::ENTERED:
+            _memory[--*sp] = _in_contract;
+            break;
+        case Code::CALL_SITE:
+            if (!_in_contract) _call_site = code.op2;
+            break;
+        case Code::FAIL: {
+            const ContractSt &check = *g_contracts.checks.at(code.op2);
+            int value = *sp + (int)check.values.size();  // pushed in order
+            for (auto &piece : contract_report(check, false)) {
+                if (piece.kind == ContractPiece::TEXT) {
+                    std::cerr << piece.text;
+                } else if (piece.kind == ContractPiece::CALL_SITE) {
+                    std::cerr << g_contracts.call_sites.at(_call_site);
+                } else if (piece.value->type == VarType::DOUBLE) {
+                    float number;
+                    memcpy(&number, &_memory[--value], sizeof(float));
+                    std::cerr << number;
+                } else {
+                    std::cerr << _memory[--value];
+                }
+            }
+            reg[2] = 1;
+            _exit = true;
+            break;
+        }
+    }
+}
 
 void CPU::run(Code code) {
     switch (code.mnemonic) {
@@ -111,6 +148,9 @@ void CPU::run(Code code) {
             break;
         case Code::INT:
             _memory[reg[2]] = funcs[code.op1](reg[SP_INDEX], _memory);
+            break;
+        case Code::CONTRACT:
+            contract(code);
             break;
         case Code::EXIT:
             _exit = true;

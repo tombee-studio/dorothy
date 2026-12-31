@@ -1,0 +1,278 @@
+// Glinda: sound clips mixed in stereo. No callback is used: call pump() every
+// frame and it queues enough sound for a short time ahead.
+//
+//   let audio: GlindaAudio = GlindaAudio();
+//   audio.open();
+//   audio.loadWav("bell", "assets/bell.wav");
+//   audio.play("bell", 0.0);         // -1 left .. 1 right
+//
+// To add a continuous sound of your own, implement GlindaAmbient and pass it
+// to audio.setAmbient().
+import "string.h";
+import "stdlib.h";
+import "SDL2/SDL.h";
+import "math.dorothy";
+import "audio.spec.dorothy";
+
+// The sound under the clips.
+trait GlindaAmbient {
+    // Writes `frames` stereo frames of doubles. The bus holds the previous
+    // sound, so an implementation must write every sample.
+    func fill(audio: GlindaAudio, bus: pointer, frames: int) { memset(bus, 0, frames * 16); }
+}
+
+class GlindaSilence {}
+
+impl GlindaAmbient for GlindaSilence {}
+
+class GlindaAudio {
+    var math: GlindaMath;
+    // Samples per second of every clip.
+    var rate: int;
+    // 0 until open() has succeeded; without a device every call is harmless.
+    var device: int;
+    // Clips are mono doubles, -1..1.
+    var names: Array<string>; var samples: Array<pointer>; var lengths: Array<int>;
+    // voiceClip is the clip a voice is playing, or -1.
+    var voiceClip: Array<int>; var voiceAt: Array<int>;
+    var voiceLeft: Array<double>; var voiceRight: Array<double>;
+    // Stereo frames kept queued ahead.
+    var ahead: int;
+    var bus: pointer; var output: pointer;
+    var ambient: any GlindaAmbient;
+
+    constructor() {
+        var i: int = 0;
+        this.math = GlindaMath();
+        this.ambient = GlindaSilence();
+        this.rate = 22050; this.device = 0; this.ahead = 2048;
+        this.names = []; this.samples = []; this.lengths = [];
+        this.voiceClip = []; this.voiceAt = []; this.voiceLeft = []; this.voiceRight = [];
+        while (i < 24) {
+            this.voiceClip.push(-1); this.voiceAt.push(0); this.voiceLeft.push(0.0); this.voiceRight.push(0.0);
+            i = i + 1;
+        }
+        this.bus = calloc(this.ahead * 2, 8);
+        this.output = calloc(this.ahead * 2, 4);
+    }
+}
+
+impl GlindaAudio {
+    func setAmbient(sound: any GlindaAmbient) { this.ambient = sound; }
+    // Returns 1 if there is a device to play on.
+    func open() -> int {
+        // SDL_AudioSpec: freq(0) format(4) channels(6) samples(8) callback(16)
+        let spec: pointer = calloc(1, 64);
+        var rate: int = this.rate;
+        var format: int = 33056;    // AUDIO_F32LSB
+        var channels: int = 2;
+        var frames: int = 512;
+        if (spec == null) { return 0; }
+        if (SDL_InitSubSystem(16) != 0) { free(spec); return 0; }
+        memcpy(spec, &rate, 4);
+        memcpy(spec + 4, &format, 2);
+        memcpy(spec + 6, &channels, 1);
+        memcpy(spec + 8, &frames, 2);
+        this.device = SDL_OpenAudioDevice(null, 0, spec, null, 0);
+        free(spec);
+        if (this.device == 0) { return 0; }
+        SDL_PauseAudioDevice(this.device, 0);
+        return 1;
+    }
+    func close() {
+        if (this.device != 0) { SDL_CloseAudioDevice(this.device); }
+        this.device = 0;
+    }
+
+    // --- Clips ---
+
+    // Number of the clip, or -1.
+    func clipIndex(name: string) -> int {
+        var i: int = 0;
+        while (i < this.names.length) {
+            if (this.names[i] == name) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+    // Makes a silent clip of `count` samples and returns them, to be filled in.
+    // A clip of the same name is replaced.
+    func reserve(name: string, count: int) -> pointer {
+        let at: int = this.clipIndex(name);
+        let data: pointer = calloc(count + 1, 8);
+        if (at < 0) {
+            this.names.push(name); this.samples.push(data); this.lengths.push(count);
+            return data;
+        }
+        this.stop(name);
+        free(this.samples[at]);
+        this.samples[at] = data; this.lengths[at] = count;
+        return data;
+    }
+    // Reads a WAV file of any format SDL knows, converted to the mixer's rate.
+    func loadWav(name: string, path: string) -> int {
+        let spec: pointer = calloc(1, 64);
+        var bytes: pointer = pointer.null; var floats: pointer = pointer.null; var stream: pointer = pointer.null;
+        var size: int = 0; var rate: int = 0; var format: int = 0; var channels: int = 0;
+        var i: int = 0; var count: int = 0; var f: float = 0.0; var v: double = 0.0;
+        var frame: int = 0; var frames: long = 0; var silence: pointer = pointer.null;
+        let file: pointer = SDL_RWFromFile(path, "rb");
+        if (spec == null) { return 0; }
+        if (file == null) { free(spec); return 0; }
+        if (SDL_LoadWAV_RW(file, 1, spec, &bytes, &size) == null) { free(spec); return 0; }
+        memcpy(&rate, spec, 4);
+        memcpy(&format, spec + 4, 2);
+        memcpy(&channels, spec + 6, 1);
+        free(spec);
+        stream = SDL_NewAudioStream(format, channels, rate, 33056, 1, this.rate);
+        if (stream == null) { SDL_FreeWAV(bytes); return 0; }
+        SDL_AudioStreamPut(stream, bytes, size);
+        SDL_FreeWAV(bytes);
+        // SDL holds back the last samples when it resamples: push them out with
+        // an eighth of a second of silence, and keep only the real length.
+        frame = channels * ((format % 256) / 8);
+        silence = calloc(rate / 8, frame);
+        if (silence != null) {
+            if (format == 8) { memset(silence, 128, (rate / 8) * frame); }
+            SDL_AudioStreamPut(stream, silence, (rate / 8) * frame);
+            free(silence);
+        }
+        SDL_AudioStreamFlush(stream);
+        frames = size / frame;
+        frames = (frames * this.rate) / rate;
+        count = SDL_AudioStreamAvailable(stream) / 4;
+        if (count > frames) { count = frames; }
+        floats = calloc(count + 1, 4);
+        if (count > 0) { SDL_AudioStreamGet(stream, floats, count * 4); }
+        SDL_FreeAudioStream(stream);
+        if (floats == null) { return 0; }
+        if (count <= 0) { free(floats); return 0; }
+        let data: pointer = this.reserve(name, count);
+        if (data == null) { free(floats); return 0; }
+        while (i < count) {
+            memcpy(&f, floats + (i * 4), 4);
+            v = f;
+            memcpy(data + (i * 8), &v, 8);
+            i = i + 1;
+        }
+        free(floats);
+        return 1;
+    }
+    // A knock, thud or clang: a decaying tone mixed with filtered noise.
+    // frequency in Hz; decay is how quickly it fades (per second); grit is the
+    // amount of noise.
+    func addImpact(name: string, frequency: double, decay: double, seconds: double, strength: double, grit: double, seed: int) {
+        let noise: GlindaRandom = GlindaRandom(seed);
+        let count: int = this.rate * seconds;
+        if (count < 0) { return 0; }
+        let data: pointer = this.reserve(name, count);
+        let rate: double = this.rate;
+        var i: int = 0;
+        var t: double = 0.0; var low: double = 0.0; var v: double = 0.0;
+        if (data == null) { return 0; }
+        while (i < count) {
+            t = i / rate;
+            low = low + (0.32 * (noise.noise() - low));
+            v = (grit * low) + (this.math.sin(6.2831853 * frequency * t) * 0.64);
+            v = v + (this.math.sin(6.2831853 * frequency * 2.67 * t) * 0.24);
+            v = v * strength * this.math.exp(0.0 - (t * decay)) * this.math.min(1.0, t * 700.0);
+            memcpy(data + (i * 8), &v, 8);
+            i = i + 1;
+        }
+    }
+
+    // --- Playing ---
+
+    // Plays a clip from the start. pan is -1 (left) .. 1 (right). Does nothing
+    // if there is no such clip or all voices are busy.
+    func play(name: string, pan: double) {
+        let clip: int = this.clipIndex(name);
+        var i: int = 0;
+        if ((this.device == 0) + (clip < 0)) { return 0; }
+        if (this.lengths[clip] == 0) { return 0; }
+        while (i < this.voiceClip.length) {
+            if (this.voiceClip[i] < 0) {
+                this.voiceClip[i] = clip;
+                this.voiceAt[i] = 0;
+                this.voiceLeft[i] = this.math.sqrt((1.0 - (pan * 0.85)) * 0.5);
+                this.voiceRight[i] = this.math.sqrt((1.0 + (pan * 0.85)) * 0.5);
+                return 0;
+            }
+            i = i + 1;
+        }
+    }
+    func stop(name: string) {
+        let clip: int = this.clipIndex(name);
+        var i: int = 0;
+        while (i < this.voiceClip.length) {
+            if (this.voiceClip[i] == clip) { this.voiceClip[i] = -1; }
+            i = i + 1;
+        }
+    }
+    // How many voices are playing.
+    func playing() -> int {
+        var i: int = 0; var n: int = 0;
+        while (i < this.voiceClip.length) {
+            if (this.voiceClip[i] >= 0) { n = n + 1; }
+            i = i + 1;
+        }
+        return n;
+    }
+    func addVoice(slot: int, frames: int) {
+        let clip: int = this.voiceClip[slot];
+        let left: double = this.voiceLeft[slot];
+        let right: double = this.voiceRight[slot];
+        let total: int = this.lengths[clip];
+        let data: pointer = this.samples[clip];
+        let bus: pointer = this.bus;
+        var at: int = this.voiceAt[slot];
+        var i: int = 0;
+        var s: double = 0.0; var v: double = 0.0;
+        if (data == null) { return 0; }
+        if (bus == null) { return 0; }
+        while ((i < frames) * (at < total)) {
+            memcpy(&s, data + (at * 8), 8);
+            memcpy(&v, bus + (i * 16), 8);
+            v = v + (s * left);
+            memcpy(bus + (i * 16), &v, 8);
+            memcpy(&v, bus + (i * 16) + 8, 8);
+            v = v + (s * right);
+            memcpy(bus + (i * 16) + 8, &v, 8);
+            at = at + 1;
+            i = i + 1;
+        }
+        this.voiceAt[slot] = at;
+        if (at >= total) { this.voiceClip[slot] = -1; }
+    }
+    // Mixes `frames` stereo frames into `output` as 32-bit floats.
+    func mix(frames: int) {
+        let bus: pointer = this.bus;
+        let output: pointer = this.output;
+        var i: int = 0; var v: double = 0.0; var f: float = 0.0;
+        if (bus == null) { return 0; }
+        if (output == null) { return 0; }
+        this.ambient.fill(this, bus, frames);
+        while (i < this.voiceClip.length) {
+            if (this.voiceClip[i] >= 0) { this.addVoice(i, frames); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < (frames * 2)) {
+            memcpy(&v, bus + (i * 8), 8);
+            if (v > 0.95) { v = 0.95; }
+            if (v < -0.95) { v = -0.95; }
+            f = v;
+            memcpy(output + (i * 4), &f, 4);
+            i = i + 1;
+        }
+    }
+    // Call once per frame.
+    func pump() {
+        var frames: int = 0;
+        if (this.device == 0) { return 0; }
+        frames = this.ahead - (SDL_GetQueuedAudioSize(this.device) / 8);
+        if (frames <= 0) { return 0; }
+        this.mix(frames);
+        SDL_QueueAudio(this.device, this.output, frames * 8);
+    }
+}

@@ -1,0 +1,377 @@
+#include <gtest/gtest.h>
+#include "dorothy_runner.hpp"
+#include "../include/check.hpp"
+#include "../include/cpu.hpp"
+#include <algorithm>
+#include <filesystem>
+#include <sstream>
+
+namespace {
+// The code is in main.dorothy, the declarations are in s.spec.dorothy.
+struct Project {
+    std::filesystem::path dir;
+    Project(const string &spec, const string &code) {
+        auto info = ::testing::UnitTest::GetInstance()->current_test_info();
+        dir = std::filesystem::temp_directory_path() / (string("dorothy_contract_") + info->name());
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "s.spec.dorothy") << spec;
+        std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
+    }
+    ~Project() { std::filesystem::remove_all(dir); }
+    string main() const { return (dir / "main.dorothy").string(); }
+};
+
+// The error, or the warnings, or "" when everything is proved.
+string verify(const string &spec, const string &code) {
+    Project project(spec, code);
+    SnippetParser parser;
+    try {
+        parser.parse_file(project.main());
+    } catch (const std::exception &e) {
+        return e.what();
+    }
+    string text;
+    for (auto &warning : parser.getWarnings()) text += warning + "\n";
+    return text;
+}
+void proved(const string &spec, const string &code) { EXPECT_EQ(verify(spec, code), "") << spec << code; }
+void found(const string &spec, const string &code, const string &text) {
+    string result = verify(spec, code);
+    EXPECT_NE(result.find(text), string::npos) << text << "\n  got: " << result;
+}
+void left_to_run_time(const string &spec, const string &code, const string &why) {
+    string result = verify(spec, code);
+    EXPECT_EQ(result.find("error["), string::npos) << result;
+    EXPECT_NE(result.find("warning[contract.unproved]"), string::npos) << result;
+    EXPECT_NE(result.find(why), string::npos) << why << "\n  got: " << result;
+}
+
+int run(const string &spec, const string &code, bool contracts = true) {
+    Project project(spec, code);
+    SnippetParser parser;
+    parser.setEmitRuntimeChecks(contracts);
+    return run_program(parser.parse_file(project.main()));
+}
+
+int run_bytecode(const string &spec, const string &code) {
+    Project project(spec, code);
+    SnippetParser parser;
+    auto program = parser.parse_file(project.main());
+    map<string, int> vars, functions;
+    vector<Code> codes;
+    for (auto function : program) function->compile(codes, vars, functions, 4);
+    codes.insert(codes.begin(), {Code::makeCode(Code::CALL, functions.at("main"), 0), Code::makeCode(Code::PUSHR, 2, 0),
+                                 Code::makeCode(Code::POP, 2, 0), Code::makeCode(Code::EXIT, 0, 0)});
+    CPU cpu;
+    cpu.set(codes);
+    return cpu.exe();
+}
+
+struct Checked { int code; string out, err; };
+Checked check(const string &spec, const string &code, bool json = false, double timeout = 10) {
+    Project project(spec, code);
+    CheckOptions options;
+    options.json = json;
+    options.timeout = timeout;
+    options.build = [](const string &ir, const string &exe) {
+        return system(("clang -Wno-override-module -o " + exe + " " + ir).c_str()) == 0;
+    };
+    std::ostringstream out, err;
+    int status = run_check(project.main(), options, out, err);
+    return {status, out.str(), err.str()};
+}
+bool contains(const string &text, const string &part) { return text.find(part) != string::npos; }
+
+const string kAccount = R"(
+class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
+spec Account {
+    invariant this.balance >= 0;
+    constructor(initial: int) { requires initial >= 0; ensures this.balance == initial; }
+    func withdraw(amount: int) -> int {
+        requires amount > 0;
+        ensures result == 0 || this.balance == old(this.balance) - amount;
+    }
+}
+)";
+const string kWithdraw = R"(
+impl Account { func withdraw(amount: int) -> int {
+    if (amount > this.balance) return 0;
+    this.balance = this.balance - amount;
+    return 1;
+} }
+)";
+} // namespace
+
+// ===== Compile time =====
+
+TEST(ContractTest, ProvesContractsWithoutLeavingChecks) {
+    proved(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); return a.balance; }");
+    EXPECT_FALSE(g_contracts.active); // the program has no checks
+    proved(kAccount, kWithdraw + "func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; }");
+}
+
+TEST(ContractTest, FindsAMethodThatBreaksItsContract) {
+    const string no_guard = "impl Account { func withdraw(amount: int) -> int { this.balance = this.balance - amount; return 1; } }";
+    found(kAccount, no_guard, "error[contract.invariant]: 'this.balance >= 0' in Account.withdraw does not hold when this.balance = -1");
+    const string wrong = "impl Account { func withdraw(amount: int) -> int { if (amount > this.balance) return 0; return 1; } }";
+    found(kAccount, wrong, "error[contract.ensures]");
+    found("class A { var n: int; constructor() { this.n = 0 - 1; } } spec A { invariant this.n >= 0; }", "",
+          "error[contract.invariant]");
+}
+
+TEST(ContractTest, FindsACallThatBreaksAContract) {
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); return a.withdraw(0 - 5); }",
+          "main.dorothy:8:55: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = -5");
+    found(kAccount, kWithdraw + "func pay(a: Account, n: int) { return a.withdraw(n); }", "error[contract.requires]");
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(0 - 1); return 0; }", "'initial >= 0' of Account.constructor");
+    // The caller's own contract is enough.
+    proved(kAccount + "spec func pay(a: Account, n: int) { requires n > 3; }",
+           kWithdraw + "func pay(a: Account, n: int) { return a.withdraw(n); }");
+}
+
+TEST(ContractTest, Functions) {
+    const string spec = "spec func half(n: int) -> int { requires n >= 0; ensures result * 2 <= n && result * 2 + 1 >= n; }";
+    proved(spec, "func half(n: int) -> int { return n / 2; }");
+    found(spec, "func half(n: int) -> int { return n / 3; }", "error[contract.ensures]");
+    // `n` in `ensures` is the value that the caller passed.
+    proved("spec func f(n: int) -> int { ensures result == n; }",
+           "func f(n: int) -> int { let first: int = n; n = 0; return first; }");
+    // A function with effects is described by its contract alone, and one without is followed.
+    proved("spec func g(n: int) -> int { requires n > 1; }",
+           "func g(n: int) -> int { return n; } func two(n: int) -> int { return n + 2; }"
+           "func main() { return g(two(1)); }");
+}
+
+TEST(ContractTest, Loops) {
+    const string spec = "spec func sum(n: int) -> int { requires n >= 0; ensures result == n; }";
+    proved(spec, "func sum(n: int) -> int { var i: int = 0; while (i < n) { i = i + 1; } return i; }");
+    proved(spec, "func sum(n: int) -> int { var i: int = 0; var t: int = 0; for (i = 0; i < n; i = i + 1) { t = t + 1; } return t; }");
+    left_to_run_time(spec, "func sum(n: int) -> int { var i: int = 0; while (i < n) { i = i + 2; } return i; }", "a loop changes 'i'");
+}
+
+TEST(ContractTest, Traits) {
+    const string spec = R"(
+trait Shape { func area(k: int) -> int; }
+class Square { var side: int; constructor(s: int) { this.side = s; } }
+spec trait Shape { func area(k: int) -> int { requires k > 0; ensures result >= k; } }
+spec func use(s: any Shape) -> int { ensures result >= 3; }
+)";
+    const string use = "func use(s: any Shape) -> int { return s.area(3); }";
+    proved(spec, use + "impl Shape for Square { func area(n: int) -> int { return n + 1; } }");
+    found(spec, use + "impl Shape for Square { func area(n: int) -> int { return this.side; } }",
+          "'result >= k' in Square.area does not hold");
+    found(spec, "impl Shape for Square { func area(n: int) -> int { return n; } } func use(s: any Shape) -> int { s.area(0); return 3; }",
+          "'k > 0' of Shape.area does not hold when k = 0");
+}
+
+TEST(ContractTest, References) {
+    const string spec = R"(
+class Box { var n: int; constructor(n: int) { this.n = n; } }
+spec func set(a: Box, b: Box) -> int { ensures a.n == 1; writes Box.n; }
+spec func get(b: Box?) -> int { requires b != null; ensures result == b.n; }
+)";
+    const string get = "func get(b: Box?) -> int { if (b == null) return 0; return b.n; }";
+    proved(spec, get + "func set(a: Box, b: Box) -> int { b.n = 2; a.n = 1; return 0; }");
+    // `a` and `b` may be the same object.
+    found(spec, get + "func set(a: Box, b: Box) -> int { a.n = 1; b.n = 2; return 0; }", "'a.n == 1' in set does not hold when a.n = 2");
+    proved(spec, get + "func set(a: Box, b: Box) -> int { a.n = 1; if (a != b) b.n = 2; return 0; }");
+    found(spec, get + "func set(a: Box, b: Box) -> int { a.n = 1; return get(null); }", "'b != null' of get does not hold when b = null");
+}
+
+TEST(ContractTest, StructValues) {
+    const string spec = R"(
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+class Body { var pos: P; constructor() { this.pos = P(1); } }
+spec Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0; ensures this.pos.x == old(this.pos.x) + n; } writes P.x; }
+)";
+    proved(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } }");
+    // A copy does not change the original.
+    found(spec, "impl Body { func move(n: int) { let p: P = this.pos; p.x = p.x + n; return 0; } }", "error[contract.ensures]");
+    found(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } } func f(b: Body) { b.pos.x = 5; return 0; }",
+          "error[invariant.write]");
+}
+
+TEST(ContractTest, LeavesTheUnknownToRunTime) {
+    const string c = "import \"stdlib.h\";";
+    left_to_run_time(kAccount, c + kWithdraw + "func main() { let a: Account = Account(100); return a.withdraw(atoi(\"-4\")); }",
+                     "because it depends on the C function 'atoi'");
+    // It is known again once the code has tested it.
+    proved(kAccount, c + kWithdraw + "func main() { let a: Account = Account(100); let n: int = atoi(\"4\"); if (n > 0) a.withdraw(n); return 0; }");
+    left_to_run_time("spec func f(x: float) -> float { ensures result >= x; }", "func f(x: float) -> float { return x + 1.0; }",
+                     "floating-point");
+    left_to_run_time("spec func f(a: int, b: int) -> int { ensures result == a; }", "func f(a: int, b: int) -> int { return a * b; }",
+                     "multiplies two values");
+}
+
+TEST(ContractTest, OverflowKeepsTheCheck) {
+    // Proved for numbers without a limit, so the check stays in the program.
+    Project project("spec func next(n: int) -> int { requires n > 0; ensures result > n; }", "func next(n: int) -> int { let m: int = n + 1; return m; }");
+    SnippetParser parser;
+    parser.parse_file(project.main());
+    EXPECT_TRUE(g_contracts.active);
+    EXPECT_TRUE(parser.getWarnings().empty());
+}
+
+TEST(ContractTest, CallsOnThisDoNotRelyOnABrokenInvariant) {
+    const string spec = R"(
+class R { var n: int; constructor() { this.n = 1; } }
+spec R { invariant this.n > 0; func a() -> int; func b() -> int { ensures result > 0; } }
+)";
+    proved(spec, "impl R { func a() -> int { this.n = 0; this.n = 5; return this.b(); } func b() -> int { return this.n; } }");
+    EXPECT_NE(verify(spec, "impl R { func a() -> int { this.n = 0; let r: int = this.b(); this.n = 1; return r; } func b() -> int { return this.n; } }"), "");
+}
+
+TEST(ContractTest, MistakesInClauses) {
+    const string code = "func f(n: int) -> int { return n; }";
+    auto f = [](const string &clause) { return "spec func f(n: int) -> int { " + clause + " }"; };
+    found(f("requires m > 0;"), code, "error[contract.name]: 'm' is not a parameter");
+    found(f("requires result > 0;"), code, "error[contract.name]");
+    found(f("requires old(n) > 0;"), code, "error[");
+    found(f("ensures n = 1;"), code, "error[contract.impure]");
+    found(f("requires 1.5;"), code, "error[contract.type]");
+    found("import \"stdlib.h\"; " + f("requires abs(n) > 0;"), code, "'abs' is a C function");
+    found(kAccount + "spec func f(a: Account) -> int { requires a.withdraw(1) == 1; }",
+          kWithdraw + "func f(a: Account) -> int { return 1; }", "error[contract.impure]");
+    found("class A { var o: A?; constructor() { } } spec A { invariant this.o.o == null; }", "", "error[invariant.expression]");
+    found(kAccount, kWithdraw + "func f(a: Account) { a.balance = 1; return 0; }", "error[invariant.write]");
+    found("trait T { func m() -> int; } class A { var n: int; } spec trait T { func m() -> int { ensures this.n > 0; } }",
+          "impl T for A { func m() -> int { return 1; } }", "error[contract.trait_field]");
+}
+
+// What a loop does not touch stays known, and what it changes is unknown, not wrong.
+TEST(ContractTest, LoopsForgetOnlyWhatTheyChange) {
+    const string node = "class Node { var next: Node?; constructor() { this.next = null; } }\n"
+                        "class List { var first: Node?; var size: int; var ok: int;\n"
+                        "constructor() { this.first = null; this.size = 0; this.ok = 1; } }\n";
+    const string append = "impl List { func add(e: Node) { if (this.first == null) { this.first = e; }\n"
+                          "else { var n: Node = this.first; while (n.next != null) { n = n.next; } n.next = e; } } }";
+    proved(node + "spec Node { } spec List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
+    const string count = "impl List { func add(e: Node) { var i: int = 0;\n"
+                         "while (i < 3) { this.size = this.size * i; i = i + 1; } } }";
+    left_to_run_time(node + "spec Node { } spec List { func add(e: Node) { ensures this.size != 7; } }", count, "a loop may change a value");
+    found(node + "spec Node { } spec List { func add(e: Node) { ensures this.ok == 0; } }", count, "error[contract.ensures]");
+    // Also through a call inside the loop.
+    left_to_run_time(node + "spec Node { } spec List { func add(e: Node) { ensures this.ok == 1; } }",
+                     "impl List { func reset() { this.ok = 0; }\n"
+                     "func add(e: Node) { this.ok = 1; var i: int = 0; while (i < this.size) { this.reset(); i = i + 1; } } }",
+                     "a loop may change a value");
+}
+
+TEST(ContractTest, UsingAnObjectIsNotMakingOne) {
+    proved("class A { var n: int; var m: int; constructor() { this.n = 0; this.m = 0; } }\n"
+           "spec A { func run() { ensures this.n == 1; } }",
+           "impl A { func touch() { this.m = this.m + 1; } func run() { this.n = 1; this.touch(); } }");
+}
+
+// Methods that would take too long are given up on, but recursion alone is no reason to.
+TEST(ContractTest, LimitsTheWork) {
+    string body;
+    for (int i = 0; i < 40; ++i) body += "if (a[" + std::to_string(i) + "] > 0) { n = n * 3; } else { n = n + 1; }\n";
+    left_to_run_time("spec func busy(a: Array<int>) -> int { ensures result != 5; }",
+                     "func busy(a: Array<int>) -> int { var n: int = 0;\n" + body + "return n; }", "too complex");
+    proved("spec func down(n: int) -> int { ensures result == 0; }",
+           "func down(n: int) -> int { if (n <= 0) { return 0; } return down(n - 1); }");
+}
+
+// ===== Run time =====
+
+TEST(ContractTest, ChecksAtRunTime) {
+    const string c = "import \"stdlib.h\";";
+    auto main_with = [&](const string &n) {
+        return c + kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(atoi(\"" + n + "\")); return a.balance; }";
+    };
+    EXPECT_EQ(run(kAccount, main_with("30")), 70);
+    EXPECT_EQ(run(kAccount, main_with("-30")), 1);
+    EXPECT_EQ(run(kAccount, main_with("-30"), false), 130);
+    const string add = "spec func add(a: float, b: float) -> float { requires b > 0.0; ensures result > a; }";
+    EXPECT_EQ(run(add, "func add(a: float, b: float) -> float { return a + b; } func main() { if (add(1.0, 2.0) > 2.5) return 7; return 8; }"), 7);
+    EXPECT_EQ(run(add, "func add(a: float, b: float) -> float { return a - b; } func main() { add(1.0, 2.0); return 7; }"), 1);
+}
+
+TEST(ContractTest, RunTimeChecksKeepObjectsAlive) {
+    const string spec = R"(
+class Node { var name: string; constructor(name: string) { this.name = name; } }
+trait Named { func pick(n: int, a: Node, b: Node) -> Node; }
+class Chooser { var last: Node?; constructor() { } }
+spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name != ""; } }
+)";
+    const string code = R"(
+impl Named for Chooser { func pick(n: int, a: Node, b: Node) -> Node { this.last = a; if (n > 0) return Node(a.name + "!"); return b; } }
+func main() {
+    let c: Chooser = Chooser();
+    let s: any Named = c;
+    var i: int = 0;
+    var total: int = 0;
+    while (i < 100) {
+        let r: Node = s.pick(i, Node("a"), Node("b"));
+        if (r.name == "a!") total = total + 1;
+        i = i + 1;
+    }
+    return total;
+}
+)";
+    left_to_run_time(spec, code, "multiplies");
+    EXPECT_EQ(run(spec, code), 99);
+}
+
+TEST(ContractTest, Bytecode) {
+    const string spec = "struct S { var n: int; constructor(n: int) { this.n = n; } }\n"
+                        "spec S { invariant this.n * this.n >= this.n; func add(k: int) -> int { requires k * k > 1; ensures this.n == old(this.n) + k; } }\n"
+                        "spec func fact(n: int) -> int { requires n >= 0; ensures result >= 1; }";
+    const string code = "impl S { func add(k: int) -> int { this.n = this.n + k; return this.n; } }"
+                        "func fact(n: int) -> int { if (n == 0) return 1; return fact(n - 1) * n; }";
+    EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
+    EXPECT_EQ(run(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
+    EXPECT_EQ(run_bytecode(spec, code + "func main() { var i: int = 0; while (i < 1) { i = i + 1; } let s: S = S(3); s.add(i); return 9; }"), 1);
+}
+
+// ===== dorothy check =====
+
+TEST(CheckTest, RunsEachExample) {
+    const string code = kWithdraw + R"(
+func main() { return 0; }
+example "passes" { let a: Account = Account(100); expect a.withdraw(30) == 1; expect a.balance == 70; }
+example "fails" { let a: Account = Account(100); let r: int = a.withdraw(200); expect r == 1; }
+)";
+    auto text = check(kAccount, code);
+    EXPECT_EQ(text.code, 1);
+    EXPECT_TRUE(contains(text.out, "error[example.failed]: example \"fails\": 'r == 1' does not hold\n  r = 0\n")) << text.out;
+    EXPECT_TRUE(contains(text.err, "1 error, 1 of 2 examples passed")) << text.err;
+    auto json = check(kAccount, code, true);
+    EXPECT_TRUE(contains(json.out, "\"code\":\"example.failed\"") && contains(json.out, "\"values\":{\"r\":\"0\"}")) << json.out;
+    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 1);
+}
+
+TEST(CheckTest, CrashesAndTimeouts) {
+    auto result = check("", "import \"stdlib.h\"; import \"stdio.h\";\n"
+                            "example \"exits\" { printf(\"before\\n\"); exit(0); expect 1; }\n"
+                            "example \"loops\" { var i: int = 0; while (i < 1) { i = i * 2; } expect i; }\n"
+                            "example \"ok\" { expect 1; }", false, 1);
+    EXPECT_EQ(result.code, 1);
+    EXPECT_TRUE(contains(result.out, "error[example.crashed]") && contains(result.out, "    before")) << result.out;
+    EXPECT_TRUE(contains(result.out, "error[example.timeout]: example \"loops\"")) << result.out;
+    EXPECT_TRUE(contains(result.err, "2 errors, 1 of 3 examples passed")) << result.err;
+}
+
+TEST(CheckTest, ReportsContractsInExamples) {
+    const string call = "import \"stdlib.h\";" + kWithdraw +
+                        "example \"negative\" { let a: Account = Account(1); expect a.withdraw(atoi(\"-1\")) == 0; }";
+    auto result = check(kAccount, call, true);
+    EXPECT_EQ(result.code, 1);
+    EXPECT_TRUE(contains(result.out, "\"code\":\"contract.unproved\",\"severity\":\"warning\"")) << result.out;
+    EXPECT_TRUE(contains(result.out, "\"code\":\"contract.requires\",\"severity\":\"error\"")) << result.out;
+    EXPECT_TRUE(contains(result.out, "\"values\":{\"amount\":\"-1\"},\"example\":\"negative\"")) << result.out;
+}
+
+TEST(CheckTest, StaticErrors) {
+    auto result = check(kAccount, "", true);
+    EXPECT_EQ(result.code, 1);
+    EXPECT_TRUE(contains(result.out, "\"severity\":\"unimplemented\"")) << result.out;
+    EXPECT_EQ(check("spec func f();", "func f() { return 0; }").code, 0);
+    auto required = check("", "func f() { return 0; } func main() { return 0; }");
+    EXPECT_TRUE(contains(required.out, "error[spec.required]: function f has no spec")) << required.out;
+    EXPECT_FALSE(contains(required.out, "main has no spec")) << required.out;
+    EXPECT_TRUE(contains(check("", "func f( {", true).out, "\"code\":\"compile\""));
+    EXPECT_TRUE(contains(check("", "example \"a\" { expect 1; } example \"a\" { expect 1; }").out, "error[example.duplicate]"));
+    EXPECT_TRUE(contains(check("", "example \"a\" { return 1; }").out, "error[example.no_expect]"));
+}

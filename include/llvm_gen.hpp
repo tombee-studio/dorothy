@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -12,6 +13,13 @@
 struct ParamInfo {
     VarType type;
     std::string struct_name;  // non-empty when type == VarType::STRUCT
+};
+
+// Signature info for a C function imported via a C header file.
+struct CImportedFunc {
+    std::string ret_type;            // LLVM return type: "i32", "i64", "ptr", "void", etc.
+    std::vector<std::string> param_types;  // LLVM types for known (non-variadic) params
+    bool is_variadic;
 };
 
 struct LLVMGenCtx {
@@ -31,13 +39,99 @@ struct LLVMGenCtx {
     // struct param/return support
     std::map<std::string, std::vector<ParamInfo>> func_param_info;
     std::map<std::string, std::string> func_return_struct;  // func -> return struct name
+    std::set<std::string> func_return_class;               // func -> returns class
     std::vector<std::string> sret_field_ptrs;  // ptr regs for sret params
     std::string current_ret_struct;            // struct name if current func returns struct
+    VarType current_method_ret_type = VarType::LONG; // canonical class method return ABI
+    std::set<std::string> func_return_pointer;
+    std::set<std::string> func_return_float;   // free functions returning float/double
+    std::set<std::string> func_return_string;  // Dorothy functions returning string (+1)
+    bool current_ret_is_pointer = false;
+    bool current_ret_is_class = false;         // true if current func returns class
+    bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;
+    // C header import: function name -> signature (populated by ImportCHeader::llvm_emit)
+    std::map<std::string, CImportedFunc> c_imported_funcs;
+    // Array variable name -> raw alloca ptr register (for provenance-safe pointer passing)
+    std::map<std::string, std::string> array_data_ptrs;
+    // Array variable name -> declared element type
+    std::map<std::string, VarType> array_elem_types;
+    // Class support
+    std::map<std::string, std::string> class_var_types;
+    std::map<std::string, bool> class_var_nullable;
+    std::string this_class;
+    std::string this_ptr_reg;
+    bool classes_emitted = false;
+    // String primitive support
+    std::map<std::string, std::string> str_literal_map;
+    int str_lit_counter = 0;
+    std::map<std::string, std::string> diag_literals; // plain C strings for reports
+    bool str_runtime_emitted = false;
+    // Dynamic Array support
+    std::map<std::string, TypeInfo> array_var_typeinfo;
+    bool array_runtime_emitted = false;
+    bool null_check_emitted = false;
+
+    std::map<std::string, TypeInfo> func_return_array;  // Dorothy functions returning Array (+1)
+    bool current_ret_is_array = false;         // true if current func returns Array
+
+    // A slot that owns a reference: its address and the kind of reference it
+    // holds (STRING, CLASS or ARRAY).
+    struct OwnedSlot {
+        std::string addr;
+        VarType type;
+    };
+
+    // Scope management for reference counting (ARC). Every slot registered
+    // here (variables, parameters and the reference leaves of struct
+    // variables) is released when the scope ends.
+    struct Scope {
+        std::vector<OwnedSlot> owned;
+    };
+    std::vector<Scope> scopes;
+
+    // References that an expression created and the current statement owns
+    // (concatenations, array literals, calls returning a string or an
+    // array). They are released when the statement ends (see
+    // flush_ref_temps in llvm_gen.cpp).
+    std::vector<OwnedSlot> ref_temps;
+
+    // While a function body is being emitted, allocas go here so they can be
+    // placed at the top of the entry block (see FunctionBodyBuffer).
+    std::ostringstream* alloca_out = nullptr;
+    std::ostream& allocas() { return alloca_out ? *alloca_out : out; }
+
+    void push_scope() {
+        scopes.emplace_back();
+    }
+
+    // Register a slot holding a STRING, CLASS or ARRAY reference.
+    void register_owned(const std::string& addr_ptr, VarType type) {
+        if (scopes.empty()) {
+            push_scope();
+        }
+        scopes.back().owned.push_back({addr_ptr, type});
+    }
+
+    void register_class_var(const std::string& addr_ptr) {
+        register_owned(addr_ptr, VarType::CLASS);
+    }
+
+    void register_string_var(const std::string& addr_ptr) {
+        register_owned(addr_ptr, VarType::STRING);
+    }
+
+    void register_array_var(const std::string& addr_ptr) {
+        register_owned(addr_ptr, VarType::ARRAY);
+    }
+
+    void emit_release_scope(const Scope& scope);
+    void pop_scope();
+    void emit_release_all_scopes();
 
     explicit LLVMGenCtx(std::ostream& o)
-        : out(o), counter(0), terminated(false) {}
+        : out(o), counter(0), terminated(false), classes_emitted(false) {}
 
     std::string fresh(const std::string& prefix = "t") {
         return "%" + prefix + "." + std::to_string(counter++);
@@ -52,3 +146,4 @@ struct LLVMGenCtx {
         terminated = false;
     }
 };
+

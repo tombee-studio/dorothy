@@ -9,10 +9,11 @@
 #include "../include/cpu.hpp"
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 static int run_program(const std::string& source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -286,4 +287,33 @@ TEST(IntegrationTest, MultipleTypedVariables) {
         "  return a + b + c;"
         "}"),
         6);
+}
+
+// --- 演算子の結合 ---
+
+static int eval_vm(const std::string& expr) {
+    return run_program("func main() { return " + expr + "; }");
+}
+
+TEST(IntegrationTest, AdditiveOperatorsAreLeftAssociative) {
+    EXPECT_EQ(eval_vm("10 - 3 - 2"), 5);
+    EXPECT_EQ(eval_vm("10 - 3 + 2"), 9);
+    EXPECT_EQ(eval_vm("20 - 1 - 2 - 3 + 4"), 18);
+    EXPECT_EQ(eval_vm("10 - (3 - 2)"), 9);
+}
+
+TEST(IntegrationTest, MultiplicativeOperatorsAreLeftAssociative) {
+    EXPECT_EQ(eval_vm("100 / 10 / 5"), 2);
+    EXPECT_EQ(eval_vm("20 / 2 * 5"), 50);
+    EXPECT_EQ(eval_vm("7 * 3 / 2"), 10);
+    EXPECT_EQ(eval_vm("100 % 7 * 3"), 6);
+    EXPECT_EQ(eval_vm("100 / (10 / 5)"), 50);
+}
+
+TEST(IntegrationTest, AssociativityKeepsPrecedence) {
+    EXPECT_EQ(eval_vm("50 - 20 / 2 / 5 - 3 * 4"), 36);
+    EXPECT_EQ(eval_vm("10 - 3 - 2 == 5"), 1);
+    EXPECT_EQ(eval_vm("-2 - 3 + 10"), 5);
+    EXPECT_EQ(eval_vm("10 - -3 - 2"), 11);
+    EXPECT_EQ(eval_vm("-20 / 2 * -3"), 30);
 }

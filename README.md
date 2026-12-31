@@ -1,12 +1,14 @@
 # Dorothy
 
-A simple programming language that compiles to a custom bytecode VM or LLVM IR.
+A modern programming language that compiles to a custom bytecode VM or LLVM IR, featuring strong typing, Null-safety, reference-counted object lifecycle (ARC), and the Glinda ECS Game Framework.
 
 ## Prerequisites
 
 - g++ (C++17 or later)
 - clang (for LLVM IR compilation)
 - make
+- sdl2 (optional, required for Glinda Framework / 2D games)
+- sdl2_ttf (optional, required for the text modules of the Glinda Framework, and for `make test`)
 
 ## Installation
 
@@ -38,13 +40,7 @@ dorothy script.txt
 
 The exit code of the process is the return value of `main()`.
 
-### Emit LLVM IR
-
-```sh
-dorothy --emit-llvm script.txt
-```
-
-Outputs LLVM IR to stdout. Pipe it to clang to produce a native binary:
+### Emit LLVM IR & Compile to Native Binary
 
 ```sh
 dorothy --emit-llvm script.txt > out.ll
@@ -52,107 +48,507 @@ clang -o program out.ll
 ./program
 ```
 
+Or run directly in a pipeline:
+
+```sh
+dorothy --emit-llvm script.txt | clang -x ir - -o program
+./program
+```
+
+---
+
 ## Language Reference
 
-### Hello World equivalent
+Every class, struct and function except `main` needs a [`spec`](#design-specifications-spec) in a `.spec.dorothy` file. The snippets below leave it out to stay short.
 
-The language has no string output built-in; use `import put` and `import nl`:
+### Hello World
 
-```
-import put;
-import nl;
+Dorothy supports standard C library functions (such as `puts`, `printf`) and native `string` types:
+
+```dorothy
+import "stdio.h";
 
 func main() {
-    put(72);  put(101); put(108); put(108); put(111);
-    nl();
+    let msg: string = "Hello, Dorothy!";
+    puts(msg);
     return 0;
 }
 ```
+
+### Variables and Constants (`let` and `var`)
+
+Dorothy distinguishes between mutable variables (`var`) and immutable constants (`let`).
+
+#### Constants (`let`)
+Constants must be initialized when declared and cannot be reassigned:
+
+```dorothy
+let maxUsers: int = 100;
+let greeting = "Hello";  // Type inferred as string
+
+maxUsers = 200; // Compile Error: cannot assign to constant: maxUsers
+```
+
+#### Variables (`var`)
+Variables can be reassigned:
+
+```dorothy
+var count: int = 0;
+count = count + 1;
+```
+
+#### Type Inference
+Type annotations can be omitted when an initializer expression is provided:
+
+```dorothy
+let a = 42;             // inferred as long / int
+let msg = "Dorothy";    // inferred as string
+var pi = 3.14159;       // inferred as double
+```
+
+---
 
 ### Primitive Types
 
-| Type | Size | Description |
-|------|------|-------------|
-| `char` | 1 byte | Integer (LLVM: `i8`) |
-| `int` | 4 bytes | Integer (LLVM: `i32`) |
-| `long` | 8 bytes | Integer (LLVM: `i64`) |
-| `float` | 4 bytes | Floating point (LLVM: `float`) |
-| `double` | 8 bytes | Double precision float (LLVM: `double`) |
+| Type | Size | LLVM IR | Description |
+|------|------|---------|-------------|
+| `char` | 1 byte | `i8` | 8-bit integer |
+| `int` | 4 bytes | `i32` | 32-bit integer |
+| `long` | 8 bytes | `i64` | 64-bit integer |
+| `pointer` | Address-sized | `ptr` | Unowned raw address; defaults to `null` |
+| `float` | 4 bytes | `float` | Single-precision floating point |
+| `double` | 8 bytes | `double` | Double-precision floating point |
+| `string` | Pointer | `ptr` | Dynamically allocated null-terminated string |
+| `Array<T>` / `T[]` | Pointer | `ptr` | Dynamic heap-allocated array with element type `T` |
 
+#### Raw pointers (`pointer`)
+
+`pointer` is a built-in primitive type, distinct from `long` and class references.
+It is nullable without a `?` suffix. `pointer.null` and `null` denote the same
+null value: both can be assigned to a pointer and compare equal, and
+`pointer.null` can also initialize a nullable class reference.
+
+```dorothy
+var ptr: pointer;               // defaults to null
+var value: long = 41;
+ptr = &value;
+if (ptr != pointer.null) {
+    *ptr = *ptr + 1;            // value becomes 42
+}
+ptr = null;                    // equivalent to ptr = pointer.null
 ```
-char  c;
-int   i;
-long  l;
-float f;
-double d;
 
-c = 65;
-i = 100;
-l = 1000000;
-f = 3.14;
-d = 2.71828;
-```
+Pointers can be passed to and returned from functions and methods, stored in
+fields or `Array<pointer>`, and passed to imported C functions. Inferred
+`var ptr = pointer.null;` also has type `pointer`. The LLVM backend uses native
+`ptr` storage, parameters, and return values; the VM uses its own memory addresses.
 
-Floating point literals use decimal notation (`3.14`, `1.0`):
+An unchecked nullable pointer dereference is rejected by static null analysis.
+`*ptr` uses the existing raw `long`-sized read/write operation, so use a `long`
+pointee for this operation. Pointee types, bounds, lifetime, and memory ownership
+are not tracked: pointers do not retain class instances or automatically free
+foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
+or a C pointer-returning function to obtain an address.
 
-```
+See [example/pointer_demo.dorothy](example/pointer_demo.dorothy) for a sample that
+runs in both the VM and LLVM targets.
+
+#### Strings (`string`)
+Dorothy supports native heap-allocated string operations:
+
+- **String Literals**: `"Hello, World!"`
+- **Concatenation (`+`)**: Chained string concatenation with dynamic memory allocation
+- **Comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`)**: Lexicographical comparison
+
+```dorothy
+import "stdio.h";
+
 func main() {
-    float x;
-    float y;
-    float z;
-    x = 1.5;
-    y = 2.5;
-    z = x + y;   // 4.0 (float arithmetic)
+    let s1: string = "Hello, ";
+    let s2: string = "World!";
+    let full: string = s1 + s2; // "Hello, World!"
+
+    if (full == "Hello, World!") {
+        printf("%s\n", full);
+    }
     return 0;
 }
 ```
 
-Mixed integer/float arithmetic promotes to `double`:
+On the LLVM target, strings created at runtime (by `+`) are reference counted
+and freed when nothing uses them any more:
 
-```
+- String variables, parameters, class fields, struct fields and the elements of an
+  `Array<string>` own their value. Assigning a new value releases the old one, and the
+  value is released when the variable goes out of scope, the object is destroyed, or
+  the array is freed.
+- A concatenation or a string returned from a function that is not stored anywhere
+  is freed at the end of the statement, after it has been passed to any call in that
+  statement. A C function must therefore not keep a string pointer it was given.
+- String literals and `char*` values from C are never freed.
+- A string stored in a non-string variable, field or parameter (such as `long` or
+  `pointer`) is kept alive for the rest of the program.
+
+See [Memory management](#memory-management-arc-and-weak) for the rules shared by
+strings, classes, structs and arrays.
+
+A `string` is still a plain `char*`, so it can be passed to C functions directly.
+
+#### Floating-Point & Mixed Arithmetic
+Mixed integer and float arithmetic automatically widens to `double`:
+
+```dorothy
 func main() {
-    int   n;
-    double result;
-    n = 3;
-    result = n + 1.5;   // int promoted to double → 4.5
+    let n: int = 3;
+    let result: double = n + 1.5;   // 4.5
     return 0;
 }
 ```
 
-Pointer operations using `&` and `*`:
+---
 
-```
-int a;
-int b;
-b = &a;
-*b = 10;
+### Null-Safety
+
+Nullability is checked statically for managed class, string, and dynamic-array
+references before either backend generates code. `T` requires a non-null value;
+`T?` permits `null`. Use `null`, not numeric `0`, for nullable references.
+
+A nullable receiver may be dereferenced only when control flow proves it non-null.
+The checker follows assignments, both branches of `if`, early returns, and loop
+back edges. It also checks reference arguments, constructor arguments, assignments,
+return values, and array elements. A nullable result cannot be assigned or passed
+to a non-null type without a proof that it is non-null.
+
+```dorothy
+class Player { }
+impl Player {
+    func score() -> int { return 42; }
+}
+func score(player: Player?) -> int {
+    // player.score();              // Compile error: possibly null receiver
+    if (player == null) {
+        return 0;
+    }
+    return player.score();         // Non-null on this path
+}
+func main() -> int {
+    var player: Player? = null;
+    player = Player();
+    return score(player);
+}
 ```
 
-### Arrays
+Null checks use `== null` or `!= null`, with either operand order. Proofs are
+limited to their lexical scope and control-flow path. Reassigning a local updates
+its null state. Assignments and calls invalidate proofs about mutable fields,
+including aliases. For a field that must remain usable across calls, capture a
+local reference and check that local:
 
-Fixed-size arrays (element type follows the type keyword):
-
-```
-int arr[5];
-arr[0] = 1;
-arr[1] = 2;
-```
-
-Initialized at declaration:
-
-```
-int arr[5] = {1, 2, 3, 4, 5};
+```dorothy
+var player = container.player;
+if (player != null) {
+    container.clear();
+    player.score();
+}
 ```
 
-String literals expand to character arrays with a null terminator:
+Every non-null reference field must be initialized on every constructor exit
+path, including reference fields nested inside value structs. Constructors
+cannot expose a class's `this` or call instance methods, because fields may
+still be uninitialized. The signature of an `impl` method must match its trait,
+including which references are nullable.
 
+Mutable arrays preserve element nullability: `Array<Player>` and `Array<Player?>`
+cannot alias through an implicit conversion. Capture nullable elements in a local
+and check that local before use. Empty array literals can be given an explicit
+reference element type, such as `var players: Array<Player> = [];`.
+
+The analysis is conservative: code it cannot prove safe is rejected. Runtime null
+guards remain as defense in depth. Raw numeric addresses stored in `long`, pointer bounds/lifetimes,
+and memory modified by imported C code are outside managed-reference analysis;
+they retain the existing low-level interop semantics. Classes continue to require
+the LLVM target.
+
+---
+
+### Classes, `impl` and Traits
+
+A class holds data. Its methods are written in `impl` blocks, and types share behaviour through traits. Memory is managed by Automatic Reference Counting (ARC):
+
+- **Classes & Constructors**: `class Name { var ...; constructor(...) { ... } }`
+- **Methods**: `impl Name { func ... }`
+- **Traits & Dynamic Dispatch**: `trait Speaks { func speak(); }`, `impl Speaks for Dog { ... }`, `any Speaks`
+- **Reference Semantics**: Objects are passed by reference and automatically cleaned up when references reach zero.
+
+```dorothy
+import "stdio.h";
+
+trait Animal {
+    func speak();
+}
+
+class Dog {
+    var name: string;
+    constructor(name: string) {
+        this.name = name;
+    }
+}
+
+impl Animal for Dog {
+    func speak() {
+        printf("%s says: Woof!\n", this.name);
+    }
+}
+
+func main() {
+    let dog: any Animal = Dog("Pochi");
+    dog.speak();
+    return 0;
+}
 ```
-int str[14] = "Hello, World!";
+
+There is no inheritance: `class A: B`, `abstract`, `override`, `super`, and methods inside a `class` or `struct` body are errors. To share data, hold it in a field and call its methods.
+
+#### Behaviour with `impl` and `trait`
+
+Methods are written outside the class or struct, in `impl` blocks. A `trait` lists methods that several types provide; a method with a body is a default that an `impl` may replace. Declarations can be in any order and in different files.
+
+```dorothy
+class Square {
+    var side: int;
+    constructor(side: int) { this.side = side; }
+}
+
+trait Shape {
+    func area() -> int;
+    func isLarge() -> int { return this.area() > 100; }
+}
+
+impl Square { func grow(amount: int) { this.side = this.side + amount; } }
+impl Shape for Square { func area() -> int { return this.side * this.side; } }
+
+func report(shape: any Shape) {                 // any class that implements Shape
+    printf("%d\n", shape.area());
+    let square: Square? = shape as Square;      // null when it is another class
+    if (square != null) printf("side %d\n", square.side);
+}
 ```
+
+- `any Trait` holds a class instance and calls its implementation at run time. Structs can implement traits, but cannot be converted to `any`.
+- `any` and `as` need the LLVM target. `impl` blocks for structs also run on the VM.
+
+See [example/trait_demo.dorothy](example/trait_demo.dorothy) and the [specification](docs/spec/class-impl-trait.md) (in Japanese).
+
+#### Memory management (ARC and `weak`)
+
+On the LLVM target, class instances, runtime strings and arrays are reference
+counted and freed as soon as nothing refers to them:
+
+- **Owners**: variables, parameters, class fields, struct fields and array elements
+  own the references they hold. Storing a new value retains it and releases the old
+  one; a variable releases its value when it goes out of scope (also on `return`), and
+  an object releases its fields when it is destroyed.
+- **Structs** are values. Copying a struct (`var b: P = a;`, passing it as an argument,
+  returning it) gives the copy its own reference to every string, class and array it
+  contains, and a struct variable releases them when it goes out of scope. A struct
+  field of a class is released with the object.
+- **Arrays** are shared by reference, like classes: `var b = a;` makes `a` and `b`
+  refer to the same array. An array owns its string, class and array elements:
+  `push`, `arr[i] = x` and array literals retain them; overwriting, `remove` and
+  freeing the array release them (`Array<Array<T>>` is released recursively).
+- **Temporaries**: a concatenation, an array literal, or a string or array returned by
+  a function is owned by the statement and freed at its end unless something stored
+  it. A function returning a class, a string or an array hands the caller its own
+  reference.
+
+Reference counting cannot free objects that refer to each other (a reference
+cycle). Break cycles with a `weak` field: a weak field does not keep its object
+alive, and reads `null` once the object has been destroyed. It must have a nullable
+class type.
+
+```dorothy
+class Tree {
+    var root: Branch?;                 // the tree owns its branches
+}
+class Branch {
+    weak var tree: Tree?;              // back reference: weak
+}
+```
+
+Without `weak`, a `Tree` and its `Branch`es would keep each other alive
+forever. The memory of a destroyed object stays allocated (but unusable) until its
+last weak reference goes away, so that weak fields can detect its destruction.
+
+`weak` is only allowed on class fields. Pointers (`pointer`) and values stored in
+untracked slots (such as a class instance stored in a `long`) are not counted.
+
+---
+
+### Structures (`struct`)
+
+Value-type structures with custom constructors:
+
+```dorothy
+struct Point {
+    var x: int;
+    var y: int;
+
+    constructor(px: int, py: int) {
+        this.x = px;
+        this.y = py;
+    }
+}
+
+func main() {
+    let p: Point = Point(10, 20);
+    return 0;
+}
+```
+
+
+#### Nested method receivers
+
+Struct methods can be called through fields at any nesting depth, including
+`outer.inner.method(...)` and `this.inner.method(...)`. The receiver aliases the
+selected nested value, so mutations affect that instance while leaving sibling
+fields and other outer values unchanged. Both VM and LLVM support nested value
+struct receivers and recursive calls through those receivers.
+
+```dorothy
+struct Counter {
+    var value: int;
+}
+impl Counter {
+    func add(amount: int) -> int {
+        this.value = this.value + amount;
+        return this.value;
+    }
+}
+struct Container {
+    var counter: Counter;
+}
+impl Container {
+    func add(amount: int) -> int { return this.counter.add(amount); }
+}
+func main() -> int {
+    var box = Container();
+    return box.counter.add(2) + box.add(3); // 2 + 5 = 7
+}
+```
+
+LLVM also supports mixed paths through class and struct fields. Classes own
+backing storage for their struct fields; nested struct methods mutate that
+storage directly. Whole struct fields inside classes cannot be assigned or
+copied as values; copy their individual fields instead. Class-valued leaves
+copied into local class references retain normal ARC ownership. As with other class features, paths containing class instances require LLVM.
+
+Nullable receivers must be proved non-null before use. Missing fields or
+methods, primitive receivers, and incorrect argument counts are compile errors.
+
+---
+
+### Dynamic Arrays & Generics (`Array<T>` / `T[]`)
+
+Dorothy supports dynamically sized arrays with generic type parameters (`Array<T>`) or shorthand array type syntax (`T[]`):
+
+- **Type Annotations**: `int[]`, `string[]`, `Array<int>`, `Array<string>`, `Array<Player>`
+- **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
+- **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
+- **Methods and Properties**:
+  - `arr.push(elem)`: Appends an element to the end of the array.
+  - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise.
+  - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
+  - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+- **Memory**: On the LLVM target an array is freed together with the strings, objects
+  and arrays it holds when its last reference goes away (see
+  [Memory management](#memory-management-arc-and-weak)).
+
+```dorothy
+import "stdio.h";
+
+class Player {
+    var name: string;
+    constructor(n: string) {
+        this.name = n;
+    }
+}
+
+func main() -> int {
+    // Array creation with literal
+    var numbers: int[] = [10, 20, 30];
+    numbers.push(40);
+
+    // Modify element by index
+    numbers[0] = 100;
+
+    // Loop through elements
+    var i: int = 0;
+    for (i = 0; i < numbers.length; i = i + 1) {
+        printf("%d\n", numbers[i]);
+    }
+
+    // Generic object array
+    var p1: Player = Player("Alice");
+    var p2: Player = Player("Bob");
+    var team: Array<Player> = [p1, p2];
+
+    team.remove(p1); // Removes by reference equality
+    printf("Remaining players: %ld\n", team.length);
+
+    return 0;
+}
+```
+
+---
+
+### Design Specifications (`spec`)
+
+A `.spec.dorothy` file states what a type or function may use and change. The compiler rejects code that does not follow it, and lists what is not implemented yet.
+
+```dorothy
+// account.spec.dorothy
+stereotype DomainLogic { uses only DomainLogic; }   // a reusable set of rules
+
+spec Account as DomainLogic {
+    exposes only withdraw;                          // nothing else can be called from outside
+    func withdraw(amount: int) -> int { writes this.balance; }
+}
+```
+
+- `uses only` limits the types and functions that are used directly.
+- `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
+- To give several names to one of these, write them in a block, one on each line: `exposes only {` … `}`. Commas are not allowed.
+- `spec trait T`, `spec impl T for C` and `spec func f(...)` describe traits, implementations and functions.
+
+Contracts are proved at compile time:
+
+```dorothy
+spec Account {
+    invariant this.balance >= 0;
+    func withdraw(amount: int) -> int {
+        requires amount > 0;                                            // the caller's duty
+        ensures result == 0 || this.balance == old(this.balance) - amount;  // the implementation's duty
+    }
+}
+```
+
+```text
+bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0
+```
+
+A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
+
+Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
+
+An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
+
+See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
 ### Control Flow
 
-```
+`&&`, `||` and `!` take numbers and give 0 or 1. The right side only runs when it is needed, so `p != null && p.hp > 0` is safe.
+
+```dorothy
 if (a > 0) {
     return a;
 } else {
@@ -168,194 +564,138 @@ for (i = 0; i < 10; i = i + 1) {
 }
 ```
 
-### Functions
+---
 
-Function parameters use the same type keywords as variables:
+## Glinda Framework
 
-```
-func add(int a, int b) {
-    return a + b;
+Glinda is an Entity-Component System (ECS) framework for Dorothy that enables building 2D games and interactive graphical applications using SDL2.
+
+A component is a class that implements the `Component` trait. Only `getName` is
+required; `init`, `update` and `render` do nothing by default. Each of them is
+given the entity the component belongs to:
+
+```dorothy
+class Gravity {
+    var strength: int;
+    constructor(strength: int) { this.strength = strength; }
 }
 
-func main() {
-    return add(3, 4);   // 7
-}
-```
-
-`char` and `long` parameters:
-
-```
-func is_upper(char c) {
-    if (c >= 65) {
-        if (c <= 90) { return 1; }
-    }
-    return 0;
-}
-
-func main() {
-    return is_upper(65);   // 1 ('A')
-}
-```
-
-Recursive functions work:
-
-```
-func fibonacci(int a) {
-    if (a > 1) {
-        return a + fibonacci(a - 1);
-    } else {
-        return 1;
+impl Component for Gravity {
+    func getName() -> string { return "Gravity"; }
+    func update(owner: Entity) {
+        let t: TransformComponent? = owner.getComponent("Transform") as TransformComponent;
+        if (t != null) { t.vy = t.vy + this.strength; }
     }
 }
-
-func main() {
-    return fibonacci(10);   // 55
-}
 ```
 
-### Importing built-in functions
+`getComponent` returns `any Component?`; `as` turns it into the class, or `null`
+if it is another one. Modules that a game can extend take an object implementing
+a trait: `GlindaAudio.setAmbient()`, `MunchkinScriptChecker.setHooks()`,
+`MunchkinScreen.setHooks()` and `MunchkinScreens.setMaker()`.
 
-```
-import print;
-import put;
-import nl;
-```
+Every class and function has a `spec` in the `.spec.dorothy` file next to its
+module. Change settings with the methods it exposes, such as `setStepDt()`; code
+that writes to a field of these classes itself needs a `spec` with `writes`.
 
-| Function | Description |
-|----------|-------------|
-| `print(n)` | Print an integer value |
-| `put(c)` | Print a character (integer as ASCII) |
-| `nl()` | Print a newline |
+SDL window and renderer handles use `pointer`, and components draw in
+`render(owner: Entity, ren: pointer)`. Check handles against `pointer.null`; Glinda
+explicitly destroys SDL resources and resets the handles during cleanup.
+Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
+and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
+indexing reads `long`-sized values and should not be used for SDL's byte array.
 
-### Operators
+### Modules
 
-| Category | Operators |
-|----------|-----------|
-| Arithmetic | `+` `-` `*` `/` `%` |
-| Comparison | `==` `!=` `<` `<=` `>` `>=` |
-| Assignment | `=` |
-| Address / Dereference | `&` `*` |
+`frameworks/glinda/glinda.dorothy` holds the ECS core. The other modules are
+separate files; import only the ones you use. Each file starts with a short
+usage example.
 
-## Examples
+| File | Provides |
+| :--- | :--- |
+| `glinda/math.dorothy` | `GlindaMath` (sin, atan2, exp, sqrt, clamp, ...) and `GlindaRandom`, a repeatable generator |
+| `glinda/model.dorothy` | `GlindaModel`: triangles and colours from Wavefront OBJ + MTL files |
+| `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
+| `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
+| `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
+| `glinda/text.dorothy` | `GlindaText`: text drawing (needs SDL2_ttf) |
+| `munchkin/munchkin.dorothy` | The Munchkin scripting runtime: scenarios as coroutines, commands defined in `.mck` |
+| `munchkin/check.dorothy` | `MunchkinScriptChecker`: finds mistakes in a `.mck` file before it runs |
+| `munchkin/screen.dorothy` | `MunchkinScreen` and `MunchkinTextBridgeComponent`: `ui` blocks drawn with text (needs SDL2_ttf) |
 
-`script/test001.txt` — simple arithmetic:
+A program that imports a module needing SDL2_ttf must also link it. `dorothy`
+does so itself; otherwise add `$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
+in [frameworks/munchkin/docs/SPEC.md](frameworks/munchkin/docs/SPEC.md).
 
-```
-func main() {
-    return 1 + 2;
-}
-```
+### Prerequisites & Installation
+
+To run Glinda applications, install SDL2 and pkg-config:
 
 ```sh
-dorothy script/test001.txt; echo $?   # 3
+# macOS (Homebrew)
+brew install sdl2 pkg-config
+
+# Ubuntu / Debian
+sudo apt-get install -y libsdl2-dev pkg-config
+
+# Fedora / RHEL
+sudo dnf install -y SDL2-devel pkgconf-pkg-config
 ```
 
-`script/test002.txt` — recursive fibonacci:
+### Running Examples
+
+To compile and run the provided Breakout game example:
 
 ```sh
-dorothy --emit-llvm script/test002.txt | clang -x ir - -o fib
-./fib; echo $?   # 55
+# 1. Emit LLVM IR and compile with Clang linking SDL2
+dorothy --emit-llvm example/breakout.dorothy | clang -x ir - -o breakout $(pkg-config --cflags --libs sdl2)
+
+# 2. Run the executable
+./breakout
 ```
 
-`script/test003.txt` — arrays and for loop:
+Or run the ECS feature demo:
 
 ```sh
-dorothy script/test003.txt; echo $?   # 3
+dorothy --emit-llvm example/glinda_demo.dorothy | clang -x ir - -o glinda_demo $(pkg-config --cflags --libs sdl2)
+./glinda_demo
 ```
+---
 
-### Primitive types sample
+## Editor Support (VS Code)
 
-All five primitive types in one program:
+Dorothy provides syntax highlighting and language support for Visual Studio Code.
 
-```
-func main() {
-    char  c;
-    int   i;
-    long  l;
-    float f;
-    double d;
+### Installation
 
-    c = 65;
-    i = 100;
-    l = 1000000;
-    f = 3.14;
-    d = 2.71828;
-
-    return 0;
-}
-```
-
-Run on the VM:
+To install the extension locally:
 
 ```sh
-dorothy types.txt; echo $?   # 0
+make vscode
 ```
 
-Emit LLVM IR to inspect generated types:
+Or manually link the extension:
 
 ```sh
-dorothy --emit-llvm types.txt
+mkdir -p ~/.vscode/extensions
+ln -sfn "$(pwd)/editors/vscode" ~/.vscode/extensions/dorothy-vscode
 ```
 
-Expected IR (excerpt):
+After installation, reload VS Code (`Cmd+Shift+P` -> `Developer: Reload Window`).
 
-```llvm
-%c.addr.0 = alloca i8
-%i.addr.1 = alloca i32
-%l.addr.2 = alloca i64
-%f.addr.3 = alloca float
-%d.addr.4 = alloca double
-```
-
-### Float arithmetic sample
-
-```
-func circle_area(float r) {
-    float pi;
-    float area;
-    pi   = 3.14159;
-    area = pi * r * r;
-    return 0;
-}
-
-func main() {
-    return circle_area(5.0);
-}
-```
-
-```sh
-dorothy --emit-llvm circle.txt
-# → fmul double instructions for float arithmetic
-```
-
-### char range check
-
-```
-func is_digit(char c) {
-    if (c >= 48) {
-        if (c <= 57) { return 1; }
-    }
-    return 0;
-}
-
-func main() {
-    return is_digit(51);   // '3' → 1
-}
-```
-
-```sh
-dorothy digit.txt; echo $?   # 1
-```
+---
 
 ## Project Structure
 
 ```
 dorothy/
 ├── cli/        # CLI entry point (main.cpp)
-├── include/    # Headers (lexer, parser, AST, codegen)
-├── src/        # Implementation (lexer, parser, AST, VM, LLVM codegen)
-├── script/     # Example programs
-├── unittest/   # Unit tests
+├── editors/    # Editor support extensions (VS Code syntax highlighting)
+├── frameworks/ # High-level frameworks (e.g., Glinda ECS framework)
+├── include/    # Headers (lexer, parser, AST, codegen, typechecker)
+├── src/        # Implementation (lexer, parser, AST, VM, LLVM codegen, typechecker)
+├── example/    # Example programs (Breakout, Glinda demo, etc.)
+├── tests/      # Unit & integration tests (Google Test)
 ├── Lib/        # Built static library
 ├── obj/        # Object files
 └── dist/       # Built binary
@@ -368,3 +708,42 @@ dorothy/
 ## License
 
 MIT License
+
+
+### Recursive struct methods
+
+Structs get instance methods from `impl` blocks. Calls use runtime call frames,
+so direct and mutual recursion preserve each invocation's parameters and locals.
+The receiver is passed by reference: updates through `this` affect the original
+struct, while separate struct instances remain independent.
+
+```dorothy
+struct Factorial {
+    var calls: int;
+    constructor() { this.calls = 0; }
+}
+impl Factorial {
+    func value(n: int) -> int {
+        this.calls = this.calls + 1;
+        if (n <= 1) { return 1; }
+        return n * this.value(n - 1);
+    }
+}
+func main() -> int {
+    var calculator = Factorial();
+    return calculator.value(5); // 120; calculator.calls == 5
+}
+```
+
+Primitive struct methods work in both the VM and LLVM targets; managed class,
+string, and array features retain their existing target limitations. Struct
+method parameters can be primitive or reference types; struct values as method
+parameters or return values are currently rejected explicitly. Floating results
+use the VM's existing single-precision representation and a canonical `double`
+ABI in LLVM. The VM rejects implicit integer/floating representation changes at
+struct method argument and return boundaries; use floating expressions for a
+floating declaration. LLVM supports its normal numeric coercions at these
+boundaries. Method signatures are known before generation, so mutually recursive
+methods may refer to a later method of the same struct. Class methods also
+support recursion on the LLVM target, including calls through `any`. Structs
+themselves retain value semantics.

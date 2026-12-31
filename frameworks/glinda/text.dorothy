@@ -1,0 +1,105 @@
+// Glinda: text drawing with SDL2_ttf. Link with SDL2_ttf when importing this.
+//
+//   let text: GlindaText = GlindaText();
+//   text.addFont("body", "assets/NotoSans.ttf");
+//   if (text.open() == 0) { return 1; }
+//   text.draw(ren, 20, 20, "Hello", "body", 24, 255, 255, 255, 0);
+import "stdio.h";
+import "SDL2/SDL.h";
+import "SDL2/SDL_ttf.h";
+import "text.spec.dorothy";
+
+class GlindaText {
+    var fontNames: Array<string>; var fontPaths: Array<string>;
+    // fonts[font * 128 + size], opened when first used
+    var fonts: Array<pointer>;
+    // Textures of the last strings drawn; the oldest one is replaced.
+    var words: Array<string>; var keys: Array<int>; var textures: Array<pointer>;
+    var widths: Array<int>; var heights: Array<int>; var next: int;
+    var ren: pointer;
+
+    constructor() {
+        var i: int = 0;
+        this.fontNames = []; this.fontPaths = []; this.fonts = [];
+        this.words = []; this.keys = []; this.textures = []; this.widths = []; this.heights = [];
+        this.next = 0; this.ren = pointer.null;
+        while (i < 96) {
+            this.words.push(""); this.keys.push(-1); this.textures.push(pointer.null);
+            this.widths.push(0); this.heights.push(0);
+            i = i + 1;
+        }
+    }
+}
+
+impl GlindaText {
+    func addFont(name: string, path: string) {
+        var i: int = 0;
+        this.fontNames.push(name); this.fontPaths.push(path);
+        while (i < 128) { this.fonts.push(pointer.null); i = i + 1; }
+    }
+    // Number of the font, or -1.
+    func fontIndex(name: string) -> int {
+        var i: int = 0;
+        while (i < this.fontNames.length) {
+            if (this.fontNames[i] == name) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+    // Starts SDL2_ttf and checks that every font can be read.
+    func open() -> int {
+        var i: int = 0;
+        if (TTF_Init() != 0) { printf("TTF: %s\n", SDL_GetError()); return 0; }
+        while (i < this.fontNames.length) {
+            if (this.font(i, 16) == pointer.null) { printf("Font %s: %s\n", this.fontNames[i], SDL_GetError()); return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func font(index: int, size: int) -> pointer {
+        let key: int = (index * 128) + size;
+        if ((index < 0) + (index >= this.fontNames.length) + (size < 1) + (size > 127)) { return pointer.null; }
+        if (this.fonts[key] == pointer.null) { this.fonts[key] = TTF_OpenFont(this.fontPaths[index], size); }
+        return this.fonts[key];
+    }
+    // Slot of the text's texture, or -1 if it cannot be drawn.
+    func lookup(text: string, index: int, size: int) -> int {
+        let key: int = (index * 128) + size;
+        let font: pointer = this.font(index, size);
+        var i: int = 0; var w: int = 0; var h: int = 0;
+        var surface: pointer = pointer.null;
+        if (font == null) { return -1; }
+        while (i < 96) {
+            if (this.keys[i] == key) { if (this.words[i] == text) { return i; } }
+            i = i + 1;
+        }
+        surface = TTF_RenderUTF8_Blended(font, text, -1);
+        if (surface == null) { return -1; }
+        i = this.next;
+        this.next = (i + 1) % 96;
+        if (this.textures[i] != pointer.null) { SDL_DestroyTexture(this.textures[i]); }
+        this.textures[i] = SDL_CreateTextureFromSurface(this.ren, surface);
+        SDL_FreeSurface(surface);
+        SDL_QueryTexture(this.textures[i], null, null, &w, &h);
+        this.words[i] = text; this.keys[i] = key; this.widths[i] = w; this.heights[i] = h;
+        return i;
+    }
+    // `size` is 1..127. align: 0 starts at x, 1 is centred on x, 2 ends at x.
+    func draw(ren: pointer, x: int, y: int, text: string, font: string, size: int, r: int, g: int, b: int, align: int) {
+        this.drawIndexed(ren, x, y, text, this.fontIndex(font), size, r, g, b, align);
+    }
+    func drawIndexed(ren: pointer, x: int, y: int, text: string, index: int, size: int, r: int, g: int, b: int, align: int) {
+        var box: int[4];
+        var i: int = -1;
+        if (text == "") { return 0; }
+        this.ren = ren;
+        i = this.lookup(text, index, size);
+        if (i < 0) { return 0; }
+        box[0] = x;
+        if (align == 1) { box[0] = x - (this.widths[i] / 2); }
+        if (align == 2) { box[0] = x - this.widths[i]; }
+        box[1] = y; box[2] = this.widths[i]; box[3] = this.heights[i];
+        SDL_SetTextureColorMod(this.textures[i], r, g, b);
+        SDL_RenderCopy(ren, this.textures[i], null, box);
+    }
+}

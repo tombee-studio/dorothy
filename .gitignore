@@ -2,10 +2,13 @@ obj/
 bin/
 txt/
 .vscode/
-Lib/
+Lib/libdorothy.a
+!lib/
 dist/
 
 .DS_Store
 compiler
 cpu
 .envrc
+.claude/
+.claude/settings.local.json

@@ -3,10 +3,11 @@
 
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 TEST(ParserTest, ParseSimpleFunction) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { return 1; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -16,7 +17,7 @@ TEST(ParserTest, ParseSimpleFunction) {
 
 TEST(ParserTest, ParseFunctionWithOneArg) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func dbl(a: int) { return a; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -26,7 +27,7 @@ TEST(ParserTest, ParseFunctionWithOneArg) {
 
 TEST(ParserTest, ParseFunctionWithMultipleArgs) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func add(a: int, b: int) { return a; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -35,7 +36,7 @@ TEST(ParserTest, ParseFunctionWithMultipleArgs) {
 
 TEST(ParserTest, ParseMultipleFunctions) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func foo() { return 1; } "
         "func bar() { return 2; }");
@@ -47,7 +48,7 @@ TEST(ParserTest, ParseMultipleFunctions) {
 
 TEST(ParserTest, ParseFunctionCallInReturn) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func test(a: int) { return a; } "
         "func main() { return test(3); }");
@@ -59,7 +60,7 @@ TEST(ParserTest, ParseFunctionCallInReturn) {
 
 TEST(ParserTest, ParseFibonacci) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func fibonacci(a: int) { "
         "  if(a > 1) { return a + fibonacci(a - 1); } "
@@ -74,7 +75,7 @@ TEST(ParserTest, ParseFibonacci) {
 
 TEST(ParserTest, ParseForLoop) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func main() { "
         "  var i: int; "
@@ -88,7 +89,7 @@ TEST(ParserTest, ParseForLoop) {
 
 TEST(ParserTest, ParseWhileLoop) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func main() { "
         "  var i: int = 0; "
@@ -102,7 +103,7 @@ TEST(ParserTest, ParseWhileLoop) {
 
 TEST(ParserTest, ParseImportFunction) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "import print; "
         "func main() { return 0; }");
@@ -118,7 +119,7 @@ TEST(ParserTest, ParseImportFunction) {
 
 TEST(ParserTest, ParseCharVariableDecl) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var c: char; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -127,7 +128,7 @@ TEST(ParserTest, ParseCharVariableDecl) {
 
 TEST(ParserTest, ParseLongVariableDecl) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var l: long; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -136,7 +137,7 @@ TEST(ParserTest, ParseLongVariableDecl) {
 
 TEST(ParserTest, ParseFloatVariableDecl) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var f: float; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -145,7 +146,7 @@ TEST(ParserTest, ParseFloatVariableDecl) {
 
 TEST(ParserTest, ParseDoubleVariableDecl) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var d: double; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -154,7 +155,7 @@ TEST(ParserTest, ParseDoubleVariableDecl) {
 
 TEST(ParserTest, ParseFloatLiteralAssignment) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var x: float = 3.14; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -164,14 +165,14 @@ TEST(ParserTest, ParseFloatLiteralAssignment) {
 TEST(ParserTest, OldStyleDeclRejected) {
     // 旧来の C スタイル変数宣言はパースエラーになる
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { int x; return x; }");
     EXPECT_THROW(parser.parse(tokens), ParseError);
 }
 
 TEST(ParserTest, ParseVarDecl) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var x: int = 0; return x; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -180,7 +181,7 @@ TEST(ParserTest, ParseVarDecl) {
 
 TEST(ParserTest, ParseLetDecl) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { let x: double = 0.0; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -189,7 +190,7 @@ TEST(ParserTest, ParseLetDecl) {
 
 TEST(ParserTest, ParseVarNoInitializer) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var x: int; return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -197,14 +198,14 @@ TEST(ParserTest, ParseVarNoInitializer) {
 
 TEST(ParserTest, ParseLetRequiresInitializer) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { let x: int; return 0; }");
     EXPECT_THROW(parser.parse(tokens), ParseError);
 }
 
 TEST(ParserTest, ParseTypedFunctionArgs) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     // 全型を引数に持つ関数がパースできること
     auto tokens = lexer.lex(
         "func f(a: char, b: int, c: long) { return 0; } "
@@ -213,4 +214,222 @@ TEST(ParserTest, ParseTypedFunctionArgs) {
     ASSERT_EQ(program.size(), 2u);
     EXPECT_EQ(program[0]->getName(), "f");
     EXPECT_EQ(program[1]->getName(), "g");
+}
+
+// --- 戻り値型アノテーション ---
+
+TEST(ParserTest, ParseFunctionWithIntReturnType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func add(a: int, b: int): int { return a; }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 1u);
+    EXPECT_EQ(program[0]->getName(), "add");
+    EXPECT_EQ(program[0]->getRetType(), VarType::INT);
+    EXPECT_TRUE(program[0]->hasExplicitRetType());
+}
+
+TEST(ParserTest, ParseFunctionWithLongReturnType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func f(): long { return 0; }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 1u);
+    EXPECT_EQ(program[0]->getRetType(), VarType::LONG);
+    EXPECT_TRUE(program[0]->hasExplicitRetType());
+}
+
+TEST(ParserTest, ParseFunctionWithDoubleReturnType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func pi(): double { return 3; }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 1u);
+    EXPECT_EQ(program[0]->getRetType(), VarType::DOUBLE);
+    EXPECT_TRUE(program[0]->hasExplicitRetType());
+}
+
+TEST(ParserTest, ParseFunctionWithFloatReturnType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func f(): float { return 0; }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 1u);
+    EXPECT_EQ(program[0]->getRetType(), VarType::FLOAT);
+    EXPECT_TRUE(program[0]->hasExplicitRetType());
+}
+
+TEST(ParserTest, ParseFunctionWithCharReturnType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func f(): char { return 0; }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 1u);
+    EXPECT_EQ(program[0]->getRetType(), VarType::CHAR);
+    EXPECT_TRUE(program[0]->hasExplicitRetType());
+}
+
+TEST(ParserTest, ParseFunctionWithoutReturnTypeHasNoExplicitRetType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func main() { return 0; }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 1u);
+    EXPECT_FALSE(program[0]->hasExplicitRetType());
+}
+
+TEST(ParserTest, ParseFunctionReturnTypeInvalidKeyword) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func f(): badtype { return 0; }");
+    EXPECT_THROW(parser.parse(tokens), ParseError);
+}
+
+TEST(ParserTest, ParseFibonacciWithReturnType) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex(
+        "func fib(n: int): int { "
+        "  if (n == 1) { return 1; } "
+        "  if (n == 2) { return 1; } "
+        "  return fib(n - 1) + fib(n - 2); "
+        "} "
+        "func main(): int { return fib(10); }");
+    auto program = parser.parse(tokens);
+    ASSERT_EQ(program.size(), 2u);
+    EXPECT_EQ(program[0]->getName(), "fib");
+    EXPECT_EQ(program[0]->getRetType(), VarType::INT);
+    EXPECT_TRUE(program[0]->hasExplicitRetType());
+    EXPECT_EQ(program[1]->getName(), "main");
+    EXPECT_TRUE(program[1]->hasExplicitRetType());
+}
+
+// ===== Multi-file import tests =====
+
+#include <fstream>
+#include <filesystem>
+
+TEST(ParserTest, ImportDorothyFileSuccess) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "dorothy_test_import";
+    fs::create_directories(tmp_dir);
+
+    // lib.dorothy
+    {
+        std::ofstream ofs(tmp_dir / "lib.dorothy");
+        ofs << "struct Point { var x: int; var y: int; }\n"
+            << "func add(a: int, b: int): int { return a + b; }\n";
+    }
+    // main.dorothy
+    {
+        std::ofstream ofs(tmp_dir / "main.dorothy");
+        ofs << "import \"lib.dorothy\";\n"
+            << "func main(): int {\n"
+            << "  var p: Point = Point(1, 2);\n"
+            << "  return add(p.x, p.y);\n"
+            << "}\n";
+    }
+
+    SnippetParser parser;
+    auto program = parser.parse_file((tmp_dir / "main.dorothy").string());
+    ASSERT_EQ(program.size(), 2u);
+    EXPECT_EQ(program[0]->getName(), "add");
+    EXPECT_EQ(program[1]->getName(), "main");
+    EXPECT_TRUE(parser.getStructDefs().count("Point") > 0);
+
+    fs::remove_all(tmp_dir);
+}
+
+TEST(ParserTest, ImportDorothyMultipleMainThrows) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "dorothy_test_multi_main";
+    fs::create_directories(tmp_dir);
+
+    // sub.dorothy has main
+    {
+        std::ofstream ofs(tmp_dir / "sub.dorothy");
+        ofs << "func main(): int { return 1; }\n";
+    }
+    // main.dorothy also has main
+    {
+        std::ofstream ofs(tmp_dir / "main.dorothy");
+        ofs << "import \"sub.dorothy\";\n"
+            << "func main(): int { return 2; }\n";
+    }
+
+    SnippetParser parser;
+    EXPECT_THROW(parser.parse_file((tmp_dir / "main.dorothy").string()), ParseError);
+
+    fs::remove_all(tmp_dir);
+}
+
+TEST(ParserTest, ImportDorothyDuplicateFunctionThrows) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "dorothy_test_dup_func";
+    fs::create_directories(tmp_dir);
+
+    {
+        std::ofstream ofs(tmp_dir / "sub.dorothy");
+        ofs << "func helper(): int { return 1; }\n";
+    }
+    {
+        std::ofstream ofs(tmp_dir / "main.dorothy");
+        ofs << "import \"sub.dorothy\";\n"
+            << "func helper(): int { return 2; }\n"
+            << "func main(): int { return helper(); }\n";
+    }
+
+    SnippetParser parser;
+    EXPECT_THROW(parser.parse_file((tmp_dir / "main.dorothy").string()), ParseError);
+
+    fs::remove_all(tmp_dir);
+}
+
+TEST(ParserTest, ImportDorothyDiamondDependencyDeduplicated) {
+    namespace fs = std::filesystem;
+    fs::path tmp_dir = fs::temp_directory_path() / "dorothy_test_diamond";
+    fs::create_directories(tmp_dir);
+
+    // common.dorothy
+    {
+        std::ofstream ofs(tmp_dir / "common.dorothy");
+        ofs << "func common_func(): int { return 42; }\n";
+    }
+    // mod_a.dorothy imports common
+    {
+        std::ofstream ofs(tmp_dir / "mod_a.dorothy");
+        ofs << "import \"common.dorothy\";\n"
+            << "func a_func(): int { return common_func() + 1; }\n";
+    }
+    // mod_b.dorothy imports common
+    {
+        std::ofstream ofs(tmp_dir / "mod_b.dorothy");
+        ofs << "import \"common.dorothy\";\n"
+            << "func b_func(): int { return common_func() + 2; }\n";
+    }
+    // main.dorothy imports mod_a and mod_b
+    {
+        std::ofstream ofs(tmp_dir / "main.dorothy");
+        ofs << "import \"mod_a.dorothy\";\n"
+            << "import \"mod_b.dorothy\";\n"
+            << "func main(): int { return a_func() + b_func(); }\n";
+    }
+
+    SnippetParser parser;
+    auto program = parser.parse_file((tmp_dir / "main.dorothy").string());
+    // common_func is imported only once, followed by a_func, b_func, main
+    ASSERT_EQ(program.size(), 4u);
+    EXPECT_EQ(program[0]->getName(), "common_func");
+    EXPECT_EQ(program[1]->getName(), "a_func");
+    EXPECT_EQ(program[2]->getName(), "b_func");
+    EXPECT_EQ(program[3]->getName(), "main");
+
+    fs::remove_all(tmp_dir);
+}
+
+TEST(ParserTest, ImportDorothyNonExistentFileThrows) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("import \"non_existent_file.dorothy\"; func main() { return 0; }");
+    EXPECT_THROW(parser.parse(tokens), ParseError);
 }

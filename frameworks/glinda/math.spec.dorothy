@@ -1,0 +1,67 @@
+// The design of the maths helpers. Results are fractions, which are checked with examples.
+
+// Uses nothing, not even the C library.
+spec GlindaMath {
+    uses only none;
+    exposes only {
+        min
+        max
+        clamp
+        abs
+        lerp
+        floor
+        mod
+        sin
+        cos
+        atan2
+        exp
+        sqrt
+        hypot
+    }
+
+    func min(a: double, b: double) -> double { writes none; }
+    func max(a: double, b: double) -> double { writes none; }
+    func clamp(v: double, lo: double, hi: double) -> double { writes none; }
+    func abs(v: double) -> double { writes none; }
+    func lerp(a: double, b: double, t: double) -> double { writes none; }
+    func floor(v: double) -> double { writes none; }
+    func mod(a: double, b: double) -> double { writes none; }
+    func sin(a: double) -> double { writes none; }
+    func cos(a: double) -> double { writes none; }
+    func atan2(y: double, x: double) -> double { writes none; }
+    func exp(v: double) -> double { writes none; }
+    func sqrt(v: double) -> double { writes none; }
+    func hypot(x: double, y: double) -> double { writes none; }
+
+    example "values stay in range" {
+        let m: GlindaMath = GlindaMath();
+        expect m.clamp(5.0, 0.0, 1.0) == 1.0;
+        expect m.clamp(-5.0, 0.0, 1.0) == 0.0;
+        expect m.floor(-1.5) == -2.0;
+        expect m.mod(-1.0, 3.0) == 2.0;
+    }
+}
+
+// The same seed always gives the same numbers.
+spec GlindaRandom {
+    uses only none;
+    exposes only {
+        unit
+        noise
+        range
+        below
+    }
+
+    func unit() -> double;
+    func noise() -> double;
+    func range(lo: double, hi: double) -> double;
+    func below(count: int) -> int { requires count > 0; }
+
+    example "the same seed repeats, within the range" {
+        let a: GlindaRandom = GlindaRandom(7);
+        let b: GlindaRandom = GlindaRandom(7);
+        expect a.unit() == b.unit();
+        let n: int = a.below(3);
+        expect n >= 0 && n < 3;
+    }
+}

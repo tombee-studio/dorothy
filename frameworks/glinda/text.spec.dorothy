@@ -1,0 +1,42 @@
+// The design of text drawing. Needs SDL2_ttf.
+
+// The only part that talks to SDL2_ttf.
+spec GlindaText {
+    uses only {
+        printf
+        SDL_CreateTextureFromSurface
+        SDL_DestroyTexture
+        SDL_FreeSurface
+        SDL_GetError
+        SDL_QueryTexture
+        SDL_RenderCopy
+        SDL_SetTextureColorMod
+        TTF_Init
+        TTF_OpenFont
+        TTF_RenderUTF8_Blended
+    }
+    exposes only {
+        addFont
+        fontIndex
+        open
+        draw
+        drawIndexed
+    }
+
+    func addFont(name: string, path: string);
+    func fontIndex(name: string) -> int {
+        writes none;
+        ensures result >= -1;
+        ensures result < this.fontNames.length;
+    }
+    func open() -> int { ensures result == 0 || result == 1; }
+    func draw(ren: pointer, x: int, y: int, text: string, font: string, size: int, r: int, g: int, b: int, align: int);
+    func drawIndexed(ren: pointer, x: int, y: int, text: string, index: int, size: int, r: int, g: int, b: int, align: int);
+
+    example "fonts are found by name" {
+        let text: GlindaText = GlindaText();
+        text.addFont("body", "body.ttf");
+        expect text.fontIndex("body") == 0;
+        expect text.fontIndex("title") == -1;
+    }
+}

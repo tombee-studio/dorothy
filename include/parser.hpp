@@ -1,63 +1,183 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "./ast.hpp"
+#include "./contract.hpp"
+#include "./spec.hpp"
 #include "./token.hpp"
-#include "./utils.hpp"
 
 using std::vector;
 
 class ParseError : public runtime_error {
-    Token _token;
+  Token _token;
 
- public:
-    ParseError(const char *_Message, Token token)
-        : runtime_error(_Message), _token(token) {}
-    ParseError(string _Message, Token token)
-        : runtime_error(_Message.c_str()), _token(token) {}
+public:
+  // The message starts with the position of the token when it is known.
+  ParseError(string _Message, Token token)
+      : runtime_error(token.line ? token.location() + ": " + _Message : _Message),
+        _token(token) {}
 };
 
 class Parser {
-    int _pos;
-    vector<Function *> _functions;
-    map<string, StructDefInfo> _struct_defs;
+  int _pos;
+  string _current_class;
+  vector<Function *> _functions;
+  map<string, StructDefInfo> _struct_defs;
+  map<string, ClassDefInfo> _class_defs;
+  std::string _base_dir;
+  std::set<std::string> _loaded_files;
+  std::set<std::string> _defined_functions;
+  std::set<std::string> _defined_types;
 
- public:
-    vector<Function *> parse(vector<Token> &tokens);
-    const map<string, StructDefInfo>& getStructDefs() const { return _struct_defs; }
+  // `impl` blocks and default methods are parsed once every type is known, so
+  // declarations can be written in any order. Until then their tokens are kept.
+  struct PendingImpl {
+    Token keyword;
+    Token trait; // NONE for `impl Type`
+    Token type;
+    vector<vector<Token>> methods; // each starts at `func` and ends with TK_EOF
+  };
+  struct TraitMethod {
+    MethodInfo *signature;
+    vector<Token> default_body; // the whole method, or empty when required
+  };
+  vector<PendingImpl> _impls;
+  map<string, vector<TraitMethod>> _traits;
+  vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
+  vector<SpecDef> _specs;
+  vector<Diagnostic> _warnings;
 
- private:
-    Token consume(vector<Token> &, Token::Type);
+  // What the names in a clause mean.
+  struct ClauseScope {
+    ContractSt::Kind kind = ContractSt::REQUIRES;
+    bool has_this = false, is_trait = false, has_result = false, has_old = false;
+    map<string, string> names; // parameters -> variables
+    // Filled in while parsing.
+    bool in_old = false;
+    vector<Statement *> olds;  // declarations that save the values of `old`
+    map<string, string> shown; // see ContractSt::shown
+  };
+  // Something that gets checks around it.
+  struct Checked {
+    string target, location;
+    vector<DeclVar *> params;
+    MethodInfo result; // the return type
+    string self;       // the type of `this`, or ""
+    string name;       // the method or function to call
+  };
+  ClauseScope *_clause = nullptr;
+  int _old_count = 0;
+  bool _emit_runtime_checks = true, _require_spec = true;
+  string _example; // the name of the example being parsed, or ""
+  bool _in_example = false;
+  int _expect_count = 0;
+  vector<vector<Token>> _example_tokens;
+  vector<Function *> _examples;
+  map<string, std::set<string>> _invariant_fields; // type -> fields
+  vector<std::function<void()>> _unweave;
 
-    Function *parse_function(vector<Token> &);
-    void parse_struct_def(vector<Token> &);
-    vector<DeclVar *> parse_declargs(vector<Token> &);
-    DeclVar *parse_declparam(vector<Token> &);
-    DeclVar *parse_declvar(vector<Token> &);
-    vector<Expression *> parse_array_initializer(vector<Token> &);
-    Block *parse_block(vector<Token> &);
+public:
+  vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
+  vector<Function *> parse_file(const string &filepath);
+  const map<string, StructDefInfo> &getStructDefs() const {
+    return _struct_defs;
+  }
+  const map<string, ClassDefInfo> &getClassDefs() const { return _class_defs; }
+  // Findings that do not stop the compilation.
+  vector<string> getWarnings() const {
+    vector<string> texts;
+    for (auto &warning : _warnings) texts.push_back(warning.text());
+    return texts;
+  }
+  const vector<Diagnostic> &getWarningDiagnostics() const { return _warnings; }
+  // The `example` blocks. They are not part of the program.
+  const vector<Function *> &getExamples() const { return _examples; }
+  void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
+  // Every class, struct and function except `main` needs a spec. Only the tests
+  // of the compiler turn this off, to parse short pieces of code.
+  void setRequireSpec(bool on) { _require_spec = on; }
 
-    Statement *parse_statement(vector<Token> &);
-    Statement *parse_declvarst(vector<Token> &);
-    Statement *parse_ifst(vector<Token> &);
-    Statement *parse_whilest(vector<Token> &);
-    Statement *parse_forst(vector<Token> &tokens);
-    Statement *parse_returnst(vector<Token> &);
-    Statement *parse_callst(vector<Token> &tokens);
+private:
+  Token consume(vector<Token> &, Token::Type);
 
-    Expression *parse_expression(vector<Token> &);
-    Expression *parse_assign(vector<Token> &);
-    Expression *parse_eq(vector<Token> &);
-    Expression *parse_add(vector<Token> &);
-    Expression *parse_mul(vector<Token> &);
-    Expression *parse_unary(vector<Token> &);
-    Expression *parse_array_index(vector<Token> &);
-    Expression *parse_term(vector<Token> &);
-    Expression *parse_integer(vector<Token> &);
-    Expression *parse_call(vector<Token> &);
-    Expression *parse_struct_init(vector<Token> &);
-    vector<Expression *> parse_arg(vector<Token> &);
+  void parse_top_level(vector<Token> &tokens, const string &base_dir);
+  void import_dorothy_file(const string &file_path, const string &base_dir,
+                           Token import_tok);
+  string resolve_path(const string &path, const string &base_dir);
+
+  Function *parse_function(vector<Token> &);
+  void parse_struct_def(vector<Token> &);
+  [[noreturn]] void reject_method(const vector<Token> &, const string &type_name);
+  void parse_class_def(vector<Token> &);
+  void parse_trait_def(vector<Token> &);
+  void parse_impl(vector<Token> &);
+  vector<Token> take_method(vector<Token> &, bool &has_body);
+  MethodInfo *parse_method(vector<Token> &, const string &type_name);
+  void add_method(MethodInfo *, const Token &at);
+  void resolve_impls();
+  void assign_trait_slots();
+  void check_program();
+  void reset();
+  bool at_word(const vector<Token> &, const char *word) const;
+  void take_spec(vector<Token> &);
+  SpecDef parse_spec(vector<Token> &);
+  void parse_spec_items(vector<Token> &, SpecDef &, SpecMethod *method, const std::set<string> &allowed);
+  SpecList parse_spec_list(vector<Token> &, const string &keyword);
+  // contract.cpp
+  SpecClause take_clause(vector<Token> &, const ClauseScope &);
+  Expression *parse_clause(const SpecClause &, ClauseScope &);
+  Expression *parse_clause_name(vector<Token> &);
+  ClauseScope clause_scope(ContractSt::Kind, const SpecDef &, const SpecMethod &);
+  void add_checks(vector<Statement *> &, const vector<SpecClause> &, ClauseScope &, const Checked &);
+  Statement *checked_body(const Checked &, const vector<pair<const SpecDef *, const SpecMethod *>> &specs,
+                          const vector<SpecClause> &invariants, const string &inner);
+  void weave_type(const string &type, const vector<const SpecDef *> &specs);
+  void weave_constructor(const string &type, const SpecDef &);
+  void weave_function(const SpecDef &);
+  void weave_contracts();
+  map<string, ContractInfo> _contracts; // for the verifier
+  void collect_invariant_fields(const Expression *, const string &type, const string &location);
+  void parse_example(vector<Token> &);
+  Statement *parse_expect(vector<Token> &);
+  MethodInfo *parse_signature(vector<Token> &, const string &type_name);
+  vector<DeclVar *> parse_declargs(vector<Token> &);
+  DeclVar *parse_declparam(vector<Token> &);
+  DeclVar *parse_declvar(vector<Token> &);
+  vector<Expression *> parse_array_initializer(vector<Token> &);
+  Block *parse_block(vector<Token> &);
+
+  Statement *parse_statement(vector<Token> &);
+  Statement *parse_statement_body(vector<Token> &);
+  Statement *parse_declvarst(vector<Token> &);
+  Statement *parse_ifst(vector<Token> &);
+  Statement *parse_whilest(vector<Token> &);
+  Statement *parse_forst(vector<Token> &tokens);
+  Statement *parse_returnst(vector<Token> &);
+  Statement *parse_callst(vector<Token> &tokens);
+
+  Expression *parse_expression(vector<Token> &);
+  Expression *parse_assign(vector<Token> &);
+  Expression *parse_or(vector<Token> &);
+  Expression *parse_and(vector<Token> &);
+  Expression *parse_eq(vector<Token> &);
+  Expression *parse_add(vector<Token> &);
+  Expression *parse_mul(vector<Token> &);
+  Expression *parse_unary(vector<Token> &);
+  Expression *parse_array_index(vector<Token> &);
+  Expression *parse_term(vector<Token> &);
+  Expression *parse_integer(vector<Token> &);
+  Expression *parse_call(vector<Token> &);
+  TypeInfo parse_type(vector<Token> &);
+  // Parses the type after ':' / '->' of a function or method. ret_name is the
+  // class/struct name, or "Array<elem>" for arrays.
+  TypeInfo parse_return_type(vector<Token> &, VarType &ret_type, string &ret_name,
+                             bool &is_nullable);
+  Expression *parse_array_literal(vector<Token> &);
+  Expression *parse_struct_init(vector<Token> &);
+  Expression *parse_class_init(vector<Token> &);
+  vector<Expression *> parse_arg(vector<Token> &);
 };

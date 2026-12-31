@@ -1,0 +1,131 @@
+// Dorothy Class System Demo:
+// - Class definitions & constructor (data)
+// - Methods in `impl` blocks (behaviour)
+// - Reference semantics (pass-by-reference)
+// - Traits (trait, impl Trait for Class)
+// - Dynamic dispatch (any Trait) and getting the class back (as)
+
+import "stdio.h";
+import "class_demo.spec.dorothy";
+
+trait Shape {
+    func area() -> int;
+    func describe();
+
+    // A default: classes get it without writing it.
+    func isLargerThan(limit: int) -> int {
+        return this.area() > limit;
+    }
+}
+
+class Rectangle {
+    var width: int;
+    var height: int;
+
+    constructor(w: int, h: int) {
+        this.width = w;
+        this.height = h;
+    }
+}
+
+impl Shape for Rectangle {
+    func area() -> int {
+        return this.width * this.height;
+    }
+
+    func describe() {
+        let msg: string = "Rectangle(w=%d, h=%d, area=%d)\n";
+        printf(msg, this.width, this.height, this.area());
+    }
+}
+
+class Square {
+    var side: int;
+
+    constructor(s: int) {
+        this.side = s;
+    }
+}
+
+impl Shape for Square {
+    func area() -> int {
+        return this.side * this.side;
+    }
+
+    func describe() {
+        let msg: string = "Square(side=%d, area=%d)\n";
+        printf(msg, this.side, this.area());
+    }
+}
+
+class Counter {
+    var count: int;
+
+    constructor(initial: int) {
+        this.count = initial;
+    }
+}
+
+impl Counter {
+    func increment(delta: int) {
+        this.count = this.count + delta;
+    }
+
+    func getCount() -> int {
+        return this.count;
+    }
+}
+
+// Modify counter via reference
+func modifyCounter(c: Counter, addVal: int) {
+    c.increment(addVal);
+}
+
+func printShapeInfo(s: any Shape) {
+    s.describe();
+    if (s.isLargerThan(30)) {
+        printf("  larger than 30\n");
+    }
+    let square: Square? = s as Square;
+    if (square != null) {
+        printf("  a square with side %d\n", square.side);
+    }
+}
+
+func main() -> int {
+    let header: string = "=== Dorothy Class Feature Demo ===\n\n";
+    printf(header);
+
+    // 1. Reference semantics demo
+    let sec1: string = "--- 1. Reference Semantics ---\n";
+    printf(sec1);
+    let c1: Counter = Counter(10);
+    let c2: Counter = c1; // c2 references the exact same instance as c1
+    let msg_init: string = "Initial c1: %d, c2: %d\n";
+    printf(msg_init, c1.getCount(), c2.getCount());
+
+    c2.increment(5);
+    let msg_c2: string = "After c2.increment(5) -> c1: %d, c2: %d\n";
+    printf(msg_c2, c1.getCount(), c2.getCount());
+
+    modifyCounter(c1, 20);
+    let msg_mod: string = "After modifyCounter(c1, 20) -> c1: %d, c2: %d\n\n";
+    printf(msg_mod, c1.getCount(), c2.getCount());
+
+    // 2. Traits & dynamic dispatch demo
+    let sec2: string = "--- 2. Traits & Dynamic Dispatch ---\n";
+    printf(sec2);
+    let rect: Rectangle = Rectangle(6, 7);
+    let sq: Square = Square(5);
+
+    printShapeInfo(rect);
+    printShapeInfo(sq);
+
+    let totalArea: int = rect.area() + sq.area();
+    let msg_tot: string = "Total Area: %d\n\n";
+    printf(msg_tot, totalArea);
+
+    let footer: string = "=== All Class Demos Completed Successfully! ===\n";
+    printf(footer);
+    return 0;
+}
