@@ -20,21 +20,21 @@ vscode:
 
 
 test: | obj dist
-		g++ -c --std=c++17 src/code.cpp -o obj/code.o
-		g++ -c --std=c++17 src/cpu.cpp -o obj/cpu.o
-		g++ -c --std=c++17 src/lexer.cpp -o obj/lexer.o
-		g++ -c --std=c++17 src/ast.cpp -o obj/ast.o
-		g++ -c --std=c++17 src/parser.cpp -o obj/parser.o
-		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
-		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
-		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
-		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
-		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o
-		g++ -c --std=c++17 src/contract.cpp -o obj/contract.o
-		g++ -c --std=c++17 src/verify.cpp -o obj/verify.o
-		g++ -c --std=c++17 src/check.cpp -o obj/check.o
-		g++ -c --std=c++17 src/graph.cpp -o obj/graph.o
-		g++ --std=c++17 $(GTEST_CFLAGS) \
+		g++ -c --std=c++17 $(CXXFLAGS) src/code.cpp -o obj/code.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/cpu.cpp -o obj/cpu.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/lexer.cpp -o obj/lexer.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/ast.cpp -o obj/ast.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/parser.cpp -o obj/parser.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/llvm_gen.cpp -o obj/llvm_gen.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/null_safety.cpp -o obj/null_safety.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/spec.cpp -o obj/spec.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/contract.cpp -o obj/contract.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/verify.cpp -o obj/verify.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/check.cpp -o obj/check.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/graph.cpp -o obj/graph.o
+		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
 			tests/gtest_pointer.cpp \
@@ -59,6 +59,8 @@ test: | obj dist
 			tests/gtest_array_ownership.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
+		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
+		sh tests/cli_test.sh dist/dorothy
 
 lib: | obj Lib
 		g++ -c --std=c++17 src/code.cpp -o obj/code.o

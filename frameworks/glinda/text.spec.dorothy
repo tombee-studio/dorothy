@@ -2,6 +2,10 @@
 
 // The only part that talks to SDL2_ttf.
 spec class GlindaText {
+    var words: Array<string>;
+    var keys: Array<int>;
+    var textures: Array<pointer>;
+
     uses only {
         printf
         SDL_CreateTextureFromSurface

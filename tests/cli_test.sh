@@ -1,0 +1,113 @@
+#!/bin/sh
+# Checks the command line of the compiler: help, version, argument errors, and that the
+# valid calls still work. Run from the repository root:
+#   sh tests/cli_test.sh dist/dorothy
+# For a build with DOROTHY_VERSION set, give that version as a second argument.
+dorothy=${1:-dist/dorothy}
+version=${2:-dev}
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+
+# expect <exit code> <text in stdout> <text in stderr> <arguments>...
+# An empty text means that nothing may be written there.
+expect() {
+    want=$1 out=$2 err=$3
+    shift 3
+    "$dorothy" "$@" >"$tmp/out" 2>"$tmp/err" </dev/null
+    code=$?
+    if [ "$code" -eq "$want" ] && has "$tmp/out" "$out" && has "$tmp/err" "$err"; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo "FAILED: dorothy $*"
+        echo "  exit code $code, expected $want"
+        echo "  stdout (expected: '$out'):" && head -n 5 "$tmp/out"
+        echo "  stderr (expected: '$err'):" && head -n 5 "$tmp/err"
+    fi
+}
+
+has() {
+    if [ -z "$2" ]; then [ ! -s "$1" ]; else grep -qF -e "$2" "$1"; fi
+}
+
+echo 'func main() { return 7; }' >"$tmp/a.dorothy"
+echo 'func main() { return 0; }' >"$tmp/b.dorothy"
+echo 'example "one" { expect 1; }' >"$tmp/example.dorothy"
+echo 'spec struct S { var n: int; } spec struct T { var n: int; }' >"$tmp/s.spec.dorothy"
+echo 'import "s.spec.dorothy"; func main() { return 0; }' >"$tmp/s.dorothy"
+a=$tmp/a.dorothy
+b=$tmp/b.dorothy
+s=$tmp/s.dorothy
+
+# Help
+for option in --help -h; do
+    for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
+                'dorothy check' '--json' 'dorothy graph' '--focus'; do
+        expect 0 "$text" '' $option
+    done
+    expect 0 'Usage:' '' "$a" $option
+    expect 0 'Usage:' '' check $option
+    expect 0 'Usage:' '' graph $option
+done
+
+# Version
+for option in --version -v; do
+    expect 0 "dorothy $version" '' $option
+    expect 0 "dorothy $version" '' "$a" $option
+    expect 0 "dorothy $version" '' check $option
+    expect 0 "dorothy $version" '' graph $option
+done
+
+# Unknown options
+expect 1 '' "unknown option '--unknown'" --unknown "$a"
+expect 1 '' "unknown option '-x'" -x "$a"
+expect 1 '' "unknown option '-x'" "$a" -x
+expect 1 '' "unknown option '--json'" --json "$a"
+expect 1 '' "unknown option '-x' for check" check -x "$a"
+expect 1 '' "unknown option '-t' for check" check -t linux "$a"
+expect 1 '' "unknown option '--no-contracts' for check" check --no-contracts "$a"
+expect 1 '' "unknown option '-x' for graph" graph -x "$s"
+expect 1 '' "unknown option '--json' for graph" graph --json "$s"
+
+# No input file
+expect 1 '' 'no input file'
+expect 1 '' 'no input file' --emit-llvm
+expect 1 '' 'no input file' -t linux
+expect 1 '' 'check requires a file' check
+expect 1 '' 'check requires a file' check --json
+expect 1 '' 'graph requires a file' graph
+expect 1 '' 'graph requires a file' graph --focus S
+
+# More than one input file
+expect 1 '' 'more than one input file' "$a" "$b"
+expect 1 '' 'more than one input file' "$a" --emit-llvm "$b"
+expect 1 '' 'more than one input file' check "$a" "$b"
+expect 1 '' 'more than one input file' graph "$s" "$b"
+
+# Options without a valid value
+expect 1 '' '--target requires an argument' "$a" --target
+expect 1 '' '--target requires an argument' "$a" -t
+expect 1 '' "unknown target 'amiga'" --target amiga "$a"
+expect 1 '' '--focus requires the name' graph "$s" --focus
+
+# Valid calls
+expect 7 '' '' "$a"
+expect 7 '' '' --no-contracts "$a"
+expect 0 'define' '' --emit-llvm "$a"
+expect 0 'define' '' "$a" --emit-llvm --no-contracts
+expect 0 'flowchart' '' graph "$s"
+expect 0 'flowchart' '' graph --focus S "$s" --focus T
+
+# Valid calls that also need clang
+if command -v clang >/dev/null 2>&1; then
+    expect 0 '' '1 of 1 example passed' check "$tmp/example.dorothy"
+    expect 0 '' '' check --json "$tmp/example.dorothy"
+    expect 0 '' '' check "$tmp/example.dorothy" --json
+else
+    echo 'clang not found: skipped dorothy check'
+fi
+
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]

@@ -51,9 +51,14 @@ spec class GlindaMaterial {
 
 // The only part that reads model files.
 spec class GlindaModel {
+    var math: GlindaMath;
     var faces: GlindaBuffer;
+    var points: GlindaBuffer;
+    var materials: Array<GlindaMaterial>;
     var groupNames: Array<string>;
     var groupStarts: Array<int>;
+    var flipZ: int;
+    var tones: Array<double>;
 
     uses only {
         GlindaBuffer

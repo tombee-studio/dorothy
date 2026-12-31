@@ -67,6 +67,10 @@ The release holds only the compiler. To use the Glinda or Munchkin framework, cl
 
 ## Usage
 
+`dorothy --help` lists the commands and options. A command takes one input file.
+
+`dorothy --version` (or `-v`) prints the version, such as `dorothy 0.0.8`. A build that is not from a release prints `dorothy dev`.
+
 ### Run on the built-in VM
 
 ```sh
@@ -748,7 +752,7 @@ dorothy/
 
 ## License
 
-MIT License
+[MIT License](LICENSE.md)
 
 
 ### Recursive struct methods

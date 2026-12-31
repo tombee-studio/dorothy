@@ -23,7 +23,7 @@ class CPU {
     bool _exit;
     int pc;
     int reg[REG_SIZE];
-    int _memory[STACK_SIZE];
+    vector<int> _memory;
     vector<int (*)(int, int *)> funcs;
 
     vector<Code> _codes;
@@ -32,14 +32,11 @@ class CPU {
     int _call_site = 0;
 
  public:
-    CPU() : pc(0), _exit(false) {
+    CPU() : pc(0), _exit(false), _memory(STACK_SIZE, 0) {
         reg[0] = STACK_SIZE - 1;
         reg[1] = STACK_SIZE - 1;
         reg[2] = 0;
         reg[3] = 0;
-        for (int i = 0; i < STACK_SIZE; i++) {
-            _memory[i] = 0;
-        }
     }
 
     void set(vector<Code> &);

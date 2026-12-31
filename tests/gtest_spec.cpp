@@ -361,3 +361,47 @@ TEST(SpecTest, FrameworksFollowTheirDesigns) {
         for (auto &warning : parser.getWarnings()) EXPECT_EQ(warning, "") << module;
     }
 }
+
+// Games refer to these properties of the frameworks, so the specs must list them.
+TEST(SpecTest, FrameworksShowWhatGamesUse) {
+    EXPECT_EQ(plain_error(R"(
+import "frameworks/glinda/audio.dorothy";
+import "frameworks/glinda/raster.dorothy";
+import "frameworks/glinda/region.dorothy";
+import "frameworks/munchkin/check.dorothy";
+import "frameworks/munchkin/screen.dorothy";
+func raster(r: GlindaRaster) {
+    let math: GlindaMath = r.math; let width: int = r.width; let height: int = r.height;
+    let pixels: pointer = r.pixels; let depth: pointer = r.depth; let beam: pointer = r.beam;
+    let camX: double = r.camX; let camY: double = r.camY; let camZ: double = r.camZ;
+    let cy: double = r.cy; let sy: double = r.sy; let cp: double = r.cp; let sp: double = r.sp;
+    let focal: double = r.focal; let near: double = r.near;
+}
+func model(m: GlindaModel) {
+    let math: GlindaMath = m.math; let points: GlindaBuffer = m.points;
+    let materials: Array<GlindaMaterial> = m.materials;
+    let flipZ: int = m.flipZ; let tones: Array<double> = m.tones;
+}
+func audio(a: GlindaAudio) {
+    let rate: int = a.rate; let samples: Array<pointer> = a.samples; let bus: pointer = a.bus;
+}
+func region(r: GlindaRegionMap) { let math: GlindaMath = r.math; }
+func text(t: GlindaText) {
+    let words: Array<string> = t.words; let keys: Array<int> = t.keys; let textures: Array<pointer> = t.textures;
+}
+func checker(c: MunchkinScriptChecker) {
+    let names: Array<string> = c.names; let event: string = c.event;
+    let paramNames: Array<string> = c.paramNames; let paramTypes: Array<string> = c.paramTypes;
+    let setOwners: Array<string> = c.setOwners; let setKeys: Array<string> = c.setKeys;
+    let setLines: Array<int> = c.setLines;
+}
+func runtime(r: MunchkinRuntime) {
+    let cmdNames: Array<string> = r.cmdNames; let scriptCmdNames: Array<string> = r.scriptCmdNames;
+    let handlers: Array<any MunchkinCommand> = r.scriptCmdHandlers; let pending: string = r.pendingScript;
+}
+func command(c: CommandContext) { let i: int = c.stateInt; let f: double = c.stateFloat; }
+func program(p: MunchkinProgramImage) { let codeLine: Array<int> = p.codeLine; }
+func value(v: MunchkinValue) { let intVal: int = v.intVal; }
+func main() -> int { return 0; }
+)"), "");
+}

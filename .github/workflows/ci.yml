@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - develop-llvm
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  # ------------------------------------------------------------------ #
+  # The whole test suite: the VM, and the LLVM backend through clang     #
+  # ------------------------------------------------------------------ #
+  linux:
+    name: Linux (make test, ${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # SDL2, SDL2_ttf and the font are for the Glinda and Munchkin tests, some
+      # of which skip themselves when SDL2_ttf or the font is missing.
+      - name: Install GoogleTest, Clang and SDL2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtest-dev clang \
+            libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core
+
+      # The tests spend nearly all of their time in the compiler, which is about ten
+      # times slower without optimization. GoogleTest reads these variables and
+      # runs a different quarter of the tests in each job.
+      - name: Run the tests
+        env:
+          GTEST_TOTAL_SHARDS: 4
+          GTEST_SHARD_INDEX: ${{ strategy.job-index }}
+        run: make test CXXFLAGS=-O1
+
+  # ------------------------------------------------------------------ #
+  # The CLI on Windows. The test suite itself needs POSIX (sys/wait.h,   #
+  # mkstemp), so this checks the basic commands only.                    #
+  # ------------------------------------------------------------------ #
+  windows:
+    name: Windows (CLI)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+
+      # The same flags as the Windows binary of release.yml.
+      - name: Build the CLI
+        run: |
+          mkdir -p dist
+          g++ -w --std=c++17 cli/main.cpp src/*.cpp -static -o dist/dorothy.exe
+
+      # The exit code is what main() returns: 0 when all checks of the sample pass.
+      - name: Run a sample on the VM
+        run: ./dist/dorothy.exe example/pointer_demo.dorothy
+
+      - name: Generate LLVM IR
+        run: |
+          ./dist/dorothy.exe --emit-llvm example/pointer_demo.dorothy > dist/pointer_demo.ll
+          ./dist/dorothy.exe --emit-llvm example/hello.dorothy > dist/hello.ll
+
+      - name: Compile the LLVM IR and run it
+        run: |
+          clang -Wno-override-module dist/pointer_demo.ll -o dist/pointer_demo.exe
+          ./dist/pointer_demo.exe
+          clang -Wno-override-module dist/hello.ll -o dist/hello.exe
+          output=$(./dist/hello.exe | tr -d '\r')
+          echo "$output"
+          test "$output" = "Hello, Dorothy!"

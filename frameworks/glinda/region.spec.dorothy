@@ -16,6 +16,7 @@ spec class GlindaRegion {
 }
 
 spec class GlindaRegionMap {
+    var math: GlindaMath;
     var model: GlindaModel;
     var regions: Array<GlindaRegion>;
     var ground: double;
