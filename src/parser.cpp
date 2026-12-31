@@ -1518,26 +1518,31 @@ Expression *Parser::parse_eq(vector<Token> &tokens) {
     }
 }
 
+// `+ -` and `* / %` are left-associative: a - b - c is (a - b) - c.
 Expression *Parser::parse_add(vector<Token> &tokens) {
     Expression *exp = parse_mul(tokens);
-    if (consume(tokens, (Token::Type)'+').type != Token::NONE) {
-        return new AddExp(exp, parse_add(tokens));
-    } else if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
-        return new SubExp(exp, parse_add(tokens));
-    } else {
-        return exp;
+    while (true) {
+        if (consume(tokens, (Token::Type)'+').type != Token::NONE) {
+            exp = new AddExp(exp, parse_mul(tokens));
+        } else if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
+            exp = new SubExp(exp, parse_mul(tokens));
+        } else {
+            return exp;
+        }
     }
 }
 Expression *Parser::parse_mul(vector<Token> &tokens) {
     Expression *exp = parse_unary(tokens);
-    if (consume(tokens, (Token::Type)'*').type != Token::NONE) {
-        return new MulExp(exp, parse_mul(tokens));
-    } else if (consume(tokens, (Token::Type)'/').type != Token::NONE) {
-        return new DivExp(exp, parse_mul(tokens));
-    } else if (consume(tokens, (Token::Type)'%').type != Token::NONE) {
-        return new ModExp(exp, parse_mul(tokens));
-    } else {
-        return exp;
+    while (true) {
+        if (consume(tokens, (Token::Type)'*').type != Token::NONE) {
+            exp = new MulExp(exp, parse_unary(tokens));
+        } else if (consume(tokens, (Token::Type)'/').type != Token::NONE) {
+            exp = new DivExp(exp, parse_unary(tokens));
+        } else if (consume(tokens, (Token::Type)'%').type != Token::NONE) {
+            exp = new ModExp(exp, parse_unary(tokens));
+        } else {
+            return exp;
+        }
     }
 }
 
