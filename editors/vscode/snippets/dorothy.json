@@ -94,9 +94,8 @@
       "\tconstructor(${2:field}: ${3:int}) {",
       "\t\tthis.${2:field} = ${2:field};",
       "\t}",
-      "",
-      "\t${0}",
-      "}"
+      "}",
+      "${0}"
     ],
     "description": "Define a class with fields and a constructor"
   },
@@ -110,6 +109,55 @@
       "}"
     ],
     "description": "Define methods of a class or struct"
+  },
+  "Trait Definition": {
+    "prefix": "trait",
+    "body": [
+      "trait ${1:TraitName} {",
+      "\tfunc ${2:methodName}(${3:params}) -> ${4:int};",
+      "\t${0}",
+      "}"
+    ],
+    "description": "Define a trait"
+  },
+  "Trait with Default Method": {
+    "prefix": "trait-default",
+    "body": [
+      "trait ${1:TraitName} {",
+      "\tfunc ${2:methodName}(${3:params}) -> ${4:int} {",
+      "\t\treturn ${0:0};",
+      "\t}",
+      "}"
+    ],
+    "description": "Define a trait with a method that impls may replace"
+  },
+  "Trait Implementation": {
+    "prefix": "impl-trait",
+    "body": [
+      "impl ${1:TraitName} for ${2:TypeName} {",
+      "\tfunc ${3:methodName}(${4:params}) -> ${5:int} {",
+      "\t\t${0}",
+      "\t}",
+      "}"
+    ],
+    "description": "Implement a trait for a class or struct"
+  },
+  "Downcast from any": {
+    "prefix": "as",
+    "body": [
+      "let ${1:name}: ${2:ClassName}? = ${3:value} as ${2:ClassName};",
+      "if (${1:name} != null) {",
+      "\t${0}",
+      "}"
+    ],
+    "description": "Get the class back from an any value (null when it is another class)"
+  },
+  "Weak Field": {
+    "prefix": "weak",
+    "body": [
+      "weak var ${1:name}: ${2:ClassName}?;"
+    ],
+    "description": "Declare a weak reference field"
   },
   "Structure Definition": {
     "prefix": "struct",
@@ -125,6 +173,118 @@
       "}"
     ],
     "description": "Define a struct with constructor"
+  },
+  "Spec of a Type": {
+    "prefix": "spec",
+    "body": [
+      "spec ${1:TypeName} {",
+      "\texposes only ${2:methodName};",
+      "",
+      "\tfunc ${2:methodName}(${3:params}) -> ${4:int} {",
+      "\t\t${0}",
+      "\t}",
+      "}"
+    ],
+    "description": "Specify a class or struct (.spec.dorothy)"
+  },
+  "Spec of a Trait": {
+    "prefix": "spec-trait",
+    "body": [
+      "spec trait ${1:TraitName} {",
+      "\tfunc ${2:methodName}(${3:params}) -> ${4:int} {",
+      "\t\tensures ${0:result >= 0};",
+      "\t}",
+      "}"
+    ],
+    "description": "Specify the contracts of a trait (.spec.dorothy)"
+  },
+  "Spec of a Trait Implementation": {
+    "prefix": "spec-impl",
+    "body": [
+      "spec impl ${1:TraitName} for ${2:TypeName} {",
+      "\tfunc ${3:methodName}(${4:params}) -> ${5:int} {",
+      "\t\tensures ${0:result >= 0};",
+      "\t}",
+      "}"
+    ],
+    "description": "Specify how one type implements a trait (.spec.dorothy)"
+  },
+  "Spec of a Function": {
+    "prefix": "spec-func",
+    "body": [
+      "spec func ${1:name}(${2:params}) -> ${3:int} {",
+      "\tuses only ${0:none};",
+      "}"
+    ],
+    "description": "Specify a function (.spec.dorothy)"
+  },
+  "Stereotype": {
+    "prefix": "stereotype",
+    "body": [
+      "stereotype ${1:RoleName} {",
+      "\tuses only ${0:RoleName};",
+      "}"
+    ],
+    "description": "Define rules shared by several specs (.spec.dorothy)"
+  },
+  "Requires": {
+    "prefix": "requires",
+    "body": [
+      "requires ${1:condition};"
+    ],
+    "description": "Condition the caller must meet"
+  },
+  "Ensures": {
+    "prefix": "ensures",
+    "body": [
+      "ensures ${1:result >= 0};"
+    ],
+    "description": "Condition that holds on return; result and old(...) can be used"
+  },
+  "Invariant": {
+    "prefix": "invariant",
+    "body": [
+      "invariant ${1:this.field >= 0};"
+    ],
+    "description": "Condition that holds for every instance"
+  },
+  "Uses Only": {
+    "prefix": "uses",
+    "body": [
+      "uses only ${1:none};"
+    ],
+    "description": "The only types and functions that may be used"
+  },
+  "Writes": {
+    "prefix": "writes",
+    "body": [
+      "writes ${1:this.field};"
+    ],
+    "description": "The only fields that may be changed"
+  },
+  "Exposes Only": {
+    "prefix": "exposes",
+    "body": [
+      "exposes only ${1:methodName};"
+    ],
+    "description": "The only methods that may be called from outside"
+  },
+  "Example": {
+    "prefix": "example",
+    "body": [
+      "example \"${1:what it shows}\" {",
+      "\t${2}",
+      "\texpect ${0:value == 1};",
+      "}"
+    ],
+    "description": "An executable example, run by dorothy check"
+  },
+  "Expect": {
+    "prefix": "expect",
+    "body": [
+      "expect ${1:value == 1};"
+    ],
+    "description": "Check a value in an example"
   },
   "If Statement": {
     "prefix": "if",

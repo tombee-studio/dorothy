@@ -77,3 +77,17 @@ test('命令を書ける場所でだけ候補を出す', () => {
     }
     for (const before of ['// @s', 'game.sa', 'x = sa', '@say "a@b', 'on sa']) assert.strictEqual(typedCommand(before), null);
 });
+
+test('Dorothy のスニペットは prefix が重複せず、廃止した書き方を使わない', () => {
+    const dorothy = Object.values(require('./dorothy.json'));
+    assert.strictEqual(new Set(dorothy.map(s => s.prefix)).size, dorothy.length);
+    for (const s of dorothy) assert.doesNotMatch(s.body.join('\n'), /\b(abstract|override|super)\b|\bclass [^{\n]*:/, s.prefix);
+});
+
+test('Dorothy の予約語がすべて色分けの定義にある', () => {
+    const lexer = fs.readFileSync(path.join(__dirname, '../../../src/lexer.cpp'), 'utf8');
+    const grammar = fs.readFileSync(path.join(__dirname, '../syntaxes/dorothy.tmLanguage.json'), 'utf8').replace(/\\\\[bs]/g, ' ');
+    const words = [...lexer.matchAll(/tokenize_keyword\(p, ppos, "(\w+)", Token::KW_/g)].map(m => m[1]);
+    assert.ok(words.length > 0);
+    assert.deepStrictEqual(words.filter(word => !new RegExp(`\\b${word}\\b`).test(grammar)), []);
+});
