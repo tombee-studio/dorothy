@@ -12,7 +12,7 @@ A modern programming language that compiles to a custom bytecode VM or LLVM IR, 
 
 ## Installation
 
-Clone this repository and run:
+On Windows, see [Windows](#windows). On macOS and Linux, clone this repository and run:
 
 ```sh
 git clone https://github.com/tombee-studio/dorothy.git
@@ -29,6 +29,41 @@ To build without installing:
 make lib
 g++ --std=c++17 -o dist/dorothy cli/main.cpp Lib/libdorothy.a
 ```
+
+### Windows
+
+Each [release](https://github.com/tombee-studio/dorothy/releases) has a prebuilt `dorothy-windows.exe`. Use v0.0.6 or later: the earlier ones need MinGW DLLs that are not included, and may not start.
+
+1. Download the latest release in PowerShell:
+
+    ```powershell
+    New-Item -ItemType Directory -Force "$HOME\dorothy\bin"
+    Invoke-WebRequest "https://github.com/tombee-studio/dorothy/releases/latest/download/dorothy-windows.exe" -OutFile "$HOME\dorothy\bin\dorothy.exe"
+    ```
+
+2. Install clang, which `dorothy check`, C header imports and native binaries need. With [MSYS2](https://www.msys2.org/), run this in its UCRT64 shell:
+
+    ```sh
+    pacman -S mingw-w64-ucrt-x86_64-clang
+    ```
+
+3. Add both to your `PATH` (change `C:\msys64` if MSYS2 is installed elsewhere):
+
+    ```powershell
+    [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$HOME\dorothy\bin;C:\msys64\ucrt64\bin", "User")
+    ```
+
+4. Open a new terminal, as terminals that are already open keep the old `PATH`. Then compile and run a program:
+
+    ```powershell
+    cmd /c "dorothy --emit-llvm hello.dorothy > hello.ll"
+    clang -Wno-override-module hello.ll -o hello.exe
+    .\hello.exe
+    ```
+
+    `cmd /c` matters in Windows PowerShell 5.1, whose own `>` can write UTF-16, which clang cannot read.
+
+The release holds only the compiler. To use the Glinda or Munchkin framework, clone this repository as well and import the files from `frameworks/`.
 
 ## Usage
 
