@@ -748,7 +748,7 @@ dorothy/
 
 ## License
 
-MIT License
+[MIT License](LICENSE.md)
 
 
 ### Recursive struct methods
