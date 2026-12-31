@@ -29,6 +29,13 @@ static bool is_dorothy_import(const string &path) {
     return (path.size() >= 8 && path.substr(path.size() - 8) == ".dorothy");
 }
 
+// Positions are shown relative to the current directory when possible.
+static string display_path(const string &path) {
+    std::error_code ignored;
+    string relative = fs::path(path).lexically_relative(fs::current_path(ignored)).generic_string();
+    return relative.empty() || relative.compare(0, 2, "..") == 0 ? path : relative;
+}
+
 string Parser::resolve_path(const string &path, const string &base_dir) {
     fs::path p(path);
     if (p.is_absolute()) {
@@ -71,7 +78,7 @@ void Parser::import_dorothy_file(const string &file_path, const string &base_dir
     string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
 
     Lexer lexer;
-    auto tokens = lexer.lex(content.c_str());
+    auto tokens = lexer.lex(content, display_path(canonical_path));
 
     string next_base_dir = fs::path(canonical_path).parent_path().string();
     parse_top_level(tokens, next_base_dir);
@@ -93,6 +100,17 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
                     cdef.name = cname;
                     _class_defs[cname] = cdef;
                     g_class_defs[cname] = cdef;
+                }
+            }
+        } else if (tokens[i].type == Token::KW_TRAIT) {
+            if (i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
+                string tname = tokens[i + 1].id;
+                if (!_class_defs.count(tname)) {
+                    ClassDefInfo tdef;
+                    tdef.name = tname;
+                    tdef.is_abstract = tdef.is_trait = true;
+                    _class_defs[tname] = tdef;
+                    g_class_defs[tname] = tdef;
                 }
             }
         } else if (tokens[i].type == Token::KW_ABSTRACT) {
@@ -122,6 +140,10 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
     while (consume(tokens, Token::TK_EOF).type == Token::NONE) {
         if (tokens[_pos].type == Token::KW_STRUCT) {
             parse_struct_def(tokens);
+        } else if (tokens[_pos].type == Token::KW_TRAIT) {
+            parse_trait_def(tokens);
+        } else if (tokens[_pos].type == Token::KW_IMPL) {
+            parse_impl(tokens);
         } else if (tokens[_pos].type == Token::KW_CLASS ||
                    (tokens[_pos].type == Token::KW_ABSTRACT &&
                     _pos + 1 < (int)tokens.size() &&
@@ -158,7 +180,7 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
     _base_dir = saved_base_dir;
 }
 
-vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) {
+void Parser::reset() {
     _pos = 0;
     _current_class.clear();
     _in_constructor = false;
@@ -170,9 +192,16 @@ vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) 
     _defined_functions.clear();
     _defined_types.clear();
     _loaded_files.clear();
+    _impls.clear();
+    _traits.clear();
+}
+
+vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) {
+    reset();
     _base_dir = base_dir;
 
     parse_top_level(tokens, base_dir);
+    resolve_impls();
     check_null_safety(_functions);
     return _functions;
 }
@@ -183,17 +212,7 @@ vector<Function *> Parser::parse_file(const string &filepath) {
         throw runtime_error("file not found: " + filepath);
     }
     string canonical_path = fs::weakly_canonical(p).string();
-    _pos = 0;
-    _current_class.clear();
-    _in_constructor = false;
-    _struct_defs.clear();
-    g_struct_defs.clear();
-    _class_defs.clear();
-    g_class_defs.clear();
-    _functions.clear();
-    _defined_functions.clear();
-    _defined_types.clear();
-    _loaded_files.clear();
+    reset();
     _loaded_files.insert(canonical_path);
 
     std::ifstream ifs(canonical_path);
@@ -203,10 +222,11 @@ vector<Function *> Parser::parse_file(const string &filepath) {
     string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
 
     Lexer lexer;
-    auto tokens = lexer.lex(content.c_str());
+    auto tokens = lexer.lex(content, display_path(canonical_path));
 
     string base_dir = p.parent_path().string();
     parse_top_level(tokens, base_dir);
+    resolve_impls();
     check_null_safety(_functions);
     return _functions;
 }
@@ -289,6 +309,7 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
             auto body = parse_block(tokens);
             if (!body) throw ParseError("expected struct method body", tokens[_pos]);
             auto method = new MethodInfo();
+            method->location = name.location();
             method->name = name.id; method->params = params; method->body = body;
             method->ret_type = result.base_type; method->ret_type_name = result.type_name;
             method->is_ret_nullable = result.is_nullable; method->class_name = struct_name;
@@ -333,6 +354,7 @@ void Parser::parse_class_def(vector<Token> &tokens) {
     ClassDefInfo cdef;
     cdef.name = class_name;
     cdef.is_abstract = is_abstract;
+    cdef.location = name_tok.location();
 
     // Inheritance: class A: B
     if (consume(tokens, (Token::Type)':').type != Token::NONE) {
@@ -342,6 +364,8 @@ void Parser::parse_class_def(vector<Token> &tokens) {
         string base_name = base_tok.id;
         if (!_class_defs.count(base_name))
             throw ParseError("unknown base class: " + base_name, base_tok);
+        if (_class_defs[base_name].is_trait)
+            throw ParseError("'" + base_name + "' is a trait; write 'impl " + base_name + " for " + class_name + "' instead", base_tok);
         cdef.base_class = base_name;
         const auto &base_def = _class_defs[base_name];
 
@@ -385,6 +409,8 @@ void Parser::parse_class_def(vector<Token> &tokens) {
                 throw ParseError("expected ';' after field declaration", tokens[_pos]);
             if (cdef.fieldIndex(fname.id) >= 0)
                 throw ParseError("duplicate field '" + fname.id + "' in class " + class_name, fname);
+            if (is_weak && is_trait_name(ti.type_name))
+                throw ParseError("error[any.weak]: weak field '" + fname.id + "' cannot have an 'any' type", fname);
             if (is_weak && (ti.base_type != VarType::CLASS || !ti.is_nullable))
                 throw ParseError("weak field '" + fname.id + "' must have a nullable class type", fname);
 
@@ -444,6 +470,7 @@ void Parser::parse_class_def(vector<Token> &tokens) {
 
             auto *minfo = new MethodInfo();
             minfo->name = mname.id;
+            minfo->location = mname.location();
             minfo->params = params_decl;
             minfo->ret_type = ret_type;
             minfo->ret_type_name = ret_type_name;
@@ -509,6 +536,7 @@ void Parser::parse_class_def(vector<Token> &tokens) {
 
             auto *minfo = new MethodInfo();
             minfo->name = mname.id;
+            minfo->location = mname.location();
             minfo->params = params_decl;
             minfo->ret_type = ret_type;
             minfo->ret_type_name = ret_type_name;
@@ -548,6 +576,283 @@ void Parser::parse_class_def(vector<Token> &tokens) {
     g_class_defs[class_name] = cdef;
     _defined_types.insert(class_name);
     _current_class.clear();
+}
+
+// ===== trait / impl =====
+
+static string type_text(const TypeInfo &t) {
+    string name;
+    if (t.is_array()) name = "Array<" + type_text(t.get_element_type()) + ">";
+    else if (is_trait_name(t.type_name)) name = "any " + t.type_name;
+    else if (!t.type_name.empty()) name = t.type_name;
+    else switch (t.base_type) {
+        case VarType::CHAR: name = "char"; break;
+        case VarType::INT: name = "int"; break;
+        case VarType::FLOAT: name = "float"; break;
+        case VarType::DOUBLE: name = "double"; break;
+        case VarType::STRING: name = "string"; break;
+        case VarType::POINTER: return "pointer";
+        default: name = "long";
+    }
+    return name + (t.is_nullable ? "?" : "");
+}
+
+static string signature_text(const MethodInfo *m) {
+    string text = "func " + m->name + "(";
+    for (size_t i = 0; i < m->params.size(); ++i)
+        text += (i ? ", " : "") + m->params[i]->getId() + ": " + type_text(m->params[i]->getTypeInfo());
+    return text + ") -> " + type_text(m->ret_type_info);
+}
+
+static bool same_signature(const MethodInfo *a, const MethodInfo *b) {
+    if (a->params.size() != b->params.size() ||
+        type_text(a->ret_type_info) != type_text(b->ret_type_info)) return false;
+    for (size_t i = 0; i < a->params.size(); ++i)
+        if (type_text(a->params[i]->getTypeInfo()) != type_text(b->params[i]->getTypeInfo())) return false;
+    return true;
+}
+
+// Copy the tokens of the method at _pos, from `func` to its ';' or closing brace.
+vector<Token> Parser::take_method(vector<Token> &tokens, bool &has_body) {
+    vector<Token> method;
+    int depth = 0;
+    has_body = false;
+    while (true) {
+        const Token &token = tokens[_pos];
+        if (token.type == Token::TK_EOF) throw ParseError("expected '}' to close the method", token);
+        method.push_back(token);
+        _pos++;
+        if (token.type == (Token::Type)';' && depth == 0) break;
+        if (token.type == (Token::Type)'{') { depth++; has_body = true; }
+        if (token.type == (Token::Type)'}' && --depth <= 0) break;
+    }
+    Token end = Token::make_operator(Token::TK_EOF);
+    end.line = method.back().line; end.column = method.back().column; end.file = method.back().file;
+    method.push_back(end);
+    method.push_back(end); // the parser looks one token ahead
+    return method;
+}
+
+// func name(params) [-> type] ( body | ';' )
+MethodInfo *Parser::parse_method(vector<Token> &tokens, const string &type_name) {
+    Token start = tokens[_pos];
+    consume(tokens, Token::KW_FUNC);
+    Token name = consume(tokens, Token::TK_ID);
+    if (name.type == Token::NONE) throw ParseError("expected method name", tokens[_pos]);
+    auto method = new MethodInfo();
+    method->name = name.id;
+    method->class_name = type_name;
+    method->location = start.location();
+    method->params = parse_declargs(tokens);
+    method->ret_type = VarType::LONG;
+    if (consume(tokens, Token::TK_ARROW).type != Token::NONE ||
+        consume(tokens, (Token::Type)':').type != Token::NONE)
+        method->ret_type_info = parse_return_type(tokens, method->ret_type, method->ret_type_name,
+                                                  method->is_ret_nullable);
+    method->is_ret_nullable = method->is_ret_nullable || method->ret_type == VarType::POINTER;
+    method->body = parse_block(tokens);
+    if (!method->body && consume(tokens, (Token::Type)';').type == Token::NONE)
+        throw ParseError("expected method body", tokens[_pos]);
+    return method;
+}
+
+void Parser::parse_trait_def(vector<Token> &tokens) {
+    consume(tokens, Token::KW_TRAIT);
+    Token name = consume(tokens, Token::TK_ID);
+    if (name.type == Token::NONE) throw ParseError("expected trait name", tokens[_pos]);
+    if (_defined_types.count(name.id) || !_class_defs[name.id].is_trait)
+        throw ParseError("redefinition of type '" + name.id + "'", name);
+    if (tokens[_pos].type == (Token::Type)':')
+        throw ParseError("error[trait.inheritance]: a trait cannot inherit from another one", tokens[_pos]);
+    if (consume(tokens, (Token::Type)'{').type == Token::NONE)
+        throw ParseError("expected '{' in trait definition", tokens[_pos]);
+
+    ClassDefInfo tdef;
+    tdef.name = name.id;
+    tdef.is_abstract = tdef.is_trait = true;
+    tdef.location = name.location();
+    auto &methods = _traits[name.id];
+    while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
+        Token at = tokens[_pos];
+        if (at.type != Token::KW_FUNC)
+            throw ParseError("error[trait.member]: a trait can only contain 'func'", at);
+        bool has_body;
+        auto method_tokens = take_method(tokens, has_body);
+        int saved = _pos;
+        _pos = 0;
+        auto method = parse_method(method_tokens, name.id);
+        _pos = saved;
+        if (tdef.methods.count(method->name))
+            throw ParseError("error[impl.duplicate_method]: '" + method->name + "' is already declared in trait " +
+                             name.id + " at " + tdef.methods[method->name]->location, at);
+        if (has_body) tdef.trait_defaults.push_back(new MethodInfo(*method));
+        method->is_abstract = true;
+        method->body = nullptr;
+        tdef.methods[method->name] = method;
+        methods.push_back({method, has_body ? method_tokens : vector<Token>()});
+    }
+    // The type behind `this` is unknown in a default method, so it can only be
+    // the receiver of the trait's own methods.
+    for (auto &method : methods)
+        for (size_t i = 0; i + 3 < method.default_body.size(); ++i) {
+            auto &t = method.default_body;
+            if (t[i].type == Token::KW_THIS &&
+                !(t[i + 1].type == (Token::Type)'.' && t[i + 2].type == Token::TK_ID &&
+                  t[i + 3].type == (Token::Type)'(' && tdef.methods.count(t[i + 2].id)))
+                throw ParseError("error[trait.default_this]: a default method can only use 'this' to call methods of trait " +
+                                 name.id, t[i]);
+        }
+    _class_defs[name.id] = tdef;
+    g_class_defs[name.id] = tdef;
+    _defined_types.insert(name.id);
+}
+
+void Parser::parse_impl(vector<Token> &tokens) {
+    PendingImpl impl;
+    impl.keyword = consume(tokens, Token::KW_IMPL);
+    impl.trait = Token::none();
+    impl.type = consume(tokens, Token::TK_ID);
+    if (impl.type.type == Token::NONE) throw ParseError("expected type or trait name after 'impl'", tokens[_pos]);
+    if (consume(tokens, Token::KW_FOR).type != Token::NONE) {
+        impl.trait = impl.type;
+        impl.type = consume(tokens, Token::TK_ID);
+        if (impl.type.type == Token::NONE) throw ParseError("expected type name after 'for'", tokens[_pos]);
+    }
+    if (consume(tokens, (Token::Type)'{').type == Token::NONE)
+        throw ParseError("expected '{' in impl", tokens[_pos]);
+    while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
+        Token at = tokens[_pos];
+        if (at.type != Token::KW_FUNC)
+            throw ParseError("error[impl.member]: an impl can only contain 'func'", at);
+        bool has_body;
+        impl.methods.push_back(take_method(tokens, has_body));
+        if (!has_body) throw ParseError("error[impl.member]: a method in an impl needs a body", at);
+    }
+    _impls.push_back(impl);
+}
+
+// Give a class or struct one more method.
+void Parser::add_method(MethodInfo *method, const Token &at) {
+    const string &type_name = method->class_name;
+    bool is_struct = _struct_defs.count(type_name) > 0;
+    auto &methods = is_struct ? _struct_defs[type_name].methods : _class_defs[type_name].methods;
+    auto existing = methods.find(method->name);
+    if (existing != methods.end()) {
+        const string &where = existing->second->location;
+        throw ParseError("error[impl.duplicate_method]: " + type_name + " already has a method '" +
+                         method->name + "'" + (where.empty() ? "" : " at " + where), at);
+    }
+    if (method->name == type_name)
+        throw ParseError("constructors must be declared with 'constructor(...)', not 'func " + type_name + "(...)'", at);
+    methods[method->name] = method;
+    if (!is_struct) {
+        auto &cdef = _class_defs[type_name];
+        method->vtable_index = (int)cdef.vtable_methods.size();
+        cdef.vtable_methods.push_back(method);
+        return;
+    }
+    for (auto param : method->params)
+        if (param->getType() == VarType::STRUCT)
+            throw ParseError("struct method parameters must be primitive or reference types", at);
+    if (method->ret_type == VarType::STRUCT)
+        throw ParseError("struct-valued method returns are not supported", at);
+    auto function = new Function(type_name + "." + method->name, method->params, method->body, method->ret_type,
+                                 method->ret_type_info.type_name, true, method->is_ret_nullable);
+    function->setReceiverStruct(type_name);
+    function->setReturnTypeInfo(method->ret_type_info);
+    _functions.push_back(function);
+}
+
+void Parser::resolve_impls() {
+    auto parse_tokens = [&](vector<Token> method, const string &type_name) {
+        _pos = 0;
+        _current_class = _class_defs.count(type_name) ? type_name : "";
+        auto result = parse_method(method, type_name);
+        _current_class.clear();
+        return result;
+    };
+    for (auto &impl : _impls) {
+        const string &type_name = impl.type.id;
+        bool is_struct = _struct_defs.count(type_name) > 0;
+        if (!_defined_types.count(type_name) || (!is_struct && _class_defs[type_name].is_trait))
+            throw ParseError("error[impl.unknown_type]: '" + type_name + "' is not a class or struct", impl.type);
+        if (!is_struct) {
+            bool inherits = !_class_defs[type_name].base_class.empty() || _class_defs[type_name].is_abstract;
+            for (auto &entry : _class_defs) inherits = inherits || entry.second.base_class == type_name;
+            if (inherits)
+                throw ParseError("error[impl.inheritance]: '" + type_name +
+                                 "' uses inheritance, which cannot be combined with impl", impl.type);
+        }
+        if (impl.trait.type == Token::NONE) {
+            for (auto &method : impl.methods) add_method(parse_tokens(method, type_name), method[0]);
+            continue;
+        }
+
+        const string &trait_name = impl.trait.id;
+        if (!_traits.count(trait_name))
+            throw ParseError("error[impl.unknown_trait]: '" + trait_name + "' is not a trait", impl.trait);
+        auto &implemented = is_struct ? _struct_defs[type_name].traits : _class_defs[type_name].traits;
+        if (implemented.count(trait_name))
+            throw ParseError("error[impl.duplicate_trait]: " + type_name + " already implements " + trait_name +
+                             " at " + implemented[trait_name], impl.trait);
+        implemented[trait_name] = impl.trait.location();
+
+        const auto &declared = _class_defs[trait_name].methods;
+        std::set<string> provided;
+        for (auto &tokens : impl.methods) {
+            auto method = parse_tokens(tokens, type_name);
+            auto signature = declared.find(method->name);
+            if (signature == declared.end())
+                throw ParseError("error[impl.extra_method]: trait " + trait_name + " has no method '" +
+                                 method->name + "'", tokens[0]);
+            if (!same_signature(signature->second, method))
+                throw ParseError("error[impl.signature]: '" + signature_text(method) + "' differs from '" +
+                                 signature_text(signature->second) + "' at " + signature->second->location, tokens[0]);
+            add_method(method, tokens[0]);
+            provided.insert(method->name);
+        }
+        string missing;
+        for (auto &method : _traits[trait_name]) {
+            if (provided.count(method.signature->name)) continue;
+            if (method.default_body.empty())
+                missing += "\n  missing: " + signature_text(method.signature) + " (" + method.signature->location + ")";
+            else
+                add_method(parse_tokens(method.default_body, type_name), impl.trait);
+        }
+        if (!missing.empty())
+            throw ParseError("error[impl.missing_method]: " + type_name + " does not implement all of " +
+                             trait_name + missing, impl.trait);
+    }
+    assign_trait_slots();
+    for (auto &entry : _class_defs) g_class_defs[entry.first] = entry.second;
+    for (auto &entry : _struct_defs) g_struct_defs[entry.first] = entry.second;
+}
+
+// Every trait method gets one vtable slot that is the same in all classes, so a
+// call through `any Trait` needs nothing but the instance. The slots come first
+// in the vtable of each class that implements a trait; those it does not
+// implement are filled with a nameless method.
+void Parser::assign_trait_slots() {
+    static MethodInfo unused;
+    vector<pair<string, string>> slots;
+    for (auto &trait : _traits)
+        for (auto &method : trait.second) slots.push_back({trait.first, method.signature->name});
+    for (auto &entry : _class_defs) {
+        auto &cdef = entry.second;
+        if (!cdef.is_trait && cdef.traits.empty()) continue;
+        vector<MethodInfo *> table;
+        std::set<MethodInfo *> placed;
+        for (auto &slot : slots) {
+            bool has = cdef.is_trait ? cdef.name == slot.first : cdef.traits.count(slot.first) > 0;
+            table.push_back(has ? cdef.methods.at(slot.second) : &unused);
+            if (has) placed.insert(table.back());
+        }
+        for (auto method : cdef.vtable_methods)
+            if (!placed.count(method)) table.push_back(method);
+        for (size_t i = 0; i < table.size(); ++i)
+            if (table[i] != &unused) table[i]->vtable_index = (int)i;
+        cdef.vtable_methods = table;
+    }
 }
 
 Function *Parser::parse_function(vector<Token> &tokens) {
@@ -904,6 +1209,13 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
 }
 
 Statement *Parser::parse_statement(vector<Token> &tokens) {
+    string location = tokens[_pos].location();
+    Statement *statement = parse_statement_body(tokens);
+    if (statement) statement->location = location;
+    return statement;
+}
+
+Statement *Parser::parse_statement_body(vector<Token> &tokens) {
     Statement *statement;
     Expression *exp;
     if ((statement = parse_declvarst(tokens))) return statement;
@@ -1081,6 +1393,15 @@ Expression *Parser::parse_array_index(vector<Token> &tokens) {
             break;
         }
     }
+    // `as` is only special between an expression and a type name.
+    if (base && tokens[_pos].type == Token::TK_ID && tokens[_pos].id == "as" &&
+        tokens[_pos + 1].type == Token::TK_ID) {
+        Token target = tokens[_pos + 1];
+        _pos += 2;
+        if (!_class_defs.count(target.id) || _class_defs[target.id].is_trait)
+            throw ParseError("error[as.target]: '" + target.id + "' is not a class", target);
+        return new AsExp(base, target.id);
+    }
     return base;
 }
 
@@ -1109,6 +1430,8 @@ Expression *Parser::parse_class_init(vector<Token> &tokens) {
     if (!_class_defs.count(tokens[_pos].id)) return NULL;
     if (tokens[_pos + 1].type != (Token::Type)'(') return NULL;
     string class_name = tokens[_pos].id;
+    if (_class_defs[class_name].is_trait)
+        throw ParseError("cannot create an instance of trait '" + class_name + "'", tokens[_pos]);
     if (_class_defs[class_name].is_abstract) {
         throw ParseError("cannot instantiate abstract class '" + class_name + "'", tokens[_pos]);
     }
@@ -1158,7 +1481,16 @@ TypeInfo Parser::parse_type(vector<Token> &tokens) {
     } else if (tokens[_pos].type == Token::TK_ID) {
         string id = tokens[_pos].id;
         _pos++;
-        if (id == "Array") {
+        // `any` is only special before the name of a trait.
+        if (id == "any" && tokens[_pos].type == Token::TK_ID) {
+            Token trait = tokens[_pos++];
+            if (!_class_defs.count(trait.id) || !_class_defs[trait.id].is_trait)
+                throw ParseError("error[any.unknown_trait]: '" + trait.id + "' is not a trait", trait);
+            ti.base_type = VarType::CLASS;
+            ti.type_name = trait.id;
+        } else if (_class_defs.count(id) && _class_defs[id].is_trait) {
+            throw ParseError("error[any.missing]: '" + id + "' is a trait; write 'any " + id + "'", tokens[_pos - 1]);
+        } else if (id == "Array") {
             ti.base_type = VarType::ARRAY;
             ti.type_name = "Array";
         } else if (_class_defs.count(id)) {

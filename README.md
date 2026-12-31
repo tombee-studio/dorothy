@@ -303,6 +303,37 @@ func main() {
 }
 ```
 
+#### Behaviour with `impl` and `trait`
+
+Methods can be written outside the class or struct, in `impl` blocks. A `trait` lists methods that several types provide; a method with a body is a default that an `impl` may replace. Declarations can be in any order and in different files.
+
+```dorothy
+class Square {
+    var side: int;
+    constructor(side: int) { this.side = side; }
+}
+
+trait Shape {
+    func area() -> int;
+    func isLarge() -> int { return this.area() > 100; }
+}
+
+impl Square { func grow(amount: int) { this.side = this.side + amount; } }
+impl Shape for Square { func area() -> int { return this.side * this.side; } }
+
+func report(shape: any Shape) {                 // any class that implements Shape
+    printf("%d\n", shape.area());
+    let square: Square? = shape as Square;      // null when it is another class
+    if (square != null) printf("side %d\n", square.side);
+}
+```
+
+- `any Trait` holds a class instance and calls its implementation at run time. Structs can implement traits, but cannot be converted to `any`.
+- `any` and `as` need the LLVM target. `impl` blocks for structs also run on the VM.
+- Classes that use inheritance cannot have `impl` blocks. Inheritance is going to be replaced by traits.
+
+See [example/trait_demo.dorothy](example/trait_demo.dorothy) and the [specification](docs/spec/class-impl-trait.md) (in Japanese).
+
 #### Memory management (ARC and `weak`)
 
 On the LLVM target, class instances, runtime strings and arrays are reference

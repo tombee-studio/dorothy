@@ -17,17 +17,18 @@ class Lexer {
     vector<Token> tokens;
 
  public:
-    vector<Token> lex(string);
+    // `file` is only used to report positions.
+    vector<Token> lex(const string &source, const string &file = "");
 
  private:
-    void tokenize(string, int*);
-    bool skip(string, int*);
-    bool tokenize_int(string, int*);
-    bool tokenize_float(string, int*);
-    bool tokenize_id(string, int*);
-    bool tokenize_char(string, int*);
-    bool tokenize_str(string, int*);
-    bool tokenize_keyword(string p, int* ppos, string keyword,
+    void tokenize(const string &, int*);
+    bool skip(const string &, int*);
+    bool tokenize_int(const string &, int*);
+    bool tokenize_float(const string &, int*);
+    bool tokenize_id(const string &, int*);
+    bool tokenize_char(const string &, int*);
+    bool tokenize_str(const string &, int*);
+    bool tokenize_keyword(const string &p, int* ppos, const string &keyword,
                           Token::Type type);
-    bool tokenize_operator(string, int*, char);
+    bool tokenize_operator(const string &, int*, char);
 };

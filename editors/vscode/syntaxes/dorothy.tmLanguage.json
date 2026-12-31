@@ -120,7 +120,7 @@
         },
         {
           "name": "storage.type.class.dorothy",
-          "match": "\\b(struct|class)\\b"
+          "match": "\\b(struct|class|trait|impl|any(?=\\s+[A-Za-z_])|as(?=\\s+[A-Z]))\\b"
         },
         {
           "name": "storage.type.constructor.dorothy",
