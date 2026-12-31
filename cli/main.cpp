@@ -42,6 +42,11 @@ int input(int sp, int *_memory) {
     return 0;
 }
 
+// The release workflow sets this to the version of the tag, such as "0.0.8".
+#ifndef DOROTHY_VERSION
+#define DOROTHY_VERSION "dev"
+#endif
+
 enum class Target { NONE, WIN, LINUX, MACOS };
 
 static Target parse_target(const char *s) {
@@ -213,6 +218,7 @@ static const char kUsage[] =
 
 Options:
   -h, --help             Show this help
+  -v, --version          Show the version
   --emit-llvm            Print LLVM IR instead of running the program
   -t, --target <target>  Build an executable for win, linux or macos
   --no-contracts         Leave out the contract checks made at run time
@@ -229,6 +235,13 @@ static bool is_help(const string &arg) { return arg == "--help" || arg == "-h"; 
 
 static int show_help() {
     cout << kUsage;
+    return 0;
+}
+
+static bool is_version(const string &arg) { return arg == "--version" || arg == "-v"; }
+
+static int show_version() {
+    cout << "dorothy " << DOROTHY_VERSION << endl;
     return 0;
 }
 
@@ -263,6 +276,8 @@ static int graph_command(int argc, char **argv) {
         string arg(argv[i]);
         if (is_help(arg)) {
             return show_help();
+        } else if (is_version(arg)) {
+            return show_version();
         } else if (arg == "--focus") {
             if (i + 1 >= argc) return usage_error("--focus requires the name of a type or function");
             options.focus.insert(argv[++i]);
@@ -286,6 +301,8 @@ int main(int argc, char **argv) {
         string arg(argv[i]);
         if (is_help(arg)) {
             return show_help();
+        } else if (is_version(arg)) {
+            return show_version();
         } else if (check) {
             if (arg == "--json") {
                 options.json = true;

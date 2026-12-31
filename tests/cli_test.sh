@@ -1,8 +1,10 @@
 #!/bin/sh
-# Checks the command line of the compiler: help, argument errors, and that the
+# Checks the command line of the compiler: help, version, argument errors, and that the
 # valid calls still work. Run from the repository root:
 #   sh tests/cli_test.sh dist/dorothy
+# For a build with DOROTHY_VERSION set, give that version as a second argument.
 dorothy=${1:-dist/dorothy}
+version=${2:-dev}
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 passed=0
@@ -41,13 +43,21 @@ s=$tmp/s.dorothy
 
 # Help
 for option in --help -h; do
-    for text in 'Usage:' '--help' '--emit-llvm' '--target' '--no-contracts' \
+    for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
                 'dorothy check' '--json' 'dorothy graph' '--focus'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
     expect 0 'Usage:' '' check $option
     expect 0 'Usage:' '' graph $option
+done
+
+# Version
+for option in --version -v; do
+    expect 0 "dorothy $version" '' $option
+    expect 0 "dorothy $version" '' "$a" $option
+    expect 0 "dorothy $version" '' check $option
+    expect 0 "dorothy $version" '' graph $option
 done
 
 # Unknown options
