@@ -46,13 +46,8 @@ inline std::string sdl_link_flags(bool with_ttf) {
   return flags;
 }
 
-inline int run_dorothy(const std::string &source, bool with_ttf = false,
+inline int run_program(const std::vector<Function *> &program, bool with_ttf = false,
                        const std::string &clang_flags = "") {
-  Lexer lexer;
-  Parser parser;
-  auto tokens = lexer.lex(source);
-  auto program = parser.parse(tokens);
-
   char tmp_ll[] = "/tmp/dorothy_test_run_XXXXXX.ll";
   char tmp_bin[] = "/tmp/dorothy_test_run_bin_XXXXXX";
   int fd_ll = mkstemps(tmp_ll, 3);
@@ -93,6 +88,14 @@ inline int run_dorothy(const std::string &source, bool with_ttf = false,
   int status = system(tmp_bin);
   remove(tmp_bin);
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+inline int run_dorothy(const std::string &source, bool with_ttf = false,
+                       const std::string &clang_flags = "") {
+  Lexer lexer;
+  Parser parser;
+  auto tokens = lexer.lex(source);
+  return run_program(parser.parse(tokens), with_ttf, clang_flags);
 }
 
 #endif  // DOROTHY_TESTS_RUNNER_HPP_

@@ -139,7 +139,6 @@ TEST(SpecTest, WhereDeclarationsCanBeWritten) {
     EXPECT_NE(plain_error("stereotype S { }").find("error[spec.location]"), string::npos);
     expect_error("func f() { return 0; }", "", "error[spec.implementation]");
     expect_error("class A { } impl A { }", "", "error[spec.implementation]");
-    expect_error("class A { } spec A { invariant 1; }", "", "'invariant' is not supported yet");
     EXPECT_EQ(plain_error("func f(spec: int, example: int, only: int) -> int { let uses: int = spec; return uses + only; }"), "");
 }
 

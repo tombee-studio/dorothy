@@ -1,6 +1,7 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include <cstring>
 #include "../include/ast.hpp"
+#include "../include/contract.hpp"
 #include "../include/utils.hpp"
 
 // ===== Global struct & class registry =====
@@ -226,6 +227,7 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
                 ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
             }
+            compile_call_site(ofs, _struct_name, si->location);
             int param_end = vars["."];
             vars.clear(); vars["."] = param_end; vars["$this"] = receiver_slot;
             g_var_struct_types.clear(); g_var_struct_types["$this"] = _struct_name;
@@ -498,6 +500,7 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
     g_var_struct_types.clear();
     g_this_struct.clear();
     functions[_id] = ofs.size() - 1 + offset;
+    if (!forward.empty()) functions["$forward:" + forward] = 1;
     // Unresolved calls carry a negative relocation ID owned by this compilation's
     // function table, so independent or failed compilations cannot share fixups.
     auto pending = functions.find("$pending:" + _id);
@@ -1155,6 +1158,13 @@ void CallFuncExp::print(ostream& os, int tab) {
     os << ")";
 }
 
+// The address to call before the function has one; Function::compile fills it in.
+static int pending_call(map<string, int>& functions, const string& name) {
+    string key = "$pending:" + name;
+    if (!functions.count(key)) functions[key] = --functions["$next-method-relocation"];
+    return functions.at(key);
+}
+
 void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
                           map<string, int>& functions, int offset) {
     if (_args.size() > 0) {
@@ -1162,8 +1172,11 @@ void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
             arg->compile(ofs, vars, functions, offset);
         }
     }
-    if (functions[_id]) {
-        ofs.push_back(Code::makeCode(Code::CALL, functions[_id], 0));
+    int address = functions[_id];
+    if (!address && functions.count("$forward:" + _id)) address = pending_call(functions, _id);
+    if (address) {
+        compile_call_site(ofs, _id, location);
+        ofs.push_back(Code::makeCode(Code::CALL, address, 0));
         if (_args.size() > 0) {
             for (auto arg : _args) {
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
@@ -1325,13 +1338,10 @@ void CallMethodExp::compile(vector<Code>& codes, map<string, int>& vars,
         codes.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     }
     for (auto arg : _args) arg->compile(codes, vars, functions, offset);
-    string target = def.name + "." + _method_name;
-    int address = functions.count(target) ? functions.at(target) : 0;
-    if (!address) {
-        string key = "$pending:" + target;
-        if (!functions.count(key)) functions[key] = --functions["$next-method-relocation"];
-        address = functions.at(key);
-    }
+    string function = def.name + "." + callee();
+    int address = functions.count(function) ? functions.at(function) : 0;
+    if (!address) address = pending_call(functions, function);
+    compile_call_site(codes, _method_name, location);
     codes.push_back(Code::makeCode(Code::CALL, address, 0));
     for (size_t i = 0; i < _args.size() + 1; ++i) codes.push_back(Code::makeCode(Code::POP, 3, 0));
     codes.push_back(Code::makeCode(Code::PUSHR, 2, 0));

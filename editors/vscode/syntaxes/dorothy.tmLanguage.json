@@ -124,7 +124,7 @@
         },
         {
           "name": "keyword.other.spec.dorothy",
-          "match": "\\b(spec(?=\\s+(?:trait|impl|func|[A-Z]))|stereotype(?=\\s+[A-Z])|uses(?=\\s+only\\b)|exposes(?=\\s+only\\b)|(?<=uses |exposes )only|writes(?=\\s+(?:this|none|[A-Z])))\\b"
+          "match": "\\b(spec(?=\\s+(?:trait|impl|func|[A-Z]))|stereotype(?=\\s+[A-Z])|uses(?=\\s+only\\b)|exposes(?=\\s+only\\b)|(?<=uses |exposes )only|writes(?=\\s+(?:this|none|[A-Z]))|(?:requires|ensures|invariant|expect)(?=\\s+[^=;,):\\s])|example(?=\\s+\"))\\b"
         },
         {
           "name": "storage.type.constructor.dorothy",

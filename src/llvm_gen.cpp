@@ -11,6 +11,7 @@
 #include <process.h>
 #endif
 #include "../include/ast.hpp"
+#include "../include/contract.hpp"
 
 using std::to_string;
 using std::string;
@@ -1743,6 +1744,151 @@ static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* 
     ctx.out << "}\n\n";
 }
 
+// ===== Contracts =====
+
+static void collect_diag_literal(LLVMGenCtx& ctx, const string& text) {
+    if (ctx.diag_literals.count(text)) return;
+    string name = "@.diag." + to_string(ctx.diag_literals.size());
+    ctx.diag_literals[text] = name;
+    ctx.out << name << " = private unnamed_addr constant [" << text.size() + 1 << " x i8] c\""
+            << llvm_escape_string(text) << "\\00\", align 1\n";
+}
+
+static void collect_call_site(LLVMGenCtx& ctx, const string& callee, const string& location) {
+    if (!location.empty() && g_contracts.required.count(callee)) collect_diag_literal(ctx, location);
+}
+
+static void emit_call_site(LLVMGenCtx& ctx, const string& callee, const string& location) {
+    if (location.empty() || !g_contracts.required.count(callee)) return;
+    ctx.out << "  call void @_dorothy_set_call_site(ptr " << ctx.diag_literals.at(location) << ")\n";
+}
+
+static void emit_contract_runtime(LLVMGenCtx& ctx) {
+    if (!g_contracts.active) return;
+    auto declare = [&](const string& name, const string& ret, const string& params, bool variadic) {
+        if (ctx.defined_funcs.count(name))
+            throw CompileError(("a program with contracts cannot define a function named '" + name + "'").c_str());
+        if (ctx.c_imported_funcs.count(name)) return;
+        ctx.out << "declare " << ret << " @" << name << "(" << params << (variadic ? ", ..." : "") << ")\n";
+        ctx.c_imported_funcs[name] = {ret, {}, variadic};
+        std::istringstream types(params);
+        for (string type; std::getline(types, type, ',');)
+            ctx.c_imported_funcs[name].param_types.push_back(type[0] == ' ' ? type.substr(1) : type);
+    };
+    declare("write", "i64", "i32, ptr, i64", false);
+    declare("snprintf", "i32", "ptr, i64, ptr", true);
+    // Use the declared types, which a C header may have given differently.
+    string write_ret = ctx.c_imported_funcs["write"].ret_type;
+    auto& write_params = ctx.c_imported_funcs["write"].param_types;
+    string count_type = write_params.size() == 3 ? write_params[2] : "i64";
+    string count = "%n";
+    ctx.out << R"(
+@.diag.none = private unnamed_addr constant [1 x i8] zeroinitializer
+@.diag.null = private unnamed_addr constant [5 x i8] c"null\00"
+@.diag.int = private unnamed_addr constant [5 x i8] c"%lld\00"
+@.diag.float = private unnamed_addr constant [6 x i8] c"%.17g\00"
+@_dorothy_in_contract = internal global i64 0
+@_dorothy_call_site = internal global ptr @.diag.none
+define internal void @_dorothy_set_call_site(ptr %site) {
+entry:
+  %busy = load i64, ptr @_dorothy_in_contract
+  %free = icmp eq i64 %busy, 0
+  br i1 %free, label %set, label %end
+set:
+  store ptr %site, ptr @_dorothy_call_site
+  br label %end
+end:
+  ret void
+}
+define internal void @_dorothy_diag_str(ptr %s) {
+entry:
+  %null = icmp eq ptr %s, null
+  %text = select i1 %null, ptr @.diag.null, ptr %s
+  %n = call i64 @strlen(ptr %text)
+)";
+    if (count_type != "i64") {
+        ctx.out << "  %n.arg = trunc i64 %n to " << count_type << "\n";
+        count = "%n.arg";
+    }
+    ctx.out << "  " << (write_ret == "void" ? "" : "%r = ") << "call " << write_ret << " @write(i32 2, ptr %text, "
+            << count_type << " " << count << ")\n" << R"(  ret void
+}
+define internal void @_dorothy_diag_int(i64 %v) {
+entry:
+  %b = alloca [64 x i8]
+  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %b, i64 64, ptr @.diag.int, i64 %v)
+  call void @_dorothy_diag_str(ptr %b)
+  ret void
+}
+define internal void @_dorothy_diag_float(double %v) {
+entry:
+  %b = alloca [64 x i8]
+  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %b, i64 64, ptr @.diag.float, double %v)
+  call void @_dorothy_diag_str(ptr %b)
+  ret void
+}
+
+)";
+}
+
+void ContractSt::collect_strings(LLVMGenCtx& ctx) {
+    if (!needed) return;
+    _cond->collect_strings(ctx);
+    for (auto& piece : contract_report(*this, g_contracts.records))
+        if (piece.kind == ContractPiece::TEXT) collect_diag_literal(ctx, piece.text);
+}
+
+void ContractSt::llvm_emit(LLVMGenCtx& ctx) {
+    if (!needed) return;
+    string fails = ctx.freshLabel("contract.fails"), holds = ctx.freshLabel("contract.holds");
+    {
+        RefTempScope temps(ctx);
+        if (_kind != EXPECT) ctx.out << "  store i64 1, ptr @_dorothy_in_contract\n";
+        string value = _cond->llvm_rval(ctx);
+        if (_kind != EXPECT) ctx.out << "  store i64 0, ptr @_dorothy_in_contract\n";
+        string test = ctx.fresh("contract");
+        ctx.out << "  " << test << " = icmp ne i64 " << value << ", 0\n";
+        temps.flush();
+        ctx.out << "  br i1 " << test << ", label %" << holds << ", label %" << fails << "\n";
+    }
+    ctx.startBlock(fails);
+    {
+        RefTempScope unused(ctx); // the program ends here
+        for (auto& piece : contract_report(*this, g_contracts.records)) {
+            if (piece.kind == ContractPiece::TEXT) {
+                ctx.out << "  call void @_dorothy_diag_str(ptr " << ctx.diag_literals.at(piece.text) << ")\n";
+            } else if (piece.kind == ContractPiece::CALL_SITE) {
+                string site = ctx.fresh("site");
+                ctx.out << "  " << site << " = load ptr, ptr @_dorothy_call_site\n"
+                        << "  call void @_dorothy_diag_str(ptr " << site << ")\n";
+            } else {
+                string value = piece.value->exp->llvm_rval(ctx);
+                if (piece.value->type == VarType::STRING) {
+                    string text = ctx.fresh("text");
+                    ctx.out << "  " << text << " = inttoptr i64 " << value << " to ptr\n"
+                            << "  call void @_dorothy_diag_str(ptr " << text << ")\n";
+                } else if (piece.value->exp->llvm_etype(ctx) == VarType::DOUBLE) {
+                    ctx.out << "  call void @_dorothy_diag_float(double " << value << ")\n";
+                } else {
+                    ctx.out << "  call void @_dorothy_diag_int(i64 " << value << ")\n";
+                }
+            }
+        }
+    }
+    ctx.out << "  call void @exit(i32 1)\n  unreachable\n";
+    ctx.startBlock(holds);
+}
+
+void ContractModeSt::llvm_emit(LLVMGenCtx& ctx) {
+    ctx.out << "  store i64 " << _on << ", ptr @_dorothy_in_contract\n";
+}
+
+string InContractExp::llvm_rval(LLVMGenCtx& ctx) {
+    string value = ctx.fresh("in.contract");
+    ctx.out << "  " << value << " = load i64, ptr @_dorothy_in_contract\n";
+    return value;
+}
+
 static void emit_all_classes(LLVMGenCtx& ctx) {
     if (ctx.classes_emitted) return;
     ctx.classes_emitted = true;
@@ -1770,6 +1916,7 @@ static void emit_all_classes(LLVMGenCtx& ctx) {
     }
 
     emit_null_check_runtime(ctx);
+    emit_contract_runtime(ctx);
 
     {
         // ARC helper functions. They are emitted even without classes, as
@@ -2085,6 +2232,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
                 all_args.push_back({"ptr", ctx.struct_field_ptrs[_id][leaf.path]});
             for (auto& p : prepareCallArgs(ctx, cfe->getId(), cfe->getArgs()))
                 all_args.push_back(p);
+            emit_call_site(ctx, cfe->getId(), cfe->location);
             ctx.out << "  call void ";
             if (is_imported) ctx.out << "(...) ";
             ctx.out << "@" << cfe->getId() << "(";
@@ -2164,6 +2312,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
                 } else value = llvm_coerce(ctx, value, arg->llvm_etype(ctx), ptype);
                 values.push_back(value);
             }
+            emit_call_site(ctx, _struct_name, si->location);
             string receiver = "$ctor.this." + to_string(ctx.counter++);
             ctx.vars.clear(); ctx.var_types.clear(); ctx.const_vars.clear();
             ctx.struct_field_ptrs.clear(); ctx.struct_var_types.clear(); ctx.struct_subfield_types.clear();
@@ -2582,6 +2731,7 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
     }
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
+    emit_call_site(ctx, _id, location);
     string reg = ctx.fresh("call");
     string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
                          (ctx.func_return_float.count(_id) ? "double" : "i64");
@@ -3481,6 +3631,7 @@ string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
         return emitCImportedCall(ctx, _id, cit->second, _args);
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
+    emit_call_site(ctx, _id, location);
     string reg = ctx.fresh("call");
     string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
                          (ctx.func_return_float.count(_id) ? "double" : "i64");
@@ -3594,6 +3745,7 @@ string ClassInit::llvm_rval(LLVMGenCtx& ctx) {
                 ctor_args.push_back({"i64", aval});
             }
         }
+        emit_call_site(ctx, _class_name, location);
         ctx.out << "  call void @" << _class_name << ".constructor(";
         for (int i = 0; i < (int)ctor_args.size(); i++) {
             if (i > 0) ctx.out << ", ";
@@ -3689,10 +3841,11 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
             args.push_back({"ptr", fields.at(leaf.path)});
         auto user_args = prepareCallArgs(ctx, def.name + "." + _method_name, _args);
         args.insert(args.end(), user_args.begin(), user_args.end());
+        emit_call_site(ctx, _method_name, location);
         string result = ctx.fresh("struct.method");
         string ret_llvm = method->second->ret_type == VarType::POINTER ? "ptr" :
             (is_float_type(method->second->ret_type) ? "double" : "i64");
-        ctx.out << "  " << result << " = call " << ret_llvm << " @" << def.name << "." << _method_name << "(";
+        ctx.out << "  " << result << " = call " << ret_llvm << " @" << def.name << "." << callee() << "(";
         for (size_t i = 0; i < args.size(); ++i) {
             if (i) ctx.out << ", ";
             ctx.out << args[i].first << " " << args[i].second;
@@ -3800,6 +3953,8 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
             throw CompileError("incorrect number of super method arguments");
         // Bypass the receiver's vtable; inherited methods retain their defining class.
         fn_ptr = "@" + minfo->class_name + "." + minfo->name;
+    } else if (!target.empty()) {
+        fn_ptr = "@" + minfo->class_name + "." + target;
     } else {
         // Load vtable pointer from %obj_ptr (index 0)
         string vtable_addr = ctx.fresh("vtable.addr");
@@ -3851,6 +4006,7 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
         }
     }
 
+    emit_call_site(ctx, _method_name, location);
     string call_res = (ret_str != "void") ? ctx.fresh("call.res") : "";
     ctx.out << "  ";
     if (ret_str != "void") ctx.out << call_res << " = ";
@@ -4044,10 +4200,12 @@ void Access::collect_strings(LLVMGenCtx& ctx) {
 }
 
 void CallFuncExp::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _id, location);
     for (auto* a : _args) if (a) a->collect_strings(ctx);
 }
 
 void StructInit::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _struct_name, location);
     for (auto* a : _args) if (a) a->collect_strings(ctx);
 }
 
@@ -4056,10 +4214,12 @@ void MemberAccess::collect_strings(LLVMGenCtx& ctx) {
 }
 
 void ClassInit::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _class_name, location);
     for (auto* a : _args) if (a) a->collect_strings(ctx);
 }
 
 void CallMethodExp::collect_strings(LLVMGenCtx& ctx) {
+    collect_call_site(ctx, _method_name, location);
     if (_object) _object->collect_strings(ctx);
     for (auto* a : _args) if (a) a->collect_strings(ctx);
 }
