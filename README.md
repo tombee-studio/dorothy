@@ -577,6 +577,8 @@ Every class, struct and function except `main` needs a `spec`, in builds and in 
 
 An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
 
+`dorothy graph <file> [--focus <name>]` prints a [Mermaid](https://mermaid.js.org/) flowchart of the specs, which GitHub draws in a `mermaid` code block. A solid arrow is what `uses only` allows, a dotted arrow is the fields that `writes` allows, and a dashed border marks a type or function without `uses only`. `--focus` keeps one type or function and its direct neighbors; repeat it for more.
+
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
 ### Control Flow
