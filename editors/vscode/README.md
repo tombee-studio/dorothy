@@ -21,7 +21,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - **SDL2 Library**: `sdl-init`, `sdl-create-window-renderer`, `sdl-poll-event`, `sdl-keyboard-state`, `sdl-set-color`, `sdl-clear`, `sdl-present`, `sdl-delay`
   - **C Standard Library**: `printf`, `puts`, `strlen`, `strcmp`, `malloc`, `free`, `exit`
   - **Language Constructs**: `main`, `func`, `func-return`, `let`, `var`, `weak`, `class`, `struct`, `impl`, `trait`, `trait-default`, `impl-trait`, `as`, `if`, `ifelse`, `while`, `for`
-  - **Specs**: `spec`, `spec-trait`, `spec-impl`, `spec-func`, `stereotype`, `requires`, `ensures`, `invariant`, `uses`, `writes`, `exposes`, `example`, `expect`
+  - **Specs**: `spec-class`, `spec-struct`, `spec-trait`, `spec-impl`, `spec-func`, `stereotype`, `requires`, `ensures`, `invariant`, `uses`, `writes`, `exposes`, `example`, `expect`
 - **Language Configurations**:
   - Comment toggling (`//` for line comment, `/* ... */` for block comment)
   - Auto-closing pairs and surrounding pairs for brackets `{}`, `[]`, `()`, and quotes `""`, `''`
@@ -33,11 +33,12 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
 | Name in the spec | Where it goes |
 | --- | --- |
 | `spec func f(...)` | The function `f` |
-| `func m(...)` in `spec T`, or `m` in `exposes only` | The method in `impl T` |
-| `constructor` in `spec T` | The constructor of `T` |
+| `func m(...)` in `spec class T` or `spec struct T`, or `m` in `exposes only` | The method in `impl T` |
+| `constructor` in `spec class T` or `spec struct T` | The constructor of `T` |
+| `var x` in `spec class T` or `spec struct T` | The property in the `class` / `struct` |
 | `func m(...)` in `spec trait A` | Every `impl A for ...` that writes `m`, and the default in the trait. VS Code lists them when there are several |
 | `func m(...)` in `spec impl A for T` | The method in that `impl`, or the default in the trait |
-| `T` in `spec T` | `impl T`, or the `class` / `struct` when there is none |
+| `T` in `spec class T` or `spec struct T` | `impl T`, or the `class` / `struct` when there is none |
 | `A` in `spec trait A` | The trait |
 | `spec impl A for T`, or `impl A` in `exposes only` | `impl A for T` |
 

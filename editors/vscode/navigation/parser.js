@@ -15,9 +15,9 @@ function tokenize(src) {
 // 返り値の位置は、すべてソースの先頭からの文字数
 // imports: import した .dorothy のパス
 // decls:   実装側の宣言 { kind, name, type, trait, hasBody, start, end, nameStart, nameEnd }
-//          kind は class（struct も）/ constructor / trait / traitMethod / impl / method / func
+//          kind は class（struct も）/ constructor / property / trait / traitMethod / impl / method / func
 // refs:    spec に書いた名前 { kind, name, type, trait, start, end }
-//          kind は type / constructor / method / trait / traitMethod / impl / implMethod / func
+//          kind は type / constructor / property / method / trait / traitMethod / impl / implMethod / func
 function parse(src) {
     const tokens = tokenize(src);
     const imports = [], decls = [], refs = [];
@@ -63,6 +63,15 @@ function parse(src) {
         const name = ident();
         return name ? declare(kind, first, name, fields) : true;
     }
+    // class、struct、spec の中の var 名前: 型;。weak は読み飛ばされる
+    function property(found) {
+        const first = peek();
+        if (!accept('var')) return false;
+        const name = ident();
+        if (name) found(first, name);
+        while (!ended() && !is('}') && !accept(';')) next();
+        return true;
+    }
     // spec の中の func。契約の中身は読み飛ばす
     function specFunc(kind, fields) {
         if (!accept('func')) return false;
@@ -101,7 +110,7 @@ function parse(src) {
             refer('impl', trait, fields);
             refer('impl', type, fields);
             block(() => specFunc('implMethod', fields));
-        } else {
+        } else if (accept('class') || accept('struct')) {
             const name = ident();
             if (!name) return;
             const type = name.text;
@@ -114,7 +123,7 @@ function parse(src) {
                     block();
                     return true;
                 }
-                return specFunc('method', { type }) || exposes(type);
+                return property((_, name) => refer('property', name, { type })) || specFunc('method', { type }) || exposes(type);
             });
         }
     }
@@ -125,7 +134,11 @@ function parse(src) {
             if (peek().kind === 'string' && peek().text.endsWith('.dorothy"')) imports.push(next().text.slice(1, -1));
         } else if (accept('class') || accept('struct')) {
             const name = ident();
-            if (name) declare('class', first, name, {}, () => is('constructor') && declare('constructor', peek(), next(), { type: name.text }));
+            if (!name) continue;
+            const fields = { type: name.text };
+            declare('class', first, name, {}, () => is('constructor') ? declare('constructor', peek(), next(), fields)
+                : property((at, id) => decls.push({ kind: 'property', name: id.text, trait: null, ...fields, hasBody: false,
+                    start: at.start, end: id.end, nameStart: id.start, nameEnd: id.end })));
         } else if (accept('trait')) {
             const name = ident();
             if (name) declare('trait', first, name, {}, () => func('traitMethod', { trait: name.text }));

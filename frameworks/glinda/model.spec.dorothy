@@ -1,7 +1,10 @@
 // The design of the OBJ and MTL reader.
 
 // A growing list of doubles, for data too large for Array.
-spec GlindaBuffer {
+spec class GlindaBuffer {
+    var data: pointer;
+    var length: int;
+
     uses only {
         calloc
         free
@@ -32,7 +35,14 @@ spec GlindaBuffer {
     }
 }
 
-spec GlindaMaterial {
+spec class GlindaMaterial {
+    var name: string;
+    var flat: int;
+    var r: double;
+    var g: double;
+    var b: double;
+    var emission: double;
+
     uses only none;
     exposes only none;
 
@@ -40,7 +50,11 @@ spec GlindaMaterial {
 }
 
 // The only part that reads model files.
-spec GlindaModel {
+spec class GlindaModel {
+    var faces: GlindaBuffer;
+    var groupNames: Array<string>;
+    var groupStarts: Array<int>;
+
     uses only {
         GlindaBuffer
         GlindaMaterial

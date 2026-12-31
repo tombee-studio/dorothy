@@ -1,7 +1,7 @@
 // The design of the maths helpers. Results are fractions, which are checked with examples.
 
 // Uses nothing, not even the C library.
-spec GlindaMath {
+spec class GlindaMath {
     uses only none;
     exposes only {
         min
@@ -43,7 +43,7 @@ spec GlindaMath {
 }
 
 // The same seed always gives the same numbers.
-spec GlindaRandom {
+spec class GlindaRandom {
     uses only none;
     exposes only {
         unit

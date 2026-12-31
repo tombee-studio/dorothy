@@ -35,6 +35,7 @@ function wanted(ref) {
         case 'func': return [d => d.kind === 'func' && d.name === name && d.hasBody];
         case 'type': return [d => d.kind === 'impl' && d.type === name && !d.trait, d => d.kind === 'class' && d.name === name];
         case 'constructor': return [d => d.kind === 'constructor' && d.type === type, d => d.kind === 'class' && d.name === type];
+        case 'property': return [d => d.kind === 'property' && d.name === name && d.type === type];
         case 'method': return [d => method(d) && d.type === type];
         case 'trait': return [d => d.kind === 'trait' && d.name === name];
         case 'traitMethod': return [d => method(d) || (inTrait(d) && d.hasBody), inTrait];

@@ -40,14 +40,24 @@ struct SpecMethod {
   vector<SpecClause> requires_, ensures;
 };
 
+// A property that the class or struct must have.
+struct SpecField {
+  string name;
+  TypeInfo type;
+  bool is_weak = false;
+  string location;
+};
+
 struct SpecDef {
   enum Kind { TYPE, TRAIT, IMPL, FUNCTION, STEREOTYPE } kind = TYPE;
+  bool is_struct = false; // TYPE: `spec struct`, not `spec class`
   string name;  // the type (TYPE, IMPL), trait, function or stereotype
   string trait; // IMPL only
   string location;
   SpecName stereotype; // after `as`, or an empty name
   SpecList uses, writes, exposes;
   SpecMethod constructor; // the signature is null when it is not specified
+  vector<SpecField> fields; // TYPE only
   vector<SpecClause> invariants;
   vector<SpecMethod> methods; // FUNCTION has exactly one
 };
@@ -58,6 +68,7 @@ struct CodeFact {
     USE_TYPE, USE_FUNCTION, CALL_METHOD, WRITE_FIELD,
     IMPURE,      // `name` describes something that a contract must not do
     FIELD_CALL,  // a method was called on a struct value inside a field
+    ACCESS_FIELD, // a field was read or written
   } kind;
   // Where: a method or constructor of a class or struct, or a function.
   string unit_type; // empty for a function
@@ -102,6 +113,7 @@ class SpecChecker {
   void finish();
 
   void check_type(const SpecDef &);
+  void check_fields(const SpecDef &);
   void check_trait_methods(const SpecDef &);
   void check_function(const SpecDef &);
   void check_exposed(const SpecDef &constraint, const string &type);
@@ -111,6 +123,7 @@ class SpecChecker {
   void check_write(const CodeFact &);
   void check_method_writes(const SpecDef &, const SpecMethod &, const std::set<CodeFact> &);
   void check_call(const CodeFact &);
+  void check_access(const CodeFact &);
   void check_invariant_write(const CodeFact &, const map<string, std::set<string>> &invariants);
   // Why calling it is not allowed in a contract, or "".
   string impurity(const string &type, const string &name, std::set<string> &visited) const;
@@ -133,8 +146,9 @@ public:
   // The declarations match the program and nothing is missing from it. With
   // `require_spec`, every class, struct and function except `main` has a spec.
   void check_declarations(bool require_spec);
-  // The code follows `uses only`, `writes` and `exposes only`, contracts have
-  // no effects, and the fields of invariants are not written from outside.
+  // The code follows `uses only`, `writes` and `exposes only`, only refers to
+  // the properties in the spec of another type, contracts have no effects, and
+  // the fields of invariants are not written from outside.
   void check_code(const CodeRecord &, const map<string, std::set<string>> &invariants);
 };
 

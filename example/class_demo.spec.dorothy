@@ -2,17 +2,19 @@
 
 spec trait Shape { }
 
-spec Rectangle {
+spec class Rectangle {
     uses only printf;
     exposes only impl Shape;
 }
 
-spec Square {
+spec class Square {
+    var side: int;
+
     uses only printf;
     exposes only impl Shape;
 }
 
-spec Counter {
+spec class Counter {
     uses only none;
     exposes only {
         increment

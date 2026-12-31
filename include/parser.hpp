@@ -32,6 +32,7 @@ class Parser {
   std::set<std::string> _loaded_files;
   std::set<std::string> _defined_functions;
   std::set<std::string> _defined_types;
+  std::set<std::string> _spec_types; // known only from `spec class` or `spec struct` so far
 
   // `impl` blocks and default methods are parsed once every type is known, so
   // declarations can be written in any order. Until then their tokens are kept.
@@ -112,6 +113,9 @@ private:
   string resolve_path(const string &path, const string &base_dir);
 
   Function *parse_function(vector<Token> &);
+  void declare_type(const string &name, Token::Type keyword, bool in_spec);
+  // var name: type;
+  Token parse_field(vector<Token> &, TypeInfo &);
   void parse_struct_def(vector<Token> &);
   [[noreturn]] void reject_method(const vector<Token> &, const string &type_name);
   void parse_class_def(vector<Token> &);
