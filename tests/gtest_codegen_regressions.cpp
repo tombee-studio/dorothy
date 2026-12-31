@@ -5,6 +5,8 @@
 #include <sstream>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
 
@@ -224,4 +226,62 @@ TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
     ctx.out << "after";
     EXPECT_NE(out.str().find("after"), string::npos);
     EXPECT_EQ(ctx.alloca_out, nullptr);
+}
+
+// `+ -` and `* / %` are left-associative.
+TEST(CodegenRegressionTest, ArithmeticIsLeftAssociative) {
+    const std::vector<std::pair<string, int>> cases = {
+        {"10 - 3 - 2", 5},
+        {"10 - 3 + 2", 9},
+        {"20 - 1 - 2 - 3 + 4", 18},
+        {"10 - (3 - 2)", 9},
+        {"100 / 10 / 5", 2},
+        {"20 / 2 * 5", 50},
+        {"7 * 3 / 2", 10},
+        {"100 % 7 * 3", 6},
+        {"100 / (10 / 5)", 50},
+        {"50 - 20 / 2 / 5 - 3 * 4", 36},
+        {"10 - 3 - 2 == 5", 1},
+        {"-2 - 3 + 10", 5},
+        {"10 - -3 - 2", 11},
+        {"-20 / 2 * -3", 30},
+        {"10.0 - 2.5 - 1.5 == 6.0", 1},
+        {"12.0 / 4.0 / 2.0 == 1.5", 1},
+    };
+    // Exits with the 1-based number of the first wrong case.
+    string source = "func main() -> int {\n";
+    for (size_t i = 0; i < cases.size(); ++i)
+        source += "    if ((" + cases[i].first + ") != " + std::to_string(cases[i].second) +
+                  ") { return " + std::to_string(i + 1) + "; }\n";
+    EXPECT_EQ(run_native(source + "    return 0;\n}\n"), 0);
+}
+
+// Every intermediate string of a chain is released once, and an operand stays
+// alive while a later one replaces the variable it came from.
+TEST(CodegenRegressionTest, ChainedConcatenationReleasesEachTemporary) {
+    string source =
+        "import \"string.h\";\n"
+        "class Box {\n"
+        "    var name: string;\n"
+        "    constructor() { this.name = \"o\" + \"ld\"; }\n"
+        "    func rename() -> string { this.name = \"n\" + \"ew\"; return this.name; }\n"
+        "}\n"
+        "func chain(b: Box) -> string {\n"
+        "    return b.name + \"-\" + b.rename() + \"-\" + b.name;\n"
+        "}\n"
+        "func main() -> int {\n"
+        "    let b: Box = Box();\n"
+        "    if (strcmp(chain(b), \"old-new-new\") != 0) { return 1; }\n"
+        "    if (strcmp(chain(b), \"new-new-new\") != 0) { return 2; }\n"
+        "    return 0;\n"
+        "}\n";
+    auto count = [](const string &text, const string &part) {
+        int n = 0;
+        for (size_t at = text.find(part); at != string::npos; at = text.find(part, at + 1)) ++n;
+        return n;
+    };
+    string body = function_ir(emit_ir(source), "chain");
+    EXPECT_EQ(count(body, "call ptr @_dorothy_str_concat("), 4);
+    EXPECT_EQ(count(body, "call void @_dorothy_str_release(ptr %str.concat"), 4);
+    EXPECT_EQ(run_native(source), 0);
 }
