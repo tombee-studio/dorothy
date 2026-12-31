@@ -59,6 +59,9 @@ jobs:
             target: windows
             binary: dorothy-windows.exe
             cc: x86_64-w64-mingw32-g++
+            # Without this the .exe needs the MinGW runtime DLLs of this exact
+            # toolchain, and does not start on a user's machine.
+            ldflags: -static
 
     runs-on: ${{ matrix.os }}
 
@@ -74,6 +77,7 @@ jobs:
           ${{ matrix.cc }} -w --std=c++17 \
             cli/main.cpp \
             src/*.cpp \
+            ${{ matrix.ldflags }} \
             -o ${{ matrix.binary }}
 
       - uses: actions/upload-artifact@v4
