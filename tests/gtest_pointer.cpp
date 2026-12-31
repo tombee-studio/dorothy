@@ -139,3 +139,24 @@ TEST(PointerTest, PointerAbiCannotBeChangedByImplOrMain) {
         "impl Base for Child { func get() -> long { return 0; } }"),ParseError);
     EXPECT_THROW(pointer_parse("func main() -> pointer { return pointer.null; }"),ParseError);
 }
+
+// #124: the VM memory lives on the heap, so a CPU object stays small enough
+// for the default 1 MiB stack of a Windows build.
+TEST(PointerTest, VmMemoryIsNotOnTheStack) {
+    EXPECT_LT(sizeof(CPU), STACK_SIZE * sizeof(int));
+}
+
+TEST(PointerTest, PointerDemoRunsOnTheVm) {
+    Parser parser;
+    auto program = parser.parse_file("example/pointer_demo.dorothy");
+    map<string, int> vars, functions;
+    vector<Code> codes;
+    for (auto f : program) f->compile(codes, vars, functions, 4);
+    codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions.at("main"), 0));
+    codes.insert(codes.begin() + 1, Code::makeCode(Code::PUSHR, 2, 0));
+    codes.insert(codes.begin() + 2, Code::makeCode(Code::POP, 2, 0));
+    codes.insert(codes.begin() + 3, Code::makeCode(Code::EXIT, 0, 0));
+    CPU cpu;
+    cpu.set(codes);
+    EXPECT_EQ(cpu.exe(), 0);
+}

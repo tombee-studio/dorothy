@@ -147,7 +147,7 @@ void CPU::run(Code code) {
             reg[code.op1] = code.op2;
             break;
         case Code::INT:
-            _memory[reg[2]] = funcs[code.op1](reg[SP_INDEX], _memory);
+            _memory[reg[2]] = funcs[code.op1](reg[SP_INDEX], _memory.data());
             break;
         case Code::CONTRACT:
             contract(code);
