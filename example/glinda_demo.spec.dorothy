@@ -1,12 +1,19 @@
 // The design of the Glinda demo.
 
 // Position, speed and size.
-spec TransformComponent {
+spec class TransformComponent {
+    var x: int;
+    var y: int;
+    var vx: int;
+    var vy: int;
+    var width: int;
+    var height: int;
+
     uses only Entity;
     exposes only impl Component;
 }
 
-spec RectRendererComponent {
+spec class RectRendererComponent {
     uses only {
         Entity
         TransformComponent
@@ -16,7 +23,7 @@ spec RectRendererComponent {
 }
 
 // Turns around at the edges of the screen.
-spec BouncingPhysicsComponent {
+spec class BouncingPhysicsComponent {
     uses only {
         Entity
         TransformComponent
@@ -31,7 +38,7 @@ spec BouncingPhysicsComponent {
 }
 
 // Moves left and right with the keyboard.
-spec PlayerControllerComponent {
+spec class PlayerControllerComponent {
     uses only {
         Entity
         TransformComponent

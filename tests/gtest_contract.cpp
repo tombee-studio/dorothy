@@ -84,7 +84,8 @@ bool contains(const string &text, const string &part) { return text.find(part) !
 
 const string kAccount = R"(
 class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
-spec Account {
+spec class Account {
+    var balance: int;
     invariant this.balance >= 0;
     constructor(initial: int) { requires initial >= 0; ensures this.balance == initial; }
     func withdraw(amount: int) -> int {
@@ -115,7 +116,7 @@ TEST(ContractTest, FindsAMethodThatBreaksItsContract) {
     found(kAccount, no_guard, "error[contract.invariant]: 'this.balance >= 0' in Account.withdraw does not hold when this.balance = -1");
     const string wrong = "impl Account { func withdraw(amount: int) -> int { if (amount > this.balance) return 0; return 1; } }";
     found(kAccount, wrong, "error[contract.ensures]");
-    found("class A { var n: int; constructor() { this.n = 0 - 1; } } spec A { invariant this.n >= 0; }", "",
+    found("class A { var n: int; constructor() { this.n = 0 - 1; } } spec class A { invariant this.n >= 0; }", "",
           "error[contract.invariant]");
 }
 
@@ -182,7 +183,7 @@ TEST(ContractTest, StructValues) {
     const string spec = R"(
 struct P { var x: int; constructor(x: int) { this.x = x; } }
 class Body { var pos: P; constructor() { this.pos = P(1); } }
-spec Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0; ensures this.pos.x == old(this.pos.x) + n; } writes P.x; }
+spec class Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0; ensures this.pos.x == old(this.pos.x) + n; } writes P.x; }
 )";
     proved(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } }");
     // A copy does not change the original.
@@ -215,7 +216,7 @@ TEST(ContractTest, OverflowKeepsTheCheck) {
 TEST(ContractTest, CallsOnThisDoNotRelyOnABrokenInvariant) {
     const string spec = R"(
 class R { var n: int; constructor() { this.n = 1; } }
-spec R { invariant this.n > 0; func a() -> int; func b() -> int { ensures result > 0; } }
+spec class R { invariant this.n > 0; func a() -> int; func b() -> int { ensures result > 0; } }
 )";
     proved(spec, "impl R { func a() -> int { this.n = 0; this.n = 5; return this.b(); } func b() -> int { return this.n; } }");
     EXPECT_NE(verify(spec, "impl R { func a() -> int { this.n = 0; let r: int = this.b(); this.n = 1; return r; } func b() -> int { return this.n; } }"), "");
@@ -232,7 +233,7 @@ TEST(ContractTest, MistakesInClauses) {
     found("import \"stdlib.h\"; " + f("requires abs(n) > 0;"), code, "'abs' is a C function");
     found(kAccount + "spec func f(a: Account) -> int { requires a.withdraw(1) == 1; }",
           kWithdraw + "func f(a: Account) -> int { return 1; }", "error[contract.impure]");
-    found("class A { var o: A?; constructor() { } } spec A { invariant this.o.o == null; }", "", "error[invariant.expression]");
+    found("class A { var o: A?; constructor() { } } spec class A { invariant this.o.o == null; }", "", "error[invariant.expression]");
     found(kAccount, kWithdraw + "func f(a: Account) { a.balance = 1; return 0; }", "error[invariant.write]");
     found("trait T { func m() -> int; } class A { var n: int; } spec trait T { func m() -> int { ensures this.n > 0; } }",
           "impl T for A { func m() -> int { return 1; } }", "error[contract.trait_field]");
@@ -245,13 +246,13 @@ TEST(ContractTest, LoopsForgetOnlyWhatTheyChange) {
                         "constructor() { this.first = null; this.size = 0; this.ok = 1; } }\n";
     const string append = "impl List { func add(e: Node) { if (this.first == null) { this.first = e; }\n"
                           "else { var n: Node = this.first; while (n.next != null) { n = n.next; } n.next = e; } } }";
-    proved(node + "spec Node { } spec List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
+    proved(node + "spec class Node { var next: Node?; } spec class List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
     const string count = "impl List { func add(e: Node) { var i: int = 0;\n"
                          "while (i < 3) { this.size = this.size * i; i = i + 1; } } }";
-    left_to_run_time(node + "spec Node { } spec List { func add(e: Node) { ensures this.size != 7; } }", count, "a loop may change a value");
-    found(node + "spec Node { } spec List { func add(e: Node) { ensures this.ok == 0; } }", count, "error[contract.ensures]");
+    left_to_run_time(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.size != 7; } }", count, "a loop may change a value");
+    found(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.ok == 0; } }", count, "error[contract.ensures]");
     // Also through a call inside the loop.
-    left_to_run_time(node + "spec Node { } spec List { func add(e: Node) { ensures this.ok == 1; } }",
+    left_to_run_time(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.ok == 1; } }",
                      "impl List { func reset() { this.ok = 0; }\n"
                      "func add(e: Node) { this.ok = 1; var i: int = 0; while (i < this.size) { this.reset(); i = i + 1; } } }",
                      "a loop may change a value");
@@ -259,7 +260,7 @@ TEST(ContractTest, LoopsForgetOnlyWhatTheyChange) {
 
 TEST(ContractTest, UsingAnObjectIsNotMakingOne) {
     proved("class A { var n: int; var m: int; constructor() { this.n = 0; this.m = 0; } }\n"
-           "spec A { func run() { ensures this.n == 1; } }",
+           "spec class A { func run() { ensures this.n == 1; } }",
            "impl A { func touch() { this.m = this.m + 1; } func run() { this.n = 1; this.touch(); } }");
 }
 
@@ -316,7 +317,7 @@ func main() {
 
 TEST(ContractTest, Bytecode) {
     const string spec = "struct S { var n: int; constructor(n: int) { this.n = n; } }\n"
-                        "spec S { invariant this.n * this.n >= this.n; func add(k: int) -> int { requires k * k > 1; ensures this.n == old(this.n) + k; } }\n"
+                        "spec struct S { var n: int; invariant this.n * this.n >= this.n; func add(k: int) -> int { requires k * k > 1; ensures this.n == old(this.n) + k; } }\n"
                         "spec func fact(n: int) -> int { requires n >= 0; ensures result >= 1; }";
     const string code = "impl S { func add(k: int) -> int { this.n = this.n + k; return this.n; } }"
                         "func fact(n: int) -> int { if (n == 0) return 1; return fact(n - 1) * n; }";

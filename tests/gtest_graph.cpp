@@ -32,8 +32,8 @@ class C { constructor() {} }
 
 TEST(GraphTest, DrawsUsesAndWrites) {
     auto graph = draw(kTypes + R"(
-spec A { uses only none; }
-spec B {
+spec class A { uses only none; }
+spec class B {
     uses only {
         A
         printf
@@ -43,7 +43,7 @@ spec B {
         A.m
     }
 }
-spec C { }
+spec class C { }
 spec func f(b: B) { uses only B; }
 )");
     EXPECT_EQ(graph.code, 0) << graph.err;
@@ -62,14 +62,14 @@ spec func f(b: B) { uses only B; }
 TEST(GraphTest, ExpandsStereotypes) {
     auto graph = draw(kTypes + R"(
 stereotype Domain { uses only Domain; }
-spec A as Domain { }
-spec B as Domain {
+spec class A as Domain { }
+spec class B as Domain {
     uses only {
         A
         C
     }
 }
-spec C { uses only Domain; }
+spec class C { uses only Domain; }
 )");
     EXPECT_EQ(graph.code, 0) << graph.err;
     EXPECT_TRUE(contains(graph.out, "    subgraph s_Domain[\"Domain\"]\n        n_A[\"A\"]\n        n_B[\"B\"]\n    end\n")) << graph.out;
@@ -82,7 +82,7 @@ spec C { uses only Domain; }
 }
 
 TEST(GraphTest, FocusKeepsTheNeighbours) {
-    const std::string specs = kTypes + "spec A { uses only none; } spec B { uses only A; } spec C { uses only B; }";
+    const std::string specs = kTypes + "spec class A { uses only none; } spec class B { uses only A; } spec class C { uses only B; }";
     auto graph = draw(specs, "", {"A"});
     EXPECT_EQ(graph.code, 0) << graph.err;
     EXPECT_EQ(graph.out, "flowchart LR\n    n_A[\"A\"]\n    n_B[\"B\"]\n    n_B --> n_A\n");
@@ -94,14 +94,20 @@ TEST(GraphTest, FocusKeepsTheNeighbours) {
 
 TEST(GraphTest, DrawsWhatIsNotImplementedOrBreaksItsSpec) {
     auto graph = draw(kTypes + "trait T { func go() -> int; } spec trait T { }"
-                               "spec A { func later() -> int; } spec B { uses only none; } spec C { uses only T; }");
+                               "spec class A { func later() -> int; } spec class B { uses only none; } spec class C { uses only T; }");
     EXPECT_EQ(graph.code, 0) << graph.err;
     EXPECT_TRUE(contains(graph.out, "n_T{{\"T\"}}")) << graph.out;
     EXPECT_TRUE(contains(graph.out, "n_C --> n_T"));
 }
 
+TEST(GraphTest, DrawsTypesThatOnlyHaveASpec) {
+    auto graph = draw("spec class A { var b: B; uses only B; } spec struct B { uses only none; }");
+    EXPECT_EQ(graph.code, 0) << graph.err;
+    EXPECT_EQ(graph.out, "flowchart LR\n    n_A[\"A\"]\n    n_B[\"B\"]\n    n_A --> n_B\n");
+}
+
 TEST(GraphTest, ReportsSyntaxErrors) {
-    auto graph = draw("spec A {");
+    auto graph = draw("spec class A {");
     EXPECT_EQ(graph.code, 1);
     EXPECT_EQ(graph.out, "");
     EXPECT_TRUE(contains(graph.err, "error: ")) << graph.err;

@@ -1,12 +1,19 @@
 // The design of the breakout game.
 
 // Position, speed and size.
-spec TransformComponent {
+spec class TransformComponent {
+    var x: int;
+    var y: int;
+    var vx: int;
+    var vy: int;
+    var width: int;
+    var height: int;
+
     uses only Entity;
     exposes only impl Component;
 }
 
-spec RectRendererComponent {
+spec class RectRendererComponent {
     uses only {
         Entity
         TransformComponent
@@ -16,7 +23,7 @@ spec RectRendererComponent {
 }
 
 // Moves the paddle with the keyboard.
-spec PaddleControllerComponent {
+spec class PaddleControllerComponent {
     uses only {
         Entity
         TransformComponent
@@ -27,13 +34,20 @@ spec PaddleControllerComponent {
     exposes only impl Component;
 }
 
-spec BlockComponent {
+spec class BlockComponent {
+    var points: int;
+    var alive: int;
+
     uses only Entity;
     exposes only impl Component;
 }
 
 // The score, the lives, and the state of the game.
-spec GameManagerComponent {
+spec class GameManagerComponent {
+    var score: int;
+    var lives: int;
+    var gameState: int;
+
     uses only {
         BlockComponent
         Entity
@@ -84,7 +98,7 @@ spec GameManagerComponent {
 }
 
 // Moves the ball back from the walls, the paddle and the blocks.
-spec BallPhysicsComponent {
+spec class BallPhysicsComponent {
     uses only {
         BlockComponent
         Entity

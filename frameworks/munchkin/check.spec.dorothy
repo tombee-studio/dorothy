@@ -6,12 +6,12 @@ spec trait MunchkinMessages { }
 // Rules that a host adds.
 spec trait MunchkinCheckerHooks { }
 
-spec MunchkinStandardMessages {
+spec class MunchkinStandardMessages {
     uses only mck_int_to_str;
     exposes only impl MunchkinMessages;
 }
 
-spec MunchkinStandardRules {
+spec class MunchkinStandardRules {
     uses only {
         MunchkinCommandTable
         MunchkinScriptChecker
@@ -23,16 +23,35 @@ spec func mck_report(path: string, line: int, message: string) {
     uses only printf;
 }
 
-spec MunchkinCommandSpec {
+spec class MunchkinCommandSpec {
+    var name: string;
+    var path: string;
+    var line: int;
+    var kinds: Array<int>;
+    var types: Array<string>;
+    var strict: int;
+    var required: int;
+    var most: int;
+    var waits: int;
+    var calls: Array<string>;
+    var functions: Array<string>;
+
     uses only none;
 }
 
-spec MunchkinObjectSpec {
+spec class MunchkinObjectSpec {
+    var word: string;
+    var name: string;
+    var members: Array<string>;
+
     uses only none;
 }
 
 // What the scripts of a program may call and name.
-spec MunchkinCommandTable {
+spec class MunchkinCommandTable {
+    var messages: any MunchkinMessages;
+    var specs: Array<MunchkinCommandSpec>;
+
     uses only {
         MunchkinCommandSpec
         MunchkinLexer
@@ -121,7 +140,11 @@ spec MunchkinCommandTable {
 }
 
 // Checks one file against the table.
-spec MunchkinScriptChecker {
+spec class MunchkinScriptChecker {
+    var table: MunchkinCommandTable;
+    var failed: int;
+    var error: string;
+
     uses only {
         MunchkinCheckerHooks
         MunchkinCommandSpec

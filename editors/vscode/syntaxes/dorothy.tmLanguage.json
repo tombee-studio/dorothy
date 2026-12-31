@@ -182,12 +182,13 @@
           }
         },
         {
-          "match": "\\b(spec)\\s+(?!trait\\b|impl\\b|func\\b)([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?(?=\\s*(?:\\{|//|$))",
+          "match": "\\b(spec)\\s+(class|struct)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
           "captures": {
             "1": { "name": "keyword.other.spec.dorothy" },
-            "2": { "name": "entity.name.type.class.dorothy" },
-            "3": { "name": "keyword.other.spec.dorothy" },
-            "4": { "name": "entity.name.type.stereotype.dorothy" }
+            "2": { "name": "storage.type.class.dorothy" },
+            "3": { "name": "entity.name.type.class.dorothy" },
+            "4": { "name": "keyword.other.spec.dorothy" },
+            "5": { "name": "entity.name.type.stereotype.dorothy" }
           }
         },
         {

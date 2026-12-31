@@ -1,6 +1,9 @@
 // The design of the vector helpers.
 
-spec Vector2 {
+spec struct Vector2 {
+    var x: int;
+    var y: int;
+
     uses only none;
 
     constructor(x: int, y: int) { ensures this.x == x && this.y == y; }

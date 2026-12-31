@@ -193,6 +193,7 @@ class NullChecker {
             error("field receiver is not a struct or class value");
         }
         use(type(obj.type.base_type, obj.type.type_name));
+        record(CodeFact::ACCESS_FIELD, obj.type.type_name, m->getMember());
         TypeInfo t = field_type(*info);
         string key = path(m);
         string leaf = key.compare(0, 5, "this.") == 0 ? key.substr(5) : "";

@@ -2,7 +2,9 @@
 
 spec trait Shape { }
 
-spec Square {
+spec class Square {
+    var side: int;
+
     uses only none;
     exposes only {
         grow
@@ -13,7 +15,7 @@ spec Square {
     func grow(amount: int) { ensures this.side == old(this.side) + amount; }
 }
 
-spec Circle {
+spec class Circle {
     uses only none;
     exposes only impl Shape;
 }

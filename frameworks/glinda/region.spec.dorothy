@@ -1,6 +1,12 @@
 // The design of the named places of a world.
 
-spec GlindaRegion {
+spec class GlindaRegion {
+    var name: string;
+    var first: int;
+    var last: int;
+    var x: double;
+    var z: double;
+
     uses only none;
     exposes only none;
 
@@ -9,7 +15,11 @@ spec GlindaRegion {
     }
 }
 
-spec GlindaRegionMap {
+spec class GlindaRegionMap {
+    var model: GlindaModel;
+    var regions: Array<GlindaRegion>;
+    var ground: double;
+
     uses only {
         GlindaBuffer
         GlindaMath

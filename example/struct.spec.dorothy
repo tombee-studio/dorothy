@@ -1,12 +1,19 @@
 // The design of the struct demo.
 
-spec Point {
+spec struct Point {
+    var x: int;
+    var y: int;
+
     uses only none;
 
     constructor(px: int, py: int) { ensures this.x == px && this.y == py; }
 }
 
-spec Rect {
+spec struct Rect {
+    var origin: Point;
+    var width: int;
+    var height: int;
+
     uses only Point;
     writes {
         Point.x

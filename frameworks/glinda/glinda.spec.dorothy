@@ -4,7 +4,10 @@
 // The entity a component belongs to is passed to every call; no component keeps it.
 spec trait Component { }
 
-spec Entity {
+spec class Entity {
+    var active: int;
+    var next: Entity?;
+
     uses only Component;
     exposes only {
         setActive
@@ -36,7 +39,9 @@ spec Entity {
     }
 }
 
-spec Scene {
+spec class Scene {
+    var firstEntity: Entity?;
+
     uses only Entity;
     writes Entity.next;
     exposes only {
@@ -68,7 +73,7 @@ spec Scene {
 }
 
 // The only part of the core that owns SDL resources.
-spec GlindaApp {
+spec class GlindaApp {
     uses only {
         Scene
         printf

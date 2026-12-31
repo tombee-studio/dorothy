@@ -1,7 +1,7 @@
 // The design of the demo that plays example/breakout.mck by itself.
 
 // Moves the paddle, shows the score, and stops the app at the end.
-spec BreakoutMonitorComponent {
+spec class BreakoutMonitorComponent {
     uses only {
         Entity
         GlindaApp

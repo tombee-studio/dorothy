@@ -7,7 +7,8 @@ const { buildIndex, findImplementations } = require('./implementation');
 
 const SPEC = `import "types.dorothy";
 class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
-spec Account as DomainLogic {
+spec class Account as DomainLogic {
+    var balance: int; weak var missing: Account?;
     uses only { withdraw }
     exposes only {
         withdraw
@@ -20,7 +21,7 @@ spec Account as DomainLogic {
 }
 spec trait Shape { func area() -> int { ensures result > 0; } func large() -> int { } func name() { } }
 spec impl Shape for Account { func area() -> int { writes none; } func large() -> int { } }
-spec Data { }
+spec struct Data { var x: int; }
 spec func report(account: Account);
 `;
 const IMPL = `import "a.spec.dorothy";
@@ -52,10 +53,15 @@ test('メソッドと関数から、同じプログラムの実装へ飛ぶ', ()
 });
 test('コンストラクタ、型、impl から飛ぶ', () => {
     assert.deepEqual(jump('constructor(initial: int) { requires', 'constructor'), ['/p/a.spec.dorothy: constructor(initial: int)']);
-    assert.deepEqual(jump('spec Account', 'Account'), ['/p/a.dorothy: impl Account']);
-    assert.deepEqual(jump('spec Data', 'Data'), ['/p/types.dorothy: struct Data']);
+    assert.deepEqual(jump('spec class Account', 'Account'), ['/p/a.dorothy: impl Account']);
+    assert.deepEqual(jump('spec struct Data', 'Data'), ['/p/types.dorothy: struct Data']);
     assert.deepEqual(jump('impl Shape\n', 'Shape'), ['/p/a.dorothy: impl Shape for Account']);
     assert.deepEqual(jump('spec impl Shape', 'Shape'), ['/p/a.dorothy: impl Shape for Account']);
+});
+test('プロパティから、class や struct の宣言へ飛ぶ', () => {
+    assert.deepEqual(jump('var balance: int; weak', 'balance'), ['/p/a.spec.dorothy: var balance']);
+    assert.deepEqual(jump('var x: int', 'x'), ['/p/types.dorothy: var x']);
+    assert.deepEqual(jump('var missing', 'missing'), []);
 });
 test('trait のメソッドは、すべての実装とデフォルト実装を出す', () => {
     assert.deepEqual(jump('func area() -> int { ensures', 'area'), ['/p/a.dorothy: func area() -> int', '/p/a.dorothy: func area() -> int']);
@@ -65,7 +71,7 @@ test('trait のメソッドは、すべての実装とデフォルト実装を�
 });
 test('spec impl のメソッドは、その impl か、trait のデフォルト実装へ飛ぶ', () => {
     assert.deepEqual(jump('func area() -> int { writes', 'area'), ['/p/a.dorothy: func area() -> int']);
-    assert.deepEqual(jump('func large() -> int { } }\nspec Data', 'large'), ['/p/types.dorothy: func large() -> int']);
+    assert.deepEqual(jump('func large() -> int { } }\nspec struct Data', 'large'), ['/p/types.dorothy: func large() -> int']);
 });
 test('未実装なら、関係のないプログラムへは飛ばない', () => {
     assert.deepEqual(jump('func missing', 'missing'), []);
