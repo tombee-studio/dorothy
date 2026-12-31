@@ -59,6 +59,8 @@ test: | obj dist
 			tests/gtest_array_ownership.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
+		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
+		sh tests/cli_test.sh dist/dorothy
 
 lib: | obj Lib
 		g++ -c --std=c++17 src/code.cpp -o obj/code.o
