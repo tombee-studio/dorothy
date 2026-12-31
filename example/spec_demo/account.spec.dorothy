@@ -1,0 +1,22 @@
+// The design: what exists, and what each part may use and change.
+stereotype DomainLogic {
+    uses only DomainLogic;
+}
+
+class Account {
+    var balance: int;
+    constructor(initial: int) { this.balance = initial; }
+}
+
+spec Account as DomainLogic {
+    exposes only withdraw;
+
+    // Returns 0 and changes nothing when the balance is too small.
+    func withdraw(amount: int) -> int {
+        writes this.balance;
+    }
+}
+
+spec func report(account: Account) {
+    uses only Account, printf;
+}

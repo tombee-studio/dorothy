@@ -123,6 +123,10 @@
           "match": "\\b(struct|class|trait|impl|any(?=\\s+[A-Za-z_])|as(?=\\s+[A-Z]))\\b"
         },
         {
+          "name": "keyword.other.spec.dorothy",
+          "match": "\\b(spec(?=\\s+(?:trait|impl|func|[A-Z]))|stereotype(?=\\s+[A-Z])|uses(?=\\s+only\\b)|exposes(?=\\s+only\\b)|(?<=uses |exposes )only|writes(?=\\s+(?:this|none|[A-Z])))\\b"
+        },
+        {
           "name": "storage.type.constructor.dorothy",
           "match": "\\bconstructor\\b"
         },

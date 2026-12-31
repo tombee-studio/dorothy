@@ -1,0 +1,228 @@
+#include <gtest/gtest.h>
+#include "dorothy_runner.hpp"
+#include "../include/cpu.hpp"
+#include <filesystem>
+
+namespace {
+std::filesystem::path scratch() {
+    auto info = ::testing::UnitTest::GetInstance()->current_test_info();
+    return std::filesystem::temp_directory_path() / (string("dorothy_spec_") + info->name());
+}
+
+struct Result {
+    string error;
+    vector<string> warnings;
+};
+
+// Compiles main.dorothy, which imports the declarations in s.spec.dorothy.
+Result compile(const string &spec, const string &code) {
+    auto dir = scratch();
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "s.spec.dorothy") << spec;
+    std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
+    Result result;
+    Parser parser;
+    try {
+        parser.parse_file((dir / "main.dorothy").string());
+    } catch (const std::exception &e) {
+        result.error = e.what();
+    }
+    result.warnings = parser.getWarnings();
+    std::filesystem::remove_all(dir);
+    return result;
+}
+
+void expect_ok(const string &spec, const string &code) { EXPECT_EQ(compile(spec, code).error, ""); }
+
+void expect_error(const string &spec, const string &code, const string &text) {
+    string error = compile(spec, code).error;
+    EXPECT_NE(error.find(text), string::npos) << text << " got: " << error;
+}
+
+const string kData = R"(
+class Account { var balance: int; var log: Array<int>; var pos: Point;
+    constructor(initial: int) { this.balance = initial; this.log = []; this.pos = Point(); } }
+class Other { var x: int; constructor() { this.x = 0; } }
+struct Point { var x: int; constructor() { this.x = 0; } }
+trait Shape { func area() -> int; func twice() -> int { return this.area() * 2; } }
+)";
+const string kImpl = R"(
+impl Account { func withdraw(amount: int) -> int { this.balance = this.balance - amount; this.note(); return 1; }
+               func note() { this.log.push(1); } }
+)";
+
+int run_bytecode(const string &source) {
+    Parser parser;
+    auto tokens = Lexer().lex(source);
+    auto program = parser.parse(tokens);
+    map<string, int> vars, functions;
+    vector<Code> codes;
+    for (auto function : program) function->compile(codes, vars, functions, 4);
+    codes.insert(codes.begin(), {Code::makeCode(Code::CALL, functions.at("main"), 0), Code::makeCode(Code::PUSHR, 2, 0),
+                                 Code::makeCode(Code::POP, 2, 0), Code::makeCode(Code::EXIT, 0, 0)});
+    CPU cpu;
+    cpu.set(codes);
+    return cpu.exe();
+}
+
+string plain_error(const string &source) {
+    try {
+        Parser parser;
+        auto tokens = Lexer().lex(source);
+        parser.parse(tokens);
+    } catch (const std::exception &e) {
+        return e.what();
+    }
+    return "";
+}
+} // namespace
+
+TEST(LogicalTest, ShortCircuitOnBothBackends) {
+    const string source = R"(
+struct Log { var n: int; constructor() { this.n = 0; }
+    func hit(value: int) -> int { this.n = this.n + 1; return value; } }
+func main() -> int {
+    var l: Log = Log();
+    if ((0 && l.hit(1)) != 0) return 1;
+    if ((5 || l.hit(1)) != 1) return 2;
+    if (l.n != 0) return 3;
+    if (!(l.hit(2) && l.hit(3))) return 4;
+    if (l.hit(0) || l.hit(0)) return 5;
+    if (l.n != 4) return 6;
+    if (!0 != 1) return 7;
+    if (1 || 0 && 0) { } else return 8;
+    var i: int = 0;
+    while (i < 10 && !(i == 4)) i = i + 1;
+    if (i != 4) return 9;
+    return 42;
+})";
+    EXPECT_EQ(run_dorothy(source), 42);
+    EXPECT_EQ(run_bytecode(source), 42);
+}
+
+TEST(LogicalTest, ProvesNonNullAndReleasesTemporaries) {
+    EXPECT_EQ(run_dorothy(R"(
+class P { var hp: int; var next: P?; constructor(hp: int) { this.hp = hp; this.next = null; } }
+func name(n: int) -> string { if (n > 0) return "a" + "b"; return ""; }
+func make(n: int) -> P { return P(n); }
+func hp(p: P) -> int { return p.hp; }
+func check(p: P?) -> int {
+    if (p != null && p.hp > 3) return 1;
+    if (p == null || p.hp == 0) return 2;
+    return p.hp;
+}
+func main() {
+    if (check(null) != 2) return 1;
+    if (check(P(5)) != 1) return 2;
+    if (check(P(3)) != 3) return 3;
+    var i: int = 0;
+    while (i < 50) {
+        if (i == 60 && name(i) == "ab") return 4;
+        if (i == 60 || hp(make(i)) == 60) return 5;
+        i = i + 1;
+    }
+    if (0.0 || !0.5) return 6;
+    return 0;
+})"), 0);
+    const string p = "class P { var hp: int; var q: P?; constructor() { this.hp = 1; this.q = null; } } ";
+    EXPECT_NE(plain_error(p + "func f(p: P?) -> int { if (p != null || p.hp) return 1; return 0; }"), "");
+    EXPECT_NE(plain_error(p + "func f(p: P?) -> int { if (!(p != null)) return p.hp; return 0; }"), "");
+    EXPECT_NE(plain_error(p + "func f(p: P) -> int { if (p && 1) return 1; return 0; }"), "");
+    // The right side can undo what the left side proved.
+    EXPECT_NE(plain_error(p + "func g(p: P) -> int { p.q = null; return 1; } "
+                              "func f(p: P) -> int { if (p.q != null && g(p)) return p.q.hp; return 0; }"), "");
+    EXPECT_EQ(plain_error(p + "func f(p: P?) -> int { if (!(p == null) && p.hp == 1) return p.hp; return 0; }"), "");
+}
+
+TEST(SpecTest, WhereDeclarationsCanBeWritten) {
+    EXPECT_NE(plain_error("class A { } spec A { }").find("error[spec.location]"), string::npos);
+    EXPECT_NE(plain_error("stereotype S { }").find("error[spec.location]"), string::npos);
+    expect_error("func f() { return 0; }", "", "error[spec.implementation]");
+    expect_error("class A { } impl A { }", "", "error[spec.implementation]");
+    expect_error("class A { } spec A { invariant 1; }", "", "'invariant' is not supported yet");
+    EXPECT_EQ(plain_error("func f(spec: int, example: int, only: int) -> int { let uses: int = spec; return uses + only; }"), "");
+}
+
+TEST(SpecTest, SignaturesAndMissingImplementations) {
+    expect_ok(kData + "spec Account { constructor(i: int) { } func withdraw(n: int) -> int; func note(); }\n"
+                      "spec func go(a: Account) -> int;",
+              kImpl + "func go(x: Account) -> int { return 1; }");
+    auto missing = compile(kData + "spec Account { exposes only withdraw, impl Shape; func withdraw(n: int) -> int; }\n"
+                                   "spec Ghost { }\nspec func go();\nspec impl Shape for Other { }", "").error;
+    for (string text : {"unimplemented: Account: func withdraw(n: int) -> int", "unimplemented: impl Shape for Account",
+                        "unimplemented: type Ghost", "unimplemented: func go() -> long", "unimplemented: impl Shape for Other"})
+        EXPECT_NE(missing.find(text), string::npos) << text << " got: " << missing;
+    EXPECT_NE(missing.find("s.spec.dorothy:9:1: "), string::npos) << missing;
+    expect_error(kData + "spec Account { func withdraw(n: long) -> int; }", kImpl, "error[spec.signature]");
+    expect_error(kData + "spec Account { constructor() { } }", kImpl, "error[spec.signature]");
+    expect_error(kData + "spec trait Shape { func area() -> string { } }", kImpl, "error[spec.signature]");
+    expect_error(kData + "spec Account { } spec Account { }", kImpl, "error[spec.duplicate]");
+    expect_error(kData + "spec Other { func area() -> int; }", "impl Shape for Other { func area() -> int { return 1; } }",
+                 "error[spec.trait_method]");
+    expect_error("spec A { }", "class B { } class A: B { }", "error[spec.inheritance]");
+}
+
+TEST(SpecTest, UsesOnly) {
+    const string code = "import \"stdio.h\"; func helper() { return 0; }\n"
+                        "impl Other { func f(a: Account) -> int { let i = a.balance; helper(); puts(\"\"); return i; } }";
+    expect_ok(kData + "spec Other { uses only Account, helper, puts; }", code);
+    expect_error(kData + "spec Other { uses only helper, puts; }", code, "Other.f uses 'Account'");
+    expect_error(kData + "spec Other { uses only Account, puts; }", code, "Other.f uses 'helper'");
+    expect_error(kData + "spec Other { uses only Account, helper; }", code, "error[uses.violation]: Other.f uses 'puts'");
+    // Inferred types count, and a stereotype stands for the types that have it.
+    const string inferred = "func make() -> Account { return Account(1); } impl Other { func f() -> int { let a = make(); return a.balance; } }";
+    expect_error(kData + "spec Other { uses only make; }", inferred, "Other.f uses 'Account'");
+    expect_ok(kData + "stereotype D { uses only D, make, Point; } spec Account as D { } spec Other as D { }",
+              "func make() -> int { return 1; } impl Other { func f(a: Account) -> int { return a.balance; } }");
+}
+
+TEST(SpecTest, UsesWarnings) {
+    auto result = compile(kData + "spec Other { uses only Account, fopen; }", "import \"stdio.h\";");
+    EXPECT_EQ(result.error, "");
+    EXPECT_EQ(result.warnings.size(), 2u);
+    expect_error(kData + "spec Other { uses only Acount; }", "", "error[constraint.unknown]");
+    expect_error(kData + "spec func go() { uses only none; }", "func go() { let o = Other(); return 0; }", "go uses 'Other'");
+}
+
+TEST(SpecTest, Writes) {
+    const string outside = "func poke(a: Account) { a.balance = 1; return 0; }";
+    expect_ok(kData, outside);
+    expect_error(kData + "spec Account { }", outside, "error[writes.violation]: poke writes Account.balance");
+    expect_ok(kData + "spec Account { } spec func poke(a: Account) { writes Account.balance; }", outside);
+    expect_error(kData + "spec Account { }", "func f(a: Account) { a.log.push(1); return 0; }", "f writes Account.log");
+    expect_error(kData + "spec Account { }", "func f(a: Account) { a.log[0] = 1; return 0; }", "f writes Account.log");
+    expect_error(kData + "spec Account { }", "func f(a: Account) { a.pos.x = 1; return 0; }", "f writes Account.pos");
+    expect_ok(kData + "spec Account { }", "impl Account { func f() { this.pos.x = 1; } }");
+    expect_error(kData + "spec Other { }", "impl Other { " + outside + " }", "Other.poke writes Account.balance");
+    // Methods: calls on `this` count.
+    expect_ok(kData + "spec Account { func withdraw(n: int) -> int { writes this.balance, this.log; } }", kImpl);
+    expect_error(kData + "spec Account { func withdraw(n: int) -> int { writes this.balance; } }", kImpl,
+                 "Account.note (called by withdraw) writes this.log");
+    expect_error(kData + "spec Account { func withdraw(n: int) -> int { writes none; } }", kImpl, "writes this.balance");
+    expect_error(kData + "spec Account { func withdraw(n: int) -> int { writes this.balanse; } }", kImpl, "error[constraint.unknown]");
+}
+
+TEST(SpecTest, ExposesOnly) {
+    const string user = "func f(a: Account) { a.withdraw(1); return 0; }";
+    expect_ok(kData + "spec Account { exposes only withdraw; }", kImpl + user);
+    expect_error(kData + "spec Account { exposes only note; }", kImpl + user, "error[exposes.call]: f calls Account.withdraw");
+    const string shape = "impl Shape for Account { func area() -> int { return 1; } }";
+    expect_error(kData + "spec Account { exposes only none; }", shape, "error[exposes.trait]");
+    expect_ok(kData + "spec Account { exposes only impl Shape; }", shape + "func f(s: any Shape) { return s.area(); }");
+}
+
+TEST(SpecTest, Stereotypes) {
+    const string shape = "impl Shape for Other { func area() -> int { return 1; } }";
+    expect_ok(kData + "stereotype S { exposes only impl Shape; } spec Other as S { }", shape);
+    expect_error(kData + "stereotype S { exposes only impl Shape; } spec Other as S { }", "", "unimplemented: impl Shape for Other");
+    expect_error(kData + "spec Other as Missing { }", "", "error[stereotype.unknown]");
+    expect_error(kData + "stereotype Other { }", "", "redefinition of type");
+    // Both must allow it: a stereotype is an upper bound, and does not grant a write.
+    const string poke = "impl Other { func f(a: Account) { a.balance = 1; } }";
+    expect_error(kData + "stereotype S { writes Account.balance; } spec Other as S { }", poke, "error[writes.violation]");
+    expect_error(kData + "stereotype S { writes Account.log; } spec Other as S { writes Account.balance; }", poke,
+                 "which stereotype S does not allow");
+    expect_ok(kData + "stereotype S { writes Account.balance; } spec Other as S { writes Account.balance; }", poke);
+    expect_error(kData + "stereotype S { uses only none; } spec Other as S { uses only Account; writes Account.balance; }", poke,
+                 "Other.f uses 'Account'");
+}

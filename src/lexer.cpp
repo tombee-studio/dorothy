@@ -70,6 +70,9 @@ void Lexer::tokenize(const string &p, int* ppos) {
     if (tokenize_keyword(p, ppos, ">=", Token::TK_GE)) return;
     if (tokenize_keyword(p, ppos, "==", Token::TK_EQ)) return;
     if (tokenize_keyword(p, ppos, "!=", Token::TK_NE)) return;
+    if (tokenize_keyword(p, ppos, "&&", Token::TK_AND)) return;
+    if (tokenize_keyword(p, ppos, "||", Token::TK_OR)) return;
+    if (tokenize_operator(p, ppos, '!')) return;
     if (tokenize_operator(p, ppos, '&')) return;
     if (tokenize_operator(p, ppos, ';')) return;
     if (tokenize_operator(p, ppos, '=')) return;

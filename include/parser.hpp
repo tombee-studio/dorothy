@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "./ast.hpp"
+#include "./spec.hpp"
 #include "./token.hpp"
 
 using std::vector;
@@ -45,6 +46,9 @@ class Parser {
   };
   vector<PendingImpl> _impls;
   map<string, vector<TraitMethod>> _traits;
+  vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
+  vector<SpecDef> _specs;
+  vector<string> _warnings;
 
 public:
   vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
@@ -53,6 +57,8 @@ public:
     return _struct_defs;
   }
   const map<string, ClassDefInfo> &getClassDefs() const { return _class_defs; }
+  // Findings that do not stop the compilation.
+  const vector<string> &getWarnings() const { return _warnings; }
 
 private:
   Token consume(vector<Token> &, Token::Type);
@@ -72,7 +78,14 @@ private:
   void add_method(MethodInfo *, const Token &at);
   void resolve_impls();
   void assign_trait_slots();
+  void check_program();
   void reset();
+  bool at_word(const vector<Token> &, const char *word) const;
+  void take_spec(vector<Token> &);
+  SpecDef parse_spec(vector<Token> &);
+  void parse_spec_items(vector<Token> &, SpecDef &, SpecMethod *method, const std::set<string> &allowed);
+  SpecList parse_spec_list(vector<Token> &, const string &keyword);
+  MethodInfo *parse_signature(vector<Token> &, const string &type_name);
   vector<DeclVar *> parse_declargs(vector<Token> &);
   DeclVar *parse_declparam(vector<Token> &);
   DeclVar *parse_declvar(vector<Token> &);
@@ -90,6 +103,8 @@ private:
 
   Expression *parse_expression(vector<Token> &);
   Expression *parse_assign(vector<Token> &);
+  Expression *parse_or(vector<Token> &);
+  Expression *parse_and(vector<Token> &);
   Expression *parse_eq(vector<Token> &);
   Expression *parse_add(vector<Token> &);
   Expression *parse_mul(vector<Token> &);

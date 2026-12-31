@@ -494,7 +494,29 @@ func main() -> int {
 
 ---
 
+### Design Specifications (`spec`)
+
+A `.spec.dorothy` file states what a type or function may use and change. The compiler rejects code that does not follow it, and lists what is not implemented yet.
+
+```dorothy
+// account.spec.dorothy
+stereotype DomainLogic { uses only DomainLogic; }   // a reusable set of rules
+
+spec Account as DomainLogic {
+    exposes only withdraw;                          // nothing else can be called from outside
+    func withdraw(amount: int) -> int { writes this.balance; }
+}
+```
+
+- `uses only` limits the types and functions that are used directly.
+- `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
+- `spec trait T`, `spec impl T for C` and `spec func f(...)` describe traits, implementations and functions.
+
+Contracts (`requires`, `ensures`, `invariant`) and `example` blocks are specified but not supported yet. See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
+
 ### Control Flow
+
+`&&`, `||` and `!` take numbers and give 0 or 1. The right side only runs when it is needed, so `p != null && p.hp > 0` is safe.
 
 ```dorothy
 if (a > 0) {

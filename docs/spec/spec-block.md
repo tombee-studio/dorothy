@@ -1,6 +1,6 @@
 # spec 仕様書
 
-- 状態: 草案（未実装）
+- 状態: 草案。静的な制約（`uses only`、`writes`、`exposes only`、`stereotype`）と、宣言と実装の照合（3章）を実装済み。契約（4章）、`example`（6章）、JSON 診断（8章）、`dorothy check`（9章）は未実装で、契約と `example` を書くとエラーになる
 - 対象: Dorothy 言語コア
 - 前提: [class・impl・trait 仕様書](class-impl-trait.md)
 
@@ -268,6 +268,8 @@ spec impl Shape for Square {
 
 **検査するのは直接の使用だけである。** `Invoice` が `Helper` を使い、`Helper` が `fopen` を呼ぶ場合、`Invoice` の違反にはならない。ただし、`Helper` を使うこと自体が `Invoice` の `uses only` で許可されていなければならない。許可した相手が何をするかは、相手の `spec` で縛る。相手に `spec` がなければ、`uses.unspecified` の警告を出す。C 関数は、この警告の対象にしない。
 
+C ヘッダーの関数は、コードを生成するまで分からない。そのため、C ヘッダーを import したプログラムでは、見つからない名前を C 関数とみなし、どこからも呼ばれていなければ `constraint.unknown` の警告を出す。
+
 ```dorothy
 stereotype Repository {
     uses only DomainLogic, fopen, fprintf, fclose;
@@ -296,7 +298,8 @@ stereotype Repository {
 
 **書き込みとみなすもの**
 
-- フィールドへの代入と、フィールドが持つ `struct` のフィールドへの代入
+- フィールドへの代入
+- フィールドが持つ `struct` のフィールドへの代入。`this.pos.x = 1` は `this.pos` への書き込みであり、`Point` に `spec` があれば `Point.x` への書き込みでもある
 - フィールドが持つ配列への要素の代入、`push`、`remove`
 
 他のオブジェクトのメソッドを呼び、その中で書き込まれた場合は、呼び出し側の書き込みとはみなさない。
@@ -375,6 +378,7 @@ example "Player は位置を持つ" {
 | `spec.implementation` | `.spec.dorothy` に `impl` か通常の関数がある |
 | `spec.duplicate` | 同じ対象の `spec` が複数ある |
 | `spec.signature` | シグネチャが実装と一致しない |
+| `spec.inheritance` | 継承を使う `class` か `abstract class` に `spec` を書いた（class-impl-trait 9.3 の移行期間だけ） |
 | `spec.trait_method` | `spec T` に trait のメソッドを書いた |
 | `spec.required` | `--require-spec` の指定時に `spec` がない |
 | `unimplemented` | `spec` にあるものが実装されていない |
@@ -391,7 +395,7 @@ example "Player は位置を持つ" {
 | `exposes.call` | 公開していないメソッドを外部から呼んだ |
 | `exposes.trait` | `exposes only` にない trait を実装した |
 | `stereotype.unknown` | `as` の後の名前が `stereotype` ではない |
-| `constraint.unknown` | `uses only` や `writes` の名前が見つからない |
+| `constraint.unknown` | `uses only` や `writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
 | `example.no_expect` | `example` に `expect` がない |
 | `example.duplicate` | 同じファイルに同名の `example` がある |
 
@@ -465,14 +469,15 @@ dorothy check <file> [--json] [--require-spec]
 - `spec` に書かなかった条件は検査されない。`spec` の妥当性は、人が確認する必要がある。
 - `class` を使う `example` は、LLVM ターゲットでだけ実行できる。`struct` と関数だけなら VM でも実行できる。
 
-## 11. 実装の前提
+## 11. 実装の状況
 
-現行の実装には次のものがなく、先に必要になる。
+契約と `example` の前提になる次のものは、実装済みである。
 
 1. トークンの行と列の情報
-2. コマンドラインから呼ばれる型検査。現在の `TypeChecker` は、テスト以外から呼ばれていない
-3. `trait`、`impl`、`any`、`as`
-4. 論理演算子の `&&`、`||`、`!`。なくても契約は書けるが、条件付きの `ensures` が書きにくい
+2. `trait`、`impl`、`any`、`as`
+3. 論理演算子の `&&`、`||`、`!`。右辺は必要なときだけ評価する。オペランドは数値で、結果は0か1である
+
+静的な検査は、通常のコンパイルでも行う。宣言と実装の照合で見つかった問題をまとめて報告し、なければコードの検査で見つかった違反をまとめて報告する。
 
 既存のフレームワークには、他のオブジェクトのフィールドへ直接書き込む箇所が多い。5.2 の規則があるので、`spec` は型ごとに少しずつ付ける。
 

@@ -2,10 +2,12 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "./ast.hpp"
+#include "./spec.hpp"
 #include "./vartype.hpp"
 
 using std::map;
@@ -38,4 +40,5 @@ class TypeChecker {
 };
 
 // Mandatory source-level nullability analysis, before either backend runs.
-void check_null_safety(const vector<Function *> &program);
+// `facts` receives what the code uses, calls and writes when it is not null.
+void check_null_safety(const vector<Function *> &program, std::set<CodeFact> *facts = nullptr);

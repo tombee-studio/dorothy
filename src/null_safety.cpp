@@ -42,6 +42,8 @@ class NullChecker {
     string location; // of the statement or method being checked
     TypeInfo result;
     bool constructor = false, struct_constructor = false;
+    std::set<CodeFact> *facts = nullptr;
+    string unit; // the method or function being checked, or "" when it is not part of the program
     std::set<string> required;
 
     [[noreturn]] void error(const string &message) const {
@@ -99,6 +101,33 @@ class NullChecker {
     void initialized(const Flow &f) const {
         for (auto &name : required)
             if (!f.initialized.count(name)) error("non-null field '" + name + "' is not initialized");
+    }
+    void record(CodeFact::Kind kind, const string &type, const string &name = "", bool on_this = false,
+                bool nested = false) {
+        if (facts && !unit.empty()) facts->insert({kind, owner, unit, type, name, on_this, nested, location});
+    }
+    void use(const TypeInfo &t) {
+        if (t.base_type == VarType::CLASS || t.base_type == VarType::STRUCT) record(CodeFact::USE_TYPE, t.type_name);
+        for (auto &argument : t.generic_args) use(argument);
+    }
+    static bool is_this(const Expression *e) {
+        return dynamic_cast<const ThisExpr *>(e) && !dynamic_cast<const SuperExpr *>(e);
+    }
+    // A change to what the expression refers to is a write to the field that
+    // holds it: the field itself, or an array or struct value in it.
+    void record_write(const Expression *target, Flow f, bool nested = false) {
+        if (!facts) return;
+        if (auto index = dynamic_cast<const ArrayIndex *>(target)) return record_write(index->getPointer(), f, nested);
+        auto m = dynamic_cast<const MemberAccess *>(target);
+        if (!m) return;
+        TypeInfo object;
+        if (constructor && is_this(m->getObject())) object = type(struct_constructor ? VarType::STRUCT : VarType::CLASS, owner);
+        else if (auto parent = dynamic_cast<MemberAccess *>(m->getObject())) object = member(parent, f, true).type;
+        else object = expr(m->getObject(), f).type;
+        bool in_field = object.base_type == VarType::STRUCT && !is_this(m->getObject()) &&
+                        !dynamic_cast<const Variable *>(m->getObject());
+        record(CodeFact::WRITE_FIELD, object.type_name, m->getMember(), is_this(m->getObject()), in_field);
+        if (in_field) record_write(m->getObject(), f);
     }
     static string path(const Expression *e) {
         if (dynamic_cast<const ThisExpr *>(e)) return "this";
@@ -159,6 +188,7 @@ class NullChecker {
                 error("unknown field '" + m->getMember() + "' in " + obj.type.type_name);
             error("field receiver is not a struct or class value");
         }
+        use(type(obj.type.base_type, obj.type.type_name));
         TypeInfo t = field_type(*info);
         string key = path(m);
         string leaf = key.compare(0, 5, "this.") == 0 ? key.substr(5) : "";
@@ -210,6 +240,7 @@ class NullChecker {
             if (value.null_literal || !is_any(value.type))
                 type_error("as.source", "the left side of 'as' must be an 'any' value");
             TypeInfo target = type(VarType::CLASS, cast->getClassName(), true);
+            use(target);
             if (!implements(target, value.type.type_name))
                 type_error("as.target", "class " + target.type_name + " does not implement " + value.type.type_name);
             return {target, false};
@@ -237,6 +268,7 @@ class NullChecker {
                 auto it = f.vars.find(var->getVarName());
                 if (it != f.vars.end()) target = it->second.type;
             } else expr(lhs, f);
+            record_write(lhs, f);
             auto value = expr(a->getExpr(), f, &target);
             compatible(value, target, "assignment target");
             invalidate(f); // includes aliases of mutable field paths
@@ -258,6 +290,7 @@ class NullChecker {
             return value;
         }
         if (auto c = dynamic_cast<const ClassInit *>(e)) {
+            use(type(VarType::CLASS, c->getClassName()));
             auto it = g_class_defs.find(c->getClassName());
             if (it != g_class_defs.end() && !it->second.constructor && !c->getArgs().empty())
                 error("default constructor takes no arguments");
@@ -266,6 +299,7 @@ class NullChecker {
             return {type(VarType::CLASS, c->getClassName())};
         }
         if (auto c = dynamic_cast<const StructInit *>(e)) {
+            use(type(VarType::STRUCT, c->getStructName()));
             auto it = g_struct_defs.find(c->getStructName());
             ctor_arguments(c->getArgs(), it == g_struct_defs.end() ? nullptr : it->second.constructor, f, c->getStructName());
             invalidate(f);
@@ -283,6 +317,7 @@ class NullChecker {
             return {type(VarType::LONG)};
         }
         if (auto c = dynamic_cast<const CallFuncExp *>(e)) {
+            record(CodeFact::USE_FUNCTION, "", c->getId());
             auto it = functions.find(c->getId());
             if (it != functions.end() && !it->second->isImport()) {
                 arguments(c->getArgs(), it->second->getArgs(), f, c->getId());
@@ -307,8 +342,11 @@ class NullChecker {
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);
             demand(obj, "receiver of method " + c->getMethodName());
+            if (obj.type.base_type != VarType::ARRAY)
+                record(CodeFact::CALL_METHOD, obj.type.type_name, c->getMethodName(), is_this(c->getObject()));
             if (obj.type.base_type == VarType::ARRAY) {
                 auto element = obj.type.get_element_type();
+                if (c->getMethodName() == "push" || c->getMethodName() == "remove") record_write(c->getObject(), f);
                 for (auto arg : c->getArgs()) {
                     auto v = expr(arg, f, c->getMethodName() == "push" ? &element : nullptr);
                     if (c->getMethodName() == "push") compatible(v, element, "array element");
@@ -363,6 +401,21 @@ class NullChecker {
             auto t = array.type.base_type == VarType::ARRAY ? array.type.get_element_type() : type(VarType::LONG);
             return {t, !t.is_nullable};
         }
+        if (auto logical = dynamic_cast<const LogicalExp *>(e)) {
+            auto operand = [&](const Expression *child, Flow &flow) {
+                auto value = expr(child, flow);
+                if (value.null_literal || reference(value.type.base_type) || value.type.base_type == VarType::STRUCT)
+                    error("operands of logical operators must be numbers; compare references with null");
+            };
+            operand(logical->getLeft(), f);
+            if (logical->getRight()) {
+                Flow right = f;
+                refine(logical->getLeft(), logical->getOp() == LogicalExp::AND, right);
+                operand(logical->getRight(), right);
+                f = join(f, right); // the right side may not run
+            }
+            return {type(VarType::LONG)};
+        }
         auto children = e->children();
         bool comparison = dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e);
         Value left{type(VarType::LONG)};
@@ -381,7 +434,51 @@ class NullChecker {
         if (dynamic_cast<const FloatExp *>(e)) return {type(VarType::DOUBLE)};
         return {type(VarType::LONG)};
     }
+    // What evaluating an expression can change: 1 for fields, 2 also for variables.
+    static int effects(const Expression *e) {
+        if (!e) return 0;
+        if (dynamic_cast<const Assign *>(e)) return 2;
+        int result = dynamic_cast<const CallFuncExp *>(e) || dynamic_cast<const CallMethodExp *>(e) ||
+                     dynamic_cast<const ClassInit *>(e) || dynamic_cast<const StructInit *>(e);
+        auto parts = e->children();
+        if (auto member = dynamic_cast<const MemberAccess *>(e)) parts = {member->getObject()};
+        if (auto call = dynamic_cast<const CallFuncExp *>(e)) parts = call->getArgs();
+        if (auto call = dynamic_cast<const CallMethodExp *>(e)) {
+            parts = call->getArgs();
+            parts.push_back(call->getObject());
+        }
+        if (auto init = dynamic_cast<const ClassInit *>(e)) parts = init->getArgs();
+        if (auto init = dynamic_cast<const StructInit *>(e)) parts = init->getArgs();
+        if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) parts = literal->getElements();
+        if (auto index = dynamic_cast<const ArrayIndex *>(e)) parts = {index->getPointer(), index->getIndex()};
+        for (auto part : parts) result = std::max(result, effects(part));
+        return result;
+    }
+    void refine_logical(const LogicalExp *condition, bool truth, Flow &f) {
+        auto left = condition->getLeft(), right = condition->getRight();
+        if (!right) return refine(left, !truth, f);
+        // The right side ran after the left one, and may have undone what it proved.
+        int changed = effects(right);
+        auto left_was = [&](bool value, Flow &flow) {
+            if (changed == 2) return;
+            auto fields = flow.fields;
+            refine(left, value, flow);
+            if (changed) flow.fields = fields;
+        };
+        bool deciding = condition->getOp() == LogicalExp::OR; // the left value that skips the right side
+        if (truth != deciding) { // both sides were evaluated and have this value
+            left_was(truth, f);
+            refine(right, truth, f);
+            return;
+        }
+        Flow skipped = f, evaluated = f;
+        refine(left, deciding, skipped);
+        left_was(!deciding, evaluated);
+        refine(right, truth, evaluated);
+        f = join(skipped, evaluated);
+    }
     void refine(const Expression *condition, bool truth, Flow &f) {
+        if (auto logical = dynamic_cast<const LogicalExp *>(condition)) return refine_logical(logical, truth, f);
         const Expression *a = nullptr, *b = nullptr;
         bool nonnull = truth;
         if (auto c = dynamic_cast<const NEExp *>(condition)) { a = c->getLeft(); b = c->getRight(); }
@@ -457,6 +554,7 @@ class NullChecker {
         } else if (auto d = dynamic_cast<const DeclVarSt *>(s)) {
             auto decl = d->getDecl();
             auto t = declared(decl);
+            use(t);
             bool nonnull = !reference(t.base_type);
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {
                 auto v = expr(init->getInit(), f, t.base_type == VarType::INFERRED ? nullptr : &t);
@@ -504,23 +602,30 @@ class NullChecker {
     Flow params(const vector<DeclVar *> &parameters) {
         Flow f;
         for (auto p : parameters) {
-            auto t = declared(p); f.vars[p->getId()] = {t, !t.is_nullable};
+            auto t = declared(p); use(t); f.vars[p->getId()] = {t, !t.is_nullable};
         }
         return f;
     }
     void body(const Statement *body, const vector<DeclVar *> &parameters) {
+        if (!constructor) use(result);
         Flow f = stmt(body, params(parameters));
         if (constructor && f.live) initialized(f);
         if (!constructor && reference(result.base_type) && !result.is_nullable && f.live)
             error("non-null return value is not provided on every path");
     }
+    void use_fields(const vector<FieldInfo> &fields) {
+        unit = "constructor";
+        for (auto &field : fields) use(field_type(field));
+    }
 public:
+    explicit NullChecker(std::set<CodeFact> *facts) : facts(facts) {}
     void check(const vector<Function *> &program) {
         for (auto f : program) functions[f->getName()] = f;
         for (auto &entry : g_class_defs) {
             const auto &c = entry.second;
             owner = c.name; context = owner + ".constructor"; location = c.location;
             constructor = true; struct_constructor = false; required.clear();
+            use_fields(c.fields);
             collect_required(c.fields);
             if (c.constructor) body(c.constructor->body, c.constructor->param_decls);
             else if (!required.empty()) error("a constructor must initialize non-null reference fields");
@@ -528,7 +633,7 @@ public:
             for (auto &m : c.methods) {
                 auto method = m.second;
                 if (method->class_name != owner) continue;
-                location = method->location;
+                location = method->location; unit = method->name;
                 if (!c.base_class.empty()) {
                     auto parent = g_class_defs.at(c.base_class).getMethod(method->name);
                     if (parent) {
@@ -550,6 +655,7 @@ public:
                 result = return_type(method);
                 body(method->body, method->params);
             }
+            unit.clear();
             for (auto method : c.trait_defaults) {
                 context = owner + "." + method->name; location = method->location;
                 result = return_type(method);
@@ -558,8 +664,9 @@ public:
         }
         for (auto &entry : g_struct_defs) {
             const auto &s = entry.second;
-            owner = s.name; context = owner + ".constructor"; location.clear();
+            owner = s.name; context = owner + ".constructor"; location = s.location;
             constructor = struct_constructor = true; required.clear();
+            use_fields(s.fields);
             collect_required(s.fields);
             if (s.constructor) body(s.constructor->body, s.constructor->param_decls);
             else if (!required.empty()) error("a constructor must initialize non-null reference fields");
@@ -567,8 +674,9 @@ public:
         owner.clear(); constructor = struct_constructor = false; required.clear();
         for (auto f : program) {
             if (f->isImport()) continue;
-            context = f->getName(); location.clear();
+            context = f->getName(); location = f->location;
             owner = f->getReceiverStruct();
+            unit = owner.empty() ? context : context.substr(owner.size() + 1);
             struct_constructor = !owner.empty(); // value-type this, without constructor restrictions
             result = f->getReturnTypeInfo();
             result.base_type = f->getRetType(); result.type_name = f->getRetStructName(); result.is_nullable = f->isRetNullable();
@@ -592,6 +700,6 @@ public:
 };
 } // namespace
 
-void check_null_safety(const vector<Function *> &program) {
-    NullChecker().check(program);
+void check_null_safety(const vector<Function *> &program, std::set<CodeFact> *facts) {
+    NullChecker(facts).check(program);
 }

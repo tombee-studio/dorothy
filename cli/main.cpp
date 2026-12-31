@@ -232,6 +232,7 @@ int main(int argc, char **argv) {
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);
+        for (auto &warning : parser.getWarnings()) cerr << warning << endl;
     } catch (const std::exception &e) {
         cerr << "error: " << e.what() << endl;
         return 1;

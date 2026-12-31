@@ -3044,6 +3044,46 @@ static string emitCmp(LLVMGenCtx& ctx, Expression* left, Expression* right,
     return reg;
 }
 
+// An i1 that tells whether the operand of a logical expression is not zero.
+static string emit_truth(LLVMGenCtx& ctx, Expression* operand) {
+    string value = operand->llvm_rval(ctx);
+    string truth = ctx.fresh("truth");
+    if (operand->llvm_etype(ctx) == VarType::DOUBLE)
+        ctx.out << "  " << truth << " = fcmp une double " << value << ", 0.0\n";
+    else
+        ctx.out << "  " << truth << " = icmp ne i64 " << value << ", 0\n";
+    return truth;
+}
+
+string LogicalExp::llvm_rval(LLVMGenCtx& ctx) {
+    string left = emit_truth(ctx, _left);
+    string result = ctx.fresh("logical");
+    if (_op == NOT) {
+        string inverted = ctx.fresh("not");
+        ctx.out << "  " << inverted << " = xor i1 " << left << ", true\n";
+        ctx.out << "  " << result << " = zext i1 " << inverted << " to i64\n";
+        return result;
+    }
+    string slot = ctx.fresh("logical.slot");
+    string right_label = ctx.freshLabel("logical.right"), end_label = ctx.freshLabel("logical.end");
+    ctx.allocas() << "  " << slot << " = alloca i1\n";
+    ctx.out << "  store i1 " << left << ", ptr " << slot << "\n";
+    ctx.out << "  br i1 " << left << ", label %" << (_op == AND ? right_label : end_label)
+            << ", label %" << (_op == AND ? end_label : right_label) << "\n";
+    ctx.startBlock(right_label);
+    // The right side may not run, so its temporaries cannot outlive this block.
+    RefTempScope temps(ctx);
+    string right = emit_truth(ctx, _right);
+    ctx.out << "  store i1 " << right << ", ptr " << slot << "\n";
+    temps.flush();
+    ctx.out << "  br label %" << end_label << "\n";
+    ctx.startBlock(end_label);
+    string value = ctx.fresh("logical.value");
+    ctx.out << "  " << value << " = load i1, ptr " << slot << "\n";
+    ctx.out << "  " << result << " = zext i1 " << value << " to i64\n";
+    return result;
+}
+
 string EQExp::llvm_rval(LLVMGenCtx& ctx) {
     return emitCmp(ctx, _left, _right, "eq",  "oeq");
 }

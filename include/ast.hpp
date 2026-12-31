@@ -49,6 +49,7 @@ struct ConstructorInfo {
 struct StructDefInfo {
   string name;
   map<string, string> traits; // see ClassDefInfo::traits
+  string location;
   map<string, MethodInfo *> methods;
   vector<FieldInfo> fields;
   ConstructorInfo *constructor = nullptr;
@@ -80,6 +81,7 @@ struct MethodInfo {
   int vtable_index = -1;
   string class_name;
   string location; // "file:line:column" of the declaration, or ""
+  string trait;    // the trait whose impl it comes from, or ""
 };
 
 struct ClassDefInfo {
@@ -255,6 +257,8 @@ protected:
   string _receiver_struct;
 
 public:
+  string location; // "file:line:column" of the name, or ""
+
   Function(string id, vector<DeclVar *> args, Statement *body,
            VarType ret_type = VarType::LONG, string ret_struct_name = "",
            bool has_explicit_ret_type = false, bool is_ret_nullable = false)
@@ -695,6 +699,38 @@ public:
                         int);
   virtual string llvm_rval(LLVMGenCtx &);
   void collect_strings(LLVMGenCtx &ctx) override;
+};
+
+// `a && b`, `a || b` and `!a`. The value is 0 or 1, and the right side is only
+// evaluated when the left one does not decide the result.
+class LogicalExp : public Expression {
+public:
+  enum Op { AND, OR, NOT };
+
+private:
+  Op _op;
+  Expression *_left;
+  Expression *_right; // null for NOT
+
+public:
+  LogicalExp(Op op, Expression *left, Expression *right = nullptr)
+      : _op(op), _left(left), _right(right) {}
+  Op getOp() const { return _op; }
+  Expression *getLeft() const { return _left; }
+  Expression *getRight() const { return _right; }
+  vector<Expression *> children() const override {
+    return _right ? vector<Expression *>{_left, _right} : vector<Expression *>{_left};
+  }
+
+  void print(ostream &, int tab) override;
+  void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override;
+  void lcompile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
+    throw CompileError("logical expression is not assignable");
+  }
+  string llvm_rval(LLVMGenCtx &) override;
+  void collect_strings(LLVMGenCtx &ctx) override {
+    for (auto child : children()) child->collect_strings(ctx);
+  }
 };
 
 class LTExp : public Expression {
