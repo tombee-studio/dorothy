@@ -15,18 +15,16 @@ struct Project {
         dir = std::filesystem::temp_directory_path() / (string("dorothy_contract_") + info->name());
         std::filesystem::create_directories(dir);
         std::ofstream(dir / "s.spec.dorothy") << spec;
-        // Only the file that imports the .spec.dorothy file needs a spec for everything.
-        std::ofstream(dir / "all.dorothy") << "import \"s.spec.dorothy\"; import \"main.dorothy\";\n";
-        std::ofstream(dir / "main.dorothy") << "\n" << code;
+        std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
     }
     ~Project() { std::filesystem::remove_all(dir); }
-    string main() const { return (dir / "all.dorothy").string(); }
+    string main() const { return (dir / "main.dorothy").string(); }
 };
 
 // The error, or the warnings, or "" when everything is proved.
 string verify(const string &spec, const string &code) {
     Project project(spec, code);
-    Parser parser;
+    SnippetParser parser;
     try {
         parser.parse_file(project.main());
     } catch (const std::exception &e) {
@@ -50,14 +48,14 @@ void left_to_run_time(const string &spec, const string &code, const string &why)
 
 int run(const string &spec, const string &code, bool contracts = true) {
     Project project(spec, code);
-    Parser parser;
+    SnippetParser parser;
     parser.setEmitRuntimeChecks(contracts);
     return run_program(parser.parse_file(project.main()));
 }
 
 int run_bytecode(const string &spec, const string &code) {
     Project project(spec, code);
-    Parser parser;
+    SnippetParser parser;
     auto program = parser.parse_file(project.main());
     map<string, int> vars, functions;
     vector<Code> codes;
@@ -70,12 +68,11 @@ int run_bytecode(const string &spec, const string &code) {
 }
 
 struct Checked { int code; string out, err; };
-Checked check(const string &spec, const string &code, bool json = false, double timeout = 10, bool require_spec = false) {
+Checked check(const string &spec, const string &code, bool json = false, double timeout = 10) {
     Project project(spec, code);
     CheckOptions options;
     options.json = json;
     options.timeout = timeout;
-    options.require_spec = require_spec;
     options.build = [](const string &ir, const string &exe) {
         return system(("clang -Wno-override-module -o " + exe + " " + ir).c_str()) == 0;
     };
@@ -209,7 +206,7 @@ TEST(ContractTest, LeavesTheUnknownToRunTime) {
 TEST(ContractTest, OverflowKeepsTheCheck) {
     // Proved for numbers without a limit, so the check stays in the program.
     Project project("spec func next(n: int) -> int { requires n > 0; ensures result > n; }", "func next(n: int) -> int { let m: int = n + 1; return m; }");
-    Parser parser;
+    SnippetParser parser;
     parser.parse_file(project.main());
     EXPECT_TRUE(g_contracts.active);
     EXPECT_TRUE(parser.getWarnings().empty());
@@ -370,8 +367,8 @@ TEST(CheckTest, StaticErrors) {
     auto result = check(kAccount, "", true);
     EXPECT_EQ(result.code, 1);
     EXPECT_TRUE(contains(result.out, "\"severity\":\"unimplemented\"")) << result.out;
-    EXPECT_EQ(check("", "func f() { return 0; }").code, 0);
-    auto required = check("", "func f() { return 0; } func main() { return 0; }", false, 10, true);
+    EXPECT_EQ(check("spec func f();", "func f() { return 0; }").code, 0);
+    auto required = check("", "func f() { return 0; } func main() { return 0; }");
     EXPECT_TRUE(contains(required.out, "error[spec.required]: function f has no spec")) << required.out;
     EXPECT_FALSE(contains(required.out, "main has no spec")) << required.out;
     EXPECT_TRUE(contains(check("", "func f( {", true).out, "\"code\":\"compile\""));

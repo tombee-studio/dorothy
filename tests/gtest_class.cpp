@@ -13,11 +13,12 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 // LLVM IR を文字列として生成するヘルパー
 static std::string llvm_emit_ir(const std::string& source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -39,7 +40,7 @@ static std::string llvm_emit_ir(const std::string& source) {
 // LLVM IR を生成して clang でコンパイル・実行し、戻り値（exit code）を取得するヘルパー
 static int run_llvm(const std::string& source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -93,7 +94,7 @@ static int run_llvm(const std::string& source) {
 
 TEST(ClassTest, ParseBasicClass) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class Point {\n"
         "    var x: int;\n"
@@ -118,7 +119,7 @@ TEST(ClassTest, ParseBasicClass) {
 
 static std::string parse_error(const std::string &source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     try {
         auto tokens = lexer.lex(source);
         parser.parse(tokens);
@@ -166,7 +167,7 @@ TEST(ClassTest, ParseTraitAndImpl) {
 
 TEST(ClassTest, ClassConstructorNoFuncKeyword) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class MyClass {\n"
         "    var val: int;\n"
@@ -188,7 +189,7 @@ TEST(ClassTest, ClassConstructorNoFuncKeyword) {
 
 TEST(ClassTest, ClassConstructorDuplicateThrows) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class MyClass {\n"
         "    var val: int;\n"
@@ -202,7 +203,7 @@ TEST(ClassTest, ClassConstructorDuplicateThrows) {
 
 TEST(ClassTest, ClassConstructorFuncKeywordThrows) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class MyClass {\n"
         "    var val: int;\n"
@@ -215,7 +216,7 @@ TEST(ClassTest, ClassConstructorFuncKeywordThrows) {
 
 TEST(ClassTest, ClassConstructorFuncClassNameThrows) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class MyClass {\n"
         "    var val: int;\n"

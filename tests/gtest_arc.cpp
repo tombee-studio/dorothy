@@ -15,6 +15,7 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 static void clear_global_defs() {
     g_struct_defs.clear();
@@ -40,7 +41,7 @@ static std::string sdl2_flags() {
 static int run_llvm(const std::string &source, const std::string &link_flags = "") {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -80,7 +81,7 @@ static int run_llvm(const std::string &source, const std::string &link_flags = "
 static void expect_parse_error(const std::string &source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     EXPECT_ANY_THROW(parser.parse(tokens));
 }

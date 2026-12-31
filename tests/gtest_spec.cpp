@@ -19,13 +19,11 @@ Result compile(const string &spec, const string &code) {
     auto dir = scratch();
     std::filesystem::create_directories(dir);
     std::ofstream(dir / "s.spec.dorothy") << spec;
-    // Only the file that imports the .spec.dorothy file needs a spec for everything.
-    std::ofstream(dir / "all.dorothy") << "import \"s.spec.dorothy\"; import \"main.dorothy\";\n";
-    std::ofstream(dir / "main.dorothy") << "\n" << code;
+    std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
     Result result;
-    Parser parser;
+    SnippetParser parser;
     try {
-        parser.parse_file((dir / "all.dorothy").string());
+        parser.parse_file((dir / "main.dorothy").string());
     } catch (const std::exception &e) {
         result.error = e.what();
     }
@@ -54,7 +52,7 @@ impl Account { func withdraw(amount: int) -> int { this.balance = this.balance -
 )";
 
 int run_bytecode(const string &source) {
-    Parser parser;
+    SnippetParser parser;
     auto tokens = Lexer().lex(source);
     auto program = parser.parse(tokens);
     map<string, int> vars, functions;
@@ -69,7 +67,7 @@ int run_bytecode(const string &source) {
 
 string plain_error(const string &source) {
     try {
-        Parser parser;
+        SnippetParser parser;
         auto tokens = Lexer().lex(source);
         parser.parse(tokens);
     } catch (const std::exception &e) {
@@ -229,17 +227,16 @@ TEST(SpecTest, Stereotypes) {
                  "Other.f uses 'Account'");
 }
 
-// A file that imports a .spec.dorothy file needs a spec for its types and
-// functions; the files it imports, and `main`, do not.
-TEST(SpecTest, FilesWithADesignNeedSpecs) {
+// Every class, struct and function needs a spec, in all files. `main`, traits
+// and C functions do not.
+TEST(SpecTest, EverythingNeedsASpec) {
     auto dir = scratch();
     std::filesystem::create_directories(dir);
-    auto error_of = [&](const string &spec, const string &code, bool require_all = false) -> string {
+    auto error_of = [&](const string &spec, const string &code) -> string {
         std::ofstream(dir / "a.spec.dorothy") << spec;
-        std::ofstream(dir / "plain.dorothy") << "class Plain { } func plain() -> int { return 1; }\n";
+        std::ofstream(dir / "other.dorothy") << "class Other { } func other() -> int { return 1; }\n";
         std::ofstream(dir / "a.dorothy") << code;
         Parser parser;
-        parser.setRequireSpec(require_all);
         try {
             parser.parse_file((dir / "a.dorothy").string());
         } catch (const std::exception &e) {
@@ -247,29 +244,38 @@ TEST(SpecTest, FilesWithADesignNeedSpecs) {
         }
         return "";
     };
-    const string imports = "import \"a.spec.dorothy\"; import \"plain.dorothy\";\n";
-    const string code = "class A { } struct S { var x: int; constructor() { this.x = 0; } } trait T { func t(); }\n"
-                        "func f() -> int { return 0; } func main() { return 0; }\n";
-    string missing = error_of("", imports + code);
-    for (string text : {"a.dorothy:2:7: error[spec.required]: class A has no spec, which this file needs", "struct S has no spec",
-                        "function f has no spec"})
+    const string code = "import \"other.dorothy\"; import \"stdio.h\";\n"
+                        "class A { } struct S { var x: int; constructor() { this.x = 0; } } trait T { func t(); }\n"
+                        "func f() -> int { return 0; } func main() { puts(\"\"); return 0; }\n";
+    string missing = error_of("", code); // also without importing a .spec.dorothy file
+    for (string text : {"a.dorothy:2:7: error[spec.required]: class A has no spec", "struct S has no spec",
+                        "function f has no spec", "class Other has no spec", "function other has no spec"})
         EXPECT_NE(missing.find(text), string::npos) << text << " got: " << missing;
-    for (string text : {"Plain", "plain", "main has", "T has"})
+    for (string text : {"main has", "T has", "puts has"})
         EXPECT_EQ(missing.find(text), string::npos) << text << " got: " << missing;
-    const string specs = "spec A { } spec S { } spec func f() -> int;";
-    EXPECT_EQ(error_of(specs, imports + code), "");
-    EXPECT_EQ(error_of("", "import \"plain.dorothy\";\n" + code), "");
-    string all = error_of(specs, imports + code, true);
-    EXPECT_NE(all.find("class Plain has no spec"), string::npos) << all;
-    EXPECT_EQ(all.find("class A"), string::npos) << all;
+    const string import = "import \"a.spec.dorothy\"; ", specs = "spec A { } spec S { } spec func f() -> int; ";
+    string others = error_of(specs, import + code);
+    EXPECT_NE(others.find("class Other has no spec"), string::npos) << others;
+    EXPECT_EQ(others.find("class A"), string::npos) << others;
+    EXPECT_EQ(error_of(specs + "spec Other { } spec func other() -> int;", import + code), "");
+    EXPECT_EQ(error_of("", "func main() { return 0; }"), "");
     std::filesystem::remove_all(dir);
+}
+
+// The examples show code that compiles, so they have a spec too.
+TEST(SpecTest, ExamplesHaveSpecs) {
+    for (auto &entry : std::filesystem::recursive_directory_iterator("example")) {
+        string file = entry.path().generic_string();
+        if (entry.path().extension() != ".dorothy" || entry.path().stem().extension() == ".spec") continue;
+        Parser parser;
+        EXPECT_NO_THROW(parser.parse_file(file)) << file;
+    }
 }
 
 // Every class and function of the frameworks has a spec, and its contracts are proved.
 TEST(SpecTest, FrameworksFollowTheirDesigns) {
     for (string module : {"glinda/audio", "glinda/raster", "glinda/region", "munchkin/check", "munchkin/screen"}) {
         Parser parser;
-        parser.setRequireSpec(true);
         EXPECT_NO_THROW(parser.parse_file("frameworks/" + module + ".dorothy")) << module;
         for (auto &warning : parser.getWarnings()) EXPECT_EQ(warning, "") << module;
     }

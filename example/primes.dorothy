@@ -1,4 +1,5 @@
 import "stdio.h";
+import "primes.spec.dorothy";
 
 func is_prime(n: int) {
     var i: int = 2;

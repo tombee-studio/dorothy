@@ -9,11 +9,12 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 // LLVM IR を文字列として生成するヘルパー
 static std::string llvm_emit_ir(const std::string& source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -37,7 +38,7 @@ static std::string llvm_emit_ir(const std::string& source) {
 // 構造体型パラメータをパースできる
 TEST(StructTest, ParseStructParam) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "struct Point { var x: int; var y: int; } "
         "func foo(p: Point) { return 0; } "
@@ -48,7 +49,7 @@ TEST(StructTest, ParseStructParam) {
 // -> 戻り値型をパースできる
 TEST(StructTest, ParseStructReturnType) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "struct Point { var x: int; } "
         "func getP() -> Point { var p: Point = Point(1); return p; } "
@@ -62,7 +63,7 @@ TEST(StructTest, ParseStructReturnType) {
 // -> のない関数はデフォルト戻り値型
 TEST(StructTest, ParseNonStructReturnIsDefault) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func foo() { return 0; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -75,7 +76,7 @@ TEST(StructTest, ParseNonStructReturnIsDefault) {
 // 未定義の構造体を戻り値型に指定するとエラー
 TEST(StructTest, UnknownReturnStructThrows) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func foo() -> Unknown { return 0; }");
     EXPECT_THROW(parser.parse(tokens), ParseError);
 }
@@ -83,7 +84,7 @@ TEST(StructTest, UnknownReturnStructThrows) {
 // コンストラクタ引数に構造体型はエラー
 TEST(StructTest, ConstructorWithStructParamThrows) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "struct P { var x: int; } "
         "struct Q { var y: int; constructor(p: P) {} }");
@@ -290,7 +291,7 @@ TEST(StructTest, StructToStructCopyIsIndependent) {
 // バイトコードパスでも構造体コピーが正しく動作する
 static int run_program_for_struct(const std::string& source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -353,7 +354,7 @@ TEST(StructTest, StructToStructMismatchedTypeThrows) {
 // 構造体変数なしで struct 型変数を宣言するとエラー（= なし）
 TEST(StructTest, StructVarWithoutInitThrows) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "struct Point { var x: int; } "
         "func main() { var p: Point; return 0; }");
@@ -364,7 +365,7 @@ TEST(StructTest, StructVarWithoutInitThrows) {
 
 // ネストフィールド定義をパースできる
 TEST(StructTest, ParseNestedStructField) {
-    Lexer lexer; Parser parser;
+    Lexer lexer; SnippetParser parser;
     auto tokens = lexer.lex(
         "struct Vec2 { var x: int; var y: int; } "
         "struct Rect { var origin: Vec2; var w: int; } "

@@ -7,9 +7,10 @@
 #include "../include/parser.hpp"
 #include "../include/lexer.hpp"
 #include "../include/cpu.hpp"
+#include "snippet_parser.hpp"
 
 static vector<Function *> pointer_parse(const string &source) {
-    Lexer lexer; Parser parser;
+    Lexer lexer; SnippetParser parser;
     auto tokens = lexer.lex(source);
     return parser.parse(tokens);
 }

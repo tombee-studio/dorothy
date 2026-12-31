@@ -7,9 +7,8 @@
 #include <string>
 
 struct CheckOptions {
-  bool json = false;         // one JSON object per line instead of text
-  bool require_spec = false; // every type and function needs a spec
-  double timeout = 10;       // seconds for each example
+  bool json = false;   // one JSON object per line instead of text
+  double timeout = 10; // seconds for each example
   // Make an executable from a file with LLVM IR.
   std::function<bool(const std::string &ir, const std::string &exe)> build;
 };

@@ -1,0 +1,13 @@
+// The design of the Fibonacci numbers, which start at 1.
+
+spec func fib(n: int) -> int {
+    requires n >= 1;
+    uses only none;
+    ensures result >= 1;
+}
+
+example "the first numbers" {
+    expect fib(1) == 1;
+    expect fib(2) == 1;
+    expect fib(10) == 55;
+}

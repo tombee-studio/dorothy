@@ -159,7 +159,7 @@ Exposed        = ID | "impl" ID ;
 - シグネチャは、`class-impl-trait.md` の 5.3 と同じ基準で一致しなければならない。引数は順序で対応し、契約の中では `spec` 側の引数名を使う。
 - `;` で終えると、シグネチャだけを定める。
 - trait のデフォルト実装は、それを使う型の `impl` の一部とみなして検査する。
-- `.spec.dorothy` を import したファイルでは、そこで定義するすべての `class`、`struct`、関数に `spec` が必要である。`main` は除く。それ以外のファイルでは任意で、`--require-spec`（9章）ですべて必須にできる。
+- すべての `class`、`struct`、関数に `spec` が必要である。`main`、`trait`、C 関数は除く。なければ `spec.required` のエラーとし、通常のビルドでも `dorothy check` でも検査する。
 
 ### 3.4 未実装
 
@@ -305,7 +305,7 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 
 自分自身、`exposes only` に書いた trait（`stereotype` のものを含む）、プリミティブ型、`string`、`Array` は、書かなくても使える。`Array` の要素の型は検査する。
 
-**検査するのは直接の使用だけである。** `Invoice` が `Helper` を使い、`Helper` が `fopen` を呼ぶ場合、`Invoice` の違反にはならない。ただし、`Helper` を使うこと自体が `Invoice` の `uses only` で許可されていなければならない。許可した相手が何をするかは、相手の `spec` で縛る。相手に `spec` がなければ、`uses.unspecified` の警告を出す。C 関数は、この警告の対象にしない。
+**検査するのは直接の使用だけである。** `Invoice` が `Helper` を使い、`Helper` が `fopen` を呼ぶ場合、`Invoice` の違反にはならない。ただし、`Helper` を使うこと自体が `Invoice` の `uses only` で許可されていなければならない。許可した相手が何をするかは、相手の `spec` で縛る。相手の `trait` に `spec` がなければ、`uses.unspecified` の警告を出す。C 関数は、この警告の対象にしない。
 
 C ヘッダーの関数は、コードを生成するまで分からない。そのため、C ヘッダーを import したプログラムでは、見つからない名前を C 関数とみなし、どこからも呼ばれていなければ `constraint.unknown` の警告を出す。
 
@@ -324,9 +324,8 @@ stereotype Repository {
 - `T` のコンストラクタと `impl` は、`T` 自身のフィールドに書き込める。宣言は不要である。
 - 他の型のフィールドに書き込むには、`writes TransformComponent.x` のように宣言する。
 - 省略した場合は、他の型のフィールドに書き込めない。
-- この規則は、書き込む側と書き込まれる型の、少なくとも一方に `spec` があるときに適用する。どちらにも `spec` がなければ検査しない。
 
-そのため、型に `spec` を付けると、宣言のない外部からの書き込みはすべてエラーになる。
+すべての型に `spec` が必要なので（3.3）、宣言のない外部からの書き込みはすべてエラーになる。`main` の `spec` は任意だが、他の型のフィールドに書き込むなら、`spec func main()` に `writes` を書く。
 
 **メソッドの場合**
 
@@ -418,7 +417,7 @@ example "Player は位置を持つ" {
 | `spec.duplicate` | 同じ対象の `spec` が複数ある |
 | `spec.signature` | シグネチャが実装と一致しない |
 | `spec.trait_method` | `spec T` に trait のメソッドを書いた |
-| `spec.required` | `.spec.dorothy` を import したファイル、または `--require-spec` の指定時に、`spec` がない |
+| `spec.required` | `class`、`struct`、関数に `spec` がない（3.3） |
 | `unimplemented` | `spec` にあるものが実装されていない |
 | `contract.type` | 条件式が整数型ではない |
 | `contract.impure` | 条件式に代入か、純粋でない呼び出しがある |
@@ -432,7 +431,7 @@ example "Player は位置を持つ" {
 | `invariant.expression` | `invariant` で許可されない式を使った |
 | `invariant.write` | `invariant` で使うフィールドに、許可されない経路で書き込んだ |
 | `uses.violation` | `uses only` にないものを使った |
-| `uses.unspecified` | `uses only` で許可した相手に `spec` がない（警告） |
+| `uses.unspecified` | `uses only` で許可した `trait` に `spec` がない（警告） |
 | `writes.violation` | 宣言のないフィールドに書き込んだ |
 | `exposes.call` | 公開していないメソッドを外部から呼んだ |
 | `exposes.trait` | `exposes only` にない trait を実装した |
@@ -491,7 +490,7 @@ example "Player は位置を持つ" {
 ## 9. コマンド
 
 ```text
-dorothy check <file> [--json] [--require-spec]
+dorothy check <file> [--json]
 ```
 
 1. ファイルと、そこから import されるすべてのファイルを読み込む。
@@ -499,8 +498,6 @@ dorothy check <file> [--json] [--require-spec]
 3. エラーも未実装もなければ、`example` を実行する。
 
 終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。
-
-`--require-spec` は、すべてのファイルで、`spec` のない `class`、`struct`、関数をエラーにする。`main` は除く。通常のビルドでも使える。
 
 `--no-contracts` は、実行ファイルや LLVM IR を作るときのオプションで、`check` には使えない。
 

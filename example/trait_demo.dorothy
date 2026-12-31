@@ -1,4 +1,5 @@
 import "stdio.h";
+import "trait_demo.spec.dorothy";
 
 // Data only: the behaviour is in the impl blocks.
 class Square {

@@ -4,10 +4,11 @@
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
 #include "../include/typechecker.hpp"
+#include "snippet_parser.hpp"
 
 static std::vector<Function *> parse(const std::string &src) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(src);
     return parser.parse(tokens);
 }

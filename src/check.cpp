@@ -163,7 +163,6 @@ int run_check(const string &file, const CheckOptions &options, std::ostream &out
     };
 
     Parser parser;
-    parser.setRequireSpec(options.require_spec);
     vector<Function *> program;
     bool parsed = false;
     vector<Diagnostic> found;

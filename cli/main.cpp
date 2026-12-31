@@ -215,8 +215,6 @@ int main(int argc, char **argv) {
         string arg(argv[i]);
         if (check && arg == "--json") {
             options.json = true;
-        } else if (arg == "--require-spec") {
-            options.require_spec = true;
         } else if (check && arg.compare(0, 2, "--") == 0) {
             cerr << "error: unknown option '" << arg << "' for check" << endl;
             return 1;
@@ -251,7 +249,6 @@ int main(int argc, char **argv) {
 
     Parser parser;
     parser.setEmitRuntimeChecks(emit_runtime_checks);
-    parser.setRequireSpec(options.require_spec);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);

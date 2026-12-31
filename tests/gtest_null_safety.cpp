@@ -13,6 +13,7 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 static void clear_global_defs() {
     g_struct_defs.clear();
@@ -26,7 +27,7 @@ static void clear_global_defs() {
 static std::string llvm_emit_ir(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -48,7 +49,7 @@ static std::string llvm_emit_ir(const std::string& source) {
 static int run_llvm(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -103,7 +104,7 @@ static int run_llvm(const std::string& source) {
 TEST(NullSafetyTest, ParseNullableVarWithNull) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class Node { var val: int; }\n"
         "func main(): int {\n"
@@ -117,7 +118,7 @@ TEST(NullSafetyTest, ParseNullableVarWithNull) {
 TEST(NullSafetyTest, ParseNullableVarUninit) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class Node { var val: int; }\n"
         "func main(): int {\n"
@@ -131,7 +132,7 @@ TEST(NullSafetyTest, ParseNullableVarUninit) {
 TEST(NullSafetyTest, ParseNullableFieldAndMethod) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class Node {\n"
         "    var next: Node?;\n"
@@ -156,7 +157,7 @@ TEST(NullSafetyTest, ParseNullableFieldAndMethod) {
 TEST(NullSafetyTest, NonNullableUninitializedThrows) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class Node { var val: int; }\n"
         "func main(): int {\n"
@@ -170,7 +171,7 @@ TEST(NullSafetyTest, NonNullableUninitializedThrows) {
 TEST(NullSafetyTest, NonNullableAssignNullThrows) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "class Node { var val: int; }\n"
         "func main(): int {\n"
@@ -372,7 +373,7 @@ TEST(NullSafetyTest, CompileRejectsNullPointerMethodCall) {
 }
 
 static void check_source(const std::string &source) {
-    Lexer lexer; Parser parser;
+    Lexer lexer; SnippetParser parser;
     auto tokens = lexer.lex(source);
     parser.parse(tokens);
 }

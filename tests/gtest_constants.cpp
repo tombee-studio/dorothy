@@ -13,6 +13,7 @@
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
 #include "../include/typechecker.hpp"
+#include "snippet_parser.hpp"
 
 static void clear_global_defs() {
     g_struct_defs.clear();
@@ -26,7 +27,7 @@ static void clear_global_defs() {
 static std::string llvm_emit_ir(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -48,7 +49,7 @@ static std::string llvm_emit_ir(const std::string& source) {
 static int run_llvm(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -93,7 +94,7 @@ static int run_llvm(const std::string& source) {
 static std::string run_llvm_stdout(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -157,7 +158,7 @@ TEST(ConstantsTest, LexerKeywordLet) {
 TEST(ConstantsTest, ParseExplicitTypeLet) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { let a: int = 10; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -175,7 +176,7 @@ TEST(ConstantsTest, ParseExplicitTypeLet) {
 TEST(ConstantsTest, ParseInferredTypeLet) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { let a = 10; let s = \"dorothy\"; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -199,7 +200,7 @@ TEST(ConstantsTest, ParseInferredTypeLet) {
 TEST(ConstantsTest, ParseUninitializedLetThrows) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens1 = lexer.lex("func main() { let a: int; }");
     EXPECT_THROW(parser.parse(tokens1), ParseError);
 
@@ -212,7 +213,7 @@ TEST(ConstantsTest, ParseUninitializedLetThrows) {
 TEST(ConstantsTest, TypecheckerValidLet) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     TypeChecker tc;
     auto tokens = lexer.lex("func main() { let a: int = 10; var b: int = a + 5; }");
     auto program = parser.parse(tokens);
@@ -223,7 +224,7 @@ TEST(ConstantsTest, TypecheckerValidLet) {
 TEST(ConstantsTest, TypecheckerReassignLetThrows) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     TypeChecker tc;
     auto tokens = lexer.lex("func main() { let a: int = 10; a = 20; }");
     auto program = parser.parse(tokens);
@@ -234,7 +235,7 @@ TEST(ConstantsTest, TypecheckerReassignLetThrows) {
 TEST(ConstantsTest, TypecheckerReassignInferredLetThrows) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     TypeChecker tc;
     auto tokens = lexer.lex("func main() { let a = 10; a = 2; }");
     auto program = parser.parse(tokens);
@@ -245,7 +246,7 @@ TEST(ConstantsTest, TypecheckerReassignInferredLetThrows) {
 TEST(ConstantsTest, TypecheckerReassignConstParamThrows) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     TypeChecker tc;
     auto tokens = lexer.lex("func foo(let x: int) { x = 10; }");
     auto program = parser.parse(tokens);

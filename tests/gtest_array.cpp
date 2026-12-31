@@ -13,6 +13,7 @@
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
 #include "../include/typechecker.hpp"
+#include "snippet_parser.hpp"
 
 static void clear_global_defs() {
     g_struct_defs.clear();
@@ -26,7 +27,7 @@ static void clear_global_defs() {
 static std::string llvm_emit_ir(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -48,7 +49,7 @@ static std::string llvm_emit_ir(const std::string& source) {
 static int run_llvm(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -91,7 +92,7 @@ static int run_llvm(const std::string& source) {
 static std::string run_llvm_stdout(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -144,7 +145,7 @@ static std::string run_llvm_stdout(const std::string& source) {
 TEST(ArrayTest, ParseTypeIntArray) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var arr: int[] = []; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -154,7 +155,7 @@ TEST(ArrayTest, ParseTypeIntArray) {
 TEST(ArrayTest, ParseTypeGenericArray) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { var arr: Array<int> = []; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);
@@ -164,7 +165,7 @@ TEST(ArrayTest, ParseTypeGenericArray) {
 TEST(ArrayTest, ParseArrayLiteralElements) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() { let arr = [10, 20, 30]; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 1u);

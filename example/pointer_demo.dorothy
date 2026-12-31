@@ -4,6 +4,8 @@
 //         clang -Wno-override-module /tmp/pointer_demo.ll -o /tmp/pointer_demo
 //         /tmp/pointer_demo
 
+import "pointer_demo.spec.dorothy";
+
 func identity(address: pointer) -> pointer {
     return address;
 }

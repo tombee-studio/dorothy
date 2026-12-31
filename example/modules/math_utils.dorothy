@@ -1,3 +1,5 @@
+import "math_utils.spec.dorothy";
+
 struct Vector2 {
     var x: int;
     var y: int;

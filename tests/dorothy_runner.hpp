@@ -18,6 +18,7 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 // Output of a command without the trailing newline, or "" if it failed.
 inline std::string command_output(const std::string &cmd) {
@@ -93,7 +94,7 @@ inline int run_program(const std::vector<Function *> &program, bool with_ttf = f
 inline int run_dorothy(const std::string &source, bool with_ttf = false,
                        const std::string &clang_flags = "") {
   Lexer lexer;
-  Parser parser;
+  SnippetParser parser;
   auto tokens = lexer.lex(source);
   return run_program(parser.parse(tokens), with_ttf, clang_flags);
 }

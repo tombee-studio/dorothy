@@ -9,10 +9,11 @@
 #include "../include/cpu.hpp"
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 static int run_program(const std::string& source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
