@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <numeric>
 #include <tuple>
 
 namespace {
@@ -87,7 +88,7 @@ Answer solve_le(vector<Lin> rows, Model &model) {
                 continue;
             }
             long long divisor = 0;
-            for (auto &term : row.terms) divisor = std::__gcd(divisor, std::abs(term.second));
+            for (auto &term : row.terms) divisor = std::gcd(divisor, std::abs(term.second));
             if (divisor > 1) {
                 for (auto &term : row.terms) term.second /= divisor;
                 row.constant = -floor_div(-row.constant, divisor); // the sum is an integer
