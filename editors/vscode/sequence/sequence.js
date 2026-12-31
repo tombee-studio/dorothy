@@ -38,7 +38,7 @@ function nameOf(arg, handler) {
     if (!arg) return { prefix: '' };
     const [first, ...rest] = arg.tokens;
     if (first.kind === 'string') return rest.length ? { prefix: unquote(first.text) } : { exact: unquote(first.text) };
-    const isVar = first.text in handler.owner.vars || [...walk(handler.body)].some(i => i.type === 'var' && i.name === first.text);
+    const isVar = first.text in handler.owner.vars || handler.params.some(p => p.name === first.text) || [...walk(handler.body)].some(i => i.type === 'var' && i.name === first.text);
     if (first.kind === 'ident' && !rest.length && !isVar) return { exact: first.text };
     return { prefix: '' };
 }
@@ -49,6 +49,8 @@ const uniqueOwners = handlers => [...new Map(handlers.map(h => [h.owner.id, h.ow
 // test が真になる命令を、直接書いている on …
 const handlersUsing = (index, test) =>
     index.handlers.filter(h => [...walk(h.body)].some(i => i.type === 'command' && test(i, h)));
+
+const titleOf = h => h.event === null ? 'when (' + h.when + ')' : h.isCommand ? 'command ' + h.event.slice('command_'.length) : 'on ' + h.event;
 
 const findCommand = (index, name) => index.handlers.find(h => h.event === 'command_' + name);
 
@@ -170,7 +172,9 @@ function buildSequence(index, handler, depth) {
     }
     function run(body, current, level, stack) {
         const self = actorOf(current.owner);
-        const locals = new Set([...walk(current.body)].filter(i => i.type === 'var').map(i => i.name));
+        const locals = new Set([...current.params, ...[...walk(current.body)].filter(i => i.type === 'var')].map(i => i.name));
+        // target: slime の target.hp は、slime の値
+        const typeOf = name => (current.params.find(p => p.name === name && p.type) || { type: name }).type;
         for (let i = 0; i < body.length; i++) {
             const item = body[i];
             if (item.type === 'command') command(item, current, level, stack);
@@ -187,7 +191,7 @@ function buildSequence(index, handler, depth) {
                 // 同じ相手に続けて入れる値は、一本の矢印にまとめる
                 const group = [item];
                 while (name && body[i + 1] && body[i + 1].type === 'set' && split(body[i + 1].path)[0] === name) group.push(body[++i]);
-                const owner = name && name !== 'this' ? ownerOf(name, current.owner) : current.owner;
+                const owner = name && name !== 'this' ? ownerOf(typeOf(name), current.owner) : current.owner;
                 const label = group.length === 1 ? [split(item.path)[1], item.op, item.value].join(' ') : group.map(s => split(s.path)[1]).join(', ') + ' を設定';
                 message(self, owner ? actorOf(owner) : HOST, label, 'set');
             }
@@ -204,7 +208,7 @@ function buildSequence(index, handler, depth) {
     const together = handler.event === null || handler.event.startsWith('command_') ? [] : uniqueOwners(index.handlers.filter(h =>
         h.event === handler.event && h.owner.id !== handler.owner.id && dirOf(h.owner.path) === dirOf(handler.owner.path)));
     return {
-        title: handler.owner.name + ' ・ ' + (handler.event === null ? 'when (' + handler.when + ')' : 'on ' + handler.event),
+        title: handler.owner.name + ' ・ ' + titleOf(handler),
         // 同じできごとで動くほかの流れ。start はどのファイルにもあるので、同じファイルの中だけ
         note: together.filter(o => handler.event !== 'start' || o.path === handler.owner.path).map(o => o.name).join(', '),
         actors: order, rows,

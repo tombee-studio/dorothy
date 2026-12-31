@@ -7,7 +7,7 @@
 //   let table: MunchkinCommandTable = MunchkinCommandTable(MunchkinMessages());
 //   table.declareStandard();
 //   table.declare("shake", 1, 2, 0);              // @shake strength[, seconds];
-//   table.collect(source, path);                  // on command_... of each file
+//   table.collect(source, path);                  // commands and objects of each file
 //   if (table.settle() == 0) { return 1; }
 //   let check: MunchkinScriptChecker = MunchkinScriptChecker(path, table);
 //   if (check.run(source) == 0) { return 1; }
@@ -34,7 +34,7 @@ class MunchkinMessages {
         if (code == 5) { return "the block has no name"; }
         if (code == 6) { return "'{' is missing"; }
         if (code == 7) { return "'}' is missing"; }
-        if (code == 8) { return "only var, on and when can be written here (check that every { has its })"; }
+        if (code == 8) { return "only var, on, command and when can be written here (check that every { has its })"; }
         if (code == 9) { return "there is no event '" + detail + "'"; }
         if (code == 10) { return "the parameter has no name"; }
         if (code == 11) { return "')' is missing"; }
@@ -53,13 +53,22 @@ class MunchkinMessages {
         if (code == 24) { return "wrong number of arguments for @" + detail; }
         if (code == 25) { return "this loop never waits, so the game would stop"; }
         if (code == 26) { return "the string continues on the next line; check that it is closed with \""; }
-        if (code == 27) { return "@" + detail + " needs a number here, not a text"; }
+        if (code == 27) { return detail + " needs a number here, not a text"; }
         if (code == 28) { return "the text for @" + detail + " must be in \" \""; }
         if (code == 29) { return detail + "() can only be used in on command_..."; }
         if (code == 30) { return detail + "( must be followed by the number of the argument, 0 to 8"; }
         if (code == 31) { return "@" + detail + " already exists and cannot be defined again"; }
         if (code == 32) { return "@" + detail + " is defined twice"; }
         if (code == 33) { return "@" + detail + " calls itself"; }
+        if (code == 34) { return "unknown type '" + detail + "'"; }
+        if (code == 35) { return "the parameter '" + detail + "' needs a type"; }
+        if (code == 36) { return "the value after = of '" + detail + "' is missing"; }
+        if (code == 37) { return "'" + detail + "' needs a value after =, because a parameter before it has one"; }
+        if (code == 38) { return detail + "() reads an argument the command does not have"; }
+        if (code == 39) { return detail + " needs a text here, not a number"; }
+        if (code == 40) { return detail + " needs a whole number here"; }
+        if (code == 41) { return "wrong object: " + detail; }
+        if (code == 42) { return "there is no variable or component " + detail; }
         return "mistake " + mck_int_to_str(code) + " " + detail;
     }
 }
@@ -76,6 +85,10 @@ class MunchkinCommandSpec {
     // Kind of each argument: 0 unknown, 1 text, 2 number, 3 anything, and
     // whatever the host adds with declareArgument().
     var kinds: Array<int>;
+    // Declared type of each parameter, or "".
+    var types: Array<string>;
+    // 1 for `command name(...)`: only its parameters say what it takes.
+    var strict: int;
     var required: int; var most: int;
     // 1 if time may pass before the command ends.
     var waits: int;
@@ -83,9 +96,17 @@ class MunchkinCommandSpec {
     var calls: Array<string>; var functions: Array<string>;
     constructor(name: string, path: string, line: int) {
         this.name = name; this.path = path; this.line = line;
-        this.kinds = []; this.required = 0; this.most = 0; this.waits = 0;
+        this.kinds = []; this.types = []; this.strict = 0; this.required = 0; this.most = 0; this.waits = 0;
         this.calls = []; this.functions = [];
     }
+}
+
+// A scenario, entity or prefab. Each is also a type of parameters.
+class MunchkinObjectSpec {
+    var word: string; var name: string;
+    // Its variables and components.
+    var members: Array<string>;
+    constructor(word: string, name: string) { this.word = word; this.name = name; this.members = []; }
 }
 
 class MunchkinCommandTable {
@@ -94,10 +115,14 @@ class MunchkinCommandTable {
     var functions: Array<string>;
     // Functions that read an argument of a scripted command.
     var argNames: Array<string>; var argKinds: Array<int>;
+    // Types of the host, and what the scripts define.
+    var typeNames: Array<string>; var typeKinds: Array<int>;
+    var objects: Array<MunchkinObjectSpec>;
 
     constructor(messages: MunchkinMessages) {
         this.messages = messages;
         this.specs = []; this.functions = [];
+        this.typeNames = []; this.typeKinds = []; this.objects = [];
         this.argNames = ["arg_text", "arg_number", "arg"]; this.argKinds = [1, 2, 3];
     }
 
@@ -115,11 +140,14 @@ class MunchkinCommandTable {
     func declareFunction(name: string) { this.functions.push(name); }
     // A function like arg_text() that reads one argument as `kind` (4 or more).
     func declareArgument(function: string, kind: int) { this.argNames.push(function); this.argKinds.push(kind); }
+    // A type registered with registerType(). Arguments of this type reach
+    // onArgument() as `kind` (4 or more).
+    func declareType(name: string, kind: int) { this.typeNames.push(name); this.typeKinds.push(kind); }
     // registerMunchkinCoroutinePack
     func declareCoroutines() {
         this.declare("wait", 1, 1, 1); this.declare("wait_event", 1, 1, 1);
         this.declare("wait_signal", 1, 1, 1); this.declare("wait_until", 1, 1, 1);
-        this.declare("emit", 1, 2, 0); this.declare("focus", 0, 0, 0); this.declare("unfocus", 0, 0, 0);
+        this.declare("emit", 1, 9, 0); this.declare("focus", 0, 0, 0); this.declare("unfocus", 0, 0, 0);
         this.declare("stop_timeline", 1, 1, 0); this.declare("next_script", 1, 1, 1);
         this.declareFunction("emit"); this.declareFunction("event_count"); this.declareFunction("arg_count");
     }
@@ -138,34 +166,63 @@ class MunchkinCommandTable {
         mck_report(path, line, this.messages.text(code, detail));
         return 0;
     }
-    // Adds every `on command_<name>` of a file. Do this for all files that may
-    // call each other before checking any of them.
+    // Adds every command and object of a file. Do this for all files that may
+    // use each other before checking any of them.
     func collect(source: string, path: string) -> int {
         let lexer: MunchkinLexer = MunchkinLexer();
         var i: int = 0;
         lexer.tokenize(source);
-        while ((i + 1) < lexer.tokens.length) {
+        this.collectObjects(lexer.tokens);
+        while ((i + 2) < lexer.tokens.length) {
             let t: MunchkinToken = lexer.tokens[i];
             let next: MunchkinToken = lexer.tokens[i + 1];
+            let after: MunchkinToken = lexer.tokens[i + 2];
             if ((t.text == "on") * (t.kind == 1) * mck_has_prefix(next.text, "command_")) {
-                if (this.define(lexer.tokens, i + 1, path) == 0) { return 0; }
+                if (this.define(lexer.tokens, i + 1, path, 0) == 0) { return 0; }
+            }
+            if ((t.text == "command") * (t.kind == 1) * (next.kind == 1) * ((after.kind == 12) + (after.kind == 10))) {
+                if (this.define(lexer.tokens, i + 1, path, 1) == 0) { return 0; }
             }
             i = i + 1;
         }
         return 1;
     }
-    // Reads how a definition uses its arguments from its body.
-    func define(tokens: Array<MunchkinToken>, at: int, path: string) -> int {
+    func collectObjects(tokens: Array<MunchkinToken>) {
+        var i: int = 0; var depth: int = 0; var inside: int = 0;
+        while ((i + 1) < tokens.length) {
+            let t: MunchkinToken = tokens[i];
+            let next: MunchkinToken = tokens[i + 1];
+            if (t.kind == 10) { depth = depth + 1; }
+            if (t.kind == 11) { depth = depth - 1; if (depth <= 0) { depth = 0; inside = 0; } }
+            if ((t.kind == 1) * (next.kind == 1)) {
+                if ((depth == 0) * ((t.text == "scenario") + (t.text == "entity") + (t.text == "prefab"))) {
+                    this.objects.push(MunchkinObjectSpec(t.text, next.text));
+                    inside = 1;
+                }
+                if ((depth == 1) * inside * ((t.text == "var") + (t.text == "component"))) {
+                    var object: MunchkinObjectSpec = this.objects[this.objects.length - 1];
+                    object.members.push(next.text);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    // Reads what a command takes from its parameters and, for the older
+    // `on command_<name>`, from how its body uses arg().
+    func define(tokens: Array<MunchkinToken>, at: int, path: string, strict: int) -> int {
         let head: MunchkinToken = tokens[at];
-        let name: string = mck_substr(head.text, 8, mck_str_len(head.text) - 8);
+        var name: string = head.text;
+        if (strict == 0) { name = mck_substr(head.text, 8, mck_str_len(head.text) - 8); }
         let old: int = this.find(name);
-        let spec: MunchkinCommandSpec = MunchkinCommandSpec(name, path, head.line);
+        var spec: MunchkinCommandSpec = MunchkinCommandSpec(name, path, head.line);
+        spec.strict = strict;
         var i: int = at + 1; var depth: int = 0; var open: int = 1;
         if (old >= 0) {
             let first: MunchkinCommandSpec = this.specs[old];
             if (first.path == "") { return this.fail(path, head.line, 31, name); }
             return this.fail(path, head.line, 32, name);
         }
+        this.readParameters(spec, tokens, i);
         while (open * (i < tokens.length)) {
             let t: MunchkinToken = tokens[i];
             if (t.kind == 10) { depth = depth + 1; }
@@ -177,6 +234,33 @@ class MunchkinCommandTable {
         this.specs.push(spec);
         return 1;
     }
+    // `(name: type = value, ...)`; mistakes in it are left to the checker.
+    func readParameters(target: MunchkinCommandSpec, tokens: Array<MunchkinToken>, at: int) {
+        var spec: MunchkinCommandSpec = target;
+        var i: int = at; var depth: int = 0; var first: int = 0;
+        let open: MunchkinToken = tokens[at];
+        if (open.kind != 12) { return 0; }
+        while ((i + 2) < tokens.length) {
+            let t: MunchkinToken = tokens[i];
+            let colon: MunchkinToken = tokens[i + 1];
+            let word: MunchkinToken = tokens[i + 2];
+            if ((t.kind == 10) + (t.kind == 0)) { return 0; }
+            if ((t.kind == 1) * (depth == 1) * first) {
+                if (colon.kind == 16) {
+                    spec.types.push(word.text); spec.kinds.push(this.kindOfType(word.text));
+                } else { spec.types.push(""); spec.kinds.push(3); }
+                spec.most = spec.kinds.length;
+                // Without a type, `on` takes whatever it gets.
+                if (spec.strict + (colon.kind == 16)) { spec.required = spec.most; }
+            }
+            first = 0;
+            if ((t.kind == 12) + (t.kind == 14)) { depth = depth + 1; first = depth == 1; }
+            if ((t.kind == 13) + (t.kind == 15)) { depth = depth - 1; if (depth <= 0) { return 0; } }
+            if ((t.kind == 18) * (depth == 1)) { first = 1; }
+            if ((t.kind == 20) * (depth == 1) * (spec.required == spec.most)) { spec.required = spec.most - 1; }
+            i = i + 1;
+        }
+    }
     func readCall(target: MunchkinCommandSpec, tokens: Array<MunchkinToken>, at: int) {
         var spec: MunchkinCommandSpec = target;
         let function: MunchkinToken = tokens[at];
@@ -187,6 +271,10 @@ class MunchkinCommandTable {
         let index: int = number.intVal;
         if (open.kind != 12) { return 0; }
         spec.functions.push(function.text);
+        if (spec.strict) {
+            if ((kind > 3) * (number.kind == 2) * (index < spec.kinds.length)) { spec.kinds[index] = kind; }
+            return 0;
+        }
         if ((kind == 0) + (number.kind != 2) + (index > 8)) { return 0; }
         while (spec.kinds.length <= index) { spec.kinds.push(0); }
         if (spec.kinds[index] == 0) { spec.kinds[index] = kind; }
@@ -231,7 +319,7 @@ class MunchkinCommandTable {
         }
         return -1;
     }
-    // 1 if a script defines it with on command_...
+    // 1 if a script defines it.
     func isScripted(name: string) -> int {
         let at: int = this.find(name);
         if (at < 0) { return 0; }
@@ -250,6 +338,72 @@ class MunchkinCommandTable {
         let spec: MunchkinCommandSpec = this.specs[at];
         if (argument >= spec.kinds.length) { return 0; }
         return spec.kinds[argument];
+    }
+    func typeOf(name: string, argument: int) -> string {
+        let at: int = this.find(name);
+        if (at < 0) { return ""; }
+        let spec: MunchkinCommandSpec = this.specs[at];
+        if (argument >= spec.types.length) { return ""; }
+        return spec.types[argument];
+    }
+    func objectAt(name: string) -> int {
+        var i: int = 0;
+        while (i < this.objects.length) {
+            let object: MunchkinObjectSpec = this.objects[i];
+            if (object.name == name) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+    func isObjectType(type: string) -> int { return (type == "entity") + (this.objectAt(type) >= 0) > 0; }
+    func knowsType(type: string) -> int {
+        return ((mck_param_type(type) != 6) + this.isObjectType(type) + mck_str_in(this.typeNames, type)) > 0;
+    }
+    // 1 text, 2 number, 3 anything, or the kind given to declareType().
+    func kindOfType(type: string) -> int {
+        var i: int = 0;
+        let basic: int = mck_param_type(type);
+        if (basic == 1) { return 1; }
+        if ((basic > 1) * (basic < 6)) { return 2; }
+        while (i < this.typeNames.length) {
+            if (this.typeNames[i] == type) { return this.typeKinds[i]; }
+            i = i + 1;
+        }
+        return 3;
+    }
+    // 1 if `name` can be an instance of the type: itself, or `slime_3`.
+    func isInstanceOf(name: string, type: string) -> int {
+        var i: int = 0;
+        if (name == "this") { return 1; }
+        while (i < this.objects.length) {
+            let object: MunchkinObjectSpec = this.objects[i];
+            if ((object.name == type) + ((type == "entity") * (object.word != "scenario"))) {
+                if (object.word == "prefab") {
+                    if (mck_is_numbered_name(name, object.name)) { return 1; }
+                } else { if (object.name == name) { return 1; } }
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func hasMember(type: string, name: string) -> int {
+        var i: int = 0;
+        while (i < this.objects.length) {
+            let object: MunchkinObjectSpec = this.objects[i];
+            if ((object.name == type) * mck_str_in(object.members, name)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    // 1 if any object has a variable or component with this name.
+    func isMemberName(name: string) -> int {
+        var i: int = 0;
+        while (i < this.objects.length) {
+            let object: MunchkinObjectSpec = this.objects[i];
+            if (mck_str_in(object.members, name)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
     }
     // 0 if the function does not read an argument.
     func argumentKind(function: string) -> int {
@@ -299,9 +453,13 @@ class MunchkinScriptChecker {
     var failed: int; var error: string;
     // Names of the scenarios, entities and prefabs.
     var names: Array<string>;
-    // Name after `on` of the handler being read, or "".
+    // Name after `on` of the handler being read, or "". `command go()` is
+    // "command_go", like `on command_go`.
     var event: string;
-    // Every `owner.key = value`.
+    // Parameters of the handler being read, with their types. `strict` is 1 in
+    // `command name(...)`.
+    var paramNames: Array<string>; var paramTypes: Array<string>; var strict: int;
+    // Every `owner.key = value`, except where owner is a parameter.
     var setOwners: Array<string>; var setKeys: Array<string>; var setLines: Array<int>;
     // 1 if what was read since it was last cleared can let time pass.
     var waits: int;
@@ -324,6 +482,7 @@ class MunchkinScriptChecker {
 
     constructor(path: string, table: MunchkinCommandTable) {
         this.table = table; this.path = path; this.tokens = []; this.error = ""; this.names = []; this.event = "";
+        this.paramNames = []; this.paramTypes = []; this.strict = 0;
         this.setOwners = []; this.setKeys = []; this.setLines = []; this.starts = [];
         this.pos = 0; this.failed = 0; this.waits = 0; this.commas = 0; this.length = 0;
         this.scenariosOnly = 0; this.everyLoopWaits = 0; this.quotedText = 0; this.oneLineStrings = 0;
@@ -335,7 +494,7 @@ class MunchkinScriptChecker {
     // `on <name>`, command_... included; the current token is the name.
     func allowsEvent(name: string) -> int { return 1; }
     func allowsFunction(name: string) -> int { return this.table.knowsFunction(name); }
-    // `on event(param)`; the current token is the "(".
+    // `on event(param)` with at least one parameter; the current token is "(".
     func onParameter() {}
     // After a scenario with `handlers` handlers.
     func onScenarioEnd(name: string, handlers: int) {}
@@ -428,7 +587,7 @@ class MunchkinScriptChecker {
         let word: string = this.text();
         if (this.kind() == 0) { this.fail(7, ""); return 0; }
         if (word == "var") { this.variable(); return 0; }
-        if (word == "on") { this.handler(); return 1; }
+        if ((word == "on") + (word == "command")) { this.handler(); return 1; }
         if (this.scenariosOnly == 0) {
             if (word == "when") { this.step(); this.condition(); this.body(); return 0; }
             if (word == "component") { this.step(); this.expect(1, 5); this.skipBraces(); return 0; }
@@ -441,20 +600,103 @@ class MunchkinScriptChecker {
         this.fail(8, "");
         return 0;
     }
+    // `on event(params) { ... }` or `command name(params) { ... }`. The
+    // parentheses can be left out when there are no parameters.
     func handler() {
+        this.strict = this.text() == "command";
+        this.paramNames = []; this.paramTypes = [];
         this.step();
         this.event = this.text();
-        if ((this.kind() != 1) * (this.kind() != 4)) { this.fail(9, this.event); return 0; }
+        if ((this.kind() != 1) * ((this.kind() != 4) + this.strict)) { this.fail(9, this.event); return 0; }
+        if (this.strict) { this.event = "command_" + this.event; }
         if (this.allowsEvent(this.event) == 0) { this.fail(9, this.event); }
         this.step();
         if ((this.kind() == 12) * (this.failed == 0)) {
-            this.onParameter();
+            if ((this.strict == 0) * (this.nextKind() != 13)) { this.onParameter(); }
             this.step();
-            if (this.kind() != 13) { this.expect(1, 10); }
-            this.expect(13, 11);
+            this.parameters();
         }
         this.body();
-        this.event = "";
+        this.event = ""; this.strict = 0;
+        this.paramNames = []; this.paramTypes = [];
+    }
+    // Reads up to and including the ")".
+    func parameters() {
+        var optional: int = 0; var name: string = ""; var type: string = "";
+        while ((this.kind() != 13) * (this.failed == 0)) {
+            name = this.text(); type = "";
+            if (this.kind() != 1) { this.fail(10, ""); return 0; }
+            if (mck_str_in(this.paramNames, name)) { this.fail(4, name); return 0; }
+            this.step();
+            if (this.kind() == 16) {
+                this.step();
+                type = this.text();
+                if (this.kind() != 1) { this.fail(16, ""); return 0; }
+                if (this.table.knowsType(type) == 0) { this.fail(34, type); return 0; }
+                this.step();
+            } else { if (this.strict) { this.fail(35, name); return 0; } }
+            if (this.kind() == 20) { optional = 1; this.step(); this.defaultValue(name, type); }
+            else { if (optional) { this.fail(37, name); return 0; } }
+            this.paramNames.push(name); this.paramTypes.push(type);
+            if (this.kind() == 18) {
+                this.step();
+                if (this.kind() == 13) { this.fail(10, ""); }
+            } else { if (this.kind() != 13) { this.fail(11, ""); } }
+        }
+        this.expect(13, 11);
+    }
+    // Reads up to the "," or ")" after the value.
+    func defaultValue(name: string, type: string) {
+        let first: int = this.pos;
+        var depth: int = 0; var kind: int = this.kind();
+        while (this.failed == 0) {
+            kind = this.kind();
+            if ((depth == 0) * ((kind == 13) + (kind == 18))) {
+                if (this.pos == first) { this.fail(36, name); }
+                if (this.pos == (first + 1)) { this.fits(name, type, first); }
+                return 0;
+            }
+            if ((kind == 0) + (kind == 5) + (kind == 10) + (kind == 11) + (kind == 17)) { this.fail(11, ""); return 0; }
+            if ((kind == 1) * (this.nextKind() == 12)) { this.call(); }
+            if ((kind == 12) + (kind == 14)) { depth = depth + 1; }
+            if ((kind == 13) + (kind == 15)) { depth = depth - 1; }
+            this.step();
+        }
+    }
+    // Reports the single token at `index` if it cannot be a value of the type.
+    func fits(who: string, type: string, index: int) {
+        let t: MunchkinToken = this.at(index);
+        let basic: int = mck_param_type(type);
+        let number: int = (t.kind == 2) + (t.kind == 3);
+        if (type == "") { return 0; }
+        if ((basic == 1) * number) { this.failAt(t.line, 39, who); return 0; }
+        if ((basic == 3) * (t.kind == 3)) { this.failAt(t.line, 40, who); return 0; }
+        if ((basic > 1) * (basic < 6) * (t.kind == 4)) { this.failAt(t.line, 27, who); return 0; }
+        if ((basic != 6) + (this.table.isObjectType(type) == 0)) { return 0; }
+        // A bare name is only checked if it cannot be a variable.
+        if (t.kind == 1) {
+            if ((this.table.objectAt(t.text) < 0) + this.table.isMemberName(t.text) + mck_str_in(this.paramNames, t.text)) { return 0; }
+        }
+        if (this.table.isInstanceOf(t.text, type) == 0) { this.failAt(t.line, 41, who + " needs a " + type + ", and '" + t.text + "' is not one"); }
+    }
+    // `target.hp`, where target is a parameter holding an object.
+    func reference() {
+        let key: MunchkinToken = this.at(this.pos + 2);
+        let type: string = this.objectType(this.text());
+        if ((type == "") + (type == "entity")) { return 0; }
+        if (this.table.hasMember(type, key.text) == 0) { this.fail(42, "'" + key.text + "' in " + type); }
+    }
+    // Type of a parameter that holds an object, or "".
+    func objectType(name: string) -> string {
+        var i: int = 0;
+        while (i < this.paramNames.length) {
+            if (this.paramNames[i] == name) {
+                if (this.table.isObjectType(this.paramTypes[i])) { return this.paramTypes[i]; }
+                return "";
+            }
+            i = i + 1;
+        }
+        return "";
     }
     func body() {
         this.expect(10, 6);
@@ -484,7 +726,9 @@ class MunchkinScriptChecker {
         let word: string = this.text();
         if (this.nextKind() == 19) {
             let key: MunchkinToken = this.at(this.pos + 2);
-            this.setOwners.push(word); this.setKeys.push(key.text); this.setLines.push(this.line());
+            if (this.objectType(word) == "") {
+                this.setOwners.push(word); this.setKeys.push(key.text); this.setLines.push(this.line());
+            } else { this.reference(); }
         }
         while ((this.kind() == 1) + (this.kind() == 19)) { this.step(); }
         if ((this.kind() < 20) + (this.kind() > 24)) { this.fail(14, word); return 0; }
@@ -550,6 +794,10 @@ class MunchkinScriptChecker {
                 return 0;
             }
             if ((kind == 1) * (this.nextKind() == 12)) { this.call(); }
+            if ((kind == 1) * (this.nextKind() == 19)) {
+                let before: MunchkinToken = this.at(this.pos - 1);
+                if (before.kind != 19) { this.reference(); }
+            }
             if (kind == 20) { this.fail(21, ""); return 0; }
             if (kind == 12) { depth = depth + 1; }
             if (kind == 13) { depth = depth - 1; }
@@ -565,7 +813,8 @@ class MunchkinScriptChecker {
         if (this.allowsFunction(name) == 0) { this.fail(13, name); return 0; }
         if (this.table.argumentKind(name) == 0) { return 0; }
         if (mck_has_prefix(this.event, "command_") == 0) { this.fail(29, name); return 0; }
-        if ((number.kind != 2) + (number.intVal > 8)) { this.fail(30, name); }
+        if ((number.kind != 2) + (number.intVal > 8)) { this.fail(30, name); return 0; }
+        if (this.strict * (number.intVal >= this.paramNames.length)) { this.fail(38, name); }
     }
 
     func command() {
@@ -594,7 +843,8 @@ class MunchkinScriptChecker {
             single = (after.kind == 18) + (after.kind == 17);
             kind = this.table.kindOf(command, i);
             if ((kind == 1) * single * (t.kind == 1) * this.quotedText) { this.failAt(t.line, 28, command); }
-            if ((kind == 2) * single * (t.kind == 4)) { this.failAt(t.line, 27, command); }
+            if ((kind == 2) * single * (t.kind == 4)) { this.failAt(t.line, 27, "@" + command); }
+            if (single) { this.fits("@" + command, this.table.typeOf(command, i), places[i]); }
             this.onArgument(command, kind, places[i], single);
             i = i + 1;
         }

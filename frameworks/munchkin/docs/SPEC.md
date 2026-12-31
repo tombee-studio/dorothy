@@ -66,8 +66,8 @@ flowchart TD
 | :--- | :--- | :--- |
 | **トップレベル宣言** | `ui`, `entity`, `prefab`, `scenario`, `func` | UI定義、エンティティ定義、動的生成ひな形定義、シナリオ定義、補助関数 |
 | **ECS・参照** | `use`, `this` | Glinda Component の装着、自インスタンス参照 |
-| **イベント・トリガー** | `on`, `when`, `emit` | イベントハンドラ定義、条件割り込みトリガー、イベント発行 |
-| **変数・型** | `var`, `let`, `int`, `float`, `string`, `bool` | 変数・定数宣言および基本型 |
+| **イベント・トリガー** | `on`, `command`, `when`, `emit` | イベントハンドラ定義、命令の定義、条件割り込みトリガー、イベント発行 |
+| **変数・型** | `var`, `let`, `int`, `float`, `number`, `string`, `bool` | 変数・定数宣言および基本型 |
 | **制御構文** | `if`, `else`, `for`, `while`, `loop`, `return` | 条件分岐およびループ制御 |
 | **リテラル** | `true`, `false`, `null` | 真偽値および null |
 
@@ -230,31 +230,75 @@ scenario tutorial {
 | `@wait_signal 名前` | 上に加え、その流れがほかの命令で止まっている間に起きていた時も、すぐ進む。何度起きていても届くのは 1 回 |
 | `@wait_until 条件` | 条件が成り立った時 |
 
-### 4.5 `on command_<名前>`（スクリプトで定義する命令）
+### 4.5 `command`（スクリプトで定義する命令）
 
 ```munchkin
 scenario captions {
-    var seconds: float = 4.0;
+    var usual: float = 4.0;
 
     // @say "文", 秒;
-    on command_say {
-        hud.caption = arg_text(0);
-        @wait arg_number(1, seconds);
+    command say(text: string, seconds: number = usual) {
+        hud.caption = text;
+        @wait seconds;
     }
 }
 
 scenario main {
-    on start {
+    on start() {
         @say "聞こえるか";
         @say "こっちだ", 1.5;
     }
 }
 ```
 
-- `on command_say { … }` を書くと、どの流れからも `@say` で呼べます。中で待てば、呼んだ側もそこで待ちます。
-- 引数は 0 番から数えます。2 つ目の値は省略時の値です。`arg(i)` はそのまま、`arg_text(i)` は文字列、`arg_number(i)` は数、`arg_count()` は個数です。
+- `command say(…) { … }` を書くと、どの流れからも `@say` で呼べます。中で待てば、呼んだ側もそこで待ちます。
+- 書ける場所は `on` と同じです。中の `this` は、命令を定義した側のインスタンスです。
+- 引数には型が必要です（4.6）。戻り値はありません。
+- 引数の数が合わない呼び出しは、警告を出して実行しません。
+- イベントでは動きません。`emit "say"` と `@say` は別のものです。
 - ホストが登録した同じ名前の命令があれば、そちらを使い、警告を出します。定義が 2 つあれば先のものを使います。
 - 呼び出しの入れ子は 32 段までです。
+- `command` は宣言の位置でだけ特別な意味を持ちます。変数などの名前にも使えます。
+
+以前の書き方 `on command_say { … }` も動きますが、新しいスクリプトでは使いません。引数は `arg(i)`（そのまま）、`arg_text(i)`（文字列）、`arg_number(i)`（数）で 0 番から読みます。2 つ目の値は省略時の値で、`arg_count()` は個数です。
+
+### 4.6 `on` と `command` の引数
+
+```ebnf
+handler = ( "on" | "command" ) 名前 [ "(" [ 引数 { "," 引数 } ] ")" ] "{" 文 "}" ;
+引数    = 名前 [ ":" 型 ] [ "=" 省略時の値 ] ;
+```
+
+```munchkin
+scenario battle {
+    on hit(target: slime, amount: number, critical: bool = false) {
+        if (critical) { amount *= 2; }
+        target.hp -= amount;
+    }
+    on start() { @emit "hit", slime_1, 3; }
+}
+```
+
+- 引数がない時だけ `()` を省略できます。`on start { … }` と `on start() { … }` は同じです。
+- 引数はその流れだけの変数で、同じ名前の変数より優先します。
+- 省略時の値には式を書けます。それより前の引数も使えます。省略できる引数は後ろにまとめます。
+- `on` では型を省略できます（`on update(dt)`）。型のない引数は、値をそのまま受け取ります。
+- `@emit "名前", 値, 値, …` と `emit("名前", 値, 値, …)` で、いくつでも値を渡せます。余った値は無視します。足りない値は、省略時の値か、型の初期値（`0`・`""`・`false`）になり、後者は警告します。
+
+| 型 | 受け取る値 | 合わない値 |
+| :--- | :--- | :--- |
+| `string` | 文字列 | 警告して変換する |
+| `number` | 整数と小数 | 警告して変換する |
+| `int` | 整数 | 警告して変換する（小数は切り捨て） |
+| `float` | 小数。整数は小数になる | 警告して変換する |
+| `bool` | `true` / `false`、数 | 警告して変換する |
+| `entity` | 生存中の entity（`prefab` から作ったものを含む） | 下を参照 |
+| `entity` / `prefab` / `scenario` の名前 | その生存中のインスタンス | 下を参照 |
+| ホストが登録した名前（5.2 の `registerType`） | ホストが認めた値 | 下を参照 |
+
+下の 3 つは変換できないので、合わない値を渡すと、`command` は警告して実行せず、`on` は空の値を受け取って警告します。名前が重なった時は、表の上にあるものを優先します。
+
+オブジェクトの引数に入るのは、インスタンスの名前です。`target.hp` や `target.Transform.x` で、その値を読み書きできます。呼ぶ側では `this` で自分を渡せます。
 
 ---
 
@@ -284,8 +328,9 @@ abstract class MunchkinCommand {
 | `getInstanceVar(inst, key)` / `setInstanceVar(inst, key, val)` | パスを分解せず、インスタンス名と変数名で直接読み書きします。 |
 | `warnings` / `warningCount()` | コンパイル時・実行時の警告一覧。 |
 | `syncInstance(name, from)` | 別のランタイムのインスタンス `from` から、同じ名前の変数を写します。変わった数を返します。 |
-| `importCommands(from)` | 別のランタイムのスクリプトが `on command_…` で定義した命令を、このランタイムから呼べるようにします。中身は元のランタイムで動きます。 |
-| `emitWith(name, value)` / `recordEvent(name)` | イベントを値つきで起こす / ハンドラを動かさず、`@wait_event`・`@wait_signal`・`event_count()` にだけ伝える。 |
+| `importCommands(from)` | 別のランタイムのスクリプトが `command …` で定義した命令を、このランタイムから呼べるようにします。中身は元のランタイムで動きます。 |
+| `registerType(name, type)` | 引数の型を足します。`MunchkinType` を継承し、`accepts(value)` で受け取れる値なら 1 を返します。スクリプトを読む前に登録します。 |
+| `emitWith(name, value)` / `emitAll(name, values)` / `recordEvent(name)` | イベントを値つきで起こす / 値をいくつでも渡す / ハンドラを動かさず、`@wait_event`・`@wait_signal`・`event_count()` にだけ伝える。 |
 | `stepFibers(dt)` | 待っている流れだけを進めます。`on start` や UI を自分で動かすホスト用です。 |
 | `paused`、`focusOwner` | 1 なら全体を止める / 空でなければ、その `scenario`（または entity）の流れだけを進める。 |
 | `pendingScript`、`hostSwitchesScripts` | `@next_script` で頼まれた名前 / 1 ならランタイムは切り替えず、ホストに任せる。 |
@@ -303,7 +348,7 @@ abstract class MunchkinCommand {
 | **Command** | `@wait(frames)` | 指定フレーム数の間タイムラインをサスペンド |
 | **Command** | `@wait_event(event_name)` | 指定イベントが `emit` されるまでタイムラインをサスペンド |
 | **Command** | `@wait_signal(event_name)` | `@wait_event` と同じ。ほかの命令を待つ間に起きたイベントも届く（4.4） |
-| **Command** | `@emit(event_name, value)` | イベントを起こす。`value` は省略でき、`on 名前(引数)` で受け取る |
+| **Command** | `@emit(event_name, values...)` | イベントを起こす。値はいくつでも渡せ、`on 名前(引数)` で受け取る |
 | **Command** | `@focus()` / `@unfocus()` | この流れの `scenario` 以外を止める / 再開する |
 | **Command** | `@next_script(name)` | フレームの終わりに `<scriptDir><name>.mck` へ切り替える |
 | **Command** | `@wait_until(cond_expr)` | 条件式が真（非0）になるまで毎フレーム評価してサスペンド |
@@ -312,7 +357,7 @@ abstract class MunchkinCommand {
 | **Command** | `@quit_app()` | アプリケーションループを終了 |
 | **Function** | `key_down(key_name)` | キー入力状態を取得 (`"LEFT"`, `"RIGHT"`, `"A"`, `"D"`, `"SPACE"` 等) |
 | **Function** | `event_count(event_name)` | スクリプトを読んでから、イベントが起きた回数 |
-| **Function** | `arg(i, 省略時)`, `arg_text`, `arg_number`, `arg_count()` | スクリプトで定義した命令の引数（4.5） |
+| **Function** | `arg(i, 省略時)`, `arg_text`, `arg_number`, `arg_count()` | 以前の書き方で定義した命令の引数（4.5） |
 | **Function** | `collides(ent_a, ent_b)` | 2つの Entity の `Transform` 矩形間の衝突判定 (AABB) |
 | **Function** | `count_tag(tag_name)` | 指定 `Tag` を持つアクティブな Entity 数を取得 |
 | **Function** | `abs(x)`, `min(a, b)`, `max(a, b)`, `clamp(v, lo, hi)` | 数学ユーティリティ関数 |
@@ -324,7 +369,9 @@ abstract class MunchkinCommand {
 
 コンパイラは理解できない部分を読み飛ばします。`MunchkinScriptChecker` は動かす前に厳密に読み、最初の間違いを `ファイル:行: 説明` で表示します。
 
-- `MunchkinCommandTable` に使える命令を登録します。標準のものは `declareStandard()`、ホストのものは `declare(名前, 最小, 最大, 待つか)`、スクリプトで定義したものは `collect(source, path)` と `settle()` です。
+- `MunchkinCommandTable` に使える命令を登録します。標準のものは `declareStandard()`、ホストのものは `declare(名前, 最小, 最大, 待つか)`、スクリプトで定義した命令とオブジェクトは `collect(source, path)` と `settle()` です。
+- `declareType(名前, 種類)` で、ホストが登録した型を足します。種類は 4 以上の数で、`onArgument` に届きます。
+- 引数の数と型、オブジェクトの名前、`target.hp` の `hp` があるかも調べます。変数を渡した時の中身は、実行時に調べます。
 - `MunchkinScriptChecker` を継承すると、使えるイベント名や引数の決まりを足せます。
 - 説明の文章は `MunchkinMessages` を継承して差し替えられます。
 
@@ -341,11 +388,11 @@ SDL2_ttf が必要です。`MunchkinTextBridgeComponent` は `MunchkinBridgeComp
 
 ### 6.1 セクション構造
 
-1. **Header**: Magic `"MCKB"` (`0x4D434B42`), Format Version (`1`), 各テーブルの要素数
+1. **Header**: Magic `"MCKB"` (`0x4D434B42`), Format Version (`2`。`1` も読めます), 各テーブルの要素数
 2. **Symbol & String Pool**: 識別子・文字列リテラルテーブル
 3. **UI Node Table**: フラット化されたUIノード定義とバインディング式エントリーPC
 4. **Entity & Prefab Blueprint Table**: コンポーネント装着定義、初期変数定義
-5. **Event & When Trigger Table**: イベントハンドラ・条件トリガーのエントリーPC
+5. **Event & When Trigger Table**: イベントハンドラ・`command`・条件トリガーのエントリーPCと、引数の名前・型・省略時の値
 6. **Bytecode Section**: 固定長オペコード＆オペランド配列 (`PUSH_INT`, `PUSH_STR`, `LOAD_PROP`, `STORE_PROP`, `ADD`..`MOD`, `EQ`..`GE`, `JMP`, `JMP_IF_FALSE`, `EMIT`, `EXEC_CMD`, `CALL_FN`, `HALT`)
 
 ---

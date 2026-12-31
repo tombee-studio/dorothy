@@ -31,17 +31,17 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - Top-level declarations (`ui`, `entity`, `prefab`, `scenario`, `func`) and their names
   - UI widgets (`panel`, `box`, `vstack`, `hstack`, `label`, `button`, `progress_bar`, `spacer`, `image`) and node names, plus host-registered widgets written as `<widget> <name> {`
   - `component` / `use` with Glinda component names (`Transform`, `RectRenderer`, ...)
-  - Event triggers: `on start`, `on update(dt)`, `on click`, `on "event_name"`, `when (...)`, `emit`
+  - Commands and event triggers with typed parameters: `command say(text: string)`, `on hit(target: brick, n: number = 1)`, `on start`, `on update(dt)`, `on click`, `on "event_name"`, `when (...)`, `emit`
   - `@` commands — the Glinda standard set (`@wait`, `@wait_event`, `@wait_signal`, `@wait_until`, `@tween`, `@show_ui`, `@hide_ui`, `@spawn`, `@destroy`, `@stop_timeline`, ...) and any custom command
   - Block properties (`pos:`, `text:`, `tag:` ...) and named arguments (`to: 160`, `duration: 40`)
   - Standard functions (`key_down`, `collides`, `count_tag`, `abs`, `min`, `max`, `clamp`, `rgb`, `rgba`), easing names (`ease_*`)
-  - Dot paths (`this.Transform.x`, `ui.<ui>.<node>.<prop>`), `var` / `let` with `int` / `float` / `string` / `bool`
+  - Dot paths (`this.Transform.x`, `ui.<ui>.<node>.<prop>`), `var` / `let` with `int` / `float` / `number` / `string` / `bool`
   - Strings with `\"` `\\` `\n` `\t` `\r` escapes, `//` and `#` line comments, compound assignment operators
 - **Code Snippets & Autocompletion** (type the first letters, then `Tab` moves between the fields):
   - **`@` commands**: `@wait`, `@wait_event`, `@wait_signal`, `@wait_until`, `@emit`, `@focus`, `@unfocus`, `@stop_timeline`, `@next_script`, `@tween`, `@show_ui`, `@hide_ui`, `@spawn`, `@destroy`
-  - **Your own commands**: every `on command_<name>` in the open folder is offered as `@<name>`, with fields for the arguments it needs and the `//` comment above it as its description
+  - **Your own commands**: every `command <name>(...)` (and the older `on command_<name>`) in the open folder is offered as `@<name>`, with fields for the arguments it needs and the `//` comment above it as its description
   - **Blocks**: `ui`, `scenario`, `entity`, `prefab`, `component-transform`, `component-rect`
-  - **Handlers**: `on`, `on-start`, `on-update`, `on-click`, `on-command`, `when`
+  - **Handlers**: `on`, `on-start`, `on-update`, `on-click`, `command`, `when`
   - **Widgets**: `panel`, `box`, `vstack`, `hstack`, `label`, `button`, `progress_bar`
   - **Statements**: `var`, `if`, `ifelse`, `while`, `for`
   - **Functions**: `emit`, `key_down`, `collides`, `count_tag`, `clamp`, `abs`, `event_count`, `arg`, `arg_text`, `arg_number`, `arg_count`
@@ -50,7 +50,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
 
 #### Sequence diagrams
 
-- Hover an `on …` / `when (…)` line, or an `@command` defined in `.mck` as `on command_<name>`.
+- Hover an `on …` / `when (…)` line, or an `@command` defined in `.mck` as `command <name>(...)` or `on command_<name>`.
 - For large diagrams, click 「横に大きく表示する」 in the hover or the button at the top right of the editor. The side view follows the text cursor and reflects unsaved edits.
 
 | In the diagram | Meaning |
@@ -58,13 +58,13 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
 | Filled arrowhead | A command call or a value change |
 | Orange arrow, open head | An event. The receiver runs as its own flow; the sender does not wait |
 | Blue dashed arrow | `@wait…`: the flow stops here until it happens |
-| Gray dashed arrow | Return from an `on command_…` handler |
+| Gray dashed arrow | Return from a `command …` |
 | `opt` / `alt` / `loop` | `if` / `if … else` / `while` and `for` |
 | Dorothy | Commands that are not defined in `.mck` |
 
 - Diagrams are built from the source, not from a run. For names decided at run time, such as `@emit "examine_" + target`, every matching handler is shown.
 - Function calls inside expressions and assignments to local `var`s are left out. Handlers started by `emit` are not expanded; hover them to see their contents.
-- `mckSequence.depth` (default 1) sets how many levels of `on command_…` are expanded.
+- `mckSequence.depth` (default 1) sets how many levels of `command …` are expanded.
 - Some conventions come from The Snowshed: `@record` → `@wait_examine`, `@play_from` → `@wait_hear`, `on press_…`, and a `rules` list in `settings.mck` that limits which files in `rules/` are used.
 - Tests: `npm test` in `editors/vscode`.
 

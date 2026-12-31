@@ -78,27 +78,68 @@
       }
     },
     "event-handler": {
-      "comment": "on start / on update(dt) / on click / on \"event\"",
+      "comment": "on start / on update(dt) / on hit(target: brick, n: number = 1) / command say(text: string)",
       "patterns": [
         {
-          "match": "\\b(on)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?:(\\()\\s*([A-Za-z_][A-Za-z0-9_]*(?:\\s*,\\s*[A-Za-z_][A-Za-z0-9_]*)*)?\\s*(\\)))?",
-          "captures": {
-            "1": { "name": "keyword.control.trigger.on.munchkin" },
+          "begin": "\\b(on|command)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+          "beginCaptures": {
+            "1": { "name": "keyword.control.trigger.$1.munchkin" },
             "2": { "name": "entity.name.function.event.munchkin" },
-            "3": { "name": "punctuation.definition.parameters.begin.munchkin" },
-            "4": {
+            "3": { "name": "punctuation.definition.parameters.begin.munchkin" }
+          },
+          "end": "\\)|(?=\\{)",
+          "endCaptures": { "0": { "name": "punctuation.definition.parameters.end.munchkin" } },
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "match": "([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*(?:(string|number|int|float|bool)\\b|([A-Za-z_][A-Za-z0-9_]*))?",
+              "captures": {
+                "1": { "name": "variable.parameter.munchkin" },
+                "2": { "name": "punctuation.separator.key-value.munchkin" },
+                "3": { "name": "support.type.primitive.munchkin" },
+                "4": { "name": "entity.name.type.munchkin" }
+              }
+            },
+            {
+              "begin": "=",
+              "beginCaptures": { "0": { "name": "keyword.operator.assignment.munchkin" } },
+              "end": "(?=[,){])",
               "patterns": [
-                { "match": "[A-Za-z_][A-Za-z0-9_]*", "name": "variable.parameter.munchkin" },
-                { "match": ",", "name": "punctuation.separator.parameter.munchkin" }
+                { "include": "#strings" },
+                { "include": "#constants" },
+                { "include": "#parameter-parens" },
+                { "include": "#member-access" },
+                { "include": "#numbers" },
+                { "include": "#operators" }
               ]
             },
-            "5": { "name": "punctuation.definition.parameters.end.munchkin" }
+            { "match": "[A-Za-z_][A-Za-z0-9_]*", "name": "variable.parameter.munchkin" },
+            { "match": ",", "name": "punctuation.separator.parameter.munchkin" }
+          ]
+        },
+        {
+          "match": "\\b(on|command)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:\\{|$))",
+          "captures": {
+            "1": { "name": "keyword.control.trigger.$1.munchkin" },
+            "2": { "name": "entity.name.function.event.munchkin" }
           }
         },
         {
           "match": "\\b(on)\\b",
           "name": "keyword.control.trigger.on.munchkin"
         }
+      ]
+    },
+    "parameter-parens": {
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [
+        { "include": "#parameter-parens" },
+        { "include": "#strings" },
+        { "include": "#constants" },
+        { "include": "#numbers" },
+        { "include": "#operators" },
+        { "include": "#punctuation" }
       ]
     },
     "when-trigger": {
@@ -126,7 +167,7 @@
         },
         {
           "comment": "Host-registered (custom) widgets: <widget_type> <node_name> {",
-          "match": "^\\s*(?!(?:if|else|while|for|loop|return|on|when|var|let|func|use|component|ui|entity|prefab|scenario|emit)\\b)([A-Za-z_][A-Za-z0-9_]*)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)|(\"[^\"]*\"))(?=\\s*\\{)",
+          "match": "^\\s*(?!(?:if|else|while|for|loop|return|on|command|when|var|let|func|use|component|ui|entity|prefab|scenario|emit)\\b)([A-Za-z_][A-Za-z0-9_]*)\\s+(?:([A-Za-z_][A-Za-z0-9_]*)|(\"[^\"]*\"))(?=\\s*\\{)",
           "captures": {
             "1": { "name": "support.class.widget.munchkin" },
             "2": { "name": "entity.name.tag.widget.munchkin" },
@@ -222,7 +263,7 @@
     },
     "types": {
       "name": "support.type.primitive.munchkin",
-      "match": "\\b(int|float|string|bool)\\b"
+      "match": "\\b(int|float|string|bool|number)\\b(?!\\s*[=.])"
     },
     "support-functions": {
       "comment": "Glinda standard function set (registerStandardGlindaPlugin)",
