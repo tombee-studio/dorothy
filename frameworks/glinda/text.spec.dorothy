@@ -1,7 +1,7 @@
 // The design of text drawing. Needs SDL2_ttf.
 
 // The only part that talks to SDL2_ttf.
-spec GlindaText {
+spec class GlindaText {
     uses only {
         printf
         SDL_CreateTextureFromSurface

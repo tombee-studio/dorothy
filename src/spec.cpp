@@ -74,11 +74,18 @@ static MethodInfo *find_method(const string &type, const string &name) {
     return it == methods->end() ? nullptr : it->second;
 }
 
-static bool has_field(const string &type, const string &name) {
+static const FieldInfo *find_field(const string &type, const string &name) {
     const vector<FieldInfo> *fields = is_struct(type) ? &g_struct_defs.at(type).fields
                                       : is_class(type) ? &g_class_defs.at(type).fields : nullptr;
-    if (fields) for (auto &field : *fields) if (field.name == name) return true;
-    return false;
+    if (fields) for (auto &field : *fields) if (field.name == name) return &field;
+    return nullptr;
+}
+
+// Not just known from its spec.
+static bool is_defined(const string &type) {
+    if (is_struct(type)) return !g_struct_defs.at(type).location.empty();
+    auto it = g_class_defs.find(type);
+    return it != g_class_defs.end() && !it->second.location.empty();
 }
 
 static string exposed_text(const SpecName &name) { return (name.is_impl ? "impl " : "") + name.name; }
@@ -180,7 +187,8 @@ void SpecChecker::check_declarations(bool require_spec) {
         auto require = [&](const string &what, const string &name, const string &location) {
             if (has_spec(name)) return;
             _target = name;
-            error(location, "spec.required", what + " " + name + " has no spec; write one in a .spec.dorothy file");
+            string keyword = what == "function" ? "func" : what;
+            error(location, "spec.required", what + " " + name + " has no spec; write 'spec " + keyword + " " + name + "' in a .spec.dorothy file");
         };
         for (auto &entry : g_class_defs) if (!entry.second.is_trait) require("class", entry.first, entry.second.location);
         for (auto &entry : g_struct_defs) require("struct", entry.first, entry.second.location);
@@ -194,11 +202,12 @@ void SpecChecker::check_type(const SpecDef &spec) {
     const string &type = spec.name;
     if (!spec.stereotype.name.empty() && !_stereotypes.count(spec.stereotype.name))
         error(spec.stereotype.location, "stereotype.unknown", "'" + spec.stereotype.name + "' is not a stereotype");
-    if (!is_struct(type) && !is_class(type)) {
-        if (is_trait_name(type)) error(spec.location, "spec.signature", "'" + type + "' is a trait; write 'spec trait " + type + "'");
-        else unimplemented(spec.location, "type " + type);
-        return;
-    }
+    const char *keyword = spec.is_struct ? "struct" : "class";
+    if (!is_defined(type)) return unimplemented(spec.location, string(keyword) + " " + type);
+    const char *actual = is_struct(type) ? "struct" : is_class(type) ? "class" : "trait";
+    if (string(actual) != keyword)
+        return error(spec.location, "spec.kind", "'" + type + "' is a " + actual + "; write 'spec " + actual + " " + type + "'");
+    check_fields(spec);
     if (spec.constructor.signature) {
         auto declared = spec.constructor.signature;
         auto constructor = is_struct(type) ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
@@ -222,6 +231,25 @@ void SpecChecker::check_type(const SpecDef &spec) {
     }
     check_exposed(spec, type);
     if (auto stereotype = stereotype_of(type)) check_exposed(*stereotype, type);
+}
+
+static string field_text(const string &name, const TypeInfo &type, bool is_weak) {
+    return (is_weak ? "weak var " : "var ") + name + ": " + type_text(type);
+}
+
+// The type has every property of the spec. It can have more.
+void SpecChecker::check_fields(const SpecDef &spec) {
+    for (auto &field : spec.fields) {
+        string text = field_text(field.name, field.type, field.is_weak);
+        auto actual = find_field(spec.name, field.name);
+        if (!actual) {
+            unimplemented(field.location, spec.name + ": " + text);
+            continue;
+        }
+        string actual_text = field_text(actual->name, actual->type_info, actual->is_weak);
+        if (text != actual_text)
+            error(field.location, "spec.signature", "'" + text + "' differs from '" + actual_text + "' of " + spec.name);
+    }
 }
 
 // Everything exposed exists, and every implemented trait is exposed.
@@ -255,6 +283,7 @@ void SpecChecker::check_trait_methods(const SpecDef &spec) {
         return;
     }
     if (spec.kind == SpecDef::IMPL) {
+        if (_types.count(spec.name) && !is_defined(spec.name)) return; // reported for the type
         auto traits = is_struct(spec.name) || is_class(spec.name) ? traits_of(spec.name) : nullptr;
         if (!traits || !traits->count(trait)) unimplemented(spec.location, "impl " + trait + " for " + spec.name);
     }
@@ -343,6 +372,7 @@ void SpecChecker::check_code(const CodeRecord &record, const map<string, std::se
     for (auto &fact : record.contracts) {
         std::set<string> visited;
         _target = fact.unit_type;
+        if (fact.kind == CodeFact::ACCESS_FIELD) check_access(fact);
         string reason = impurity(fact, visited);
         if (reason.empty()) continue;
         error(fact.location, "contract.impure", string("a contract cannot have effects: ") +
@@ -361,6 +391,7 @@ void SpecChecker::check_code(const CodeRecord &record, const map<string, std::se
         if (fact.kind == CodeFact::WRITE_FIELD) check_write(fact);
         else if (fact.kind < CodeFact::WRITE_FIELD) check_uses(fact);
         if (fact.kind == CodeFact::CALL_METHOD) check_call(fact);
+        if (fact.kind == CodeFact::ACCESS_FIELD) check_access(fact);
     }
     finish();
 }
@@ -398,7 +429,7 @@ void SpecChecker::check_written_fields(const SpecDef &spec, const SpecList &writ
     for (auto &item : writes.names) {
         if (item.owner == "this" && !has_this)
             error(item.location, "constraint.unknown", "'this' cannot be used here");
-        else if (!has_field(item.owner == "this" ? spec.name : item.owner, item.name))
+        else if (!find_field(item.owner == "this" ? spec.name : item.owner, item.name))
             error(item.location, "constraint.unknown", "there is no field '" + item.owner + "." + item.name + "'");
     }
 }
@@ -456,6 +487,16 @@ void SpecChecker::check_method_writes(const SpecDef &spec, const SpecMethod &met
                   fact.name + ", which is not in 'writes' of " + method.signature->name + " at " + method.signature->location);
         }
     }
+}
+
+// Code outside a type only refers to the properties in its spec.
+void SpecChecker::check_access(const CodeFact &fact) {
+    if (fact.type == fact.unit_type) return;
+    auto spec = _types.find(fact.type);
+    if (spec == _types.end()) return;
+    for (auto &field : spec->second->fields) if (field.name == fact.name) return;
+    error(fact.location, "property.access", unit_text(fact) + " refers to " + fact.type + "." + fact.name +
+          ", which is not in the spec of " + fact.type + " at " + spec->second->location);
 }
 
 void SpecChecker::check_call(const CodeFact &fact) {

@@ -9,6 +9,7 @@
 
 #include "../include/check.hpp"
 #include "../include/cpu.hpp"
+#include "../include/graph.hpp"
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
@@ -204,7 +205,33 @@ static int compile_unix(const string &ir_file, const string &out_file,
     return system(cmd.c_str()) == 0 ? 0 : 1;
 }
 
+static int graph_command(int argc, char **argv) {
+    GraphOptions options;
+    const char *input_file = nullptr;
+    for (int i = 2; i < argc; i++) {
+        string arg(argv[i]);
+        if (arg == "--focus") {
+            if (i + 1 >= argc) {
+                cerr << "error: --focus requires the name of a type or function" << endl;
+                return 1;
+            }
+            options.focus.insert(argv[++i]);
+        } else if (arg.compare(0, 2, "--") == 0) {
+            cerr << "error: unknown option '" << arg << "' for graph" << endl;
+            return 1;
+        } else {
+            input_file = argv[i];
+        }
+    }
+    if (input_file == nullptr) {
+        cerr << "error: graph requires a file" << endl;
+        return 1;
+    }
+    return run_graph(input_file, options, cout, cerr);
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
     bool emit_llvm = false;
     Target target = Target::NONE;
     const char *input_file = nullptr;

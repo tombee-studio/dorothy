@@ -174,18 +174,32 @@
     ],
     "description": "Define a struct with constructor"
   },
-  "Spec of a Type": {
-    "prefix": "spec",
+  "Spec of a Class": {
+    "prefix": "spec-class",
     "body": [
-      "spec ${1:TypeName} {",
-      "\texposes only ${2:methodName};",
+      "spec class ${1:TypeName} {",
+      "\tvar ${2:property}: ${3:int};",
+      "\texposes only ${4:methodName};",
       "",
-      "\tfunc ${2:methodName}(${3:params}) -> ${4:int} {",
+      "\tfunc ${4:methodName}(${5:params}) -> ${6:int} {",
       "\t\t${0}",
       "\t}",
       "}"
     ],
-    "description": "Specify a class or struct (.spec.dorothy)"
+    "description": "Specify a class and the properties it must have (.spec.dorothy)"
+  },
+  "Spec of a Struct": {
+    "prefix": "spec-struct",
+    "body": [
+      "spec struct ${1:TypeName} {",
+      "\tvar ${2:property}: ${3:int};",
+      "",
+      "\tfunc ${4:methodName}(${5:params}) -> ${6:int} {",
+      "\t\t${0}",
+      "\t}",
+      "}"
+    ],
+    "description": "Specify a struct and the properties it must have (.spec.dorothy)"
   },
   "Spec of a Trait": {
     "prefix": "spec-trait",

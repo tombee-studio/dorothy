@@ -8,7 +8,7 @@
 
 `spec` は、詳細設計をコードとして書き、実装が従っているかを機械的に検査するための構文である。
 
-人が `class`、`struct`、`trait`、`spec` を承認し、AI または人が `impl` と関数を書く、という分担を想定する。
+人が `trait` と `spec` を承認し、AI または人が `class`、`struct`、`impl`、関数を書く、という分担を想定する。型のプロパティのうち、外部から参照されうるものだけを `spec` に書き、残りは実装に任せる。
 
 ### 1.1 8つの構文
 
@@ -40,13 +40,10 @@ stereotype DomainLogic {
     uses only DomainLogic;
 }
 
-class Account {
-    var balance: int;
-    constructor(initial: int) { this.balance = initial; }
-}
-
 // 残高を管理する
-spec Account as DomainLogic {
+spec class Account as DomainLogic {
+    var balance: int;
+
     exposes only withdraw;
     invariant this.balance >= 0;
 
@@ -81,6 +78,12 @@ spec Account as DomainLogic {
 // account.dorothy
 import "account.spec.dorothy";
 
+class Account {
+    var balance: int;   // spec にあるので、なければ未実装になる
+    var count: int;     // spec にないプロパティも持てる
+    constructor(initial: int) { this.balance = initial; this.count = 0; }
+}
+
 impl Account {
     func withdraw(amount: int) -> int {
         if (amount > this.balance) { return 0; }
@@ -98,9 +101,10 @@ impl Account {
 TopLevel       = ... | SpecType | SpecTrait | SpecImpl | SpecFunc
                | Stereotype | Example ;
 
-SpecType       = "spec" ID [ "as" ID ] "{" { TypeItem } "}" ;
-TypeItem       = Uses | Writes | Exposes | Invariant
+SpecType       = "spec" ( "class" | "struct" ) ID [ "as" ID ] "{" { TypeItem } "}" ;
+TypeItem       = Property | Uses | Writes | Exposes | Invariant
                | SpecConstructor | SpecMethod | Example ;
+Property       = [ "weak" ] "var" ID ":" Type ";" ;
 SpecConstructor = "constructor" Params "{" { Requires | Ensures } "}" ;
 SpecMethod     = Signature ( ";" | "{" { Requires | Ensures | Writes } "}" ) ;
 
@@ -158,21 +162,46 @@ writes {
 
 | 書き方 | 対象 |
 |---|---|
-| `spec T` | `class` か `struct` の `T` と、そのすべての `impl` |
+| `spec class T` | `class` の `T` と、そのすべての `impl` |
+| `spec struct T` | `struct` の `T` と、そのすべての `impl` |
 | `spec trait A` | `A` を実装するすべての `impl` |
 | `spec impl A for T` | その `impl` だけ |
 | `spec func f(...)` | 型に属さない関数 `f` |
 
 - 同じ対象の `spec` は、プログラム全体で1つだけである。
-- `spec T` に書けるメソッドは固有のメソッドだけである。trait のメソッドは `spec trait` か `spec impl` に書く。
+- `spec T` とは書けない。`class` と `struct` を取り違えた場合もエラーにする（`spec.kind`）。以下では、`spec class T` と `spec struct T` をまとめて「型の `spec`」と呼ぶ。
+- 型の `spec` に書けるメソッドは固有のメソッドだけである。trait のメソッドは `spec trait` か `spec impl` に書く。
 - シグネチャは、`class-impl-trait.md` の 5.3 と同じ基準で一致しなければならない。引数は順序で対応し、契約の中では `spec` 側の引数名を使う。
 - `;` で終えると、シグネチャだけを定める。
 - trait のデフォルト実装は、それを使う型の `impl` の一部とみなして検査する。
 - すべての `class`、`struct`、関数に `spec` が必要である。`main`、`trait`、C 関数は除く。なければ `spec.required` のエラーとし、通常のビルドでも `dorothy check` でも検査する。
 
-### 3.4 未実装
+### 3.4 プロパティ
 
-`spec` にある型、メソッド、関数や、`exposes only` にある項目が存在しない場合は、**未実装**として、ほかのエラーと区別して報告する。未実装を含むプログラムから実行ファイルは作れない。
+型の `spec` には、外部から参照されうるプロパティを `var 名前: 型;` で書く。
+
+- 書いたプロパティは、実装の `class` か `struct` に必ず必要である。なければ未実装とする。
+- 型、null を許すか、`weak` かが、実装と一致しなければならない。順序は問わない。
+- `weak` は `spec class` にだけ書ける。
+- 実装は、`spec` にないプロパティを持てる。ただし、参照できるのは同じ型のコンストラクタと `impl` の中だけである。型の外で読み書きすると `property.access` のエラーになる。
+- 型の外には、ほかの型、関数、`main`、`example` と、ほかの型や関数の契約を含む。`T` 自身の契約では、`spec` にないプロパティも使える。
+- 同じ型の別の実体のプロパティは、参照できる。
+- 値についての条件は、`ensures` か `invariant` に書く。
+
+```dorothy
+spec class Player {
+    var hp: int;
+    weak var target: Enemy?;
+
+    constructor(hp: int) { ensures this.hp == hp; }
+}
+```
+
+### 3.5 未実装
+
+`spec` にある型、プロパティ、メソッド、関数や、`exposes only` にある項目が存在しない場合は、**未実装**として、ほかのエラーと区別して報告する。未実装を含むプログラムから実行ファイルは作れない。
+
+`spec` のある型の名前は、`class` や `struct` を書く前から、ほかの `spec` のシグネチャやプロパティの型に使える。
 
 ## 4. 契約
 
@@ -213,7 +242,7 @@ writes {
 
 ### 4.4 invariant
 
-- `spec T` にだけ書ける。
+- 型の `spec` にだけ書ける。
 - 使えるのは、`this` のフィールド、その中の `struct` のフィールド、配列の `length` である。他のオブジェクトのフィールドと、メソッドの呼び出しは使えない。
 - 使うフィールドは、`T` の `impl` とコンストラクタの中で、`this` を通してだけ書き込める。同じ型の別の実体への `other.balance = 0` もエラーになる。書き込みの後に検査されない経路をなくすためである。
 - 違反の責任は**実装側**にある。
@@ -336,7 +365,7 @@ stereotype Repository {
 **型と関数の場合**
 
 - `T` のコンストラクタと `impl` は、`T` 自身のフィールドに書き込める。宣言は不要である。
-- 他の型のフィールドに書き込むには、`writes TransformComponent.x` のように宣言する。
+- 他の型のフィールドに書き込むには、`writes TransformComponent.x` のように宣言する。相手の `spec` に、そのプロパティがなければならない（3.4）。
 - 省略した場合は、他の型のフィールドに書き込めない。
 
 すべての型に `spec` が必要なので（3.3）、宣言のない外部からの書き込みはすべてエラーになる。`main` の `spec` は任意だが、他の型のフィールドに書き込むなら、`spec func main()` に `writes` を書く。
@@ -369,7 +398,7 @@ stereotype Repository {
 - 書いていない固有のメソッドも定義できるが、呼べるのは同じ型の `impl` の中だけである。
 - 書いていない trait は実装できない。`any` を通して、外部から呼べてしまうためである。
 - コンストラクタは常に公開される。
-- フィールドの読み取りは制限しない。
+- フィールドは対象にしない。型の外から参照できるフィールドは、プロパティとして書く（3.4）。
 
 ### 5.4 stereotype
 
@@ -381,7 +410,7 @@ stereotype GameComponent {
 }
 
 // 速度に応じて位置を更新する
-spec MoveComponent as GameComponent {
+spec class MoveComponent as GameComponent {
     uses only {
         Entity
         TransformComponent
@@ -413,7 +442,7 @@ example "Player は位置を持つ" {
 }
 ```
 
-- トップレベルか `spec T` の中に書ける。どちらに書いても動作は同じである。
+- トップレベルか型の `spec` の中に書ける。どちらに書いても動作は同じである。
 - 1つ以上の `expect` が必要である。
 - `expect` の式は、値が0以外なら成り立つ。契約と違い、純粋でなくてよい。
 - 最初に成り立たなかった `expect` で終了する。そのため `expect found != null;` の後では、`found` を null でない値として扱う。
@@ -435,8 +464,9 @@ example "Player は位置を持つ" {
 | `spec.location` | `.spec.dorothy` 以外に `spec` か `stereotype` がある |
 | `spec.implementation` | `.spec.dorothy` に `impl` か通常の関数がある |
 | `spec.duplicate` | 同じ対象の `spec` が複数ある |
-| `spec.signature` | シグネチャが実装と一致しない |
-| `spec.trait_method` | `spec T` に trait のメソッドを書いた |
+| `spec.kind` | `spec` の後に `class` か `struct` がない。または、実際の型の種類と違う（3.3） |
+| `spec.signature` | シグネチャかプロパティが実装と一致しない |
+| `spec.trait_method` | 型の `spec` に trait のメソッドを書いた |
 | `spec.required` | `class`、`struct`、関数に `spec` がない（3.3） |
 | `unimplemented` | `spec` にあるものが実装されていない |
 | `contract.type` | 条件式が整数型ではない |
@@ -453,6 +483,7 @@ example "Player は位置を持つ" {
 | `uses.violation` | `uses only` にないものを使った |
 | `uses.unspecified` | `uses only` で許可した `trait` に `spec` がない（警告） |
 | `writes.violation` | 宣言のないフィールドに書き込んだ |
+| `property.access` | `spec` にないプロパティを、型の外から参照した（3.4） |
 | `exposes.call` | 公開していないメソッドを外部から呼んだ |
 | `exposes.trait` | `exposes only` にない trait を実装した |
 | `stereotype.unknown` | `as` の後の名前が `stereotype` ではない |
@@ -483,12 +514,12 @@ example "Player は位置を持つ" {
   "severity": "error",
   "target": "Account.withdraw",
   "message": "'this.balance == old(this.balance) - amount * result' of Account.withdraw does not hold in example \"引き出すと残高が減る\"",
-  "location": "account.spec.dorothy:26:9",
+  "location": "account.spec.dorothy:23:9",
   "clause": "this.balance == old(this.balance) - amount * result",
   "blame": "implementation",
   "values": { "this.balance": "100", "old(this.balance)": "100", "amount": "30", "result": "1" },
   "example": "引き出すと残高が減る",
-  "related": ["account.dorothy:5:5"]
+  "related": ["account.dorothy:11:5"]
 }
 ```
 
@@ -521,6 +552,28 @@ dorothy check <file> [--json]
 
 `--no-contracts` は、実行ファイルや LLVM IR を作るときのオプションで、`check` には使えない。
 
+### 9.1 グラフ
+
+```text
+dorothy graph <file> [--focus <名前>]...
+```
+
+`spec` が許可している依存と書き込みを、Mermaid のフローチャートとして標準出力に書く。
+
+| 図の要素 | 意味 |
+|---|---|
+| 四角、六角形、角の丸い形 | 型、trait、関数 |
+| 枠で囲んだまとまり | 同じ `stereotype` を付けた型 |
+| 実線の矢印 | `uses only` で許可した相手 |
+| 点線の矢印 | `writes` で許可した、他の型のフィールド |
+| 破線の枠 | `uses only` がなく、使う相手を制限していない |
+
+- 示すのは**許可**であり、実際に使っているかどうかではない。
+- `uses only` に書いた `stereotype` は、それを付けた型に展開する。`spec` と `stereotype` の両方に `uses only` があれば、両方が許可したものだけを示す。
+- C 関数、`exposes only` に書いた trait、自分自身のフィールドへの書き込みは示さない。
+- `--focus` を付けると、その型や関数と、直接つながる相手だけを示す。何度でも書ける。
+- 静的な検査は行わないので、未実装や違反があっても出力できる。構文エラーがある場合や、使う型の宣言も `spec` も読み込めない場合は出力できない。
+
 ## 10. 保証の範囲
 
 - 契約は、コンパイル時に成り立つと分かれば、桁あふれを除いて**すべての入力**で成り立つ。`contract.unproved` の警告が出た条項は、**実際に実行した経路だけ**を実行時に確かめる。
@@ -539,7 +592,7 @@ dorothy check <file> [--json]
 
 契約の検証（`src/verify.cpp`）に、外部の証明器は使わない。整数の一次式の範囲で、反例があるかどうかを判定する。
 
-Glinda と Munchkin には、すべてのクラスと関数に `spec` がある。5.2 の規則があるので、これらを使うコードは、設定を `setStepDt()` などのメソッドで変えるか、自分の `spec` に `writes` を書く。
+Glinda と Munchkin には、すべてのクラスと関数に `spec` がある。5.2 の規則があるので、これらを使うコードは、設定を `setStepDt()` などのメソッドで変えるか、自分の `spec` に `writes` を書く。参照できるのは、これらの `spec` に書かれたプロパティだけである（3.4）。
 
 ## 12. 採用しなかった構文
 

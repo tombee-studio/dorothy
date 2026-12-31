@@ -2,7 +2,7 @@
 
 spec trait GlindaAmbient { }
 
-spec GlindaSilence {
+spec class GlindaSilence {
     uses only {
         GlindaAudio
         memset
@@ -11,7 +11,10 @@ spec GlindaSilence {
 }
 
 // The only part that talks to the sound device.
-spec GlindaAudio {
+spec class GlindaAudio {
+    var lengths: Array<int>;
+    var output: pointer;
+
     uses only {
         GlindaAmbient
         GlindaMath

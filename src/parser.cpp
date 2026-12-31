@@ -102,38 +102,11 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
             throw ParseError(string("error[removed.keyword]: '") +
                              (tokens[i].type == Token::KW_ABSTRACT ? "abstract" : tokens[i].type == Token::KW_OVERRIDE ? "override" : "super") +
                              "' was removed; use 'trait' and 'impl'", tokens[i]);
-        if (tokens[i].type == Token::KW_CLASS) {
-            if (i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
-                string cname = tokens[i + 1].id;
-                if (!_class_defs.count(cname)) {
-                    ClassDefInfo cdef;
-                    cdef.name = cname;
-                    _class_defs[cname] = cdef;
-                    g_class_defs[cname] = cdef;
-                }
-            }
-        } else if (tokens[i].type == Token::KW_TRAIT && !(i > 0 && tokens[i - 1].id == "spec")) {
-            if (i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
-                string tname = tokens[i + 1].id;
-                if (!_class_defs.count(tname)) {
-                    ClassDefInfo tdef;
-                    tdef.name = tname;
-                    tdef.is_trait = true;
-                    _class_defs[tname] = tdef;
-                    g_class_defs[tname] = tdef;
-                }
-            }
-        } else if (tokens[i].type == Token::KW_STRUCT) {
-            if (i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
-                string sname = tokens[i + 1].id;
-                if (!_struct_defs.count(sname)) {
-                    StructDefInfo sdef;
-                    sdef.name = sname;
-                    _struct_defs[sname] = sdef;
-                    g_struct_defs[sname] = sdef;
-                }
-            }
-        }
+        auto keyword = tokens[i].type;
+        bool in_spec = i > 0 && tokens[i - 1].type == Token::TK_ID && tokens[i - 1].id == "spec";
+        if ((keyword == Token::KW_CLASS || keyword == Token::KW_STRUCT || (keyword == Token::KW_TRAIT && !in_spec)) &&
+            i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID)
+            declare_type(tokens[i + 1].id, keyword, in_spec);
     }
 
     while (consume(tokens, Token::TK_EOF).type == Token::NONE) {
@@ -186,6 +159,35 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
     _base_dir = saved_base_dir;
 }
 
+// Make a type known before its definition is parsed. A spec makes it known too,
+// so other declarations can use a type that is not implemented yet; what the
+// program itself declares takes its place.
+void Parser::declare_type(const string &name, Token::Type keyword, bool in_spec) {
+    bool known = _class_defs.count(name) || _struct_defs.count(name);
+    if (in_spec) {
+        if (known) return;
+        _spec_types.insert(name);
+    } else if (_spec_types.erase(name)) {
+        _class_defs.erase(name);
+        g_class_defs.erase(name);
+        _struct_defs.erase(name);
+        g_struct_defs.erase(name);
+    }
+    if (keyword == Token::KW_STRUCT) {
+        if (_struct_defs.count(name)) return;
+        StructDefInfo sdef;
+        sdef.name = name;
+        _struct_defs[name] = sdef;
+        g_struct_defs[name] = sdef;
+    } else if (!_class_defs.count(name)) {
+        ClassDefInfo cdef;
+        cdef.name = name;
+        cdef.is_trait = keyword == Token::KW_TRAIT;
+        _class_defs[name] = cdef;
+        g_class_defs[name] = cdef;
+    }
+}
+
 void Parser::reset() {
     _pos = 0;
     _current_class.clear();
@@ -196,6 +198,7 @@ void Parser::reset() {
     _functions.clear();
     _defined_functions.clear();
     _defined_types.clear();
+    _spec_types.clear();
     _loaded_files.clear();
     _impls.clear();
     _traits.clear();
@@ -213,12 +216,16 @@ void Parser::reset() {
     g_contracts = ContractState();
 }
 
-void Parser::check_program() {
+void Parser::resolve_specs() {
     resolve_impls();
     for (auto &tokens : _spec_tokens) {
         _pos = 0;
         _specs.push_back(parse_spec(tokens));
     }
+}
+
+void Parser::check_program() {
+    resolve_specs();
     std::set<string> names;
     for (auto &tokens : _example_tokens) {
         if (!names.insert(tokens[0].file + "\n" + tokens[1].id).second)
@@ -270,6 +277,18 @@ vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) 
 }
 
 vector<Function *> Parser::parse_file(const string &filepath) {
+    load_file(filepath);
+    check_program();
+    return _functions;
+}
+
+const vector<SpecDef> &Parser::parse_specs(const string &filepath) {
+    load_file(filepath);
+    resolve_specs();
+    return _specs;
+}
+
+void Parser::load_file(const string &filepath) {
     fs::path p(filepath);
     if (!fs::exists(p)) {
         throw runtime_error("file not found: " + filepath);
@@ -289,8 +308,19 @@ vector<Function *> Parser::parse_file(const string &filepath) {
 
     string base_dir = p.parent_path().string();
     parse_top_level(tokens, base_dir);
-    check_program();
-    return _functions;
+}
+
+Token Parser::parse_field(vector<Token> &tokens, TypeInfo &type) {
+    consume(tokens, Token::KW_VAR);
+    Token name = consume(tokens, Token::TK_ID);
+    if (name.type == Token::NONE)
+        throw ParseError("expected field name", tokens[_pos]);
+    if (consume(tokens, (Token::Type)':').type == Token::NONE)
+        throw ParseError("expected ':' in field declaration", tokens[_pos]);
+    type = parse_type(tokens);
+    if (consume(tokens, (Token::Type)';').type == Token::NONE)
+        throw ParseError("expected ';' after field declaration", tokens[_pos]);
+    return name;
 }
 
 void Parser::parse_struct_def(vector<Token> &tokens) {
@@ -313,15 +343,8 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
     while (tokens[_pos].type != (Token::Type)'}') {
         if (tokens[_pos].type == Token::KW_VAR) {
             // field: var name: type;
-            _pos++;
-            Token fname = consume(tokens, Token::TK_ID);
-            if (fname.type == Token::NONE)
-                throw ParseError("expected field name", tokens[_pos]);
-            if (consume(tokens, (Token::Type)':').type == Token::NONE)
-                throw ParseError("expected ':' in field declaration", tokens[_pos]);
-            TypeInfo ti = parse_type(tokens);
-            if (consume(tokens, (Token::Type)';').type == Token::NONE)
-                throw ParseError("expected ';' after field declaration", tokens[_pos]);
+            TypeInfo ti;
+            Token fname = parse_field(tokens, ti);
             if (sdef.fieldIndex(fname.id) >= 0)
                 throw ParseError("duplicate field '" + fname.id + "' in struct " + struct_name, fname);
 
@@ -420,16 +443,8 @@ void Parser::parse_class_def(vector<Token> &tokens) {
         }
         if (tokens[_pos].type == Token::KW_VAR) {
             // var fname: type;
-            _pos++;
-            Token fname = consume(tokens, Token::TK_ID);
-            if (fname.type == Token::NONE)
-                throw ParseError("expected field name", tokens[_pos]);
-            if (consume(tokens, (Token::Type)':').type == Token::NONE)
-                throw ParseError("expected ':' in field declaration", tokens[_pos]);
-
-            TypeInfo ti = parse_type(tokens);
-            if (consume(tokens, (Token::Type)';').type == Token::NONE)
-                throw ParseError("expected ';' after field declaration", tokens[_pos]);
+            TypeInfo ti;
+            Token fname = parse_field(tokens, ti);
             if (cdef.fieldIndex(fname.id) >= 0)
                 throw ParseError("duplicate field '" + fname.id + "' in class " + class_name, fname);
             if (is_weak && is_trait_name(ti.type_name))
@@ -652,6 +667,7 @@ void Parser::resolve_impls() {
     };
     for (auto &impl : _impls) {
         const string &type_name = impl.type.id;
+        if (_spec_types.count(type_name)) continue; // the spec reports that the type is missing
         bool is_struct = _struct_defs.count(type_name) > 0;
         if (!_defined_types.count(type_name) || (!is_struct && _class_defs[type_name].is_trait))
             throw ParseError("error[impl.unknown_type]: '" + type_name + "' is not a class or struct", impl.type);
@@ -785,12 +801,19 @@ SpecDef Parser::parse_spec(vector<Token> &tokens) {
         spec.kind = SpecDef::IMPL;
         spec.trait = name("trait name");
         if (consume(tokens, Token::KW_FOR).type == Token::NONE)
-            throw ParseError("expected 'for'; the methods of the type itself are written in 'spec " + spec.trait + "'", tokens[_pos]);
+            throw ParseError("expected 'for'; the methods of the type itself are written in 'spec class " + spec.trait + "' or 'spec struct " + spec.trait + "'", tokens[_pos]);
         spec.name = name("type name");
         open();
         parse_spec_items(tokens, spec, nullptr, {"func", "ensures", "writes"});
     } else {
-        spec.name = name("type name, 'trait', 'impl' or 'func' after 'spec'");
+        Token keyword = tokens[_pos];
+        if (keyword.type == Token::TK_ID)
+            throw ParseError("error[spec.kind]: write 'spec class " + keyword.id + "' or 'spec struct " + keyword.id + "'", keyword);
+        if (keyword.type != Token::KW_CLASS && keyword.type != Token::KW_STRUCT)
+            throw ParseError("expected 'class', 'struct', 'trait', 'impl' or 'func' after 'spec'", keyword);
+        _pos++;
+        spec.is_struct = keyword.type == Token::KW_STRUCT;
+        spec.name = name("type name");
         if (at_word(tokens, "as")) {
             _pos++;
             spec.stereotype.location = tokens[_pos].location();
@@ -798,7 +821,7 @@ SpecDef Parser::parse_spec(vector<Token> &tokens) {
         }
         open();
         parse_spec_items(tokens, spec, nullptr,
-                         {"uses", "writes", "exposes", "invariant", "constructor", "func", "requires", "ensures", "example"});
+                         {"var", "weak", "uses", "writes", "exposes", "invariant", "constructor", "func", "requires", "ensures", "example"});
     }
     if (tokens[_pos].type != Token::TK_EOF) throw ParseError("unexpected text after the declaration", tokens[_pos]);
     return spec;
@@ -809,12 +832,24 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
     while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
         Token at = tokens[_pos];
         string word = at.type == Token::KW_FUNC ? "func" : at.type == Token::KW_CONSTRUCTOR ? "constructor" :
+                      at.type == Token::KW_VAR ? "var" : at.type == Token::KW_WEAK ? "weak" :
                       at.type == Token::TK_ID ? at.id : "";
         bool contract = word == "requires" || word == "ensures";
         bool misplaced = contract && !method; // in a type, trait or impl these only appear inside a method
         if (word.empty() || !allowed.count(word) || misplaced)
             throw ParseError(word.empty() ? "unexpected text in a spec" : "'" + word + "' cannot be used here", at);
-        if (word == "invariant") {
+        if (word == "var" || word == "weak") {
+            SpecField field;
+            field.location = at.location();
+            field.is_weak = consume(tokens, Token::KW_WEAK).type != Token::NONE;
+            if (field.is_weak && spec.is_struct) throw ParseError("'weak' cannot be used in a struct", at);
+            if (tokens[_pos].type != Token::KW_VAR) throw ParseError("expected 'var' after 'weak'", tokens[_pos]);
+            field.name = parse_field(tokens, field.type).id;
+            for (auto &other : spec.fields)
+                if (other.name == field.name)
+                    throw ParseError("error[spec.duplicate]: '" + field.name + "' is already specified at " + other.location, at);
+            spec.fields.push_back(field);
+        } else if (word == "invariant") {
             ClauseScope scope;
             scope.kind = ContractSt::INVARIANT;
             scope.has_this = true;

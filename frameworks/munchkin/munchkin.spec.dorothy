@@ -27,12 +27,22 @@ stereotype BuiltInFunction {
 // --- Components ---
 
 // Position. Shared data: whoever moves an entity declares it with `writes`.
-spec TransformComponent {
+spec class TransformComponent {
+    var x: double;
+    var y: double;
+
     uses only Entity;
     exposes only impl Component;
 }
 
-spec RectRenderComponent {
+spec class RectRenderComponent {
+    var width: int;
+    var height: int;
+    var r: int;
+    var g: int;
+    var b: int;
+    var a: int;
+
     uses only {
         Entity
         TransformComponent
@@ -42,7 +52,9 @@ spec RectRenderComponent {
 }
 
 // Runs a script as part of a Glinda scene.
-spec MunchkinBridgeComponent {
+spec class MunchkinBridgeComponent {
+    var runtime: MunchkinRuntime;
+
     uses only {
         Entity
         MunchkinProgramImage
@@ -246,12 +258,20 @@ spec func registerGlindaStandardPack(rt: MunchkinRuntime) {
 
 // --- Source to program image ---
 
-spec MunchkinToken {
+spec class MunchkinToken {
+    var kind: int;
+    var text: string;
+    var intVal: int;
+    var floatVal: double;
+    var line: int;
+
     uses only none;
 }
 
 // Knows characters, not grammar.
-spec MunchkinLexer {
+spec class MunchkinLexer {
+    var tokens: Array<MunchkinToken>;
+
     uses only {
         MunchkinToken
         atoi
@@ -275,7 +295,12 @@ spec MunchkinLexer {
 
 // A value of the script language.
 // kind: 0 none, 1 integer, 2 fraction, 3 string, 4 list.
-spec MunchkinValue {
+spec class MunchkinValue {
+    var kind: int;
+    var floatVal: double;
+    var strVal: string;
+    var listVal: Array<double>;
+
     uses only {
         atoi
         mck_and
@@ -328,11 +353,36 @@ spec MunchkinValue {
     }
 }
 
-spec MunchkinUINodeDef {
+spec class MunchkinUINodeDef {
+    var id: string;
+    var widgetType: string;
+    var parentIdx: int;
+    var propNames: Array<string>;
+    var propExprStarts: Array<int>;
+    var clickHandlerStart: int;
+    var x: double;
+    var y: double;
+    var width: double;
+    var height: double;
+    var padding: double;
+    var spacing: double;
+    var visible: int;
+    var text: string;
+    var colorR: int;
+    var colorG: int;
+    var colorB: int;
+    var colorA: int;
+    var value: double;
+    var maxValue: double;
+
     uses only none;
 }
 
-spec MunchkinUIDef {
+spec class MunchkinUIDef {
+    var name: string;
+    var isShown: int;
+    var nodes: Array<MunchkinUINodeDef>;
+
     uses only {
         MunchkinUINodeDef
         mck_str_eq
@@ -342,7 +392,13 @@ spec MunchkinUIDef {
     func findNode(nodeId: string) -> MunchkinUINodeDef? { writes none; }
 }
 
-spec MunchkinParamDef {
+spec class MunchkinParamDef {
+    var name: string;
+    var typeName: string;
+    var ptype: int;
+    var defaultStart: int;
+    var declAddr: int;
+
     uses only {
         MunchkinValue
         mck_and
@@ -361,7 +417,12 @@ spec MunchkinParamDef {
     func convert(v: MunchkinValue) -> MunchkinValue { writes none; }
 }
 
-spec MunchkinEventHandlerDef {
+spec class MunchkinEventHandlerDef {
+    var eventName: string;
+    var isCommand: int;
+    var params: Array<MunchkinParamDef>;
+    var codeStart: int;
+
     uses only {
         MunchkinParamDef
         mck_has_prefix
@@ -386,15 +447,31 @@ spec MunchkinEventHandlerDef {
     }
 }
 
-spec MunchkinWhenDef {
+spec class MunchkinWhenDef {
+    var condStart: int;
+    var bodyStart: int;
+    var hasTriggered: int;
+
     uses only none;
 }
 
-spec MunchkinComponentInitDef {
+spec class MunchkinComponentInitDef {
+    var compName: string;
+    var propNames: Array<string>;
+    var propExprStarts: Array<int>;
+
     uses only none;
 }
 
-spec MunchkinBlueprintDef {
+spec class MunchkinBlueprintDef {
+    var kind: int;
+    var name: string;
+    var tag: string;
+    var initCodeStart: int;
+    var components: Array<MunchkinComponentInitDef>;
+    var handlers: Array<MunchkinEventHandlerDef>;
+    var whens: Array<MunchkinWhenDef>;
+
     uses only {
         MunchkinComponentInitDef
         MunchkinEventHandlerDef
@@ -403,7 +480,16 @@ spec MunchkinBlueprintDef {
 }
 
 // The compiled program. Only the compiler and the binary reader fill it.
-spec MunchkinProgramImage {
+spec class MunchkinProgramImage {
+    var stringPool: Array<string>;
+    var floatPool: Array<double>;
+    var codeOp: Array<int>;
+    var codeArg1: Array<int>;
+    var codeArg2: Array<int>;
+    var uis: Array<MunchkinUIDef>;
+    var blueprints: Array<MunchkinBlueprintDef>;
+    var curLine: int;
+
     uses only {
         MunchkinBlueprintDef
         MunchkinUIDef
@@ -431,7 +517,11 @@ spec MunchkinProgramImage {
 }
 
 // Knows grammar; it never runs anything.
-spec MunchkinCompiler {
+spec class MunchkinCompiler {
+    var sourceName: string;
+    var warnings: Array<string>;
+    var warnedAddrs: Array<int>;
+
     uses only {
         MunchkinBlueprintDef
         MunchkinComponentInitDef
@@ -487,7 +577,7 @@ spec MunchkinCompiler {
 }
 
 // The only part that knows the .mckb format.
-spec MunchkinBinaryIO {
+spec class MunchkinBinaryIO {
     uses only {
         MunchkinBlueprintDef
         MunchkinComponentInitDef
@@ -541,7 +631,15 @@ spec MunchkinBinaryIO {
 
 // --- Running ---
 
-spec MunchkinInstance {
+spec class MunchkinInstance {
+    var name: string;
+    var tag: string;
+    var blueprint: MunchkinBlueprintDef;
+    var entity: Entity?;
+    var varNames: Array<string>;
+    var varValues: Array<MunchkinValue>;
+    var alive: int;
+
     uses only {
         Entity
         MunchkinBlueprintDef
@@ -558,7 +656,24 @@ spec MunchkinInstance {
 }
 
 // What a command sees of the coroutine that called it.
-spec CommandContext {
+spec class CommandContext {
+    var args: Array<MunchkinValue>;
+    var caller: MunchkinInstance?;
+    var elapsed: double;
+    var duration: double;
+    var completed: int;
+    var stateStr: string;
+    var startVal: double;
+    var endVal: double;
+    var child: MunchkinFiber?;
+    var callPc: int;
+    var carry: double;
+    var seen: int;
+    var mustYield: int;
+    var passed: int;
+    var consumed: int;
+    var flow: string;
+
     uses only {
         MunchkinFiber
         MunchkinInstance
@@ -610,7 +725,29 @@ spec CommandContext {
 }
 
 // One coroutine of a script.
-spec MunchkinFiber {
+spec class MunchkinFiber {
+    var ownerName: string;
+    var eventName: string;
+    var instance: MunchkinInstance?;
+    var pc: int;
+    var cmdEntryPc: int;
+    var active: int;
+    var steppedInFrame: int;
+    var stack: Array<MunchkinValue>;
+    var localNames: Array<string>;
+    var localVals: Array<MunchkinValue>;
+    var refNames: Array<string>;
+    var activeCmd: any MunchkinCommand?;
+    var activeCtx: CommandContext?;
+    var args: Array<MunchkinValue>;
+    var flow: string;
+    var isInit: int;
+    var carry: double;
+    var seen: int;
+    var passed: int;
+    var consumed: int;
+    var looped: int;
+
     uses only {
         CommandContext
         MunchkinCommand
@@ -630,7 +767,15 @@ spec MunchkinFiber {
 }
 
 // Runs a program image. The rest of its methods are private.
-spec MunchkinRuntime {
+spec class MunchkinRuntime {
+    var scene: Scene;
+    var prog: MunchkinProgramImage;
+    var instances: Array<MunchkinInstance>;
+    var warnings: Array<string>;
+    var pathKeys: Array<string>;
+    var callArgs: Array<MunchkinValue>;
+    var focusOwner: string;
+
     uses only {
         CommandContext
         Entity
@@ -875,11 +1020,11 @@ spec MunchkinRuntime {
 
 // --- Built-in commands and functions ---
 
-spec CmdWait as BuiltInCommand {
+spec class CmdWait as BuiltInCommand {
     uses only CommandContext;
 }
 
-spec CmdWaitEvent as BuiltInCommand {
+spec class CmdWaitEvent as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
@@ -890,14 +1035,14 @@ spec CmdWaitEvent as BuiltInCommand {
     func check(ctx: CommandContext) -> int { ensures result == 0 || result == 1; }
 }
 
-spec CmdWaitUntil as BuiltInCommand {
+spec class CmdWaitUntil as BuiltInCommand {
     uses only {
         CommandContext
         mck_and
     }
 }
 
-spec CmdWaitSignal as BuiltInCommand {
+spec class CmdWaitSignal as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
@@ -907,21 +1052,21 @@ spec CmdWaitSignal as BuiltInCommand {
     func check(ctx: CommandContext) -> int { ensures result == 0 || result == 1; }
 }
 
-spec CmdFocus as BuiltInCommand {
+spec class CmdFocus as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
     }
 }
 
-spec CmdNextScript as BuiltInCommand {
+spec class CmdNextScript as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
     }
 }
 
-spec CmdTween as BuiltInCommand {
+spec class CmdTween as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
@@ -935,28 +1080,28 @@ spec CmdTween as BuiltInCommand {
     }
 }
 
-spec CmdShowUI as BuiltInCommand {
+spec class CmdShowUI as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
     }
 }
 
-spec CmdHideUI as BuiltInCommand {
+spec class CmdHideUI as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
     }
 }
 
-spec CmdStopTimeline as BuiltInCommand {
+spec class CmdStopTimeline as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
     }
 }
 
-spec CmdEmit as BuiltInCommand {
+spec class CmdEmit as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinInstance
@@ -968,7 +1113,7 @@ spec CmdEmit as BuiltInCommand {
     }
 }
 
-spec CmdSpawn as BuiltInCommand {
+spec class CmdSpawn as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
@@ -976,7 +1121,7 @@ spec CmdSpawn as BuiltInCommand {
     }
 }
 
-spec CmdDestroy as BuiltInCommand {
+spec class CmdDestroy as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinRuntime
@@ -984,7 +1129,7 @@ spec CmdDestroy as BuiltInCommand {
 }
 
 // A command written in a script.
-spec MunchkinScriptCommand as BuiltInCommand {
+spec class MunchkinScriptCommand as BuiltInCommand {
     uses only {
         CommandContext
         MunchkinFiber
@@ -996,7 +1141,7 @@ spec MunchkinScriptCommand as BuiltInCommand {
     }
 }
 
-spec FnKeyDown as BuiltInFunction {
+spec class FnKeyDown as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinRuntime
@@ -1004,7 +1149,7 @@ spec FnKeyDown as BuiltInFunction {
     }
 }
 
-spec FnCollides as BuiltInFunction {
+spec class FnCollides as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinRuntime
@@ -1012,7 +1157,7 @@ spec FnCollides as BuiltInFunction {
     }
 }
 
-spec FnCountTag as BuiltInFunction {
+spec class FnCountTag as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinRuntime
@@ -1020,21 +1165,21 @@ spec FnCountTag as BuiltInFunction {
     }
 }
 
-spec FnClamp as BuiltInFunction {
+spec class FnClamp as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinValue
     }
 }
 
-spec FnAbs as BuiltInFunction {
+spec class FnAbs as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinValue
     }
 }
 
-spec FnEmit as BuiltInFunction {
+spec class FnEmit as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinRuntime
@@ -1043,7 +1188,7 @@ spec FnEmit as BuiltInFunction {
     }
 }
 
-spec FnArg as BuiltInFunction {
+spec class FnArg as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinRuntime
@@ -1051,7 +1196,7 @@ spec FnArg as BuiltInFunction {
     }
 }
 
-spec FnEventCount as BuiltInFunction {
+spec class FnEventCount as BuiltInFunction {
     uses only {
         MunchkinInstance
         MunchkinRuntime

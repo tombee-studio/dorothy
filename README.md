@@ -544,12 +544,14 @@ A `.spec.dorothy` file states what a type or function may use and change. The co
 // account.spec.dorothy
 stereotype DomainLogic { uses only DomainLogic; }   // a reusable set of rules
 
-spec Account as DomainLogic {
+spec class Account as DomainLogic {
+    var balance: int;                               // the class must have it; it can have more
     exposes only withdraw;                          // nothing else can be called from outside
     func withdraw(amount: int) -> int { writes this.balance; }
 }
 ```
 
+- `spec class T` and `spec struct T` describe a type. Write the properties that other code may refer to: the type must have each of them, with the same type. Its other properties are up to the implementation, and only the type itself can refer to them.
 - `uses only` limits the types and functions that are used directly.
 - `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
 - To give several names to one of these, write them in a block, one on each line: `exposes only {` … `}`. Commas are not allowed.
@@ -558,7 +560,8 @@ spec Account as DomainLogic {
 Contracts are proved at compile time:
 
 ```dorothy
-spec Account {
+spec class Account {
+    var balance: int;
     invariant this.balance >= 0;
     func withdraw(amount: int) -> int {
         requires amount > 0;                                            // the caller's duty
@@ -576,6 +579,8 @@ A clause that depends on something the compiler cannot know, such as the result 
 Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
 
 An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
+
+`dorothy graph <file> [--focus <name>]` prints a [Mermaid](https://mermaid.js.org/) flowchart of the specs, which GitHub draws in a `mermaid` code block. A solid arrow is what `uses only` allows, a dotted arrow is the fields that `writes` allows, and a dashed border marks a type or function without `uses only`. `--focus` keeps one type or function and its direct neighbors; repeat it for more.
 
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
@@ -631,7 +636,8 @@ a trait: `GlindaAudio.setAmbient()`, `MunchkinScriptChecker.setHooks()`,
 
 Every class and function has a `spec` in the `.spec.dorothy` file next to its
 module. Change settings with the methods it exposes, such as `setStepDt()`; code
-that writes to a field of these classes itself needs a `spec` with `writes`.
+that writes to a field of these classes itself needs a `spec` with `writes`. Only
+the properties written in their specs can be used from outside.
 
 SDL window and renderer handles use `pointer`, and components draw in
 `render(owner: Entity, ren: pointer)`. Check handles against `pointer.null`; Glinda

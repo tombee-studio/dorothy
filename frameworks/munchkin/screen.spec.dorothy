@@ -6,7 +6,7 @@ spec trait MunchkinScreenHooks { }
 // Makes the screens of a host.
 spec trait MunchkinScreenMaker { }
 
-spec MunchkinStandardScreenHooks {
+spec class MunchkinStandardScreenHooks {
     uses only {
         MunchkinScreen
         MunchkinStyle
@@ -15,7 +15,7 @@ spec MunchkinStandardScreenHooks {
     exposes only impl MunchkinScreenHooks;
 }
 
-spec MunchkinStandardScreenMaker {
+spec class MunchkinStandardScreenMaker {
     uses only {
         MunchkinScreen
         MunchkinScreens
@@ -23,7 +23,7 @@ spec MunchkinStandardScreenMaker {
     exposes only impl MunchkinScreenMaker;
 }
 
-spec MunchkinTextBridgeComponent {
+spec class MunchkinTextBridgeComponent {
     uses only {
         Entity
         GlindaText
@@ -43,12 +43,20 @@ spec MunchkinTextBridgeComponent {
     func enableSDLInput() { writes none; }
 }
 
-spec MunchkinStyle {
+spec class MunchkinStyle {
+    var font: int;
+    var align: int;
+    var distance: double;
+    var least: double;
+    var strip: int;
+
     uses only none;
 }
 
 // One screen, read from the `ui` block of a file.
-spec MunchkinScreen {
+spec class MunchkinScreen {
+    var name: string;
+
     uses only {
         GlindaMath
         GlindaText
@@ -117,7 +125,10 @@ spec MunchkinScreen {
 }
 
 // The screens of a program, one of them shown.
-spec MunchkinScreens {
+spec class MunchkinScreens {
+    var directory: string;
+    var text: GlindaText;
+
     uses only {
         GlindaText
         MunchkinScreen

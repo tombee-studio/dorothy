@@ -20,10 +20,11 @@
   ],
   "main": "./extension.js",
   "activationEvents": [
+    "onLanguage:dorothy",
     "onLanguage:munchkin"
   ],
   "scripts": {
-    "test": "node --test sequence/test.js snippets/test.js"
+    "test": "node --test sequence/test.js snippets/test.js navigation/test.js"
   },
   "contributes": {
     "languages": [
