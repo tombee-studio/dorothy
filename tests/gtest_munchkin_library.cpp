@@ -139,6 +139,19 @@ TEST(MunchkinCheckTest, ReadsParametersAndTypes) {
       "    table.declareType(\"voice\", 4);");
 }
 
+TEST(MunchkinCheckTest, SeveralParametersCanBeLeftOut) {
+  const std::string page = "scenario a { command page(name: string = \"\", n: int = 1, k: int = 2) { @wait n + k; } ";
+  const std::string move = "scenario a { command move(x: int, y: int = 1, z: int = clamp(1, 0, 2)) { @wait x + y + z; } ";
+  expect_checks(
+      {{page + "on start { @page; @page \"a\"; @page \"a\", 1; @page \"a\", 1, 2; } }", ""},
+       {page + "on start { @page \"a\", 1, 2, 3; } }", "arguments for @page"},
+       {move + "on start { @move 1; @move 1, 2; @move 1, 2, 3; } }", ""},
+       {move + "on start { @move; } }", "arguments for @move"},
+       {"scenario a { command two(x: int, y: int, z: int = 1) { } on start { @two 1, 2; } }", ""},
+       {"scenario a { command two(x: int, y: int, z: int = 1) { } on start { @two 1; } }", "arguments for @two"}},
+      "");
+}
+
 TEST(MunchkinCheckTest, HostsCanTightenTheRules) {
   expect_checks(
       {{"scenario a { on start { @say \"hi\"; } on command_say { @wait arg_number(1, 1); emit_text = arg_text(0); } }", ""},
