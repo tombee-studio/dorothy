@@ -166,6 +166,19 @@ TEST(IntegrationTest, Recursion) {
         55);
 }
 
+// #129: example/fibonacci.dorothy の fib は 0 以下でも再帰が終わる
+TEST(IntegrationTest, FibonacciStopsAtZeroAndNegative) {
+    const std::string fib =
+        "func fib(n: int): int {"
+        "  if (n <= 2) { return 1; }"
+        "  return fib(n - 1) + fib(n - 2);"
+        "}";
+    EXPECT_EQ(run_program(fib +
+        "func main() { return fib(0) * 100 + fib(0 - 5) * 10 + fib(1); }"),
+        111);
+    EXPECT_EQ(run_program(fib + "func main() { return fib(10); }"), 55);
+}
+
 // --- 配列 ---
 
 TEST(IntegrationTest, ArrayReadWrite) {
