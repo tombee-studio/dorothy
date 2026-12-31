@@ -347,7 +347,7 @@ int main(int argc, char **argv) {
         {
             ofstream tmp(tmp_file);
             tmp << "target triple = \"" << get_triple(target) << "\"\n\n";
-            LLVMGenCtx ctx(tmp);
+            LLVMGenCtx ctx(tmp, get_triple(target));
             for (auto func : program) {
                 if (!func->isImport())
                     ctx.defined_funcs.insert(func->getName());

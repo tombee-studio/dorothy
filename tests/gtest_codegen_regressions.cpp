@@ -11,13 +11,13 @@
 #include "../include/parser.hpp"
 #include "snippet_parser.hpp"
 
-static string emit_ir(const string &source) {
+static string emit_ir(const string &source, const string &target = "") {
     Lexer lexer;
     SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
     std::ostringstream out;
-    LLVMGenCtx ctx(out);
+    LLVMGenCtx ctx(out, target);
     for (auto function : program)
         if (!function->isImport()) ctx.defined_funcs.insert(function->getName());
     for (auto function : program) function->llvm_pre_register(ctx);
@@ -293,4 +293,83 @@ TEST(CodegenRegressionTest, ChainedConcatenationReleasesEachTemporary) {
     EXPECT_EQ(count(body, "call ptr @_dorothy_str_concat("), 4);
     EXPECT_EQ(count(body, "call void @_dorothy_str_release(ptr %str.concat"), 4);
     EXPECT_EQ(run_native(source), 0);
+}
+
+// #126: a C header is read for the output target. The header needs no sysroot.
+namespace {
+const char *const kLinux = "x86_64-pc-linux-gnu";
+const char *const kWindows = "x86_64-w64-mingw32";
+const char *const kMacOS = "arm64-apple-macosx12.0";
+
+struct TempHeader {
+    char path[40] = "/tmp/dorothy_abi_XXXXXX.h";
+    explicit TempHeader(const string &text) {
+        close(mkstemps(path, 2));
+        std::ofstream(path) << text;
+    }
+    ~TempHeader() { remove(path); }
+    string import() const { return "import \"" + string(path) + "\";\n"; }
+};
+}  // namespace
+
+TEST(CHeaderTargetTest, LongFollowsTheTarget) {
+    TempHeader header("long take_long(long a, unsigned long b, long long c, int d);\n");
+    string source = header.import() +
+        "func main() -> int { var r: long = take_long(1, 2, 3, 4); return r; }\n";
+    for (auto target : {kLinux, kMacOS}) {
+        string ir = emit_ir(source, target);
+        EXPECT_NE(ir.find("declare i64 @take_long(i64, i64, i64, i32)"), string::npos) << ir;
+        EXPECT_NE(ir.find("call i64 (i64, i64, i64, i32) @take_long(i64 "), string::npos) << ir;
+    }
+    string ir = emit_ir(source, kWindows);
+    EXPECT_NE(ir.find("declare i32 @take_long(i32, i32, i64, i32)"), string::npos) << ir;
+    EXPECT_NE(ir.find("call i32 (i32, i32, i64, i32) @take_long(i32 "), string::npos) << ir;
+}
+
+// Typedefs and #ifdef in the header are resolved for the target as well.
+TEST(CHeaderTargetTest, TypedefsFollowTheTarget) {
+    TempHeader header(
+        "typedef long word;\n"
+        "typedef const word cword;\n"
+        "typedef __SIZE_TYPE__ size_t;\n"
+        "typedef __WCHAR_TYPE__ wchar_t;\n"
+        "typedef void *handle;\n"
+        "word take_typedefs(cword a, size_t b, wchar_t c, handle d);\n"
+        "#ifdef _WIN32\n"
+        "void only_windows(void);\n"
+        "#endif\n");
+    string source = header.import() + "func main() -> int { return 0; }\n";
+    string linux_ir = emit_ir(source, kLinux), windows_ir = emit_ir(source, kWindows);
+    EXPECT_NE(linux_ir.find("declare i64 @take_typedefs(i64, i64, i32, ptr)"), string::npos) << linux_ir;
+    EXPECT_NE(windows_ir.find("declare i32 @take_typedefs(i32, i64, i16, ptr)"), string::npos) << windows_ir;
+    EXPECT_EQ(linux_ir.find("@only_windows"), string::npos);
+    EXPECT_NE(windows_ir.find("declare void @only_windows()"), string::npos);
+}
+
+// Without a target, clang reads the header for the target it compiles the IR for.
+TEST(CHeaderTargetTest, NoTargetUsesTheHost) {
+    TempHeader header("long take_long(long a);\n");
+    string type = "i" + std::to_string(8 * sizeof(long));
+    string ir = emit_ir(header.import() + "func main() -> int { return 0; }\n");
+    EXPECT_NE(ir.find("declare " + type + " @take_long(" + type + ")"), string::npos) << ir;
+}
+
+// Results narrower than int are widened, and any nonzero value is a true _Bool.
+TEST(CHeaderTargetTest, NarrowTypesAreConverted) {
+    TempHeader header(
+        "typedef short narrow;\n"
+        "typedef _Bool flag;\n"
+        "narrow give_short(narrow a);\n"
+        "signed char give_char(signed char a);\n"
+        "flag give_bool(flag a);\n");
+    string source = header.import() +
+        "func main() -> int { return give_short(-3) + give_char(-4) + give_bool(2) * 10; }\n";
+    string ir = emit_ir(source, kLinux);
+    EXPECT_NE(ir.find("declare i16 @give_short(i16)"), string::npos) << ir;
+    EXPECT_NE(ir.find("declare i8 @give_char(i8)"), string::npos) << ir;
+    EXPECT_NE(ir.find("declare i1 @give_bool(i1)"), string::npos) << ir;
+    EXPECT_NE(ir.find("sext i16"), string::npos) << ir;
+    EXPECT_NE(ir.find("sext i8"), string::npos) << ir;
+    EXPECT_NE(ir.find("icmp ne i64 2, 0"), string::npos) << ir;
+    EXPECT_NE(ir.find("zext i1"), string::npos) << ir;
 }

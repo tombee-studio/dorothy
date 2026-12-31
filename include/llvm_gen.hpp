@@ -24,6 +24,9 @@ struct CImportedFunc {
 
 struct LLVMGenCtx {
     std::ostream& out;
+    // Output target, whose ABI C headers are read for. Empty: the default
+    // target of clang (the host), which also compiles the IR in that case.
+    std::string target_triple;
     int counter;
     std::map<std::string, std::string> vars;
     std::map<std::string, VarType> var_types;
@@ -130,8 +133,8 @@ struct LLVMGenCtx {
     void pop_scope();
     void emit_release_all_scopes();
 
-    explicit LLVMGenCtx(std::ostream& o)
-        : out(o), counter(0), terminated(false), classes_emitted(false) {}
+    explicit LLVMGenCtx(std::ostream& o, const std::string& triple = "")
+        : out(o), target_triple(triple), counter(0), terminated(false), classes_emitted(false) {}
 
     std::string fresh(const std::string& prefix = "t") {
         return "%" + prefix + "." + std::to_string(counter++);

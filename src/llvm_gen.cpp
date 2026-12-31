@@ -25,52 +25,50 @@ static string trim_str(const string& s) {
     return (a == string::npos) ? "" : s.substr(a, b - a + 1);
 }
 
+// C type name -> LLVM type for one output target: `long` and every typedef of
+// the header, as clang reports them for that target.
+using CTypeMap = std::map<string, string>;
+
 // Convert a C type string (e.g. "const char *restrict") to an LLVM type.
-static string c_type_to_llvm(string t) {
+static string c_type_to_llvm(string t, const CTypeMap& target_types) {
     t = trim_str(t);
     // Pointer: any type containing '*' or '[]'
     if (t.find('*') != string::npos || t.find('[') != string::npos) return "ptr";
     // Remove qualifiers
     for (const char* q : {"const ", "volatile ", "restrict ", "__restrict__ ",
-                           "__restrict ", "unsigned ", "signed ", "struct ", "enum ", "union "}) {
+                           "__restrict ", "unsigned ", "signed "}) {
         size_t pos;
         string qw(q);
         while ((pos = t.find(qw)) != string::npos) t.erase(pos, qw.size());
     }
     t = trim_str(t);
+    // A tag may have the same name as a typedef; it is not looked up.
+    for (const char* tag : {"struct ", "enum ", "union "})
+        if (t.rfind(tag, 0) == 0) return "i32";
+    // Widths that depend on the target
+    if (t == "long int") t = "long";
+    auto known = target_types.find(t);
+    if (known != target_types.end()) return known->second;
+    // Widths that are the same on every supported target
     if (t == "void")   return "void";
     if (t == "_Bool" || t == "bool") return "i1";
-    if (t == "char" || t == "Uint8" || t == "Sint8" || t == "uint8_t" || t == "int8_t"
-     || t == "int8" || t == "uint8") return "i8";
-    if (t == "short" || t == "short int" || t == "Uint16" || t == "Sint16"
-     || t == "uint16_t" || t == "int16_t" || t == "int16" || t == "uint16") return "i16";
-    if (t == "int" || t == "int32_t" || t == "uint32_t" || t == "Uint32" || t == "Sint32"
-     || t == "int32" || t == "uint32" || t == "wchar_t"
-     || t == "__int32_t" || t == "__uint32_t") return "i32";
-#ifdef _WIN32
-    // Windows (LLP64): C long is 32-bit
-    if (t == "long" || t == "long int" || t == "unsigned long" || t == "unsigned long int") return "i32";
-#endif
-    if (t == "long" || t == "long int" || t == "long long" || t == "long long int"
-     || t == "Uint64" || t == "Sint64" || t == "int64_t" || t == "uint64_t"
-     || t == "int64" || t == "uint64"
-     || t == "size_t" || t == "__SIZE_TYPE__" || t == "ssize_t" || t == "__SSIZE_TYPE__"
-     || t == "__size_t" || t == "__ssize_t" || t == "__ptrdiff_t" || t == "__int64"
-     || t == "ptrdiff_t" || t == "__PTRDIFF_TYPE__" || t == "intptr_t" || t == "uintptr_t"
-     || t == "time_t" || t == "__time64_t"
-     || t == "off_t" || t == "__off_t" || t == "__off64_t") return "i64";
+    if (t == "char")   return "i8";
+    if (t == "short" || t == "short int") return "i16";
+    if (t == "long long" || t == "long long int") return "i64";
+    // Names clang gives to the types of sizeof and pointer differences
+    if (t == "__size_t" || t == "__signed_size_t" || t == "__ptrdiff_t") return "i64";
     if (t == "float")  return "float";
     if (t == "double" || t == "long double") return "double";
-    if (t.rfind("SDL_", 0) == 0) return "i32";  // SDL enums and scalar typedefs
-    return "i32";  // default unknown C scalar/enum types to i32
+    return "i32";  // int, enums and unknown types
 }
 
 // Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}
-static std::pair<string, vector<string>> parse_c_func_type(const string& type_str) {
+static std::pair<string, vector<string>> parse_c_func_type(const string& type_str,
+                                                        const CTypeMap& target_types) {
     size_t lp = type_str.find('(');
     if (lp == string::npos) return {"i64", {}};
     string ret_c = trim_str(type_str.substr(0, lp));
-    string ret_llvm = c_type_to_llvm(ret_c);
+    string ret_llvm = c_type_to_llvm(ret_c, target_types);
 
     // Find the ')' matching the parameter list's '(' (the type may be followed
     // by attributes such as "__attribute__((cdecl))" on Windows).
@@ -95,7 +93,7 @@ static std::pair<string, vector<string>> parse_c_func_type(const string& type_st
         else if (c == ')' || c == '>') { depth--; cur += c; }
         else if (c == ',' && depth == 0) {
             string p = trim_str(cur);
-            params.push_back(p == "..." ? "..." : c_type_to_llvm(p));
+            params.push_back(p == "..." ? "..." : c_type_to_llvm(p, target_types));
             cur.clear();
         } else {
             cur += c;
@@ -103,7 +101,7 @@ static std::pair<string, vector<string>> parse_c_func_type(const string& type_st
     }
     if (!cur.empty()) {
         string p = trim_str(cur);
-        params.push_back(p == "..." ? "..." : c_type_to_llvm(p));
+        params.push_back(p == "..." ? "..." : c_type_to_llvm(p, target_types));
     }
     return {ret_llvm, params};
 }
@@ -619,10 +617,15 @@ static string strip_ansi(const string& s) {
     return out;
 }
 
+static const char* const kLongSizeProbe = "_dorothy_sizeof_long";
+
 // Run `clang -Xclang -ast-dump -fsyntax-only` on a C header and return
-// a map of public function name → CImportedFunc.
-static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header_path) {
+// a map of public function name → CImportedFunc. The header is read for
+// `target_triple`, or for clang's default target (the host) when it is empty.
+static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header_path,
+                                                            const string& target_triple) {
     std::map<string, CImportedFunc> result;
+    CTypeMap target_types;
 
     // Write a small C file that includes the header. The name is unique so
     // that several compilers can run at the same time.
@@ -645,6 +648,8 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         FILE* f = fdopen(fd, "w");
         if (!f) { close(fd); remove(tmp_c); return result; }
 #endif
+        // Dumped as 'char[4]' or 'char[8]': the size of long on the target.
+        fprintf(f, "typedef char %s[sizeof(long)];\n", kLongSizeProbe);
         if (header_path.rfind("./", 0) == 0 || header_path.rfind("../", 0) == 0 || header_path[0] == '/')
             fprintf(f, "#include \"%s\"\n", header_path.c_str());
         else
@@ -652,7 +657,15 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         fclose(f);
     }
 
-    string cmd = "clang -Xclang -ast-dump -fsyntax-only -I. -I./include -I/opt/homebrew/include -I/opt/homebrew/include/SDL2 -I/usr/local/include -I/usr/local/include/SDL2 -I/usr/include \"" + string(tmp_c) + "\" 2>" + null_dev;
+    string cmd = "clang -Xclang -ast-dump -fsyntax-only -I. -I./include";
+    if (!target_triple.empty()) cmd += " --target=" + target_triple;
+    // For an explicit target the headers of its own sysroot come first: these
+    // directories may hold the C library of the host.
+    const char* dir_flag = target_triple.empty() ? " -I" : " -idirafter ";
+    for (const char* dir : {"/opt/homebrew/include", "/opt/homebrew/include/SDL2", "/usr/local/include",
+                            "/usr/local/include/SDL2", "/usr/include"})
+        cmd += string(dir_flag) + dir;
+    cmd += " \"" + string(tmp_c) + "\" 2>" + null_dev;
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) { remove(tmp_c); return result; }
 
@@ -660,7 +673,9 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
     while (fgets(buf, sizeof(buf), pipe)) {
         string line = strip_ansi(string(buf));
 
-        size_t fd_pos = line.find("FunctionDecl");
+        // Typedefs count at file scope only; they precede their uses.
+        bool is_typedef = line.rfind("|-TypedefDecl", 0) == 0 || line.rfind("`-TypedefDecl", 0) == 0;
+        size_t fd_pos = is_typedef ? 2 : line.find("FunctionDecl");
         if (fd_pos == string::npos) continue;
 
         // Find the type string in single quotes: 'int (const char *, ...)'
@@ -670,7 +685,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         if (q2 == string::npos) continue;
         string type_str = line.substr(q1 + 1, q2 - q1 - 1);
 
-        // Extract function name: last word before the opening quote
+        // Extract the declared name: last word before the opening quote
         string before_quote = line.substr(fd_pos, q1 - fd_pos);
         size_t name_end = before_quote.find_last_not_of(" \t");
         if (name_end == string::npos) continue;
@@ -678,6 +693,19 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         if (name_start == string::npos) continue;
         string func_name = before_quote.substr(name_start + 1, name_end - name_start);
 
+        if (is_typedef) {
+            if (func_name == kLongSizeProbe) {
+                size_t bracket = type_str.find('[');
+                if (bracket != string::npos)
+                    target_types["long"] = "i" + to_string(8 * atoi(type_str.c_str() + bracket + 1));
+            } else {
+                target_types[func_name] = c_type_to_llvm(type_str, target_types);
+            }
+            continue;
+        }
+
+        // A declaration with an error has types that clang made up
+        if (before_quote.find(" invalid ") != string::npos) continue;
         // Skip internal/compiler-private names
         if (func_name.empty() || func_name[0] == '_') continue;
         // Must look like a C identifier
@@ -689,7 +717,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         // Only add the first (most general) declaration for each name
         if (result.count(func_name)) continue;
 
-        auto parsed_sig = parse_c_func_type(type_str);
+        auto parsed_sig = parse_c_func_type(type_str, target_types);
         CImportedFunc info;
         info.ret_type = parsed_sig.first;
         info.is_variadic = false;
@@ -700,8 +728,11 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         result[func_name] = info;
     }
 
-    pclose(pipe);
+    int status = pclose(pipe);
     remove(tmp_c);
+    if (status != 0 && !target_triple.empty())
+        std::cerr << "warning: clang could not read all of '" << header_path << "' for target "
+                  << target_triple << "; are the C headers of that target installed?" << std::endl;
     return result;
 }
 
@@ -737,6 +768,10 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
             } else if (ptype == "i8" || ptype == "i16" || ptype == "i32") {
                 string r = ctx.fresh("arg." + ptype);
                 ctx.out << "  " << r << " = trunc i64 " << val << " to " << ptype << "\n";
+                final_args.push_back({ptype, r});
+            } else if (ptype == "i1") {
+                string r = ctx.fresh("arg.i1");
+                ctx.out << "  " << r << " = icmp ne i64 " << val << ", 0\n";
                 final_args.push_back({ptype, r});
             } else if (ptype == "float") {
                 string r = ctx.fresh("arg.float");
@@ -814,9 +849,14 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
     ctx.out << ")\n";
 
     if (ret == "void")   return "0";
-    if (ret == "i32") {
+    if (ret == "i1") {
+        string r = ctx.fresh("zext");
+        ctx.out << "  " << r << " = zext i1 " << tmp << " to i64\n";
+        return r;
+    }
+    if (ret == "i8" || ret == "i16" || ret == "i32") {
         string r = ctx.fresh("sext");
-        ctx.out << "  " << r << " = sext i32 " << tmp << " to i64\n";
+        ctx.out << "  " << r << " = sext " << ret << " " << tmp << " to i64\n";
         return r;
     }
     if (ret == "ptr") {
@@ -2928,7 +2968,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
 // ===== ImportCHeader =====
 
 void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
-    auto funcs = parse_c_header_funcs(_header_path);
+    auto funcs = parse_c_header_funcs(_header_path, ctx.target_triple);
     for (auto& pair : funcs) {
         const auto& name = pair.first;
         auto& info = pair.second;
