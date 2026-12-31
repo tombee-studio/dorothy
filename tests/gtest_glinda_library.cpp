@@ -276,6 +276,11 @@ func ink(surface: pointer) -> int {
     while (i < 6400) { memcpy(&px, pixels + (i * 4), 4); if ((px % 256) != 0) { n = n + 1; } i = i + 1; }
     return n;
 }
+func cached(t: GlindaText) -> int {
+    let textures: Array<pointer> = t.textures; var i: int = 0; var n: int = 0;
+    while (i < textures.length) { if (textures[i] != pointer.null) { n = n + 1; } i = i + 1; }
+    return n;
+}
 func main() -> int {
     let t: GlindaText = GlindaText();
     let surface: pointer = SDL_CreateRGBSurfaceWithFormat(0, 160, 40, 32, 372645892);
@@ -288,11 +293,11 @@ func main() -> int {
     t.draw(ren, 4, 4, "Hello", "body", 20, 255, 255, 255, 0);
     SDL_RenderFlush(ren);
     if (ink(surface) < 50) { return 4; }
-    let used: int = t.next;
+    if (cached(t) != 1) { return 7; }
     t.draw(ren, 80, 4, "Hello", "body", 20, 255, 0, 0, 1);
-    if (t.next != used) { return 5; }
+    if (cached(t) != 1) { return 5; }
     t.draw(ren, 80, 4, "Hello", "body", 21, 255, 0, 0, 2);
-    if (t.next != (used + 1)) { return 6; }
+    if (cached(t) != 2) { return 6; }
     return 0;
 }
 )",
