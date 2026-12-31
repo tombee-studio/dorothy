@@ -512,7 +512,27 @@ spec Account as DomainLogic {
 - `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
 - `spec trait T`, `spec impl T for C` and `spec func f(...)` describe traits, implementations and functions.
 
-Contracts (`requires`, `ensures`, `invariant`) and `example` blocks are specified but not supported yet. See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
+Contracts are proved at compile time:
+
+```dorothy
+spec Account {
+    invariant this.balance >= 0;
+    func withdraw(amount: int) -> int {
+        requires amount > 0;                                            // the caller's duty
+        ensures result == 0 || this.balance == old(this.balance) - amount;  // the implementation's duty
+    }
+}
+```
+
+```text
+bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0
+```
+
+A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
+
+An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json] [--require-spec]` reports every problem and runs each example in its own process.
+
+See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
 ### Control Flow
 

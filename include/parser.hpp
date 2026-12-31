@@ -1,10 +1,12 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "./ast.hpp"
+#include "./contract.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
 
@@ -48,7 +50,36 @@ class Parser {
   map<string, vector<TraitMethod>> _traits;
   vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
   vector<SpecDef> _specs;
-  vector<string> _warnings;
+  vector<Diagnostic> _warnings;
+
+  // What the names in a clause mean.
+  struct ClauseScope {
+    ContractSt::Kind kind = ContractSt::REQUIRES;
+    bool has_this = false, is_trait = false, has_result = false, has_old = false;
+    map<string, string> names; // parameters -> variables
+    // Filled in while parsing.
+    bool in_old = false;
+    vector<Statement *> olds;  // declarations that save the values of `old`
+    map<string, string> shown; // see ContractSt::shown
+  };
+  // Something that gets checks around it.
+  struct Checked {
+    string target, location;
+    vector<DeclVar *> params;
+    MethodInfo result; // the return type
+    string self;       // the type of `this`, or ""
+    string name;       // the method or function to call
+  };
+  ClauseScope *_clause = nullptr;
+  int _old_count = 0;
+  bool _check_contracts = true, _require_spec = false;
+  string _example; // the name of the example being parsed, or ""
+  bool _in_example = false;
+  int _expect_count = 0;
+  vector<vector<Token>> _example_tokens;
+  vector<Function *> _examples;
+  map<string, std::set<string>> _invariant_fields; // type -> fields
+  vector<std::function<void()>> _unweave;
 
 public:
   vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
@@ -58,7 +89,16 @@ public:
   }
   const map<string, ClassDefInfo> &getClassDefs() const { return _class_defs; }
   // Findings that do not stop the compilation.
-  const vector<string> &getWarnings() const { return _warnings; }
+  vector<string> getWarnings() const {
+    vector<string> texts;
+    for (auto &warning : _warnings) texts.push_back(warning.text());
+    return texts;
+  }
+  const vector<Diagnostic> &getWarningDiagnostics() const { return _warnings; }
+  // The `example` blocks. They are not part of the program.
+  const vector<Function *> &getExamples() const { return _examples; }
+  void setCheckContracts(bool on) { _check_contracts = on; }
+  void setRequireSpec(bool on) { _require_spec = on; }
 
 private:
   Token consume(vector<Token> &, Token::Type);
@@ -85,6 +125,22 @@ private:
   SpecDef parse_spec(vector<Token> &);
   void parse_spec_items(vector<Token> &, SpecDef &, SpecMethod *method, const std::set<string> &allowed);
   SpecList parse_spec_list(vector<Token> &, const string &keyword);
+  // contract.cpp
+  SpecClause take_clause(vector<Token> &, const ClauseScope &);
+  Expression *parse_clause(const SpecClause &, ClauseScope &);
+  Expression *parse_clause_name(vector<Token> &);
+  ClauseScope clause_scope(ContractSt::Kind, const SpecDef &, const SpecMethod &);
+  void add_checks(vector<Statement *> &, const vector<SpecClause> &, ClauseScope &, const Checked &);
+  Statement *checked_body(const Checked &, const vector<pair<const SpecDef *, const SpecMethod *>> &specs,
+                          const vector<SpecClause> &invariants, const string &inner);
+  void weave_type(const string &type, const vector<const SpecDef *> &specs);
+  void weave_constructor(const string &type, const SpecDef &);
+  void weave_function(const SpecDef &);
+  void weave_contracts();
+  map<string, ContractInfo> _contracts; // for the verifier
+  void collect_invariant_fields(const Expression *, const string &type, const string &location);
+  void parse_example(vector<Token> &);
+  Statement *parse_expect(vector<Token> &);
   MethodInfo *parse_signature(vector<Token> &, const string &type_name);
   vector<DeclVar *> parse_declargs(vector<Token> &);
   DeclVar *parse_declparam(vector<Token> &);

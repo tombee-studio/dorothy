@@ -10,10 +10,31 @@ class Account {
 
 spec Account as DomainLogic {
     exposes only withdraw;
+    invariant this.balance >= 0;
+
+    constructor(initial: int) {
+        requires initial >= 0;
+        ensures this.balance == initial;
+    }
 
     // Returns 0 and changes nothing when the balance is too small.
     func withdraw(amount: int) -> int {
+        requires amount > 0;
         writes this.balance;
+        ensures result == (amount <= old(this.balance));
+        ensures this.balance == old(this.balance) - amount * result;
+    }
+
+    example "withdrawing reduces the balance" {
+        let account: Account = Account(100);
+        expect account.withdraw(30) == 1;
+        expect account.balance == 70;
+    }
+
+    example "more than the balance cannot be withdrawn" {
+        let account: Account = Account(100);
+        expect account.withdraw(101) == 0;
+        expect account.balance == 100;
     }
 }
 

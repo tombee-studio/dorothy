@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "./ast.hpp"
+#include "./diagnostic.hpp"
+#include "./token.hpp"
 
 // A name in `uses only`, `writes` or `exposes only`.
 struct SpecName {
@@ -24,9 +26,18 @@ struct SpecList {
   vector<SpecName> names;
 };
 
+// One `requires`, `ensures` or `invariant`. It is parsed for each method it
+// applies to, so the tokens are kept.
+struct SpecClause {
+  vector<Token> tokens; // the expression, ending with TK_EOF
+  string text;
+  string location;
+};
+
 struct SpecMethod {
   MethodInfo *signature = nullptr; // no body
   SpecList writes;
+  vector<SpecClause> requires_, ensures;
 };
 
 struct SpecDef {
@@ -36,13 +47,18 @@ struct SpecDef {
   string location;
   SpecName stereotype; // after `as`, or an empty name
   SpecList uses, writes, exposes;
-  MethodInfo *constructor = nullptr;
+  SpecMethod constructor; // the signature is null when it is not specified
+  vector<SpecClause> invariants;
   vector<SpecMethod> methods; // FUNCTION has exactly one
 };
 
 // Something the code of a type or function does, found while type checking.
 struct CodeFact {
-  enum Kind { USE_TYPE, USE_FUNCTION, CALL_METHOD, WRITE_FIELD } kind;
+  enum Kind {
+    USE_TYPE, USE_FUNCTION, CALL_METHOD, WRITE_FIELD,
+    IMPURE,      // `name` describes something that a contract must not do
+    FIELD_CALL,  // a method was called on a struct value inside a field
+  } kind;
   // Where: a method or constructor of a class or struct, or a function.
   string unit_type; // empty for a function
   string unit;
@@ -53,11 +69,19 @@ struct CodeFact {
   // also recorded for that field.
   bool nested = false;
   string location;
+  string callee; // FIELD_CALL: "Struct.method"
 
   bool operator<(const CodeFact &o) const {
-    return std::tie(kind, unit_type, unit, type, name, on_this, nested, location) <
-           std::tie(o.kind, o.unit_type, o.unit, o.type, o.name, o.on_this, o.nested, o.location);
+    return std::tie(kind, unit_type, unit, type, name, on_this, nested, location, callee) <
+           std::tie(o.kind, o.unit_type, o.unit, o.type, o.name, o.on_this, o.nested, o.location, o.callee);
   }
+};
+
+// What check_null_safety finds out for the checks of the specs.
+struct CodeRecord {
+  std::set<CodeFact> code;      // what the program does
+  std::set<CodeFact> contracts; // what the clauses do
+  vector<pair<string, CallMethodExp *>> self_calls; // calls on `this`, with its type
 };
 
 // Checks the program in g_class_defs, g_struct_defs and `program`. Both
@@ -66,8 +90,9 @@ class SpecChecker {
   const vector<SpecDef> &_specs;
   map<string, const Function *> _functions;
   bool _has_c_header = false;
-  vector<string> &_warnings;
-  vector<string> _errors;
+  vector<Diagnostic> &_warnings;
+  vector<Diagnostic> _errors;
+  string _target; // what is being checked, for the diagnostics
   map<string, const SpecDef *> _types, _traits, _function_specs, _stereotypes;
   map<string, const SpecDef *> _impls; // "Trait for Type"
 
@@ -86,6 +111,11 @@ class SpecChecker {
   void check_write(const CodeFact &);
   void check_method_writes(const SpecDef &, const SpecMethod &, const std::set<CodeFact> &);
   void check_call(const CodeFact &);
+  void check_invariant_write(const CodeFact &, const map<string, std::set<string>> &invariants);
+  // Why calling it is not allowed in a contract, or "".
+  string impurity(const string &type, const string &name, std::set<string> &visited) const;
+  string impurity(const CodeFact &call, std::set<string> &visited) const;
+  map<string, vector<const CodeFact *>> _units; // by "Type.method" or function
 
   // The spec and stereotype that restrict the code of a type or function.
   vector<const SpecDef *> constraints(const string &type, const string &function) const;
@@ -94,11 +124,17 @@ class SpecChecker {
 
 public:
   SpecChecker(const vector<SpecDef> &specs, const vector<Function *> &program,
-              vector<string> &warnings);
+              vector<Diagnostic> &warnings);
   // The declarations match the program and nothing is missing from it.
-  void check_declarations();
-  // The code follows `uses only`, `writes` and `exposes only`.
-  void check_code(const std::set<CodeFact> &facts);
+  // Why a method, or function for an empty type, has effects, or "". Valid after check_code.
+  string effects_of(const string &type, const string &name) const {
+    std::set<string> visited;
+    return impurity(type, name, visited);
+  }
+  void check_declarations(bool require_spec);
+  // The code follows `uses only`, `writes` and `exposes only`, contracts have
+  // no effects, and the fields of invariants are not written from outside.
+  void check_code(const CodeRecord &, const map<string, std::set<string>> &invariants);
 };
 
 // ===== Shared with the parser =====

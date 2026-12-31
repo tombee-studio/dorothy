@@ -44,6 +44,10 @@ bool same_signature(const MethodInfo *a, const MethodInfo *b) {
 
 // ===== The program =====
 
+static string unit_text(const CodeFact &fact) {
+    return fact.unit_type.empty() ? fact.unit : fact.unit_type + "." + fact.unit;
+}
+
 static bool is_struct(const string &name) { return g_struct_defs.count(name) > 0; }
 
 static bool is_class(const string &name) {
@@ -98,7 +102,7 @@ static bool exposes_method(const SpecList &list, const MethodInfo *method) {
 // ===== SpecChecker =====
 
 SpecChecker::SpecChecker(const vector<SpecDef> &specs, const vector<Function *> &program,
-                         vector<string> &warnings)
+                         vector<Diagnostic> &warnings)
     : _specs(specs), _warnings(warnings) {
     for (auto function : program) {
         if (dynamic_cast<ImportCHeader *>(function)) _has_c_header = true;
@@ -106,25 +110,27 @@ SpecChecker::SpecChecker(const vector<SpecDef> &specs, const vector<Function *> 
     }
 }
 
-static string at(const string &location) { return location.empty() ? "" : location + ": "; }
-
 void SpecChecker::error(const string &location, const string &code, const string &message) {
-    _errors.push_back(at(location) + "error[" + code + "]: " + message);
+    for (auto &other : _errors) // a clause is checked once for each method it applies to
+        if (other.location == location && other.message == message) return;
+    Diagnostic found;
+    found.code = code; found.severity = "error"; found.target = _target; found.message = message; found.location = location;
+    _errors.push_back(found);
 }
 
 void SpecChecker::warning(const string &location, const string &code, const string &message) {
-    _warnings.push_back(at(location) + "warning[" + code + "]: " + message);
+    Diagnostic found;
+    found.code = code; found.severity = "warning"; found.target = _target; found.message = message; found.location = location;
+    _warnings.push_back(found);
 }
 
 void SpecChecker::unimplemented(const string &location, const string &message) {
-    _errors.push_back(at(location) + "unimplemented: " + message);
+    error(location, "unimplemented", message);
+    _errors.back().severity = "unimplemented";
 }
 
 void SpecChecker::finish() {
-    if (_errors.empty()) return;
-    string text;
-    for (auto &message : _errors) text += (text.empty() ? "" : "\n") + message;
-    throw CompileError(text.c_str());
+    if (!_errors.empty()) throw SpecError(_errors);
 }
 
 const SpecDef *SpecChecker::stereotype_of(const string &type) const {
@@ -151,8 +157,9 @@ vector<const SpecDef *> SpecChecker::constraints(const string &type, const strin
     return result;
 }
 
-void SpecChecker::check_declarations() {
+void SpecChecker::check_declarations(bool require_spec) {
     for (auto &spec : _specs) {
+        _target = spec.name;
         string key = spec.kind == SpecDef::IMPL ? spec.trait + " for " + spec.name : spec.name;
         auto &table = spec.kind == SpecDef::TYPE ? _types : spec.kind == SpecDef::TRAIT ? _traits :
                       spec.kind == SpecDef::IMPL ? _impls : spec.kind == SpecDef::FUNCTION ? _function_specs :
@@ -163,9 +170,20 @@ void SpecChecker::check_declarations() {
                   (spec.kind == SpecDef::STEREOTYPE ? "stereotype" : "spec") + " at " + previous.first->second->location);
     }
     for (auto &spec : _specs) {
+        _target = spec.name;
         if (spec.kind == SpecDef::TYPE) check_type(spec);
         else if (spec.kind == SpecDef::FUNCTION) check_function(spec);
         else if (spec.kind != SpecDef::STEREOTYPE) check_trait_methods(spec);
+    }
+    if (require_spec) {
+        auto require = [&](const string &what, const string &name, const string &location) {
+            _target = name;
+            if (!has_spec(name)) error(location, "spec.required", what + " " + name + " has no spec");
+        };
+        for (auto &entry : g_class_defs) if (!entry.second.is_trait) require("class", entry.first, entry.second.location);
+        for (auto &entry : g_struct_defs) require("struct", entry.first, entry.second.location);
+        for (auto &entry : _functions)
+            if (!entry.second->isImport() && entry.first != "main") require("function", entry.first, entry.second->location);
     }
     finish();
 }
@@ -187,12 +205,13 @@ void SpecChecker::check_type(const SpecDef &spec) {
             return;
         }
     }
-    if (spec.constructor) {
+    if (spec.constructor.signature) {
+        auto declared = spec.constructor.signature;
         auto constructor = is_struct(type) ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
         vector<DeclVar *> params;
         if (constructor) params = constructor->param_decls;
-        if (!same_params(spec.constructor->params, params))
-            error(spec.constructor->location, "spec.signature", "constructor" + params_text(spec.constructor->params) +
+        if (!same_params(declared->params, params))
+            error(declared->location, "spec.signature", "constructor" + params_text(declared->params) +
                   " differs from constructor" + params_text(params) + " of " + type);
     }
     for (auto &method : spec.methods) {
@@ -271,16 +290,82 @@ void SpecChecker::check_function(const SpecDef &spec) {
               signature_text(&actual) + "' at " + it->second->location);
 }
 
-void SpecChecker::check_code(const std::set<CodeFact> &facts) {
+// Why a method, or a function when `type` is empty, cannot be called in a
+// contract. The code of every class that may be behind `type` counts.
+string SpecChecker::impurity(const string &type, const string &name, std::set<string> &visited) const {
+    vector<string> units;
+    if (type.empty()) {
+        auto function = _functions.find(name);
+        if (function == _functions.end() || function->second->isImport()) return "'" + name + "' is a C function";
+        units.push_back(name);
+    } else if (is_struct(type)) {
+        units.push_back(type + "." + name);
+    } else {
+        for (auto &entry : g_class_defs) {
+            auto &c = entry.second;
+            if (c.is_trait || !(is_subclass_of(c.name, type, g_class_defs) || c.traits.count(type))) continue;
+            auto method = c.getMethod(name);
+            if (method) units.push_back(method->class_name + "." + name);
+        }
+    }
+    for (auto &unit : units) {
+        if (!visited.insert(unit).second) continue;
+        auto facts = _units.find(unit);
+        if (facts == _units.end()) continue;
+        for (auto fact : facts->second) {
+            string reason = impurity(*fact, visited);
+            if (reason.empty()) continue;
+            if (fact->kind == CodeFact::IMPURE) reason = "'" + unit + "' " + reason;
+            return reason.back() == ')' || fact->location.empty() ? reason : reason + " (" + fact->location + ")";
+        }
+    }
+    return "";
+}
+
+string SpecChecker::impurity(const CodeFact &fact, std::set<string> &visited) const {
+    if (fact.kind == CodeFact::IMPURE) return fact.name;
+    if (fact.kind == CodeFact::USE_FUNCTION) return impurity("", fact.name, visited);
+    if (fact.kind == CodeFact::CALL_METHOD) return impurity(fact.type, fact.name, visited);
+    return "";
+}
+
+// A field of an invariant only changes in the type's own code, through `this`.
+void SpecChecker::check_invariant_write(const CodeFact &fact, const map<string, std::set<string>> &invariants) {
+    auto fields = invariants.find(fact.type);
+    if (fields == invariants.end() || !fields->second.count(fact.name)) return;
+    if (fact.unit_type == fact.type && fact.on_this) return;
+    if (fact.kind == CodeFact::FIELD_CALL) {
+        std::set<string> visited;
+        size_t dot = fact.callee.find('.');
+        if (impurity(fact.callee.substr(0, dot), fact.callee.substr(dot + 1), visited).empty()) return;
+    }
+    error(fact.location, "invariant.write", _target + " changes " + fact.type + "." + fact.name +
+          ", which an invariant uses; only " + fact.type + " can change it, through 'this'");
+}
+
+void SpecChecker::check_code(const CodeRecord &record, const map<string, std::set<string>> &invariants) {
+    auto &facts = record.code;
+    for (auto &fact : facts) _units[unit_text(fact)].push_back(&fact);
+    for (auto &fact : record.contracts) {
+        std::set<string> visited;
+        _target = fact.unit_type;
+        string reason = impurity(fact, visited);
+        if (reason.empty()) continue;
+        error(fact.location, "contract.impure", string("a contract cannot have effects: ") +
+              (fact.kind == CodeFact::IMPURE ? "it " : "") + reason);
+    }
     for (auto &spec : _specs) {
+        _target = spec.name;
         check_names(spec, facts);
         if (spec.kind == SpecDef::TYPE || spec.kind == SpecDef::IMPL)
             for (auto &method : spec.methods)
                 if (method.writes.present) check_method_writes(spec, method, facts);
     }
     for (auto &fact : facts) {
+        _target = unit_text(fact);
+        if (fact.kind == CodeFact::WRITE_FIELD || fact.kind == CodeFact::FIELD_CALL) check_invariant_write(fact, invariants);
         if (fact.kind == CodeFact::WRITE_FIELD) check_write(fact);
-        else check_uses(fact);
+        else if (fact.kind < CodeFact::WRITE_FIELD) check_uses(fact);
         if (fact.kind == CodeFact::CALL_METHOD) check_call(fact);
     }
     finish();
@@ -322,10 +407,6 @@ void SpecChecker::check_written_fields(const SpecDef &spec, const SpecList &writ
         else if (!has_field(item.owner == "this" ? spec.name : item.owner, item.name))
             error(item.location, "constraint.unknown", "there is no field '" + item.owner + "." + item.name + "'");
     }
-}
-
-static string unit_text(const CodeFact &fact) {
-    return fact.unit_type.empty() ? fact.unit : fact.unit_type + "." + fact.unit;
 }
 
 void SpecChecker::check_uses(const CodeFact &fact) {

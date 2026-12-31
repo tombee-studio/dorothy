@@ -82,6 +82,8 @@ struct MethodInfo {
   string class_name;
   string location; // "file:line:column" of the declaration, or ""
   string trait;    // the trait whose impl it comes from, or ""
+  bool has_ret_type = false; // set by Parser::parse_signature
+  bool generated = false;    // made by the compiler, so not checked as user code
 };
 
 struct ClassDefInfo {
@@ -258,6 +260,9 @@ protected:
 
 public:
   string location; // "file:line:column" of the name, or ""
+  string label;    // what messages call it, when that is not the name
+  bool generated = false; // see MethodInfo::generated
+  string forward;  // a function this one may call although it is compiled later
 
   Function(string id, vector<DeclVar *> args, Statement *body,
            VarType ret_type = VarType::LONG, string ret_struct_name = "",
@@ -282,6 +287,7 @@ public:
   const TypeInfo &getReturnTypeInfo() const { return _return_type_info; }
   void setReturnTypeInfo(const TypeInfo &ti) { _return_type_info = ti; }
   Statement *getBody() const { return _body; }
+  void setBody(Statement *body) { _body = body; }
   const vector<DeclVar *> &getArgs() const { return _args; }
   virtual bool isImport() const { return false; }
 };
@@ -833,6 +839,7 @@ class IntExp : public Expression {
 
 public:
   explicit IntExp(int int_val) : _int_val(int_val) {}
+  int getValue() const { return _int_val; }
 
   void print(ostream &, int tab) override;
   void compile(vector<Code> &, map<string, int> &, map<string, int> &,
@@ -1017,6 +1024,7 @@ class CallFuncExp : public Expression {
   vector<Expression *> _args;
 
 public:
+  string location; // "file:line:column", or ""
   CallFuncExp(string id, vector<Expression *> args) : _id(id), _args(args) {}
   const string &getId() const { return _id; }
   const vector<Expression *> &getArgs() const { return _args; }
@@ -1044,6 +1052,7 @@ class StructInit : public Expression {
   vector<Expression *> _args; // positional args matching constructor params
 
 public:
+  string location; // "file:line:column", or ""
   StructInit(string struct_name, vector<Expression *> args)
       : _struct_name(struct_name), _args(std::move(args)) {}
 
@@ -1145,6 +1154,7 @@ class ClassInit : public Expression {
   vector<Expression *> _args;
 
 public:
+  string location; // "file:line:column", or ""
   ClassInit(string class_name, vector<Expression *> args)
       : _class_name(class_name), _args(std::move(args)) {}
 
@@ -1174,6 +1184,11 @@ class CallMethodExp : public Expression {
   vector<Expression *> _args;
 
 public:
+  string location; // "file:line:column", or ""
+  // The method to run instead of the named one, chosen at compile time.
+  string target;
+  const string &callee() const { return target.empty() ? _method_name : target; }
+
   CallMethodExp(Expression *object, string method_name,
                 vector<Expression *> args)
       : _object(object), _method_name(method_name), _args(std::move(args)) {}

@@ -40,5 +40,5 @@ class TypeChecker {
 };
 
 // Mandatory source-level nullability analysis, before either backend runs.
-// `facts` receives what the code uses, calls and writes when it is not null.
-void check_null_safety(const vector<Function *> &program, std::set<CodeFact> *facts = nullptr);
+// `record` receives what the code uses, calls and writes when it is not null.
+void check_null_safety(const vector<Function *> &program, CodeRecord *record = nullptr);

@@ -66,6 +66,7 @@ struct LLVMGenCtx {
     // String primitive support
     std::map<std::string, std::string> str_literal_map;
     int str_lit_counter = 0;
+    std::map<std::string, std::string> diag_literals; // plain C strings for reports
     bool str_runtime_emitted = false;
     // Dynamic Array support
     std::map<std::string, TypeInfo> array_var_typeinfo;

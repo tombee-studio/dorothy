@@ -2,6 +2,7 @@
 #include <filesystem>
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
+#include "../include/verify.hpp"
 #include "../include/typechecker.hpp"
 #include "../include/utils.hpp"
 
@@ -151,7 +152,10 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
         } else if (at_word(tokens, "spec") || at_word(tokens, "stereotype")) {
             take_spec(tokens);
         } else if (at_word(tokens, "example")) {
-            throw ParseError("'example' is not supported yet", tokens[_pos]);
+            if (tokens[_pos + 1].type != Token::TK_RAWSTRING)
+                throw ParseError("expected the name of the example", tokens[_pos + 1]);
+            bool has_body;
+            _example_tokens.push_back(take_method(tokens, has_body));
         } else if (is_spec_file(tokens[_pos]) &&
                    (tokens[_pos].type == Token::KW_IMPL || tokens[_pos].type == Token::KW_FUNC)) {
             throw ParseError("error[spec.implementation]: a .spec.dorothy file cannot contain 'impl' or functions", tokens[_pos]);
@@ -210,6 +214,15 @@ void Parser::reset() {
     _spec_tokens.clear();
     _specs.clear();
     _warnings.clear();
+    _example_tokens.clear();
+    _examples.clear();
+    _invariant_fields.clear();
+    _unweave.clear();
+    _contracts.clear();
+    _clause = nullptr;
+    _in_example = false;
+    _old_count = 0;
+    g_contracts = ContractState();
 }
 
 void Parser::check_program() {
@@ -218,11 +231,45 @@ void Parser::check_program() {
         _pos = 0;
         _specs.push_back(parse_spec(tokens));
     }
+    std::set<string> names;
+    for (auto &tokens : _example_tokens) {
+        if (!names.insert(tokens[0].file + "\n" + tokens[1].id).second)
+            throw ParseError("error[example.duplicate]: this file already has an example \"" + tokens[1].id + "\"", tokens[1]);
+        parse_example(tokens);
+    }
     SpecChecker checker(_specs, _functions, _warnings);
-    checker.check_declarations();
-    std::set<CodeFact> facts;
-    check_null_safety(_functions, _specs.empty() ? nullptr : &facts);
-    checker.check_code(facts);
+    checker.check_declarations(_require_spec);
+    weave_contracts();
+    auto checked = _functions;
+    checked.insert(checked.end(), _examples.begin(), _examples.end());
+    CodeRecord record;
+    check_null_safety(checked, _specs.empty() ? nullptr : &record);
+    checker.check_code(record, _invariant_fields);
+    verify_contracts({checked, _contracts, record,
+                      [&](const string &type, const string &name) { return checker.effects_of(type, name); }, _warnings});
+    bool needed = false;
+    for (auto &contract : _contracts)
+        for (auto clauses : {&contract.second.requires_, &contract.second.ensures, &contract.second.entry, &contract.second.exit})
+            for (auto clause : *clauses) needed = needed || clause->needed;
+    // Without a clause to check, the program is the same as without contracts.
+    if (_check_contracts && needed) {
+        // A call on `this` skips the invariants, which may not hold until the
+        // calling method ends.
+        for (auto &call : record.self_calls) {
+            if (!_invariant_fields.count(call.first)) continue;
+            auto &methods = *methods_of(call.first);
+            const string &name = call.second->getMethodName();
+            if (methods.count(name + "$body"))
+                call.second->target = name + (methods.count(name + "$self") ? "$self" : "$body");
+        }
+        return;
+    }
+    for (auto &undo : _unweave) undo();
+    vector<Function *> original;
+    for (auto function : _functions)
+        if (function->getName().find('$') == string::npos) original.push_back(function);
+    _functions = original;
+    g_contracts = ContractState();
 }
 
 vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) {
@@ -642,6 +689,7 @@ MethodInfo *Parser::parse_signature(vector<Token> &tokens, const string &type_na
     method->location = start.location();
     method->params = parse_declargs(tokens);
     method->ret_type = VarType::LONG;
+    method->has_ret_type = tokens[_pos].type == Token::TK_ARROW || tokens[_pos].type == (Token::Type)':';
     if (consume(tokens, Token::TK_ARROW).type != Token::NONE ||
         consume(tokens, (Token::Type)':').type != Token::NONE)
         method->ret_type_info = parse_return_type(tokens, method->ret_type, method->ret_type_name,
@@ -906,7 +954,7 @@ SpecDef Parser::parse_spec(vector<Token> &tokens) {
         spec.methods.push_back(function);
         if (consume(tokens, (Token::Type)';').type == Token::NONE) {
             open();
-            parse_spec_items(tokens, spec, nullptr, {"requires", "ensures", "uses", "writes"});
+            parse_spec_items(tokens, spec, &spec.methods[0], {"requires", "ensures", "uses", "writes"});
         }
     } else if (consume(tokens, Token::KW_TRAIT).type != Token::NONE) {
         spec.kind = SpecDef::TRAIT;
@@ -943,21 +991,34 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
         string word = at.type == Token::KW_FUNC ? "func" : at.type == Token::KW_CONSTRUCTOR ? "constructor" :
                       at.type == Token::TK_ID ? at.id : "";
         bool contract = word == "requires" || word == "ensures";
-        // In a type, trait or impl these only appear inside a method.
-        bool misplaced = contract && !method && spec.kind != SpecDef::FUNCTION;
+        bool misplaced = contract && !method; // in a type, trait or impl these only appear inside a method
         if (word.empty() || !allowed.count(word) || misplaced)
             throw ParseError(word.empty() ? "unexpected text in a spec" : "'" + word + "' cannot be used here", at);
-        if (contract || word == "invariant" || word == "example")
-            throw ParseError("'" + word + "' is not supported yet", at);
-        if (word == "constructor") {
-            if (spec.constructor) throw ParseError("the constructor is already specified", at);
+        if (word == "invariant") {
+            ClauseScope scope;
+            scope.kind = ContractSt::INVARIANT;
+            scope.has_this = true;
+            spec.invariants.push_back(take_clause(tokens, scope));
+        } else if (contract) {
+            bool ensures = word == "ensures";
+            auto scope = clause_scope(ensures ? ContractSt::ENSURES : ContractSt::REQUIRES, spec, *method);
+            for (auto name : {"result", "old"})
+                if (ensures && scope.names.count(name))
+                    throw ParseError(string("error[contract.name]: a method with 'ensures' cannot have a parameter named '") + name + "'", at);
+            (ensures ? method->ensures : method->requires_).push_back(take_clause(tokens, scope));
+        } else if (word == "example") {
+            if (tokens[_pos + 1].type != Token::TK_RAWSTRING)
+                throw ParseError("expected the name of the example", tokens[_pos + 1]);
+            bool has_body;
+            _example_tokens.push_back(take_method(tokens, has_body));
+        } else if (word == "constructor") {
+            if (spec.constructor.signature) throw ParseError("the constructor is already specified", at);
             _pos++;
-            spec.constructor = new MethodInfo();
-            spec.constructor->location = at.location();
-            spec.constructor->params = parse_declargs(tokens);
+            auto signature = spec.constructor.signature = new MethodInfo();
+            signature->location = at.location();
+            signature->params = parse_declargs(tokens);
             if (consume(tokens, (Token::Type)'{').type == Token::NONE) throw ParseError("expected '{'", tokens[_pos]);
-            SpecMethod constructor;
-            parse_spec_items(tokens, spec, &constructor, {"requires", "ensures"});
+            parse_spec_items(tokens, spec, &spec.constructor, {"requires", "ensures"});
         } else if (word == "func") {
             SpecMethod item;
             item.signature = parse_signature(tokens, spec.name);
@@ -975,7 +1036,9 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
             }
             spec.methods.push_back(item);
         } else {
-            SpecList &list = method ? method->writes : word == "uses" ? spec.uses : word == "writes" ? spec.writes : spec.exposes;
+            // For a function, the constraints are those of the whole spec.
+            bool in_method = method && spec.kind != SpecDef::FUNCTION;
+            SpecList &list = in_method ? method->writes : word == "uses" ? spec.uses : word == "writes" ? spec.writes : spec.exposes;
             if (list.present) throw ParseError("'" + word + "' can only be written once", at);
             list = parse_spec_list(tokens, word);
         }
@@ -1380,6 +1443,7 @@ Statement *Parser::parse_statement(vector<Token> &tokens) {
 Statement *Parser::parse_statement_body(vector<Token> &tokens) {
     Statement *statement;
     Expression *exp;
+    if (_in_example && at_word(tokens, "expect")) return parse_expect(tokens);
     if ((statement = parse_declvarst(tokens))) return statement;
     if ((statement = parse_block(tokens))) return statement;
     if ((statement = parse_ifst(tokens))) return statement;
@@ -1549,6 +1613,8 @@ Expression *Parser::parse_mul(vector<Token> &tokens) {
 Expression *Parser::parse_unary(vector<Token> &tokens) {
     if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
         return new SubExp(new IntExp(0), parse_array_index(tokens));
+    } else if (_clause && (tokens[_pos].type == (Token::Type)'*' || tokens[_pos].type == (Token::Type)'&')) {
+        throw ParseError("error[contract.impure]: a contract cannot use pointers", tokens[_pos]);
     } else if (consume(tokens, (Token::Type)'*').type != Token::NONE) {
         return new Access(parse_unary(tokens));
     } else if (consume(tokens, (Token::Type)'&').type != Token::NONE) {
@@ -1579,7 +1645,9 @@ Expression *Parser::parse_array_index(vector<Token> &tokens) {
                 throw ParseError("expected member name after '.'", tokens[_pos]);
             if (tokens[_pos].type == (Token::Type)'(') {
                 vector<Expression *> args = parse_arg(tokens);
-                base = new CallMethodExp(base, member.id, std::move(args));
+                auto call = new CallMethodExp(base, member.id, std::move(args));
+                call->location = member.location();
+                base = call;
             } else {
                 base = new MemberAccess(base, member.id);
             }
@@ -1604,6 +1672,7 @@ Expression *Parser::parse_struct_init(vector<Token> &tokens) {
     if (!_struct_defs.count(tokens[_pos].id)) return NULL;
     if (tokens[_pos + 1].type != (Token::Type)'(') return NULL;
     string struct_name = tokens[_pos].id;
+    string location = tokens[_pos].location();
     _pos += 2;  // consume StructName and (
     vector<Expression *> args;
     while (tokens[_pos].type != (Token::Type)')') {
@@ -1616,7 +1685,9 @@ Expression *Parser::parse_struct_init(vector<Token> &tokens) {
         }
     }
     consume(tokens, (Token::Type)')');
-    return new StructInit(struct_name, std::move(args));
+    auto init = new StructInit(struct_name, std::move(args));
+    init->location = location;
+    return init;
 }
 
 Expression *Parser::parse_class_init(vector<Token> &tokens) {
@@ -1629,6 +1700,7 @@ Expression *Parser::parse_class_init(vector<Token> &tokens) {
     if (_class_defs[class_name].is_abstract) {
         throw ParseError("cannot instantiate abstract class '" + class_name + "'", tokens[_pos]);
     }
+    string location = tokens[_pos].location();
     _pos += 2;  // consume ClassName and (
     vector<Expression *> args;
     while (tokens[_pos].type != (Token::Type)')') {
@@ -1641,7 +1713,9 @@ Expression *Parser::parse_class_init(vector<Token> &tokens) {
         }
     }
     consume(tokens, (Token::Type)')');
-    return new ClassInit(class_name, std::move(args));
+    auto init = new ClassInit(class_name, std::move(args));
+    init->location = location;
+    return init;
 }
 
 TypeInfo Parser::parse_return_type(vector<Token> &tokens, VarType &ret_type,
@@ -1763,6 +1837,7 @@ Expression *Parser::parse_array_literal(vector<Token> &tokens) {
 Expression *Parser::parse_term(vector<Token> &tokens) {
     Token token;
     Expression *exp;
+    if (_clause && (exp = parse_clause_name(tokens))) return exp;
     if (consume(tokens, Token::KW_SUPER).type != Token::NONE) {
         if (_current_class.empty() || _class_defs.at(_current_class).base_class.empty())
             throw ParseError("super requires a derived class body", tokens[_pos]);
@@ -1823,6 +1898,8 @@ Expression *Parser::parse_expression(vector<Token> &tokens) {
 Expression *Parser::parse_assign(vector<Token> &tokens) {
     Expression *exp;
     if ((exp = parse_or(tokens))) {
+        if (_clause && tokens[_pos].type == (Token::Type)'=')
+            throw ParseError("error[contract.impure]: a contract cannot assign; use '==' to compare", tokens[_pos]);
         if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
             return new Assign(exp, parse_expression(tokens));
         } else {
@@ -1867,7 +1944,9 @@ Expression *Parser::parse_call(vector<Token> &tokens) {
         return NULL;
     _pos++;
     vector<Expression *> args = parse_arg(tokens);
-    return new CallFuncExp(id_token.id, args);
+    auto call = new CallFuncExp(id_token.id, args);
+    call->location = id_token.location();
+    return call;
 }
 
 Token Parser::consume(vector<Token> &tokens, Token::Type type) {

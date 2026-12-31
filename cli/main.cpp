@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../include/check.hpp"
 #include "../include/cpu.hpp"
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
@@ -193,10 +194,10 @@ static int compile_unix(const string &ir_file, const string &out_file,
     }
 
     string cmd = find_llvm_clang() +
-                 " --target=" + get_triple(target) +
+                 (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +
                  " -Wno-override-module" +
-                 " -o " + out_file +
-                 " " + ir_file +
+                 " -o \"" + out_file +
+                 "\" \"" + ir_file + "\"" +
                  extra_libs;
     return system(cmd.c_str()) == 0 ? 0 : 1;
 }
@@ -205,10 +206,21 @@ int main(int argc, char **argv) {
     bool emit_llvm = false;
     Target target = Target::NONE;
     const char *input_file = nullptr;
+    bool check = argc > 1 && string(argv[1]) == "check", check_contracts = true;
+    CheckOptions options;
 
-    for (int i = 1; i < argc; i++) {
+    for (int i = check ? 2 : 1; i < argc; i++) {
         string arg(argv[i]);
-        if (arg == "--emit-llvm") {
+        if (check && arg == "--json") {
+            options.json = true;
+        } else if (check && arg == "--require-spec") {
+            options.require_spec = true;
+        } else if (check && arg.compare(0, 2, "--") == 0) {
+            cerr << "error: unknown option '" << arg << "' for check" << endl;
+            return 1;
+        } else if (arg == "--no-contracts") {
+            check_contracts = false;
+        } else if (arg == "--emit-llvm") {
             emit_llvm = true;
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) {
@@ -227,8 +239,13 @@ int main(int argc, char **argv) {
     }
 
     if (input_file == nullptr) return 1;
+    if (check) {
+        options.build = [](const string &ir, const string &exe) { return compile_unix(ir, exe, Target::NONE) == 0; };
+        return run_check(input_file, options, cout, cerr);
+    }
 
     Parser parser;
+    parser.setCheckContracts(check_contracts);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);
