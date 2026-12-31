@@ -297,6 +297,7 @@ spec class MunchkinLexer {
 // kind: 0 none, 1 integer, 2 fraction, 3 string, 4 list.
 spec class MunchkinValue {
     var kind: int;
+    var intVal: int;
     var floatVal: double;
     var strVal: string;
     var listVal: Array<double>;
@@ -488,6 +489,7 @@ spec class MunchkinProgramImage {
     var codeArg2: Array<int>;
     var uis: Array<MunchkinUIDef>;
     var blueprints: Array<MunchkinBlueprintDef>;
+    var codeLine: Array<int>;
     var curLine: int;
 
     uses only {
@@ -662,6 +664,8 @@ spec class CommandContext {
     var elapsed: double;
     var duration: double;
     var completed: int;
+    var stateInt: int;
+    var stateFloat: double;
     var stateStr: string;
     var startVal: double;
     var endVal: double;
@@ -771,10 +775,14 @@ spec class MunchkinRuntime {
     var scene: Scene;
     var prog: MunchkinProgramImage;
     var instances: Array<MunchkinInstance>;
+    var cmdNames: Array<string>;
     var warnings: Array<string>;
     var pathKeys: Array<string>;
+    var scriptCmdNames: Array<string>;
+    var scriptCmdHandlers: Array<any MunchkinCommand>;
     var callArgs: Array<MunchkinValue>;
     var focusOwner: string;
+    var pendingScript: string;
 
     uses only {
         CommandContext

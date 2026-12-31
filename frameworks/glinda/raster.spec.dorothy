@@ -2,6 +2,22 @@
 
 // Draws models it is given; it never reads files.
 spec class GlindaRaster {
+    var math: GlindaMath;
+    var width: int;
+    var height: int;
+    var pixels: pointer;
+    var depth: pointer;
+    var beam: pointer;
+    var camX: double;
+    var camY: double;
+    var camZ: double;
+    var cy: double;
+    var sy: double;
+    var cp: double;
+    var sp: double;
+    var focal: double;
+    var near: double;
+
     uses only {
         GlindaBuffer
         GlindaMath
