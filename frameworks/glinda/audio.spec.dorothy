@@ -12,7 +12,10 @@ spec class GlindaSilence {
 
 // The only part that talks to the sound device.
 spec class GlindaAudio {
+    var rate: int;
+    var samples: Array<pointer>;
     var lengths: Array<int>;
+    var bus: pointer;
     var output: pointer;
 
     uses only {

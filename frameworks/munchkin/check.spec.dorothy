@@ -144,6 +144,13 @@ spec class MunchkinScriptChecker {
     var table: MunchkinCommandTable;
     var failed: int;
     var error: string;
+    var names: Array<string>;
+    var event: string;
+    var paramNames: Array<string>;
+    var paramTypes: Array<string>;
+    var setOwners: Array<string>;
+    var setKeys: Array<string>;
+    var setLines: Array<int>;
 
     uses only {
         MunchkinCheckerHooks
