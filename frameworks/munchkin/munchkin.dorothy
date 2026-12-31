@@ -2,6 +2,7 @@ import "../glinda/glinda.dorothy";
 import "stdio.h";
 import "stdlib.h";
 import "string.h";
+import "munchkin.spec.dorothy";
 
 // ============================================================================
 // Munchkin Scripting Language & Runtime Engine for Glinda Framework
@@ -16,27 +17,23 @@ import "string.h";
 
 // --- Standard Glinda ECS Components for Munchkin Entities ---
 
-class TransformComponent : Component {
+class TransformComponent {
     var x: double;
     var y: double;
 
     constructor(ix: double, iy: double) {
-        this.entity = null;
-        this.next = null;
         this.x = ix;
         this.y = iy;
     }
-
-    override func getName() -> string {
-        return "Transform";
-    }
-
-    override func init() {}
-    override func update() {}
-    override func render(ren: pointer) {}
 }
 
-class RectRenderComponent : Component {
+impl Component for TransformComponent {
+    func getName() -> string {
+        return "Transform";
+    }
+}
+
+class RectRenderComponent {
     var width: int;
     var height: int;
     var r: int;
@@ -45,8 +42,6 @@ class RectRenderComponent : Component {
     var a: int;
 
     constructor(w: int, h: int, cr: int, cg: int, cb: int, ca: int) {
-        this.entity = null;
-        this.next = null;
         this.width = w;
         this.height = h;
         this.r = cr;
@@ -54,27 +49,23 @@ class RectRenderComponent : Component {
         this.b = cb;
         this.a = ca;
     }
+}
 
-    override func getName() -> string {
+impl Component for RectRenderComponent {
+    func getName() -> string {
         return "RectRenderer";
     }
 
-    override func init() {}
-    override func update() {}
-
-    override func render(ren: pointer) {
+    func render(owner: Entity, ren: pointer) {
         if (ren == pointer.null) {
             return 0;
         }
-        var ent: Entity? = this.entity;
-        if (ent != null) {
-            var tName: string = "Transform";
-            var tc: TransformComponent? = ent.getComponent(tName);
-            if (tc != null) {
-                var ix: int = tc.x;
-                var iy: int = tc.y;
-                glinda_draw_rect(ren, ix, iy, this.width, this.height, this.r, this.g, this.b, this.a);
-            }
+        var tName: string = "Transform";
+        var tc: TransformComponent? = owner.getComponent(tName) as TransformComponent;
+        if (tc != null) {
+            var ix: int = tc.x;
+            var iy: int = tc.y;
+            glinda_draw_rect(ren, ix, iy, this.width, this.height, this.r, this.g, this.b, this.a);
         }
     }
 }
@@ -361,7 +352,9 @@ class MunchkinLexer {
     constructor() {
         this.tokens = [];
     }
+}
 
+impl MunchkinLexer {
     func tokenize(src: string) {
         this.tokens = [];
         var len: int = mck_str_len(src);
@@ -629,7 +622,9 @@ class MunchkinValue {
         this.strVal = "";
         this.listVal = [];
     }
+}
 
+impl MunchkinValue {
     func setInt(v: int) {
         this.kind = 1;
         this.intVal = v;
@@ -816,7 +811,9 @@ class MunchkinUIDef {
         this.isShown = 0;
         this.nodes = [];
     }
+}
 
+impl MunchkinUIDef {
     func findNode(nodeId: string) -> MunchkinUINodeDef? {
         var i: int = 0;
         while (i < this.nodes.length) {
@@ -859,7 +856,9 @@ class MunchkinParamDef {
         this.defaultStart = ds;
         this.declAddr = da;
     }
+}
 
+impl MunchkinParamDef {
     // 1 if the value can be passed without a warning. The runtime decides
     // about types that are not built in.
     func accepts(v: MunchkinValue) -> int {
@@ -901,7 +900,9 @@ class MunchkinEventHandlerDef {
         this.params = [];
         this.codeStart = cs;
     }
+}
 
+impl MunchkinEventHandlerDef {
     func handles(ev: string) -> int {
         if (this.isCommand == 1) { return 0; }
         return mck_str_eq(this.eventName, ev);
@@ -998,7 +999,9 @@ class MunchkinProgramImage {
         this.codeLine = [];
         this.curLine = 0;
     }
+}
 
+impl MunchkinProgramImage {
     func lineAt(addr: int) -> int {
         if (mck_and(addr >= 0, addr < this.codeLine.length) == 1) {
             return this.codeLine[addr];
@@ -1077,7 +1080,9 @@ class MunchkinCompiler {
         this.objectParams = [];
         this.warnedAddrs = [];
     }
+}
 
+impl MunchkinCompiler {
     func compileSource(src: string) -> MunchkinProgramImage {
         var lexer: MunchkinLexer = MunchkinLexer();
         lexer.tokenize(src);
@@ -1848,7 +1853,9 @@ class MunchkinCompiler {
 
 class MunchkinBinaryIO {
     constructor() {}
+}
 
+impl MunchkinBinaryIO {
     func saveToFile(prog: MunchkinProgramImage, outPath: string) -> int {
         var mode: string = "wb";
         var fp: long = fopen(outPath, mode);
@@ -2195,7 +2202,9 @@ class MunchkinInstance {
         this.varValues = [];
         this.alive = 1;
     }
+}
 
+impl MunchkinInstance {
     func setVar(k: string, v: MunchkinValue) {
         var i: int = 0;
         while (i < this.varNames.length) {
@@ -2273,7 +2282,9 @@ class CommandContext {
         this.consumed = 0;
         this.flow = "";
     }
+}
 
+impl CommandContext {
     func argCount() -> int {
         return this.args.length;
     }
@@ -2309,6 +2320,11 @@ class CommandContext {
         return MunchkinValue();
     }
 
+    // What a command remembers between onStart and onUpdate.
+    func setStateInt(value: int) { this.stateInt = value; }
+    func setStateFloat(value: double) { this.stateFloat = value; }
+    func setStateStr(value: string) { this.stateStr = value; }
+
     func complete() {
         this.completed = 1;
     }
@@ -2340,9 +2356,7 @@ class CommandContext {
     }
 }
 
-class MunchkinCommand {
-    constructor() {}
-
+trait MunchkinCommand {
     func onStart(ctx: CommandContext) -> int {
         ctx.complete();
         return 0;
@@ -2354,18 +2368,14 @@ class MunchkinCommand {
     }
 }
 
-class MunchkinFunction {
-    constructor() {}
-
+trait MunchkinFunction {
     func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         return MunchkinValue();
     }
 }
 
 // A type of the host, for parameters such as `voice: sound`.
-class MunchkinType {
-    constructor() {}
-
+trait MunchkinType {
     // 1 if the value can be passed.
     func accepts(value: MunchkinValue) -> int {
         return 1;
@@ -2385,7 +2395,7 @@ class MunchkinFiber {
     var localVals: Array<MunchkinValue>;
     // Locals that hold the name of an object.
     var refNames: Array<string>;
-    var activeCmd: MunchkinCommand?;
+    var activeCmd: any MunchkinCommand?;
     var activeCtx: CommandContext?;
     // Arguments of a scripted command, read with arg().
     var args: Array<MunchkinValue>;
@@ -2424,7 +2434,9 @@ class MunchkinFiber {
         this.consumed = 0;
         this.looped = 0;
     }
+}
 
+impl MunchkinFiber {
     func setLocal(k: string, v: MunchkinValue) {
         var i: int = 0;
         while (i < this.localNames.length) {
@@ -2465,11 +2477,11 @@ class MunchkinRuntime {
     var instances: Array<MunchkinInstance>;
     var fibers: Array<MunchkinFiber>;
     var cmdNames: Array<string>;
-    var cmdHandlers: Array<MunchkinCommand>;
+    var cmdHandlers: Array<any MunchkinCommand>;
     var fnNames: Array<string>;
-    var fnHandlers: Array<MunchkinFunction>;
+    var fnHandlers: Array<any MunchkinFunction>;
     var typeNames: Array<string>;
-    var typeHandlers: Array<MunchkinType>;
+    var typeHandlers: Array<any MunchkinType>;
     var emittedEvents: Array<string>;
     var pressedKeys: Array<string>;
     var spawnedCounter: int;
@@ -2495,7 +2507,7 @@ class MunchkinRuntime {
     var pathBuckets: Array<int>;
     // Commands defined by the loaded script with `command <name>(...)`.
     var scriptCmdNames: Array<string>;
-    var scriptCmdHandlers: Array<MunchkinCommand>;
+    var scriptCmdHandlers: Array<any MunchkinCommand>;
     // Arguments of the scripted command being run, and how deep calls nest.
     var callArgs: Array<MunchkinValue>;
     var callDepth: int;
@@ -2560,8 +2572,25 @@ class MunchkinRuntime {
         this.scriptDir = "";
         this.hostSwitchesScripts = 0;
     }
+}
 
-    func registerCommand(name: string, cmd: MunchkinCommand) {
+impl MunchkinRuntime {
+    // --- Settings ---
+
+    // 1 stops all script time.
+    func setPaused(on: int) { this.paused = on; }
+    // The scenario or entity that runs alone, or "" for all (@focus).
+    func setFocusOwner(owner: string) { this.focusOwner = owner; }
+    // Where @next_script looks for its files.
+    func setScriptDir(directory: string) { this.scriptDir = directory; }
+    // The script to switch to at the end of the frame, or "".
+    func setPendingScript(name: string) { this.pendingScript = name; }
+    // 1 if the host switches scripts itself, reading pendingScript.
+    func setHostSwitchesScripts(on: int) { this.hostSwitchesScripts = on; }
+
+    // --- Commands, functions and types of the host ---
+
+    func registerCommand(name: string, cmd: any MunchkinCommand) {
         var i: int = 0;
         while (i < this.cmdNames.length) {
             if (mck_str_eq(this.cmdNames[i], name) == 1) {
@@ -2575,7 +2604,7 @@ class MunchkinRuntime {
     }
 
     // Do this before loading the scripts that use the type.
-    func registerType(name: string, handler: MunchkinType) {
+    func registerType(name: string, handler: any MunchkinType) {
         var i: int = 0;
         while (i < this.typeNames.length) {
             if (mck_str_eq(this.typeNames[i], name) == 1) {
@@ -2588,7 +2617,7 @@ class MunchkinRuntime {
         this.typeHandlers.push(handler);
     }
 
-    func registerFunction(name: string, fn: MunchkinFunction) {
+    func registerFunction(name: string, fn: any MunchkinFunction) {
         var i: int = 0;
         while (i < this.fnNames.length) {
             if (mck_str_eq(this.fnNames[i], name) == 1) {
@@ -2601,7 +2630,7 @@ class MunchkinRuntime {
         this.fnHandlers.push(fn);
     }
 
-    func findCommand(name: string) -> MunchkinCommand? {
+    func findCommand(name: string) -> any MunchkinCommand? {
         var i: int = 0;
         while (i < this.cmdNames.length) {
             if (mck_str_eq(this.cmdNames[i], name) == 1) {
@@ -2684,7 +2713,7 @@ class MunchkinRuntime {
         var i: int = 0;
         while (i < this.typeNames.length) {
             if (mck_str_eq(this.typeNames[i], p.typeName) == 1) {
-                var handler: MunchkinType = this.typeHandlers[i];
+                var handler: any MunchkinType = this.typeHandlers[i];
                 return handler.accepts(v);
             }
             i = i + 1;
@@ -2892,7 +2921,7 @@ class MunchkinRuntime {
         return changed;
     }
 
-    func findFunction(name: string) -> MunchkinFunction? {
+    func findFunction(name: string) -> any MunchkinFunction? {
         var i: int = 0;
         while (i < this.fnNames.length) {
             if (mck_str_eq(this.fnNames[i], name) == 1) {
@@ -3448,7 +3477,7 @@ class MunchkinRuntime {
     }
 
     func runFiber(fb: MunchkinFiber, dt: double) {
-        var waitingCmd: MunchkinCommand? = fb.activeCmd;
+        var waitingCmd: any MunchkinCommand? = fb.activeCmd;
         var waitingCtx: CommandContext? = fb.activeCtx;
         if (waitingCmd != null) {
             if (waitingCtx != null) {
@@ -3587,7 +3616,7 @@ class MunchkinRuntime {
                 var fnName: string = this.prog.stringPool[a1];
                 var fnArgs: Array<MunchkinValue> = [];
                 this.popArgs(fb, a2, fnArgs);
-                var fnObj: MunchkinFunction? = this.findFunction(fnName);
+                var fnObj: any MunchkinFunction? = this.findFunction(fnName);
                 if (fnObj != null) {
                     var fnRet: MunchkinValue = fnObj.call(fnArgs, fb.instance);
                     fb.stack.push(fnRet);
@@ -3600,7 +3629,7 @@ class MunchkinRuntime {
                 var cmdName: string = this.prog.stringPool[a1];
                 var cmdArgs: Array<MunchkinValue> = [];
                 this.popArgs(fb, a2, cmdArgs);
-                var cmdObj: MunchkinCommand? = this.findCommand(cmdName);
+                var cmdObj: any MunchkinCommand? = this.findCommand(cmdName);
                 if (cmdObj != null) {
                     var ctx: CommandContext = CommandContext(cmdArgs, fb.instance);
                     ctx.flow = fb.flow;
@@ -4103,7 +4132,7 @@ class MunchkinRuntime {
         var out: MunchkinValue = MunchkinValue();
         if (mck_str_eq(compName, "Transform") == 1) {
             var tName: string = "Transform";
-            var tc: TransformComponent? = ent.getComponent(tName);
+            var tc: TransformComponent? = ent.getComponent(tName) as TransformComponent;
             if (tc != null) {
                 if (mck_str_eq(propName, "x") == 1) { out.setFloat(tc.x); return out; }
                 if (mck_str_eq(propName, "y") == 1) { out.setFloat(tc.y); return out; }
@@ -4116,7 +4145,7 @@ class MunchkinRuntime {
         }
         if (mck_str_eq(compName, "RectRenderer") == 1) {
             var rName: string = "RectRenderer";
-            var rc: RectRenderComponent? = ent.getComponent(rName);
+            var rc: RectRenderComponent? = ent.getComponent(rName) as RectRenderComponent;
             if (rc != null) {
                 if (mck_or(mck_str_eq(propName, "w"), mck_str_eq(propName, "width")) == 1) { out.setInt(rc.width); return out; }
                 if (mck_or(mck_str_eq(propName, "h"), mck_str_eq(propName, "height")) == 1) { out.setInt(rc.height); return out; }
@@ -4132,7 +4161,7 @@ class MunchkinRuntime {
     func setEntityCompProp(ent: Entity, compName: string, propName: string, val: MunchkinValue) {
         if (mck_str_eq(compName, "Transform") == 1) {
             var tName: string = "Transform";
-            var tc: TransformComponent? = ent.getComponent(tName);
+            var tc: TransformComponent? = ent.getComponent(tName) as TransformComponent;
             if (tc != null) {
                 if (mck_str_eq(propName, "x") == 1) { tc.x = val.asNumber(); }
                 if (mck_str_eq(propName, "y") == 1) { tc.y = val.asNumber(); }
@@ -4146,7 +4175,7 @@ class MunchkinRuntime {
         }
         if (mck_str_eq(compName, "RectRenderer") == 1) {
             var rName: string = "RectRenderer";
-            var rc: RectRenderComponent? = ent.getComponent(rName);
+            var rc: RectRenderComponent? = ent.getComponent(rName) as RectRenderComponent;
             if (rc != null) {
                 if (mck_or(mck_str_eq(propName, "w"), mck_str_eq(propName, "width")) == 1) { rc.width = val.asInt(); }
                 if (mck_or(mck_str_eq(propName, "h"), mck_str_eq(propName, "height")) == 1) { rc.height = val.asInt(); }
@@ -4391,7 +4420,7 @@ class MunchkinRuntime {
             inst.alive = 0;
             var ent: Entity? = inst.entity;
             if (ent != null) {
-                ent.active = 0;
+                ent.setActive(0);
             }
             this.stopTimeline(nameToDestroy);
         }
@@ -4447,10 +4476,10 @@ class MunchkinRuntime {
                     if (entB != null) {
                         var tName: string = "Transform";
                         var rName: string = "RectRenderer";
-                        var ta: TransformComponent? = entA.getComponent(tName);
-                        var tb: TransformComponent? = entB.getComponent(tName);
-                        var ra: RectRenderComponent? = entA.getComponent(rName);
-                        var rb: RectRenderComponent? = entB.getComponent(rName);
+                        var ta: TransformComponent? = entA.getComponent(tName) as TransformComponent;
+                        var tb: TransformComponent? = entB.getComponent(tName) as TransformComponent;
+                        var ra: RectRenderComponent? = entA.getComponent(rName) as RectRenderComponent;
+                        var rb: RectRenderComponent? = entB.getComponent(rName) as RectRenderComponent;
                         if (ta != null) {
                             if (tb != null) {
                                 var wa: double = 16.0;
@@ -4498,7 +4527,7 @@ class MunchkinRuntime {
 // ============================================================================
 
 // Runs `command <name>(...)` as a subroutine: the caller waits until it ends.
-class MunchkinScriptCommand : MunchkinCommand {
+class MunchkinScriptCommand {
     // The runtime owns this object, so the way back is weak.
     weak var runtime: MunchkinRuntime?;
     var name: string;
@@ -4510,15 +4539,19 @@ class MunchkinScriptCommand : MunchkinCommand {
         this.name = name;
         this.imported = imported;
     }
+}
 
+impl MunchkinScriptCommand {
     func finish(ctx: CommandContext, child: MunchkinFiber) {
         ctx.carry = child.carry;
         ctx.child = null;
         if (child.passed == 0) { ctx.complete(); return 0; }
         if (this.imported == 1) { ctx.pass(0); } else { ctx.pass(child.consumed); }
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for MunchkinScriptCommand {
+    func onStart(ctx: CommandContext) -> int {
         var rt: MunchkinRuntime? = this.runtime;
         if (rt == null) { ctx.complete(); return 0; }
         var child: MunchkinFiber? = rt.startCommand(this.name, ctx, this.imported);
@@ -4528,7 +4561,7 @@ class MunchkinScriptCommand : MunchkinCommand {
         return 1;
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         var rt: MunchkinRuntime? = this.runtime;
         var child: MunchkinFiber? = ctx.child;
         if (rt == null) { ctx.complete(); return 0; }
@@ -4540,10 +4573,12 @@ class MunchkinScriptCommand : MunchkinCommand {
     }
 }
 
-class CmdWait : MunchkinCommand {
+class CmdWait {
     constructor() {}
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdWait {
+    func onStart(ctx: CommandContext) -> int {
         if (ctx.argFloat(0) <= 0.0) {
             ctx.complete();
             return 0;
@@ -4552,7 +4587,7 @@ class CmdWait : MunchkinCommand {
         return 1;
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         if (ctx.stepTimer(dt) == 1) {
             ctx.complete();
             return 0;
@@ -4561,13 +4596,15 @@ class CmdWait : MunchkinCommand {
     }
 }
 
-class CmdWaitEvent : MunchkinCommand {
+class CmdWaitEvent {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
+impl CmdWaitEvent {
     // An event stays visible until the end of the next frame, so a loop must
     // not receive the same emission twice.
     func check(ctx: CommandContext) -> int {
@@ -4577,21 +4614,25 @@ class CmdWaitEvent : MunchkinCommand {
         ctx.pass(serial);
         return 0;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdWaitEvent {
+    func onStart(ctx: CommandContext) -> int {
         ctx.stateStr = ctx.argString(0);
         return this.check(ctx);
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         return this.check(ctx);
     }
 }
 
-class CmdWaitUntil : MunchkinCommand {
+class CmdWaitUntil {
     constructor() {}
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdWaitUntil {
+    func onStart(ctx: CommandContext) -> int {
         if (mck_and(ctx.argFloat(0) != 0.0, ctx.mustYield == 0) == 1) {
             ctx.pass(0);
             return 0;
@@ -4599,7 +4640,7 @@ class CmdWaitUntil : MunchkinCommand {
         return 1;
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         return 2;
     }
 }
@@ -4608,13 +4649,15 @@ class CmdWaitUntil : MunchkinCommand {
 // coroutine was busy with something else, such as @wait. Several emissions
 // before the wait are delivered once, and nothing older than the event or
 // condition this coroutine waited for last is delivered.
-class CmdWaitSignal : MunchkinCommand {
+class CmdWaitSignal {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
+impl CmdWaitSignal {
     func check(ctx: CommandContext) -> int {
         if (ctx.mustYield == 1) { return 1; }
         if (this.runtime.lastEventSerial(ctx.stateStr) > ctx.seen) {
@@ -4623,19 +4666,21 @@ class CmdWaitSignal : MunchkinCommand {
         }
         return 1;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdWaitSignal {
+    func onStart(ctx: CommandContext) -> int {
         ctx.stateStr = ctx.argString(0);
         return this.check(ctx);
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         return this.check(ctx);
     }
 }
 
 // Stops every other scenario and entity until @unfocus, e.g. for a dialog.
-class CmdFocus : MunchkinCommand {
+class CmdFocus {
     var runtime: MunchkinRuntime;
     var on: int;
 
@@ -4643,43 +4688,49 @@ class CmdFocus : MunchkinCommand {
         this.runtime = rt;
         this.on = on;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
-        this.runtime.focusOwner = "";
-        if (this.on == 1) { this.runtime.focusOwner = ctx.flow; }
+impl MunchkinCommand for CmdFocus {
+    func onStart(ctx: CommandContext) -> int {
+        this.runtime.setFocusOwner("");
+        if (this.on == 1) { this.runtime.setFocusOwner(ctx.flow); }
         ctx.complete();
         return 0;
     }
 }
 
 // Replaces the running script at the end of the frame. Never returns.
-class CmdNextScript : MunchkinCommand {
+class CmdNextScript {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
-        this.runtime.pendingScript = ctx.argString(0);
+impl MunchkinCommand for CmdNextScript {
+    func onStart(ctx: CommandContext) -> int {
+        this.runtime.setPendingScript(ctx.argString(0));
         return 1;
     }
 
     // Reached only if the script could not be loaded: carry on.
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         ctx.complete();
         return 0;
     }
 }
 
-class CmdTween : MunchkinCommand {
+class CmdTween {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdTween {
+    func onStart(ctx: CommandContext) -> int {
         ctx.stateStr = ctx.argString(0);
         var cur: MunchkinValue = this.runtime.getPathValue(ctx.stateStr, ctx.caller);
         ctx.startVal = cur.asNumber();
@@ -4696,7 +4747,7 @@ class CmdTween : MunchkinCommand {
         return 1;
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         ctx.stepTimer(dt);
         var t: double = ctx.elapsed / ctx.duration;
         if (t >= 1.0) {
@@ -4714,42 +4765,48 @@ class CmdTween : MunchkinCommand {
     }
 }
 
-class CmdShowUI : MunchkinCommand {
+class CmdShowUI {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdShowUI {
+    func onStart(ctx: CommandContext) -> int {
         this.runtime.showUI(ctx.argString(0));
         ctx.complete();
         return 0;
     }
 }
 
-class CmdHideUI : MunchkinCommand {
+class CmdHideUI {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdHideUI {
+    func onStart(ctx: CommandContext) -> int {
         this.runtime.hideUI(ctx.argString(0));
         ctx.complete();
         return 0;
     }
 }
 
-class CmdStopTimeline : MunchkinCommand {
+class CmdStopTimeline {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdStopTimeline {
+    func onStart(ctx: CommandContext) -> int {
         this.runtime.stopTimeline(ctx.argString(0));
         ctx.complete();
         return 0;
@@ -4766,14 +4823,16 @@ func mck_values_after_first(args: Array<MunchkinValue>) -> Array<MunchkinValue> 
     return out;
 }
 
-class CmdEmit : MunchkinCommand {
+class CmdEmit {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdEmit {
+    func onStart(ctx: CommandContext) -> int {
         var values: Array<MunchkinValue> = mck_values_after_first(ctx.args);
         var caller: MunchkinInstance? = ctx.caller;
         var i: int = 0;
@@ -4792,14 +4851,16 @@ class CmdEmit : MunchkinCommand {
     }
 }
 
-class CmdSpawn : MunchkinCommand {
+class CmdSpawn {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdSpawn {
+    func onStart(ctx: CommandContext) -> int {
         var prefabName: string = ctx.argString(0);
         var posVal: MunchkinValue = ctx.argValue(1);
         var sx: double = 0.0;
@@ -4817,14 +4878,16 @@ class CmdSpawn : MunchkinCommand {
     }
 }
 
-class CmdDestroy : MunchkinCommand {
+class CmdDestroy {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CmdDestroy {
+    func onStart(ctx: CommandContext) -> int {
         var target: string = "this";
         if (ctx.argCount() > 0) {
             target = ctx.argString(0);
@@ -4835,14 +4898,16 @@ class CmdDestroy : MunchkinCommand {
     }
 }
 
-class FnKeyDown : MunchkinFunction {
+class FnKeyDown {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnKeyDown {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length > 0) {
             var k: MunchkinValue = args[0];
@@ -4854,14 +4919,16 @@ class FnKeyDown : MunchkinFunction {
     }
 }
 
-class FnCollides : MunchkinFunction {
+class FnCollides {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnCollides {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length >= 2) {
             var a: MunchkinValue = args[0];
@@ -4874,14 +4941,16 @@ class FnCollides : MunchkinFunction {
     }
 }
 
-class FnCountTag : MunchkinFunction {
+class FnCountTag {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnCountTag {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length > 0) {
             var t: MunchkinValue = args[0];
@@ -4893,10 +4962,12 @@ class FnCountTag : MunchkinFunction {
     }
 }
 
-class FnClamp : MunchkinFunction {
+class FnClamp {
     constructor() {}
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnClamp {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length >= 3) {
             var v0: MunchkinValue = args[0];
@@ -4913,10 +4984,12 @@ class FnClamp : MunchkinFunction {
     }
 }
 
-class FnAbs : MunchkinFunction {
+class FnAbs {
     constructor() {}
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnAbs {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length >= 1) {
             var v0: MunchkinValue = args[0];
@@ -4928,14 +5001,16 @@ class FnAbs : MunchkinFunction {
     }
 }
 
-class FnEmit : MunchkinFunction {
+class FnEmit {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnEmit {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length > 0) {
             var ev: MunchkinValue = args[0];
@@ -4948,7 +5023,7 @@ class FnEmit : MunchkinFunction {
 
 // arg(i), arg(i, otherwise): an argument of the scripted command being run.
 // mode: 0 as given, 1 as text, 2 as a number, 3 how many there are.
-class FnArg : MunchkinFunction {
+class FnArg {
     var runtime: MunchkinRuntime;
     var mode: int;
 
@@ -4956,8 +5031,10 @@ class FnArg : MunchkinFunction {
         this.runtime = rt;
         this.mode = mode;
     }
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnArg {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (this.mode == 3) { out.setInt(this.runtime.callArgs.length); return out; }
         if (args.length == 0) { return out; }
@@ -4971,14 +5048,16 @@ class FnArg : MunchkinFunction {
     }
 }
 
-class FnEventCount : MunchkinFunction {
+class FnEventCount {
     var runtime: MunchkinRuntime;
 
     constructor(rt: MunchkinRuntime) {
         this.runtime = rt;
     }
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for FnEventCount {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         out.setInt(0);
         if (args.length > 0) {
@@ -5025,30 +5104,33 @@ func registerGlindaStandardPack(rt: MunchkinRuntime) {
     rt.registerFunction("abs", FnAbs());
 }
 
-class MunchkinBridgeComponent : Component {
+class MunchkinBridgeComponent {
     var runtime: MunchkinRuntime;
     var stepDt: double;
     var syncSDLInput: int;
 
     constructor(rt: MunchkinRuntime) {
-        this.entity = null;
-        this.next = null;
         this.runtime = rt;
         this.stepDt = 0.016;
         this.syncSDLInput = 0;
     }
+}
+
+impl MunchkinBridgeComponent {
+    // Seconds of script time per frame.
+    func setStepDt(seconds: double) { this.stepDt = seconds; }
 
     func enableSDLInput() {
         this.syncSDLInput = 1;
     }
+}
 
-    override func getName() -> string {
+impl Component for MunchkinBridgeComponent {
+    func getName() -> string {
         return "MunchkinBridge";
     }
 
-    override func init() {}
-
-    override func update() {
+    func update(owner: Entity) {
         if (this.syncSDLInput == 1) {
             var state: pointer = SDL_GetKeyboardState(pointer.null);
             if (state != pointer.null) {
@@ -5070,7 +5152,7 @@ class MunchkinBridgeComponent : Component {
         this.runtime.stepFrame(this.stepDt);
     }
 
-    override func render(ren: pointer) {
+    func render(owner: Entity, ren: pointer) {
         if (ren == pointer.null) {
             return 0;
         }

@@ -7,7 +7,7 @@ import "../frameworks/munchkin/munchkin.dorothy";
 
 // Auto-pilot + HUD Logger Component attached to the Scene so the demo can be
 // watched visually or played with [Left]/[Right] keys.
-class BreakoutMonitorComponent : Component {
+class BreakoutMonitorComponent {
     var app: GlindaApp;
     var runtime: MunchkinRuntime;
     var lastScore: int;
@@ -16,8 +16,6 @@ class BreakoutMonitorComponent : Component {
     var clearHoldFrames: int;
 
     constructor(a: GlindaApp, rt: MunchkinRuntime) {
-        this.entity = null;
-        this.next = null;
         this.app = a;
         this.runtime = rt;
         this.lastScore = 0 - 1;
@@ -25,14 +23,14 @@ class BreakoutMonitorComponent : Component {
         this.frameCount = 0;
         this.clearHoldFrames = 0;
     }
+}
 
-    override func getName() -> string {
+impl Component for BreakoutMonitorComponent {
+    func getName() -> string {
         return "BreakoutMonitor";
     }
 
-    override func init() {}
-
-    override func update() {
+    func update(owner: Entity) {
         this.frameCount = this.frameCount + 1;
 
         // Track ball X with paddle
@@ -98,8 +96,6 @@ class BreakoutMonitorComponent : Component {
             this.app.stop();
         }
     }
-
-    override func render(ren: pointer) {}
 }
 
 func main() -> int {
@@ -126,7 +122,7 @@ func main() -> int {
     // Attach MunchkinBridgeComponent + BreakoutMonitorComponent to Glinda Scene
     var sysEntity: Entity = Entity();
     var bridge: MunchkinBridgeComponent = MunchkinBridgeComponent(rt);
-    bridge.stepDt = 0.032;
+    bridge.setStepDt(0.032);
     var monitor: BreakoutMonitorComponent = BreakoutMonitorComponent(app, rt);
     sysEntity.addComponent(monitor);
     sysEntity.addComponent(bridge);

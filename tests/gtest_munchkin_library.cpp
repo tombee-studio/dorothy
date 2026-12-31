@@ -43,7 +43,7 @@ import "stdio.h";
 import "string.h";
 import "frameworks/munchkin/check.dorothy";
 func expect(n: int, path: string, want: string) -> int {
-    let table: MunchkinCommandTable = MunchkinCommandTable(MunchkinMessages());
+    let table: MunchkinCommandTable = MunchkinCommandTable(MunchkinStandardMessages());
     let source: string = mck_read_file_text(path);
     var check: MunchkinScriptChecker = MunchkinScriptChecker(path, table);
     table.declareStandard();
@@ -82,6 +82,52 @@ TEST(MunchkinCheckTest, AcceptsTheWholeLanguage) {
         "arg(0); } }",
         ""}},
       "");
+}
+
+TEST(MunchkinCheckTest, HostsAddRulesAndMessages) {
+  EXPECT_EQ(run_dorothy(R"(
+import "stdio.h";
+import "string.h";
+import "frameworks/munchkin/check.dorothy";
+class Rules { var seen: string; constructor() { this.seen = ""; } }
+impl MunchkinCheckerHooks for Rules {
+    func allowsName(checker: MunchkinScriptChecker, name: string) -> int { return name != "taken"; }
+    func allowsEvent(checker: MunchkinScriptChecker, name: string) -> int { return name != "never"; }
+    func allowsFunction(checker: MunchkinScriptChecker, name: string) -> int { return name == "mine"; }
+    func onParameter(checker: MunchkinScriptChecker) { this.seen = this.seen + "p"; }
+    func onScenarioEnd(checker: MunchkinScriptChecker, name: string, handlers: int) { if (handlers == 2) { this.seen = this.seen + "s"; } }
+    func onCommand(checker: MunchkinScriptChecker, name: string, first: int, given: int) {
+        if (name == "wait") { this.seen = this.seen + "c"; }
+        if (given > 0) { if (name == "emit") { checker.failText(7, "talk is off"); } }
+    }
+    func onEnd(checker: MunchkinScriptChecker) { this.seen = this.seen + "e"; }
+}
+class Short {}
+impl MunchkinMessages for Short {
+    func text(code: int, detail: string) -> string { return "NG " + detail; }
+}
+func ask(rules: Rules, source: string) -> string {
+    let table: MunchkinCommandTable = MunchkinCommandTable(Short());
+    table.declareStandard();
+    if (table.collect(source, "a") == 0) { return "collect"; }
+    if (table.settle() == 0) { return "settle"; }
+    var check: MunchkinScriptChecker = MunchkinScriptChecker("a", table);
+    check.setHooks(rules);
+    check.run(source);
+    return check.error;
+}
+func main() -> int {
+    let rules: Rules = Rules();
+    if (ask(rules, "scenario a { on start { @wait mine(); } on hit(n: int) { @wait 1; } }") != "") { return 1; }
+    if (rules.seen != "cpcse") { printf("%s\n", rules.seen); return 2; }
+    if (ask(rules, "scenario taken { }") != "a:1: NG taken") { return 3; }
+    if (ask(rules, "scenario a { on never { } }") != "a:1: NG never") { return 4; }
+    if (ask(rules, "scenario a { on start { @wait abs(1); } }") != "a:1: NG abs") { return 5; }
+    if (ask(rules, "scenario a { on start { @emit \"x\"; } }") != "a:7: talk is off") { return 6; }
+    return 0;
+}
+)"),
+            0);
 }
 
 TEST(MunchkinCheckTest, ReportsTheLineOfTheMistake) {
@@ -160,8 +206,8 @@ TEST(MunchkinCheckTest, HostsCanTightenTheRules) {
        {"scenario a { on start { while (x < 3) { x += 1; } } }", "never waits"},
        {"scenario a { on start { @say hi; } on command_say { x = arg_text(0); } }", "must be in"},
        {"scenario a { on start { x = \"one\ntwo\"; } }", "continues on the next line"}},
-      "    check.scenariosOnly = 1; check.everyLoopWaits = 1; "
-      "check.quotedText = 1; check.oneLineStrings = 1;");
+      "    check.setScenariosOnly(1); check.setEveryLoopWaits(1); "
+      "check.setQuotedText(1); check.setOneLineStrings(1);");
 }
 
 static std::string test_font() {
@@ -186,6 +232,8 @@ class Canvas {
         this.text = GlindaText();
         this.text.addFont("body", font);
     }
+}
+impl Canvas {
     func clear() { SDL_SetRenderDrawColor(this.ren, 0, 0, 0, 255); SDL_RenderClear(this.ren); }
     // Pixels of the rectangle that are not black
     func ink(x0: int, y0: int, x1: int, y1: int) -> int {
@@ -216,13 +264,53 @@ TEST(MunchkinScreenTest, DrawsAndFollowsVariables) {
              "  label words { x: 100 y: 40 height: 20 text: note font: \"body\" align: \"center\" color: [255, 255, 255, 255] }\n"
              "  fade shade { x: 0 y: 80 width: 200 height: 10 color: [0, 0, 255, 255] distance: 100 strip: 2 }\n"
              "}\n");
+  write_file("mck_stripe.mck",
+             "scenario mck_stripe { var size: int = 5; }\n"
+             "ui mck_stripe {\n"
+             "  stripe a { x: 0 y: 0 width: size height: 10 color: [255, 0, 0, 255] }\n"
+             "  box b { x: 0 y: 20 width: 5 height: 10 color: [255, 0, 0, 255] }\n"
+             "}\n");
   write_file("mck_bad.mck",
              "scenario mck_bad { var a: int = 0; }\n"
              "ui mck_bad { label words { font: \"none\" } }\n");
   EXPECT_EQ(run_dorothy(std::string(kCanvas) + R"(
+class Stripes { var binds: int; constructor() { this.binds = 0; } }
+impl MunchkinScreenHooks for Stripes {
+    func knowsWidget(screen: MunchkinScreen, kind: string) -> int {
+        if (kind == "stripe") { return 1; }
+        return screen.knowsStandardWidget(kind);
+    }
+    func drawWidget(screen: MunchkinScreen, node: MunchkinUINodeDef, style: MunchkinStyle) {
+        if (node.widgetType == "stripe") { screen.fill(node, node.x, node.y, node.width, node.height, 255); return 0; }
+        screen.drawStandardWidget(node, style);
+    }
+    func bind(screen: MunchkinScreen) { this.binds = this.binds + 1; screen.setNumber("size", 30.0); }
+}
+class StripeMaker { var hooks: Stripes; constructor(hooks: Stripes) { this.hooks = hooks; } }
+impl MunchkinScreenMaker for StripeMaker {
+    func make(screens: MunchkinScreens, name: string) -> MunchkinScreen {
+        var screen: MunchkinScreen = MunchkinScreen(screens.directory, name, screens.text);
+        screen.setHooks(this.hooks);
+        return screen;
+    }
+}
+func hooked(c: Canvas) -> int {
+    let hooks: Stripes = Stripes();
+    var screens: MunchkinScreens = MunchkinScreens(")" + temp_dir() + R"(", c.text);
+    if (screens.open("mck_stripe")) { return 1; }
+    screens.setMaker(StripeMaker(hooks));
+    if (screens.open("mck_stripe") == 0) { return 2; }
+    let s: MunchkinScreen = screens.current();
+    c.clear(); s.draw(c.ren);
+    if (hooks.binds != 1) { return 3; }
+    if (c.ink(0, 0, 200, 10) != 300) { return 4; }
+    if (c.ink(0, 20, 200, 30) != 50) { return 5; }
+    return 0;
+}
 func main() -> int {
     let c: Canvas = Canvas(")" + font + R"(");
     if (c.text.open() == 0) { return 1; }
+    if (hooked(c) != 0) { return 20 + hooked(c); }
     let screens: MunchkinScreens = MunchkinScreens(")" + temp_dir() + R"(", c.text);
     if (screens.open("mck_hud") == 0) { return 2; }
     if (screens.open("mck_bad")) { return 3; }
@@ -265,12 +353,13 @@ func main() -> int {
     let rt: MunchkinRuntime = MunchkinRuntime(Scene());
     registerGlindaStandardPack(rt);
     rt.loadSource("ui hud { label a { x: 10 y: 10 height: 20 text: \"Hello\" color: [255, 255, 255, 255] } } scenario s { on start { @wait 1; @show_ui hud; } }");
-    let bridge: MunchkinBridgeComponent = MunchkinTextBridgeComponent(rt, c.text, "body");
-    c.clear(); bridge.update(); bridge.render(c.ren);
+    let owner: Entity = Entity();
+    let bridge: MunchkinTextBridgeComponent = MunchkinTextBridgeComponent(rt, c.text, "body");
+    c.clear(); bridge.update(owner); bridge.render(owner, c.ren);
     if (c.ink(0, 0, 200, 100) != 0) { return 2; }
     rt.stepFrame(1.0);
     rt.stepFrame(1.0);
-    c.clear(); bridge.render(c.ren);
+    c.clear(); bridge.render(owner, c.ren);
     if (c.ink(0, 0, 200, 100) < 50) { return 3; }
     return 0;
 }

@@ -2,72 +2,71 @@
 import "stdio.h";
 import "string.h";
 import "SDL2/SDL.h";
+import "glinda.spec.dorothy";
 
-abstract class Component {
-    // The entity owns its components; the back reference is weak so that an
-    // entity and its components are freed together.
-    weak var entity: Entity?;
-    var next: Component?;
-
-    abstract func getName() -> string;
-    abstract func init();
-    abstract func update();
-    abstract func render(ren: pointer);
+// What an entity is made of. `owner` is the entity the component was added to;
+// a component does not keep it, so that both are freed together.
+trait Component {
+    func getName() -> string;
+    // Called once, when the component is added.
+    func init(owner: Entity) {}
+    // Called every frame while the entity is active.
+    func update(owner: Entity) {}
+    func render(owner: Entity, ren: pointer) {}
 }
 
 class Entity {
     var active: int;
-    var firstComponent: Component?;
+    var components: Array<any Component>;
     var next: Entity?;
 
     constructor() {
         this.active = 1;
-        this.firstComponent = null;
+        this.components = [];
         this.next = null;
     }
+}
 
-    func addComponent(c: Component) {
-        c.entity = this;
-        c.init();
-        if (this.firstComponent == null) {
-            this.firstComponent = c;
-        } else {
-            var curr: Component = this.firstComponent;
-            while (curr.next != null) {
-                curr = curr.next;
-            }
-            curr.next = c;
-        }
+impl Entity {
+    // 0 stops updating and drawing the entity; 1 starts it again.
+    func setActive(on: int) { this.active = on; }
+
+    func addComponent(c: any Component) {
+        c.init(this);
+        this.components.push(c);
     }
 
-    func getComponent(name: string) -> Component? {
-        var curr: Component? = this.firstComponent;
-        while (curr != null) {
-            let cname: string = curr.getName();
-            if (cname == name) {
-                return curr;
+    // Use `as` to get the class: entity.getComponent("Transform") as TransformComponent
+    func getComponent(name: string) -> any Component? {
+        var i: int = 0;
+        while (i < this.components.length) {
+            let c: any Component = this.components[i];
+            if (c.getName() == name) {
+                return c;
             }
-            curr = curr.next;
+            i = i + 1;
         }
         return null;
     }
 
     func update() {
         if (this.active == 1) {
-            var curr: Component? = this.firstComponent;
-            while (curr != null) {
-                curr.update();
-                curr = curr.next;
+            var i: int = 0;
+            while (i < this.components.length) {
+                let c: any Component = this.components[i];
+                c.update(this);
+                i = i + 1;
             }
         }
     }
 
     func render(ren: pointer) {
         if (this.active == 1) {
-            var curr: Component? = this.firstComponent;
-            while (curr != null) {
-                curr.render(ren);
-                curr = curr.next;
+            var i: int = 0;
+            while (i < this.components.length) {
+                let c: any Component = this.components[i];
+                c.render(this, ren);
+                i = i + 1;
             }
         }
     }
@@ -79,7 +78,9 @@ class Scene {
     constructor() {
         this.firstEntity = null;
     }
+}
 
+impl Scene {
     func addEntity(e: Entity) {
         if (this.firstEntity == null) {
             this.firstEntity = e;
@@ -179,7 +180,9 @@ class GlindaApp {
         this.bgG = 24;
         this.bgB = 32;
     }
+}
 
+impl GlindaApp {
     func setScene(s: Scene) {
         this.scene = s;
     }

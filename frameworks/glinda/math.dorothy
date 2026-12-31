@@ -4,7 +4,11 @@
 // returns through an integer register and would lose the fraction.
 // Dorothy's binary operators group to the right (a - b - c is a - (b - c)), so
 // chains of subtraction and division are always parenthesised here.
-class GlindaMath {
+import "math.spec.dorothy";
+
+class GlindaMath {}
+
+impl GlindaMath {
     func min(a: double, b: double) -> double { if (a < b) { return a; } return b; }
     func max(a: double, b: double) -> double { if (a > b) { return a; } return b; }
     func clamp(v: double, lo: double, hi: double) -> double { return this.min(hi, this.max(lo, v)); }
@@ -91,6 +95,9 @@ class GlindaMath {
 class GlindaRandom {
     var seed: long;
     constructor(seed: long) { this.seed = seed; }
+}
+
+impl GlindaRandom {
     // 0 <= result < 1
     func unit() -> double {
         this.seed = ((1664525 * this.seed) + 1013904223) % (65536 * 65536);

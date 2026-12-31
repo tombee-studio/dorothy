@@ -7,7 +7,7 @@
 #include <sstream>
 
 namespace {
-// The program is in main.dorothy, which imports the declarations in s.spec.dorothy.
+// The code is in main.dorothy, the declarations are in s.spec.dorothy.
 struct Project {
     std::filesystem::path dir;
     Project(const string &spec, const string &code) {
@@ -15,10 +15,12 @@ struct Project {
         dir = std::filesystem::temp_directory_path() / (string("dorothy_contract_") + info->name());
         std::filesystem::create_directories(dir);
         std::ofstream(dir / "s.spec.dorothy") << spec;
-        std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
+        // Only the file that imports the .spec.dorothy file needs a spec for everything.
+        std::ofstream(dir / "all.dorothy") << "import \"s.spec.dorothy\"; import \"main.dorothy\";\n";
+        std::ofstream(dir / "main.dorothy") << "\n" << code;
     }
     ~Project() { std::filesystem::remove_all(dir); }
-    string main() const { return (dir / "main.dorothy").string(); }
+    string main() const { return (dir / "all.dorothy").string(); }
 };
 
 // The error, or the warnings, or "" when everything is proved.
@@ -49,7 +51,7 @@ void left_to_run_time(const string &spec, const string &code, const string &why)
 int run(const string &spec, const string &code, bool contracts = true) {
     Project project(spec, code);
     Parser parser;
-    parser.setCheckContracts(contracts);
+    parser.setEmitRuntimeChecks(contracts);
     return run_program(parser.parse_file(project.main()));
 }
 
@@ -237,6 +239,41 @@ TEST(ContractTest, MistakesInClauses) {
     found(kAccount, kWithdraw + "func f(a: Account) { a.balance = 1; return 0; }", "error[invariant.write]");
     found("trait T { func m() -> int; } class A { var n: int; } spec trait T { func m() -> int { ensures this.n > 0; } }",
           "impl T for A { func m() -> int { return 1; } }", "error[contract.trait_field]");
+}
+
+// What a loop does not touch stays known, and what it changes is unknown, not wrong.
+TEST(ContractTest, LoopsForgetOnlyWhatTheyChange) {
+    const string node = "class Node { var next: Node?; constructor() { this.next = null; } }\n"
+                        "class List { var first: Node?; var size: int; var ok: int;\n"
+                        "constructor() { this.first = null; this.size = 0; this.ok = 1; } }\n";
+    const string append = "impl List { func add(e: Node) { if (this.first == null) { this.first = e; }\n"
+                          "else { var n: Node = this.first; while (n.next != null) { n = n.next; } n.next = e; } } }";
+    proved(node + "spec Node { } spec List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
+    const string count = "impl List { func add(e: Node) { var i: int = 0;\n"
+                         "while (i < 3) { this.size = this.size * i; i = i + 1; } } }";
+    left_to_run_time(node + "spec Node { } spec List { func add(e: Node) { ensures this.size != 7; } }", count, "a loop may change a value");
+    found(node + "spec Node { } spec List { func add(e: Node) { ensures this.ok == 0; } }", count, "error[contract.ensures]");
+    // Also through a call inside the loop.
+    left_to_run_time(node + "spec Node { } spec List { func add(e: Node) { ensures this.ok == 1; } }",
+                     "impl List { func reset() { this.ok = 0; }\n"
+                     "func add(e: Node) { this.ok = 1; var i: int = 0; while (i < this.size) { this.reset(); i = i + 1; } } }",
+                     "a loop may change a value");
+}
+
+TEST(ContractTest, UsingAnObjectIsNotMakingOne) {
+    proved("class A { var n: int; var m: int; constructor() { this.n = 0; this.m = 0; } }\n"
+           "spec A { func run() { ensures this.n == 1; } }",
+           "impl A { func touch() { this.m = this.m + 1; } func run() { this.n = 1; this.touch(); } }");
+}
+
+// Methods that would take too long are given up on, but recursion alone is no reason to.
+TEST(ContractTest, LimitsTheWork) {
+    string body;
+    for (int i = 0; i < 40; ++i) body += "if (a[" + std::to_string(i) + "] > 0) { n = n * 3; } else { n = n + 1; }\n";
+    left_to_run_time("spec func busy(a: Array<int>) -> int { ensures result != 5; }",
+                     "func busy(a: Array<int>) -> int { var n: int = 0;\n" + body + "return n; }", "too complex");
+    proved("spec func down(n: int) -> int { ensures result == 0; }",
+           "func down(n: int) -> int { if (n <= 0) { return 0; } return down(n - 1); }");
 }
 
 // ===== Run time =====

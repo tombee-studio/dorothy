@@ -1,6 +1,6 @@
 # class・impl・trait 仕様書
 
-- 状態: 草案。9.3 の段階1（`trait`、`impl`、`any`、`as`）まで実装済み
+- 状態: 草案。9.3 の段階1（`trait`、`impl`、`any`、`as`）まで実装済み。Glinda と Munchkin は移行済み
 - 対象: Dorothy 言語コア
 - 範囲外: `spec` ブロック（[spec 仕様書](spec-block.md)で定める）、ジェネリックな関数と型、アクセス修飾子
 
@@ -289,26 +289,29 @@ shapes.dorothy:12:6: error[impl.missing_method]: Square does not implement all o
 
 ### 9.2 既存のフレームワーク
 
-- **Glinda の `Component`**: `entity` と `next` のフィールドを持つので、そのままでは trait にできない。`next` は `Entity` が持つ `Array<any Component>` に、`entity` は `update(owner: Entity)` のような引数に置き換える。
-- **`Entity.getComponent()`**: 戻り値を派生型の変数へ直接代入している箇所がある。`munchkin.dorothy` と `example/breakout.dorothy` で確認した。`as` を付ける必要がある。
+Glinda と Munchkin は、次のとおり移行した。
+
+- **Glinda の `Component`**: `entity` と `next` のフィールドを持っていたので、そのままでは trait にできなかった。`next` は `Entity` が持つ `Array<any Component>` に、`entity` は `update(owner: Entity)` のような引数に置き換えた。`init`、`update`、`render` は、何もしないデフォルト実装を持つ。
+- **`Entity.getComponent()`**: 戻り値を派生型の変数へ直接代入していた箇所に、`as` を付けた。
 
   ```dorothy
   let tc: TransformComponent? = ent.getComponent(tName) as TransformComponent;
   ```
 
-- **`MunchkinCommand` と `MunchkinFunction`**: フィールドがなく、全メソッドに本体があるので、デフォルト実装を持つ trait にできる。`MunchkinFunction` の `call` は `this` を使わないので 6.1 の制限にも触れない。
-- **`MunchkinTextBridgeComponent`**: `MunchkinBridgeComponent` を継承し、`super` を使っている。`MunchkinBridgeComponent` をフィールドに持ち、`render` などを委譲する形に変える。
-
-- **継承して使う公開クラス**: 次のクラスは、利用者が継承して拡張することを前提にしている。リポジトリ内で継承していなくても、公開 API の変更になる。
+- **`MunchkinCommand` と `MunchkinFunction`**: デフォルト実装を持つ trait にした。
+- **`MunchkinTextBridgeComponent`**: `MunchkinBridgeComponent` を継承せず、`bridge` フィールドに持って委譲する。`stepDt` は `setStepDt()` で設定する。
+- **継承して使う公開クラス**: 次のクラスは、利用者が継承して拡張することを前提にしていた。継承していた利用者は書き換えが必要になる。
 
   | クラス | 移行後 |
   |---|---|
   | `MunchkinType` | `accepts` を持つ trait |
-  | `MunchkinMessages` | `text` を持つ trait。標準の文章はデフォルト実装にする |
-  | `MunchkinScriptChecker` | フックだけを trait に分け、検査器がフィールドに持つ |
-  | `frameworks/glinda/audio.dorothy` の、`ambient()` を上書きするクラス | `ambient` を trait に分け、フィールドに持つ |
+  | `MunchkinMessages` | `text` を持つ trait。標準の文章はデフォルト実装にした。そのまま使う時は `MunchkinStandardMessages()` を渡す |
+  | `MunchkinScriptChecker` | フックだけを `MunchkinCheckerHooks` に分け、検査器が `hooks` フィールドに持つ |
+  | `MunchkinScreen` | フックを `MunchkinScreenHooks` に分け、`hooks` フィールドに持つ |
+  | `MunchkinScreens` の `make` | `MunchkinScreenMaker` に分け、`maker` フィールドに持つ |
+  | `GlindaAudio` の `ambient()` | `GlindaAmbient` の `fill` に分け、`ambient` フィールドに持つ |
 
-  検査器のフックには、`allowsFunction` のように `this.table` を読むものがある。デフォルト実装はフィールドを参照できないので（6.1）、検査器を引数で渡す。
+  検査器のフックには、`allowsFunction` のように検査器の表を読むものがある。デフォルト実装はフィールドを参照できないので（6.1）、持ち主を引数で渡す。画面と音声のフックも同じ形である。
 
   ```dorothy
   trait MunchkinCheckerHooks {

@@ -14,19 +14,39 @@ import "SDL2/SDL.h";
 import "../glinda/math.dorothy";
 import "../glinda/text.dorothy";
 import "munchkin.dorothy";
+import "screen.spec.dorothy";
 
 // Draws every shown `ui`. The height of a label is its text size; the text of a
 // button is centred in it.
-class MunchkinTextBridgeComponent : MunchkinBridgeComponent {
+class MunchkinTextBridgeComponent {
+    // Steps the runtime and draws everything but the text.
+    var bridge: MunchkinBridgeComponent;
     var text: GlindaText; var font: string;
     constructor(rt: MunchkinRuntime, text: GlindaText, font: string) {
-        super(rt);
+        this.bridge = MunchkinBridgeComponent(rt);
         this.text = text; this.font = font;
     }
-    override func render(ren: pointer) {
-        let uis: Array<MunchkinUIDef> = this.runtime.prog.uis;
+}
+
+impl MunchkinTextBridgeComponent {
+    func enableSDLInput() { this.bridge.enableSDLInput(); }
+    func setStepDt(seconds: double) { this.bridge.setStepDt(seconds); }
+    func renderText(ren: pointer, nd: MunchkinUINodeDef) {
+        let x: int = nd.x; let y: int = nd.y; let w: int = nd.width; let h: int = nd.height;
+        let size: int = (h * 6) / 10;
+        if (nd.visible == 0) { return 0; }
+        if (nd.widgetType == "label") { this.text.draw(ren, x, y, nd.text, this.font, h, nd.colorR, nd.colorG, nd.colorB, 0); }
+        if (nd.widgetType == "button") { this.text.draw(ren, x + (w / 2), y + ((h - size) / 3), nd.text, this.font, size, 255, 255, 255, 1); }
+    }
+}
+
+impl Component for MunchkinTextBridgeComponent {
+    func getName() -> string { return this.bridge.getName(); }
+    func update(owner: Entity) { this.bridge.update(owner); }
+    func render(owner: Entity, ren: pointer) {
+        let uis: Array<MunchkinUIDef> = this.bridge.runtime.prog.uis;
         var u: int = 0; var n: int = 0;
-        super.render(ren);
+        this.bridge.render(owner, ren);
         if (ren == pointer.null) { return 0; }
         while (u < uis.length) {
             let ui: MunchkinUIDef = uis[u];
@@ -34,13 +54,6 @@ class MunchkinTextBridgeComponent : MunchkinBridgeComponent {
             while ((n < ui.nodes.length) * ui.isShown) { this.renderText(ren, ui.nodes[n]); n = n + 1; }
             u = u + 1;
         }
-    }
-    func renderText(ren: pointer, nd: MunchkinUINodeDef) {
-        let x: int = nd.x; let y: int = nd.y; let w: int = nd.width; let h: int = nd.height;
-        let size: int = (h * 6) / 10;
-        if (nd.visible == 0) { return 0; }
-        if (nd.widgetType == "label") { this.text.draw(ren, x, y, nd.text, this.font, h, nd.colorR, nd.colorG, nd.colorB, 0); }
-        if (nd.widgetType == "button") { this.text.draw(ren, x + (w / 2), y + ((h - size) / 3), nd.text, this.font, size, 255, 255, 255, 1); }
     }
 }
 
@@ -55,7 +68,24 @@ class MunchkinStyle {
     constructor() { this.font = 0; this.align = 0; this.distance = 1.0; this.least = 0.0; this.strip = 4; }
 }
 
+// What a host can change about a screen. Implement it and pass it to
+// screen.setHooks() before load().
+trait MunchkinScreenHooks {
+    // 1 for the widgets drawWidget() can draw.
+    func knowsWidget(screen: MunchkinScreen, kind: string) -> int { return screen.knowsStandardWidget(kind); }
+    func drawWidget(screen: MunchkinScreen, node: MunchkinUINodeDef, style: MunchkinStyle) { screen.drawStandardWidget(node, style); }
+    // Called before every draw: set the variables here.
+    func bind(screen: MunchkinScreen) {}
+    // 1 for variables bind() sets, which scripts should not change.
+    func supplied(screen: MunchkinScreen, key: string) -> int { return 0; }
+}
+
+class MunchkinStandardScreenHooks {}
+
+impl MunchkinScreenHooks for MunchkinStandardScreenHooks {}
+
 class MunchkinScreen {
+    var hooks: any MunchkinScreenHooks;
     var runtime: MunchkinRuntime; var text: GlindaText; var math: GlindaMath;
     var name: string; var path: string; var styles: Array<MunchkinStyle>;
     var ren: pointer; var ok: int;
@@ -69,6 +99,7 @@ class MunchkinScreen {
 
     // Reads <directory><name>.mck
     constructor(directory: string, name: string, text: GlindaText) {
+        this.hooks = MunchkinStandardScreenHooks();
         this.runtime = MunchkinRuntime(Scene());
         this.text = text;
         this.math = GlindaMath();
@@ -82,23 +113,22 @@ class MunchkinScreen {
         this.ok = 1;
         registerGlindaStandardPack(this.runtime);
     }
+}
 
-    // --- Hooks ---
+impl MunchkinScreen {
+    func setHooks(hooks: any MunchkinScreenHooks) { this.hooks = hooks; }
 
-    // 1 for the widgets drawWidget() can draw.
-    func knowsWidget(kind: string) -> int {
+    // --- Standard widgets, for the hooks ---
+
+    func knowsStandardWidget(kind: string) -> int {
         return ((kind == "panel") + (kind == "box") + (kind == "label") + (kind == "fade") + (kind == "vstack") + (kind == "hstack")) > 0;
     }
-    func drawWidget(node: MunchkinUINodeDef, style: MunchkinStyle) {
+    func drawStandardWidget(node: MunchkinUINodeDef, style: MunchkinStyle) {
         let x: int = node.x; let y: int = node.y; let w: int = node.width; let h: int = node.height;
         if ((node.widgetType == "panel") + (node.widgetType == "box")) { this.fill(node, x, y, w, h, node.colorA); }
         if (node.widgetType == "label") { this.text.drawIndexed(this.ren, x, y, node.text, style.font, h, node.colorR, node.colorG, node.colorB, style.align); }
         if (node.widgetType == "fade") { this.drawFade(node, style, x, y, w, h); }
     }
-    // Called before every draw: set the variables here.
-    func bind() {}
-    // 1 for variables bind() sets, which scripts should not change.
-    func supplied(key: string) -> int { return 0; }
 
     // --- Loading ---
 
@@ -129,7 +159,7 @@ class MunchkinScreen {
     func readStyle(node: MunchkinUINodeDef) {
         let style: MunchkinStyle = MunchkinStyle();
         var i: int = 0;
-        if (this.knowsWidget(node.widgetType) == 0) { this.fail(node, "unknown widget", node.widgetType); }
+        if (this.hooks.knowsWidget(this, node.widgetType) == 0) { this.fail(node, "unknown widget", node.widgetType); }
         while (i < node.propNames.length) { this.readProperty(node, style, i); i = i + 1; }
         this.styles.push(style);
     }
@@ -252,12 +282,12 @@ class MunchkinScreen {
         var i: int = 0;
         this.ren = ren;
         SDL_SetRenderDrawBlendMode(ren, 1);
-        this.bind();
+        this.hooks.bind(this);
         if (this.relayout) { this.runtime.updateUILayouts(); this.relayout = 0; }
         if (ui == null) { return 0; }
         while (i < ui.nodes.length) { this.drawNode(ui.nodes[i], this.styles[i]); i = i + 1; }
     }
-    func drawNode(node: MunchkinUINodeDef, style: MunchkinStyle) { if (node.visible) { this.drawWidget(node, style); } }
+    func drawNode(node: MunchkinUINodeDef, style: MunchkinStyle) { if (node.visible) { this.hooks.drawWidget(this, node, style); } }
     func fill(node: MunchkinUINodeDef, x: int, y: int, w: int, h: int, alpha: int) {
         glinda_draw_rect(this.ren, x, y, w, h, node.colorR, node.colorG, node.colorB, alpha);
     }
@@ -271,15 +301,29 @@ class MunchkinScreen {
     }
 }
 
+// Makes the screens of a MunchkinScreens. Implement it to give them hooks, and
+// pass it to screens.setMaker().
+trait MunchkinScreenMaker {
+    func make(screens: MunchkinScreens, name: string) -> MunchkinScreen { return MunchkinScreen(screens.directory, name, screens.text); }
+}
+
+class MunchkinStandardScreenMaker {}
+
+impl MunchkinScreenMaker for MunchkinStandardScreenMaker {}
+
 // The screens of a game, read when first asked for. One of them is shown.
 class MunchkinScreens {
+    var maker: any MunchkinScreenMaker;
     var directory: string; var text: GlindaText;
     var list: Array<MunchkinScreen>; var shown: int;
     constructor(directory: string, text: GlindaText) {
+        this.maker = MunchkinStandardScreenMaker();
         this.directory = directory; this.text = text; this.list = []; this.shown = 0;
     }
-    // Hook: the kind of screen to use.
-    func make(name: string) -> MunchkinScreen { return MunchkinScreen(this.directory, name, this.text); }
+}
+
+impl MunchkinScreens {
+    func setMaker(maker: any MunchkinScreenMaker) { this.maker = maker; }
     func find(name: string) -> int {
         var i: int = 0;
         while (i < this.list.length) {
@@ -292,7 +336,7 @@ class MunchkinScreens {
     // Reads the screen unless it already is. Returns 1 if it can be used.
     func open(name: string) -> int {
         if (this.find(name) >= 0) { return 1; }
-        let screen: MunchkinScreen = this.make(name);
+        let screen: MunchkinScreen = this.maker.make(this, name);
         if (screen.load() == 0) { return 0; }
         this.list.push(screen);
         return 1;

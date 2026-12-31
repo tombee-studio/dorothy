@@ -191,26 +191,28 @@
   "Glinda Component": {
     "prefix": "glinda-component",
     "body": [
-      "class ${1:Custom}Component: Component {",
+      "class ${1:Custom}Component {",
       "\tvar ${2:value}: ${3:int};",
       "",
-      "\tfunc ${1:Custom}Component(${2:value}: ${3:int}) {",
+      "\tconstructor(${2:value}: ${3:int}) {",
       "\t\tthis.${2:value} = ${2:value};",
       "\t}",
+      "}",
       "",
-      "\toverride func getName() -> string {",
+      "impl Component for ${1:Custom}Component {",
+      "\tfunc getName() -> string {",
       "\t\treturn \"${1:Custom}\";",
       "\t}",
       "",
-      "\toverride func init() {",
+      "\tfunc init(owner: Entity) {",
       "\t\t${4}",
       "\t}",
       "",
-      "\toverride func update() {",
+      "\tfunc update(owner: Entity) {",
       "\t\t${5}",
       "\t}",
       "",
-      "\toverride func render(ren: pointer) {",
+      "\tfunc render(owner: Entity, ren: pointer) {",
       "\t\t${0}",
       "\t}",
       "}"
@@ -257,12 +259,12 @@
     "prefix": "glinda-get-component",
     "body": [
       "let ${1:cName}: string = \"${2:Transform}\";",
-      "var ${3:comp}: ${2:Transform}Component? = this.entity.getComponent(${1:cName});",
+      "var ${3:comp}: ${2:Transform}Component? = owner.getComponent(${1:cName}) as ${2:Transform}Component;",
       "if (${3:comp} != null) {",
       "\t${0}",
       "}"
     ],
-    "description": "Safely query and cast a Component on current entity in Glinda"
+    "description": "Safely query and cast a Component of the owner entity in Glinda"
   },
   "Glinda Draw Rect Helper": {
     "prefix": "glinda-draw-rect",

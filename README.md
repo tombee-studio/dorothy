@@ -362,15 +362,15 @@ alive, and reads `null` once the object has been destroyed. It must have a nulla
 class type.
 
 ```dorothy
-class Entity {
-    var firstComponent: Component?;   // the entity owns its components
+class Tree {
+    var root: Branch?;                 // the tree owns its branches
 }
-class Component {
-    weak var entity: Entity?;          // back reference: weak
+class Branch {
+    weak var tree: Tree?;              // back reference: weak
 }
 ```
 
-Without `weak`, an `Entity` and its `Component`s would keep each other alive
+Without `weak`, a `Tree` and its `Branch`es would keep each other alive
 forever. The memory of a destroyed object stays allocated (but unusable) until its
 last weak reference goes away, so that weak fields can detect its destruction.
 
@@ -530,6 +530,8 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+In a file that imports a `.spec.dorothy` file, every class, struct and function except `main` needs a `spec`. `--require-spec` asks for this in all files, in builds and in `dorothy check`. A `spec` may be empty, so read what it says when you review it.
+
 An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json] [--require-spec]` reports every problem and runs each example in its own process.
 
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
@@ -560,8 +562,36 @@ for (i = 0; i < 10; i = i + 1) {
 
 Glinda is an Entity-Component System (ECS) framework for Dorothy that enables building 2D games and interactive graphical applications using SDL2.
 
-SDL window and renderer handles use `pointer`, and component render methods
-override `render(ren: pointer)`. Check handles against `pointer.null`; Glinda
+A component is a class that implements the `Component` trait. Only `getName` is
+required; `init`, `update` and `render` do nothing by default. Each of them is
+given the entity the component belongs to:
+
+```dorothy
+class Gravity {
+    var strength: int;
+    constructor(strength: int) { this.strength = strength; }
+}
+
+impl Component for Gravity {
+    func getName() -> string { return "Gravity"; }
+    func update(owner: Entity) {
+        let t: TransformComponent? = owner.getComponent("Transform") as TransformComponent;
+        if (t != null) { t.vy = t.vy + this.strength; }
+    }
+}
+```
+
+`getComponent` returns `any Component?`; `as` turns it into the class, or `null`
+if it is another one. Modules that a game can extend take an object implementing
+a trait: `GlindaAudio.setAmbient()`, `MunchkinScriptChecker.setHooks()`,
+`MunchkinScreen.setHooks()` and `MunchkinScreens.setMaker()`.
+
+Every class and function has a `spec` in the `.spec.dorothy` file next to its
+module. Change settings with the methods it exposes, such as `setStepDt()`; code
+that writes to a field of these classes itself needs a `spec` with `writes`.
+
+SDL window and renderer handles use `pointer`, and components draw in
+`render(owner: Entity, ren: pointer)`. Check handles against `pointer.null`; Glinda
 explicitly destroys SDL resources and resets the handles during cleanup.
 Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
 and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
@@ -585,8 +615,8 @@ usage example.
 | `munchkin/check.dorothy` | `MunchkinScriptChecker`: finds mistakes in a `.mck` file before it runs |
 | `munchkin/screen.dorothy` | `MunchkinScreen` and `MunchkinTextBridgeComponent`: `ui` blocks drawn with text (needs SDL2_ttf) |
 
-A program that imports a module needing SDL2_ttf must also link it:
-`$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
+A program that imports a module needing SDL2_ttf must also link it. `dorothy`
+does so itself; otherwise add `$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
 in [frameworks/munchkin/docs/SPEC.md](frameworks/munchkin/docs/SPEC.md).
 
 ### Prerequisites & Installation

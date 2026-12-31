@@ -4,27 +4,28 @@
 // the script strictly instead and reports the first mistake as
 // `file:line: message`:
 //
-//   let table: MunchkinCommandTable = MunchkinCommandTable(MunchkinMessages());
+//   let table: MunchkinCommandTable = MunchkinCommandTable(MunchkinStandardMessages());
 //   table.declareStandard();
 //   table.declare("shake", 1, 2, 0);              // @shake strength[, seconds];
 //   table.collect(source, path);                  // commands and objects of each file
 //   if (table.settle() == 0) { return 1; }
-//   let check: MunchkinScriptChecker = MunchkinScriptChecker(path, table);
+//   var check: MunchkinScriptChecker = MunchkinScriptChecker(path, table);
 //   if (check.run(source) == 0) { return 1; }
 //
-// Hosts tighten the rules by subclassing: see the hooks of
-// MunchkinScriptChecker, and MunchkinMessages for other languages.
+// Hosts tighten the rules by implementing MunchkinCheckerHooks and passing it
+// to check.setHooks() before run(), and implement MunchkinMessages for other languages.
 //
 // Undefined names are not looked for here; see MunchkinRuntime.warnings.
 import "stdio.h";
 import "stdlib.h";
 import "string.h";
 import "munchkin.dorothy";
+import "check.spec.dorothy";
 
 // Token kinds: 0 end  1 name  2 integer  3 decimal  4 string  5 @command
 //              10 {  11 }  12 (  13 )  16 :  17 ;  18 ,  19 .  20..24 assignment
 
-class MunchkinMessages {
+trait MunchkinMessages {
     // `detail` is the name the message is about, or "".
     func text(code: int, detail: string) -> string {
         if (code == 1) { return "there is no scenario"; }
@@ -73,6 +74,10 @@ class MunchkinMessages {
     }
 }
 
+class MunchkinStandardMessages {}
+
+impl MunchkinMessages for MunchkinStandardMessages {}
+
 func mck_report(path: string, line: int, message: string) {
     printf("%s:%d: %s\n", path, line, message);
 }
@@ -110,7 +115,7 @@ class MunchkinObjectSpec {
 }
 
 class MunchkinCommandTable {
-    var messages: MunchkinMessages;
+    var messages: any MunchkinMessages;
     var specs: Array<MunchkinCommandSpec>;
     var functions: Array<string>;
     // Functions that read an argument of a scripted command.
@@ -119,13 +124,15 @@ class MunchkinCommandTable {
     var typeNames: Array<string>; var typeKinds: Array<int>;
     var objects: Array<MunchkinObjectSpec>;
 
-    constructor(messages: MunchkinMessages) {
+    constructor(messages: any MunchkinMessages) {
         this.messages = messages;
         this.specs = []; this.functions = [];
         this.typeNames = []; this.typeKinds = []; this.objects = [];
         this.argNames = ["arg_text", "arg_number", "arg"]; this.argKinds = [1, 2, 3];
     }
+}
 
+impl MunchkinCommandTable {
     // --- Provided by the host ---
 
     func declare(name: string, required: int, most: int, waits: int) {
@@ -449,7 +456,30 @@ class MunchkinCommandTable {
     }
 }
 
+// Rules of a host. Call checker.failAt() or checker.failText() to report a mistake.
+trait MunchkinCheckerHooks {
+    func allowsName(checker: MunchkinScriptChecker, name: string) -> int { return 1; }
+    // `on <name>`, command_... included; the current token is the name.
+    func allowsEvent(checker: MunchkinScriptChecker, name: string) -> int { return 1; }
+    func allowsFunction(checker: MunchkinScriptChecker, name: string) -> int { return checker.table.knowsFunction(name); }
+    // `on event(param)` with at least one parameter; the current token is "(".
+    func onParameter(checker: MunchkinScriptChecker) {}
+    // After a scenario with `handlers` handlers.
+    func onScenarioEnd(checker: MunchkinScriptChecker, name: string, handlers: int) {}
+    // After a command that is fine so far. `first` is the token after its name.
+    func onCommand(checker: MunchkinScriptChecker, name: string, first: int, given: int) {}
+    // One argument of a scripted command. `single` is 1 if it is one token.
+    func onArgument(checker: MunchkinScriptChecker, command: string, kind: int, first: int, single: int) {}
+    // At the end of a file without mistakes.
+    func onEnd(checker: MunchkinScriptChecker) {}
+}
+
+class MunchkinStandardRules {}
+
+impl MunchkinCheckerHooks for MunchkinStandardRules {}
+
 class MunchkinScriptChecker {
+    var hooks: any MunchkinCheckerHooks;
     var table: MunchkinCommandTable;
     var path: string; var tokens: Array<MunchkinToken>; var pos: int;
     // 1 after the first mistake, which has been printed and is kept in `error`.
@@ -484,29 +514,23 @@ class MunchkinScriptChecker {
     var oneLineStrings: int;
 
     constructor(path: string, table: MunchkinCommandTable) {
+        this.hooks = MunchkinStandardRules();
         this.table = table; this.path = path; this.tokens = []; this.error = ""; this.names = []; this.event = "";
         this.paramNames = []; this.paramTypes = []; this.strict = 0;
         this.setOwners = []; this.setKeys = []; this.setLines = []; this.starts = [];
         this.pos = 0; this.failed = 0; this.waits = 0; this.commas = 0; this.length = 0;
         this.scenariosOnly = 0; this.everyLoopWaits = 0; this.quotedText = 0; this.oneLineStrings = 0;
     }
+}
 
-    // --- Hooks. Call failAt() or failText() to report a mistake ---
+impl MunchkinScriptChecker {
+    // --- Settings. The fields say what they mean ---
 
-    func allowsName(name: string) -> int { return 1; }
-    // `on <name>`, command_... included; the current token is the name.
-    func allowsEvent(name: string) -> int { return 1; }
-    func allowsFunction(name: string) -> int { return this.table.knowsFunction(name); }
-    // `on event(param)` with at least one parameter; the current token is "(".
-    func onParameter() {}
-    // After a scenario with `handlers` handlers.
-    func onScenarioEnd(name: string, handlers: int) {}
-    // After a command that is fine so far. `first` is the token after its name.
-    func onCommand(name: string, first: int, given: int) {}
-    // One argument of a scripted command. `single` is 1 if it is one token.
-    func onArgument(command: string, kind: int, first: int, single: int) {}
-    // At the end of a file without mistakes.
-    func onEnd() {}
+    func setHooks(hooks: any MunchkinCheckerHooks) { this.hooks = hooks; }
+    func setScenariosOnly(on: int) { this.scenariosOnly = on; }
+    func setEveryLoopWaits(on: int) { this.everyLoopWaits = on; }
+    func setQuotedText(on: int) { this.quotedText = on; }
+    func setOneLineStrings(on: int) { this.oneLineStrings = on; }
 
     // --- Reading ---
 
@@ -517,7 +541,7 @@ class MunchkinScriptChecker {
         this.tokens = lexer.tokens;
         while ((this.kind() != 0) * (this.failed == 0)) { this.block(); }
         if ((this.names.length == 0) * (this.scenariosOnly + (this.tokens.length <= 1))) { this.fail(1, ""); }
-        if (this.failed == 0) { this.onEnd(); }
+        if (this.failed == 0) { this.hooks.onEnd(this); }
         return this.failed == 0;
     }
     func at(index: int) -> MunchkinToken {
@@ -575,14 +599,14 @@ class MunchkinScriptChecker {
         this.step();
         name = this.text();
         if (this.kind() == 1) {
-            if (this.allowsName(name) == 0) { this.fail(3, name); }
+            if (this.hooks.allowsName(this, name) == 0) { this.fail(3, name); }
             if (mck_str_in(this.names, name)) { this.fail(4, name); }
         }
         this.names.push(name);
         this.expect(1, 5);
         this.expect(10, 6);
         while ((this.kind() != 11) * (this.failed == 0)) { handlers = handlers + this.member(); }
-        if (this.failed == 0) { this.onScenarioEnd(name, handlers); }
+        if (this.failed == 0) { this.hooks.onScenarioEnd(this, name, handlers); }
         this.expect(11, 7);
     }
     // One entry of a scenario, entity or prefab. Returns 1 for a handler.
@@ -612,10 +636,10 @@ class MunchkinScriptChecker {
         this.event = this.text();
         if ((this.kind() != 1) * ((this.kind() != 4) + this.strict)) { this.fail(9, this.event); return 0; }
         if (this.strict) { this.event = "command_" + this.event; }
-        if (this.allowsEvent(this.event) == 0) { this.fail(9, this.event); }
+        if (this.hooks.allowsEvent(this, this.event) == 0) { this.fail(9, this.event); }
         this.step();
         if ((this.kind() == 12) * (this.failed == 0)) {
-            if ((this.strict == 0) * (this.nextKind() != 13)) { this.onParameter(); }
+            if ((this.strict == 0) * (this.nextKind() != 13)) { this.hooks.onParameter(this); }
             this.step();
             this.parameters();
         }
@@ -813,7 +837,7 @@ class MunchkinScriptChecker {
     func call() {
         let name: string = this.text();
         let number: MunchkinToken = this.at(this.pos + 2);
-        if (this.allowsFunction(name) == 0) { this.fail(13, name); return 0; }
+        if (this.hooks.allowsFunction(this, name) == 0) { this.fail(13, name); return 0; }
         if (this.table.argumentKind(name) == 0) { return 0; }
         if (mck_has_prefix(this.event, "command_") == 0) { this.fail(29, name); return 0; }
         if ((number.kind != 2) + (number.intVal > 8)) { this.fail(30, name); return 0; }
@@ -834,7 +858,7 @@ class MunchkinScriptChecker {
         if (this.length > 0) { given = this.commas + 1; }
         if ((given < spec.required) + (given > spec.most)) { this.failAt(line, 24, name); return 0; }
         if (spec.waits) { this.waits = 1; }
-        this.onCommand(name, first, given);
+        this.hooks.onCommand(this, name, first, given);
         if (this.table.isScripted(name)) { this.arguments(name, given); }
     }
     func arguments(command: string, given: int) {
@@ -848,7 +872,7 @@ class MunchkinScriptChecker {
             if ((kind == 1) * single * (t.kind == 1) * this.quotedText) { this.failAt(t.line, 28, command); }
             if ((kind == 2) * single * (t.kind == 4)) { this.failAt(t.line, 27, "@" + command); }
             if (single) { this.fits("@" + command, this.table.typeOf(command, i), places[i]); }
-            this.onArgument(command, kind, places[i], single);
+            this.hooks.onArgument(this, command, kind, places[i], single);
             i = i + 1;
         }
     }

@@ -7,7 +7,7 @@ import "../frameworks/glinda/glinda.dorothy";
 // ==========================================
 // 1. TransformComponent (位置・速度・サイズ)
 // ==========================================
-class TransformComponent: Component {
+class TransformComponent {
     var x: int;
     var y: int;
     var vx: int;
@@ -23,25 +23,23 @@ class TransformComponent: Component {
         this.width = w;
         this.height = h;
     }
+}
 
-    override func getName() -> string {
+impl Component for TransformComponent {
+    func getName() -> string {
         return "Transform";
     }
 
-    override func init() {}
-
-    override func update() {
+    func update(owner: Entity) {
         this.x = this.x + this.vx;
         this.y = this.y + this.vy;
     }
-
-    override func render(ren: pointer) {}
 }
 
 // ==========================================
 // 2. RectRendererComponent (矩形描画)
 // ==========================================
-class RectRendererComponent: Component {
+class RectRendererComponent {
     var r: int;
     var g: int;
     var b: int;
@@ -51,19 +49,16 @@ class RectRendererComponent: Component {
         this.g = g;
         this.b = b;
     }
+}
 
-    override func getName() -> string {
+impl Component for RectRendererComponent {
+    func getName() -> string {
         return "RectRenderer";
     }
 
-    override func init() {}
-    override func update() {}
-
-    override func render(ren: pointer) {
-        var entityRef: Entity? = this.entity;
-        if (entityRef == null) { return 0; }
+    func render(owner: Entity, ren: pointer) {
         let tName: string = "Transform";
-        var t: TransformComponent? = entityRef.getComponent(tName);
+        var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
         if (t != null) {
             glinda_draw_rect(ren, t.x, t.y, t.width, t.height, this.r, this.g, this.b, 255);
         }
@@ -73,7 +68,7 @@ class RectRendererComponent: Component {
 // ==========================================
 // 3. PaddleControllerComponent (パドル操作)
 // ==========================================
-class PaddleControllerComponent: Component {
+class PaddleControllerComponent {
     var speed: int;
     var minX: int;
     var maxX: int;
@@ -83,20 +78,18 @@ class PaddleControllerComponent: Component {
         this.minX = minX;
         this.maxX = maxX;
     }
+}
 
-    override func getName() -> string {
+impl Component for PaddleControllerComponent {
+    func getName() -> string {
         return "PaddleController";
     }
 
-    override func init() {}
-
-    override func update() {
-        var entityRef: Entity? = this.entity;
-        if (entityRef == null) { return 0; }
+    func update(owner: Entity) {
         let state: pointer = SDL_GetKeyboardState(pointer.null);
         if (state != pointer.null) {
             let tName: string = "Transform";
-            var t: TransformComponent? = entityRef.getComponent(tName);
+            var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
             if (t != null) {
                 // Left: 80, A: 4
                 var left_pressed: int = 0;
@@ -125,14 +118,12 @@ class PaddleControllerComponent: Component {
             }
         }
     }
-
-    override func render(ren: pointer) {}
 }
 
 // ==========================================
 // 4. BlockComponent (ブロック情報)
 // ==========================================
-class BlockComponent: Component {
+class BlockComponent {
     var row: int;
     var col: int;
     var points: int;
@@ -144,20 +135,18 @@ class BlockComponent: Component {
         this.points = points;
         this.alive = 1;
     }
+}
 
-    override func getName() -> string {
+impl Component for BlockComponent {
+    func getName() -> string {
         return "Block";
     }
-
-    override func init() {}
-    override func update() {}
-    override func render(ren: pointer) {}
 }
 
 // ==========================================
 // 5. GameManagerComponent (ゲーム状態管理 & HUD描画)
 // ==========================================
-class GameManagerComponent: Component {
+class GameManagerComponent {
     var score: int;
     var lives: int;
     var gameState: int; // 0: Playing, 1: Game Over, 2: Game Clear
@@ -177,13 +166,9 @@ class GameManagerComponent: Component {
         this.ballTrans = null;
         this.paddleTrans = null;
     }
+}
 
-    override func getName() -> string {
-        return "GameManager";
-    }
-
-    override func init() {}
-
+impl GameManagerComponent {
     func setReferences(ballT: TransformComponent, padT: TransformComponent) {
         this.ballTrans = ballT;
         this.paddleTrans = padT;
@@ -238,10 +223,10 @@ class GameManagerComponent: Component {
         var curr: Entity? = this.scene.firstEntity;
         let bName: string = "Block";
         while (curr != null) {
-            var b: BlockComponent? = curr.getComponent(bName);
+            var b: BlockComponent? = curr.getComponent(bName) as BlockComponent;
             if (b != null) {
                 b.alive = 1;
-                curr.active = 1;
+                curr.setActive(1);
             }
             curr = curr.next;
         }
@@ -263,8 +248,14 @@ class GameManagerComponent: Component {
         let fmt_score: string = "Score: %d | Lives: %d\n";
         printf(fmt_score, this.score, this.lives);
     }
+}
 
-    override func update() {
+impl Component for GameManagerComponent {
+    func getName() -> string {
+        return "GameManager";
+    }
+
+    func update(owner: Entity) {
         // Handle restart key 'R' (Scancode 21)
         if (this.gameState != 0) {
             let state: pointer = SDL_GetKeyboardState(pointer.null);
@@ -276,7 +267,7 @@ class GameManagerComponent: Component {
         }
     }
 
-    override func render(ren: pointer) {
+    func render(owner: Entity, ren: pointer) {
         // Draw walls / borders (Slate: 51, 65, 85)
         glinda_draw_rect(ren, 0, 0, 640, 10, 51, 65, 85, 255);
         glinda_draw_rect(ren, 0, 0, 10, 480, 51, 65, 85, 255);
@@ -294,7 +285,7 @@ class GameManagerComponent: Component {
 // ==========================================
 // 6. BallPhysicsComponent (ボールの物理・当たり判定)
 // ==========================================
-class BallPhysicsComponent: Component {
+class BallPhysicsComponent {
     var scene: Scene;
     var gameManager: GameManagerComponent;
     var paddleTrans: TransformComponent?;
@@ -304,20 +295,18 @@ class BallPhysicsComponent: Component {
         this.gameManager = gm;
         this.paddleTrans = padT;
     }
+}
 
-    override func getName() -> string {
+impl Component for BallPhysicsComponent {
+    func getName() -> string {
         return "BallPhysics";
     }
 
-    override func init() {}
-
-    override func update() {
-        var entityRef: Entity? = this.entity;
-        if (entityRef == null) { return 0; }
+    func update(owner: Entity) {
         var paddleTransRef: TransformComponent? = this.paddleTrans;
         if (this.gameManager.gameState == 0) {
             let tName: string = "Transform";
-            var t: TransformComponent? = entityRef.getComponent(tName);
+            var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
             if (t != null) {
                 // Left wall
                 if (t.x <= 10) {
@@ -379,17 +368,17 @@ class BallPhysicsComponent: Component {
                 let bName: string = "Block";
                 while (currE != null) {
                     if (currE.active == 1) {
-                        var blk: BlockComponent? = currE.getComponent(bName);
+                        var blk: BlockComponent? = currE.getComponent(bName) as BlockComponent;
                         if (blk != null) {
                             if (blk.alive == 1) {
-                                var bt: TransformComponent? = currE.getComponent(tName);
+                                var bt: TransformComponent? = currE.getComponent(tName) as TransformComponent;
                                 if (bt != null) {
                                     if (t.x + t.width >= bt.x) {
                                         if (t.x <= bt.x + bt.width) {
                                             if (t.y + t.height >= bt.y) {
                                                 if (t.y <= bt.y + bt.height) {
                                                     blk.alive = 0;
-                                                    currE.active = 0;
+                                                    currE.setActive(0);
                                                     t.vy = 0 - t.vy;
                                                     this.gameManager.onBlockHit(blk);
                                                 }
@@ -410,8 +399,6 @@ class BallPhysicsComponent: Component {
             }
         }
     }
-
-    override func render(ren: pointer) {}
 }
 
 // ==========================================

@@ -125,13 +125,14 @@ class SpecChecker {
 public:
   SpecChecker(const vector<SpecDef> &specs, const vector<Function *> &program,
               vector<Diagnostic> &warnings);
-  // The declarations match the program and nothing is missing from it.
   // Why a method, or function for an empty type, has effects, or "". Valid after check_code.
   string effects_of(const string &type, const string &name) const {
     std::set<string> visited;
     return impurity(type, name, visited);
   }
-  void check_declarations(bool require_spec);
+  // The declarations match the program and nothing is missing from it. Every
+  // type and function of `designed` files, or of all files, has a spec.
+  void check_declarations(bool require_all, const std::set<string> &designed);
   // The code follows `uses only`, `writes` and `exposes only`, contracts have
   // no effects, and the fields of invariants are not written from outside.
   void check_code(const CodeRecord &, const map<string, std::set<string>> &invariants);

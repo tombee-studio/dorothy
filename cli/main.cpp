@@ -160,6 +160,7 @@ static int compile_windows(const string &ir_file, const string &out_file) {
     if (content.find("@SDL_") != string::npos) {
         extra_libs = " -lmingw32 -lSDL2main -lSDL2";
     }
+    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
 
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
     string gcc_cmd = find_mingw_gcc() +
@@ -192,6 +193,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
             extra_libs = " -lSDL2";
         }
     }
+    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
 
     string cmd = find_llvm_clang() +
                  (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +
@@ -206,20 +208,20 @@ int main(int argc, char **argv) {
     bool emit_llvm = false;
     Target target = Target::NONE;
     const char *input_file = nullptr;
-    bool check = argc > 1 && string(argv[1]) == "check", check_contracts = true;
+    bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true;
     CheckOptions options;
 
     for (int i = check ? 2 : 1; i < argc; i++) {
         string arg(argv[i]);
         if (check && arg == "--json") {
             options.json = true;
-        } else if (check && arg == "--require-spec") {
+        } else if (arg == "--require-spec") {
             options.require_spec = true;
         } else if (check && arg.compare(0, 2, "--") == 0) {
             cerr << "error: unknown option '" << arg << "' for check" << endl;
             return 1;
         } else if (arg == "--no-contracts") {
-            check_contracts = false;
+            emit_runtime_checks = false;
         } else if (arg == "--emit-llvm") {
             emit_llvm = true;
         } else if (arg == "--target" || arg == "-t") {
@@ -233,6 +235,9 @@ int main(int argc, char **argv) {
                      << "' (use: win, linux, macos)" << endl;
                 return 1;
             }
+        } else if (arg.compare(0, 2, "--") == 0) {
+            cerr << "error: unknown option '" << arg << "'" << endl;
+            return 1;
         } else {
             input_file = argv[i];
         }
@@ -245,7 +250,8 @@ int main(int argc, char **argv) {
     }
 
     Parser parser;
-    parser.setCheckContracts(check_contracts);
+    parser.setEmitRuntimeChecks(emit_runtime_checks);
+    parser.setRequireSpec(options.require_spec);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);

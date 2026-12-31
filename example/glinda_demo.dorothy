@@ -7,7 +7,7 @@ import "../frameworks/glinda/glinda.dorothy";
 // ==========================================
 // 1. TransformComponent (位置・速度・サイズ)
 // ==========================================
-class TransformComponent: Component {
+class TransformComponent {
     var x: int;
     var y: int;
     var vx: int;
@@ -23,25 +23,23 @@ class TransformComponent: Component {
         this.width = w;
         this.height = h;
     }
+}
 
-    override func getName() -> string {
+impl Component for TransformComponent {
+    func getName() -> string {
         return "Transform";
     }
 
-    override func init() {}
-
-    override func update() {
+    func update(owner: Entity) {
         this.x = this.x + this.vx;
         this.y = this.y + this.vy;
     }
-
-    override func render(ren: pointer) {}
 }
 
 // ==========================================
 // 2. RectRendererComponent (描画)
 // ==========================================
-class RectRendererComponent: Component {
+class RectRendererComponent {
     var r: int;
     var g: int;
     var b: int;
@@ -51,19 +49,16 @@ class RectRendererComponent: Component {
         this.g = g;
         this.b = b;
     }
+}
 
-    override func getName() -> string {
+impl Component for RectRendererComponent {
+    func getName() -> string {
         return "RectRenderer";
     }
 
-    override func init() {}
-    override func update() {}
-
-    override func render(ren: pointer) {
-        var entityRef: Entity? = this.entity;
-        if (entityRef == null) { return 0; }
+    func render(owner: Entity, ren: pointer) {
         let tName: string = "Transform";
-        var t: TransformComponent? = entityRef.getComponent(tName);
+        var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
         if (t != null) {
             glinda_draw_rect(ren, t.x, t.y, t.width, t.height, this.r, this.g, this.b, 255);
         }
@@ -73,7 +68,7 @@ class RectRendererComponent: Component {
 // ==========================================
 // 3. BouncingPhysicsComponent (画面端での反射)
 // ==========================================
-class BouncingPhysicsComponent: Component {
+class BouncingPhysicsComponent {
     var screenW: int;
     var screenH: int;
 
@@ -81,18 +76,16 @@ class BouncingPhysicsComponent: Component {
         this.screenW = sw;
         this.screenH = sh;
     }
+}
 
-    override func getName() -> string {
+impl Component for BouncingPhysicsComponent {
+    func getName() -> string {
         return "BouncingPhysics";
     }
 
-    override func init() {}
-
-    override func update() {
-        var entityRef: Entity? = this.entity;
-        if (entityRef == null) { return 0; }
+    func update(owner: Entity) {
         let tName: string = "Transform";
-        var t: TransformComponent? = entityRef.getComponent(tName);
+        var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
         if (t != null) {
             if (t.x <= 0) {
                 t.x = 0;
@@ -120,14 +113,12 @@ class BouncingPhysicsComponent: Component {
             }
         }
     }
-
-    override func render(ren: pointer) {}
 }
 
 // ==========================================
 // 4. PlayerControllerComponent (キーボード操作)
 // ==========================================
-class PlayerControllerComponent: Component {
+class PlayerControllerComponent {
     var speed: int;
     var screenW: int;
 
@@ -135,20 +126,18 @@ class PlayerControllerComponent: Component {
         this.speed = spd;
         this.screenW = sw;
     }
+}
 
-    override func getName() -> string {
+impl Component for PlayerControllerComponent {
+    func getName() -> string {
         return "PlayerController";
     }
 
-    override func init() {}
-
-    override func update() {
-        var entityRef: Entity? = this.entity;
-        if (entityRef == null) { return 0; }
+    func update(owner: Entity) {
         let state: pointer = SDL_GetKeyboardState(pointer.null);
         if (state != pointer.null) {
             let tName: string = "Transform";
-            var t: TransformComponent? = entityRef.getComponent(tName);
+            var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
             if (t != null) {
                 // SDL_SCANCODE_LEFT = 80, SDL_SCANCODE_A = 4
                 var left_pressed: int = 0;
@@ -173,8 +162,6 @@ class PlayerControllerComponent: Component {
             }
         }
     }
-
-    override func render(ren: pointer) {}
 }
 
 // ==========================================

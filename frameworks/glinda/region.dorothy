@@ -6,6 +6,7 @@
 import "stdio.h";
 import "string.h";
 import "model.dorothy";
+import "region.spec.dorothy";
 
 class GlindaRegion {
     var name: string;
@@ -26,6 +27,9 @@ class GlindaRegionMap {
     constructor() {
         this.math = GlindaMath(); this.model = GlindaModel(); this.regions = []; this.ground = 0.0;
     }
+}
+
+impl GlindaRegionMap {
     func loadRegions(directory: string, name: string) -> int {
         var i: int = 0;
         if (this.model.load(directory, name) == 0) { return 0; }

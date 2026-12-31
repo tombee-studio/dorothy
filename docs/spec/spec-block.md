@@ -159,7 +159,7 @@ Exposed        = ID | "impl" ID ;
 - シグネチャは、`class-impl-trait.md` の 5.3 と同じ基準で一致しなければならない。引数は順序で対応し、契約の中では `spec` 側の引数名を使う。
 - `;` で終えると、シグネチャだけを定める。
 - trait のデフォルト実装は、それを使う型の `impl` の一部とみなして検査する。
-- `spec` のない型や関数も書ける。`--require-spec`（9章）で必須にできる。
+- `.spec.dorothy` を import したファイルでは、そこで定義するすべての `class`、`struct`、関数に `spec` が必要である。`main` は除く。それ以外のファイルでは任意で、`--require-spec`（9章）ですべて必須にできる。
 
 ### 3.4 未実装
 
@@ -237,7 +237,7 @@ spec impl Shape for Square {
 **何を前提にするか**
 
 - 関数の中では、その関数の `requires` と、呼ばれた時点の `invariant` が成り立つとみなす。それ以外の引数やフィールドは、型の範囲で何でもありうるとみなす。
-- 副作用のない関数の呼び出しは、本体をたどる。
+- 副作用のない関数の呼び出しは、本体をたどる。再帰の呼び出しと、浮動小数点数を返す関数は、契約だけを使う。
 - 副作用のある関数の呼び出しは、契約だけを信用し、本体は見ない。その関数が書き換えうるフィールドは、`ensures` に書かれたこと以外は分からないとみなす。
 - `any` を通す呼び出しでは、`spec trait` の契約だけを信用する。
 - コンストラクタは本体をたどる。
@@ -257,7 +257,7 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 - ループの結果のうち、変数が一方向に変わることと `i <= n` のような範囲、2つの変数の差が変わらないこと以外
 - 契約に書かれていない、副作用のある関数の結果
 - `as` で型が違った場合の `null`
-- 経路が多すぎる関数と、継承を使うクラス
+- 経路が多すぎるか、調べる手間が上限を超える関数と、継承を使うクラス
 
 分からない値でも、`if` で確かめた後は分かったことを使う。`let n: int = atoi(s); if (n > 0) a.withdraw(n);` は、コンパイル時に成り立つと分かる。
 
@@ -419,7 +419,7 @@ example "Player は位置を持つ" {
 | `spec.signature` | シグネチャが実装と一致しない |
 | `spec.inheritance` | 継承を使う `class` か `abstract class` に `spec` を書いた（class-impl-trait 9.3 の移行期間だけ） |
 | `spec.trait_method` | `spec T` に trait のメソッドを書いた |
-| `spec.required` | `--require-spec` の指定時に `spec` がない |
+| `spec.required` | `.spec.dorothy` を import したファイル、または `--require-spec` の指定時に、`spec` がない |
 | `unimplemented` | `spec` にあるものが実装されていない |
 | `contract.type` | 条件式が整数型ではない |
 | `contract.impure` | 条件式に代入か、純粋でない呼び出しがある |
@@ -501,7 +501,7 @@ dorothy check <file> [--json] [--require-spec]
 
 終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。
 
-`--require-spec` は、`spec` のない `class`、`struct`、関数をエラーにする。`main` は除く。
+`--require-spec` は、すべてのファイルで、`spec` のない `class`、`struct`、関数をエラーにする。`main` は除く。通常のビルドでも使える。
 
 `--no-contracts` は、実行ファイルや LLVM IR を作るときのオプションで、`check` には使えない。
 
@@ -523,7 +523,7 @@ dorothy check <file> [--json] [--require-spec]
 
 契約の検証（`src/verify.cpp`）に、外部の証明器は使わない。整数の一次式の範囲で、反例があるかどうかを判定する。
 
-既存のフレームワークには、他のオブジェクトのフィールドへ直接書き込む箇所が多い。5.2 の規則があるので、`spec` は型ごとに少しずつ付ける。
+Glinda と Munchkin には、すべてのクラスと関数に `spec` がある。5.2 の規則があるので、これらを使うコードは、設定を `setStepDt()` などのメソッドで変えるか、自分の `spec` に `writes` を書く。
 
 ## 12. 採用しなかった構文
 

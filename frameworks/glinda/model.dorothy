@@ -3,12 +3,16 @@ import "stdio.h";
 import "stdlib.h";
 import "string.h";
 import "math.dorothy";
+import "model.spec.dorothy";
 
 // Growing list of doubles in one block of memory, for code that walks it with
 // raw pointers. The block may move when something is pushed.
 class GlindaBuffer {
     var data: pointer; var length: int; var capacity: int;
     constructor() { this.capacity = 1024; this.length = 0; this.data = calloc(1024, 8); }
+}
+
+impl GlindaBuffer {
     func push(value: double) {
         var v: double = value;
         var data: pointer = this.data;
@@ -88,6 +92,11 @@ class GlindaModel {
         this.tones = [0.95, 0.78, 1.13, 0.60, 0.81, 0.70];
         this.line = calloc(1, 8192); this.word = calloc(1, 1024);
     }
+}
+
+impl GlindaModel {
+    // Call it before load(). See flipZ.
+    func setFlipZ(on: int) { this.flipZ = on; }
     func count() -> int { return this.faces.length / 13; }
 
     // `directory` ends in "/", or is "". Returns 1 if the model could be read;

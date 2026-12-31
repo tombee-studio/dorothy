@@ -225,10 +225,10 @@ scenario commands { on command_open { @focus; } })",
     if (num(rt, "world.ticks") != before) { return 2; }
     if (num(rt, "world.updates") != updates) { return 3; }
     if (num(rt, "dialog.lines") != 2) { return 4; }
-    rt.paused = 1;
+    rt.setPaused(1);
     rt.stepFrame(0.1);
     if (num(rt, "dialog.lines") != 2) { return 5; }
-    rt.paused = 0;
+    rt.setPaused(0);
     rt.stepFrame(0.1);
     rt.stepFrame(0.1);
     if (num(rt, "world.ticks") <= before) { return 6; }
@@ -292,7 +292,7 @@ scenario main {
     var other: int = 0;
     on start { @wait 0.1; @next_script missing; after = 1; @next_script mck_stage2; after = 2; }
 })",
-                       "    rt.scriptDir = \"" + dir + R"(/";
+                       "    rt.setScriptDir(\"" + dir + R"(/");
     if (rt.scene.firstEntity == null) { return 1; }
     rt.stepFrame(0.1);
     rt.stepFrame(0.1);
@@ -500,9 +500,12 @@ TEST(MunchkinCoroutineTest, HostTypesAndBinariesKeepParameters) {
   std::string bin = ::testing::TempDir() + "/mck_parameters.mckb";
   EXPECT_EQ(run_dorothy(R"(
 import "frameworks/munchkin/munchkin.dorothy";
-class Sound : MunchkinType {
+class Sound {
     constructor() {}
-    override func accepts(value: MunchkinValue) -> int { return mck_str_eq(value.asString(), "bell"); }
+}
+
+impl MunchkinType for Sound {
+    func accepts(value: MunchkinValue) -> int { return mck_str_eq(value.asString(), "bell"); }
 }
 func num(rt: MunchkinRuntime, path: string) -> int {
     let v: MunchkinValue = rt.getPathValue(path, null);

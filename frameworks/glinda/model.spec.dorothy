@@ -1,0 +1,53 @@
+// The design of the OBJ and MTL reader.
+
+// A growing list of doubles, for data too large for Array.
+spec GlindaBuffer {
+    uses only calloc, free, memcpy, realloc;
+    exposes only push, get, set, release;
+    invariant this.length >= 0;
+
+    constructor() { ensures this.length == 0; }
+    func push(value: double);
+    func get(at: int) -> double { writes none; }
+    func set(at: int, value: double) { writes none; }
+    func release() { ensures this.length == 0; }
+
+    example "reading outside the list gives 0" {
+        let list: GlindaBuffer = GlindaBuffer();
+        list.push(1.5);
+        expect list.length == 1;
+        expect list.get(0) == 1.5;
+        expect list.get(1) == 0.0;
+        expect list.get(-1) == 0.0;
+    }
+}
+
+spec GlindaMaterial {
+    uses only none;
+    exposes only none;
+
+    constructor(name: string) { ensures this.flat == 0; }
+}
+
+// The only part that reads model files.
+spec GlindaModel {
+    uses only GlindaBuffer, GlindaMaterial, GlindaMath, atoi, calloc, fclose, fgets, fopen, printf,
+        sscanf, strcmp, strlen, strncmp, strrchr, strtok;
+    writes GlindaMaterial.b, GlindaMaterial.emission, GlindaMaterial.flat, GlindaMaterial.g,
+        GlindaMaterial.r;
+    exposes only setFlipZ, count, load;
+
+    func setFlipZ(on: int) {
+        requires on == 0 || on == 1;
+        writes this.flipZ;
+        ensures this.flipZ == on;
+    }
+    func count() -> int { writes none; }
+    func load(directory: string, name: string) -> int { ensures result == 0 || result == 1; }
+
+    example "a file that does not exist is reported" {
+        let model: GlindaModel = GlindaModel();
+        expect model.load("no/such/folder/", "none.obj") == 0;
+        expect model.count() == 0;
+    }
+}

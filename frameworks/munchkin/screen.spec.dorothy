@@ -1,0 +1,81 @@
+// The design of `ui` blocks drawn with text. Needs SDL2_ttf.
+
+// Widgets and values that a host adds to a screen.
+spec trait MunchkinScreenHooks { }
+
+// Makes the screens of a host.
+spec trait MunchkinScreenMaker { }
+
+spec MunchkinStandardScreenHooks {
+    uses only MunchkinScreen, MunchkinStyle, MunchkinUINodeDef;
+    exposes only impl MunchkinScreenHooks;
+}
+
+spec MunchkinStandardScreenMaker {
+    uses only MunchkinScreen, MunchkinScreens;
+    exposes only impl MunchkinScreenMaker;
+}
+
+spec MunchkinTextBridgeComponent {
+    uses only Entity, GlindaText, MunchkinBridgeComponent, MunchkinProgramImage, MunchkinRuntime,
+        MunchkinUIDef, MunchkinUINodeDef;
+    exposes only setStepDt, enableSDLInput, impl Component;
+
+    func setStepDt(seconds: double) { writes none; }
+    func enableSDLInput() { writes none; }
+}
+
+spec MunchkinStyle {
+    uses only none;
+}
+
+// One screen, read from the `ui` block of a file.
+spec MunchkinScreen {
+    uses only GlindaMath, GlindaText, MunchkinInstance, MunchkinProgramImage, MunchkinRuntime,
+        MunchkinScreenHooks, MunchkinStandardScreenHooks, MunchkinStyle, MunchkinUIDef,
+        MunchkinUINodeDef, MunchkinValue, Scene, glinda_draw_rect, mck_last_path_part, mck_str_in,
+        printf, registerGlindaStandardPack, SDL_SetRenderDrawBlendMode;
+    writes MunchkinStyle.align, MunchkinStyle.distance, MunchkinStyle.font, MunchkinStyle.least,
+        MunchkinStyle.strip;
+    exposes only setHooks, load, has, setValue, setText, setNumber, number, words, restore, draw,
+        fill, drawFade, knowsStandardWidget, drawStandardWidget;
+
+    func setHooks(hooks: any MunchkinScreenHooks);
+    func load() -> int;
+    func has(key: string) -> int { writes none; }
+    func setValue(key: string, value: MunchkinValue);
+    func setText(key: string, text: string);
+    func setNumber(key: string, number: double);
+    func number(key: string, otherwise: double) -> double { writes none; }
+    func words(key: string) -> string { writes none; }
+    func restore();
+    func draw(ren: pointer);
+    func fill(node: MunchkinUINodeDef, x: int, y: int, w: int, h: int, alpha: int) {
+        writes none;
+    }
+    func drawFade(node: MunchkinUINodeDef, style: MunchkinStyle, x: int, y: int, w: int, h: int) {
+        writes none;
+    }
+    func knowsStandardWidget(kind: string) -> int {
+        writes none;
+        ensures result == 0 || result == 1;
+    }
+    func drawStandardWidget(node: MunchkinUINodeDef, style: MunchkinStyle) { writes none; }
+}
+
+// The screens of a program, one of them shown.
+spec MunchkinScreens {
+    uses only GlindaText, MunchkinScreen, MunchkinScreenMaker, MunchkinStandardScreenMaker;
+    exposes only setMaker, find, open, get, current, show, restore;
+
+    func setMaker(maker: any MunchkinScreenMaker);
+    func find(name: string) -> int {
+        writes none;
+        ensures result >= -1;
+    }
+    func open(name: string) -> int { ensures result == 0 || result == 1; }
+    func get(name: string) -> MunchkinScreen { writes none; }
+    func current() -> MunchkinScreen { writes none; }
+    func show(name: string) -> int { ensures result == 0 || result == 1; }
+    func restore() { writes none; }
+}

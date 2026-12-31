@@ -470,24 +470,18 @@ TEST(ArcTest, WeakRequiresNullableClassField) {
         "func main() -> int { return 0; }\n");
 }
 
-// Removing an Entity that has components from a Scene frees both: the
-// component's reference back to its entity is weak.
+// Removing an Entity that has components from a Scene frees both: a component
+// is given its entity when it is called, and does not keep it.
 TEST(ArcTest, GlindaEntityWithComponentsIsFreedWhenRemoved) {
     std::string src =
         "import \"frameworks/glinda/glinda.dorothy\";\n"
-        "class Probe : Component {\n"
-        "    constructor() {\n"
-        "        this.entity = null;\n"
-        "        this.next = null;\n"
-        "    }\n"
-        "    override func getName() -> string { return \"Probe\"; }\n"
-        "    override func init() {}\n"
-        "    override func update() {}\n"
-        "    override func render(ren: pointer) {}\n"
+        "class Probe { }\n"
+        "impl Component for Probe {\n"
+        "    func getName() -> string { return \"Probe\"; }\n"
         "}\n"
         "class Watcher {\n"
         "    weak var entity: Entity?;\n"
-        "    weak var component: Component?;\n"
+        "    weak var component: Probe?;\n"
         "    constructor() {\n"
         "        this.entity = null;\n"
         "        this.component = null;\n"
