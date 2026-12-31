@@ -13,6 +13,7 @@
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
 #include "../include/typechecker.hpp"
+#include "snippet_parser.hpp"
 
 static void clear_global_defs() {
     g_struct_defs.clear();
@@ -26,7 +27,7 @@ static void clear_global_defs() {
 static std::string llvm_emit_ir(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -48,7 +49,7 @@ static std::string llvm_emit_ir(const std::string& source) {
 static int run_llvm(const std::string& source) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
@@ -121,7 +122,7 @@ TEST(StringTest, LexerKeywordAndLiteral) {
 TEST(StringTest, ParseStringDeclaration) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func main(): int {\n"
         "    var msg: string = \"dorothy\";\n"
@@ -141,7 +142,7 @@ TEST(StringTest, ParseStringDeclaration) {
 TEST(StringTest, TypecheckerValidString) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func main(): int {\n"
         "    var a: string = \"hello\";\n"
@@ -158,7 +159,7 @@ TEST(StringTest, TypecheckerValidString) {
 TEST(StringTest, TypecheckerRejectIntToString) {
     clear_global_defs();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(
         "func main(): int {\n"
         "    var a: string = 123;\n"

@@ -4,6 +4,7 @@
 // ============================================================================
 
 import "../frameworks/munchkin/munchkin.dorothy";
+import "breakout_demo.spec.dorothy";
 
 // Auto-pilot + HUD Logger Component attached to the Scene so the demo can be
 // watched visually or played with [Left]/[Right] keys.

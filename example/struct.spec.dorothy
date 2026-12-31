@@ -1,0 +1,34 @@
+// The design of the struct demo.
+
+spec Point {
+    uses only none;
+
+    constructor(px: int, py: int) { ensures this.x == px && this.y == py; }
+}
+
+spec Rect {
+    uses only Point;
+    writes Point.x, Point.y;
+
+    constructor(x: int, y: int, w: int, h: int) { ensures this.width == w && this.height == h; }
+}
+
+spec func move_point(p: Point, dx: int, dy: int) -> Point {
+    uses only Point;
+}
+
+spec func calc_area(r: Rect) {
+    uses only Rect;
+}
+
+example "moving a point" {
+    let p: Point = Point(10, 20);
+    let moved: Point = move_point(p, 5, -3);
+    expect moved.x == 15;
+    expect moved.y == 17;
+}
+
+example "the area is width times height" {
+    let r: Rect = Rect(0, 0, 30, 40);
+    expect calc_area(r) == 1200;
+}

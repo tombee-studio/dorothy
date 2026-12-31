@@ -30,9 +30,6 @@ class Parser {
   map<string, ClassDefInfo> _class_defs;
   std::string _base_dir;
   std::set<std::string> _loaded_files;
-  // Files that import a .spec.dorothy file: their types and functions must
-  // have a spec.
-  std::set<std::string> _designed_files;
   std::set<std::string> _defined_functions;
   std::set<std::string> _defined_types;
 
@@ -74,7 +71,7 @@ class Parser {
   };
   ClauseScope *_clause = nullptr;
   int _old_count = 0;
-  bool _emit_runtime_checks = true, _require_spec = false;
+  bool _emit_runtime_checks = true, _require_spec = true;
   string _example; // the name of the example being parsed, or ""
   bool _in_example = false;
   int _expect_count = 0;
@@ -100,6 +97,8 @@ public:
   // The `example` blocks. They are not part of the program.
   const vector<Function *> &getExamples() const { return _examples; }
   void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
+  // Every class, struct and function except `main` needs a spec. Only the tests
+  // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }
 
 private:

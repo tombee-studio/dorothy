@@ -9,10 +9,11 @@
 #include <vector>
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 static string emit_ir(const string &source) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
     std::ostringstream out;
@@ -221,7 +222,7 @@ TEST(CodegenRegressionTest, MethodLoopLocalsAreHoistedAndReinitialized) {
 // A compile error inside a function body must not leave the output redirected.
 TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex("func main() -> int { var a: int = 1; undefined_var = 2; return a; }");
     auto program = parser.parse(tokens);
     std::ostringstream out;

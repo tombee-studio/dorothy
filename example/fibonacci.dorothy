@@ -1,4 +1,5 @@
 import "stdio.h";
+import "fibonacci.spec.dorothy";
 
 func fib(n: int): int {
     if (n == 1) {

@@ -1,4 +1,5 @@
 import "stdio.h";
+import "struct.spec.dorothy";
 
 struct Point {
     var x: int;

@@ -19,7 +19,7 @@ impl Named for Square { func name() -> string { return "square"; } }
 )";
 
 int run_bytecode(const string &source) {
-    Parser parser;
+    SnippetParser parser;
     auto tokens = Lexer().lex(source);
     auto program = parser.parse(tokens);
     map<string, int> vars, functions;
@@ -34,7 +34,7 @@ int run_bytecode(const string &source) {
 
 string compile_error(const string &source) {
     try {
-        Parser parser;
+        SnippetParser parser;
         auto tokens = Lexer().lex(source);
         parser.parse(tokens);
     } catch (const std::exception &e) {

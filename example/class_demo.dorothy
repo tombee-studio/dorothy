@@ -6,6 +6,7 @@
 // - Dynamic dispatch (any Trait) and getting the class back (as)
 
 import "stdio.h";
+import "class_demo.spec.dorothy";
 
 trait Shape {
     func area() -> int;

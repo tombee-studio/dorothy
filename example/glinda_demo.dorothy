@@ -3,6 +3,7 @@ import "stdio.h";
 import "string.h";
 import "SDL2/SDL.h";
 import "../frameworks/glinda/glinda.dorothy";
+import "glinda_demo.spec.dorothy";
 
 // ==========================================
 // 1. TransformComponent (位置・速度・サイズ)

@@ -130,9 +130,9 @@ public:
     std::set<string> visited;
     return impurity(type, name, visited);
   }
-  // The declarations match the program and nothing is missing from it. Every
-  // type and function of `designed` files, or of all files, has a spec.
-  void check_declarations(bool require_all, const std::set<string> &designed);
+  // The declarations match the program and nothing is missing from it. With
+  // `require_spec`, every class, struct and function except `main` has a spec.
+  void check_declarations(bool require_spec);
   // The code follows `uses only`, `writes` and `exposes only`, contracts have
   // no effects, and the fields of invariants are not written from outside.
   void check_code(const CodeRecord &, const map<string, std::set<string>> &invariants);

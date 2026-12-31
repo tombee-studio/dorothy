@@ -15,6 +15,7 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 using std::string;
 
@@ -53,7 +54,7 @@ string emit_ir(const string &source) {
     g_this_struct.clear();
     g_this_class.clear();
     Lexer lexer;
-    Parser parser;
+    SnippetParser parser;
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
     std::ostringstream out;

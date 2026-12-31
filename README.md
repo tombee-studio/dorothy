@@ -59,6 +59,8 @@ dorothy --emit-llvm script.txt | clang -x ir - -o program
 
 ## Language Reference
 
+Every class, struct and function except `main` needs a [`spec`](#design-specifications-spec) in a `.spec.dorothy` file. The snippets below leave it out to stay short.
+
 ### Hello World
 
 Dorothy supports standard C library functions (such as `puts`, `printf`) and native `string` types:
@@ -535,9 +537,9 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
-In a file that imports a `.spec.dorothy` file, every class, struct and function except `main` needs a `spec`. `--require-spec` asks for this in all files, in builds and in `dorothy check`. A `spec` may be empty, so read what it says when you review it.
+Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
 
-An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json] [--require-spec]` reports every problem and runs each example in its own process.
+An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
 
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 

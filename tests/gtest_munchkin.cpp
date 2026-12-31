@@ -12,6 +12,7 @@
 #include "../include/lexer.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "snippet_parser.hpp"
 
 static std::string get_sdl2_flags() {
   FILE *fp = popen("sdl2-config --libs 2>/dev/null", "r");
@@ -38,7 +39,7 @@ static int run_munchkin_dorothy(const std::string &body_source) {
       "import \"frameworks/munchkin/munchkin.dorothy\";\n" + body_source;
 
   Lexer lexer;
-  Parser parser;
+  SnippetParser parser;
   auto tokens = lexer.lex(full_source);
   auto program = parser.parse(tokens);
 

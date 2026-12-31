@@ -158,13 +158,7 @@ vector<const SpecDef *> SpecChecker::constraints(const string &type, const strin
 }
 
 // The file of "file:line:column", or "".
-static string file_of(const string &location) {
-    size_t column = location.rfind(':');
-    size_t line = column == string::npos || !column ? string::npos : location.rfind(':', column - 1);
-    return line == string::npos ? "" : location.substr(0, line);
-}
-
-void SpecChecker::check_declarations(bool require_all, const std::set<string> &designed) {
+void SpecChecker::check_declarations(bool require_spec) {
     for (auto &spec : _specs) {
         _target = spec.name;
         string key = spec.kind == SpecDef::IMPL ? spec.trait + " for " + spec.name : spec.name;
@@ -182,13 +176,11 @@ void SpecChecker::check_declarations(bool require_all, const std::set<string> &d
         else if (spec.kind == SpecDef::FUNCTION) check_function(spec);
         else if (spec.kind != SpecDef::STEREOTYPE) check_trait_methods(spec);
     }
-    if (require_all || !designed.empty()) {
+    if (require_spec) {
         auto require = [&](const string &what, const string &name, const string &location) {
-            bool by_import = designed.count(file_of(location)) > 0;
-            if (has_spec(name) || !(require_all || by_import)) return;
+            if (has_spec(name)) return;
             _target = name;
-            error(location, "spec.required", what + " " + name + " has no spec" +
-                  (by_import ? ", which this file needs because it imports a .spec.dorothy file" : ""));
+            error(location, "spec.required", what + " " + name + " has no spec; write one in a .spec.dorothy file");
         };
         for (auto &entry : g_class_defs) if (!entry.second.is_trait) require("class", entry.first, entry.second.location);
         for (auto &entry : g_struct_defs) require("struct", entry.first, entry.second.location);

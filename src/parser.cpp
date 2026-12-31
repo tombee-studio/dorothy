@@ -164,7 +164,6 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
             if (consume(tokens, (Token::Type)';').type == Token::NONE) {
                 throw ParseError("expected ';' after import path", tokens[_pos]);
             }
-            if (is_spec_file(path_tok.id)) _designed_files.insert(import_tok.file);
             import_dorothy_file(path_tok.id, _base_dir, import_tok);
         } else {
             Function *func = parse_function(tokens);
@@ -198,7 +197,6 @@ void Parser::reset() {
     _defined_functions.clear();
     _defined_types.clear();
     _loaded_files.clear();
-    _designed_files.clear();
     _impls.clear();
     _traits.clear();
     _spec_tokens.clear();
@@ -228,7 +226,7 @@ void Parser::check_program() {
         parse_example(tokens);
     }
     SpecChecker checker(_specs, _functions, _warnings);
-    checker.check_declarations(_require_spec, _designed_files);
+    checker.check_declarations(_require_spec);
     weave_contracts();
     auto checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
