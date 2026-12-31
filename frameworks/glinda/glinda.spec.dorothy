@@ -1,0 +1,108 @@
+// The design of the entity-component core. An entity is made of components, a scene
+// of entities, and the app runs one scene.
+
+// The entity a component belongs to is passed to every call; no component keeps it.
+spec trait Component { }
+
+spec Entity {
+    uses only Component;
+    exposes only setActive, addComponent, getComponent, update, render;
+
+    constructor() {
+        ensures this.active == 1;
+        ensures this.components.length == 0;
+    }
+    func setActive(on: int) {
+        requires on == 0 || on == 1;
+        ensures this.active == on;
+    }
+    func addComponent(c: any Component) { ensures this.components.length > 0; }
+    func getComponent(name: string) -> any Component? { writes none; }
+    func update() { writes none; }
+    func render(ren: pointer) { writes none; }
+
+    example "an entity starts active and empty" {
+        let e: Entity = Entity();
+        expect e.active == 1;
+        expect e.getComponent("Transform") == null;
+        e.setActive(0);
+        expect e.active == 0;
+    }
+}
+
+spec Scene {
+    uses only Entity;
+    writes Entity.next;
+    exposes only addEntity, removeEntity, update, render;
+
+    constructor() { ensures this.firstEntity == null; }
+    func addEntity(e: Entity) { ensures this.firstEntity != null; }
+    func removeEntity(e: Entity) -> int { ensures result == 0 || result == 1; }
+    func update() { writes none; }
+    func render(ren: pointer) { writes none; }
+
+    example "entities keep their order, and can be removed once" {
+        let scene: Scene = Scene();
+        let a: Entity = Entity();
+        let b: Entity = Entity();
+        scene.addEntity(a);
+        scene.addEntity(b);
+        expect scene.firstEntity == a;
+        expect a.next == b;
+        expect scene.removeEntity(a) == 1;
+        expect scene.firstEntity == b;
+        expect a.next == null;
+        expect scene.removeEntity(a) == 0;
+    }
+}
+
+// The only part of the core that owns SDL resources.
+spec GlindaApp {
+    uses only Scene, printf, SDL_CreateRenderer, SDL_CreateWindow, SDL_Delay, SDL_DestroyRenderer,
+        SDL_DestroyWindow, SDL_GetError, SDL_Init, SDL_PollEvent, SDL_Quit, SDL_RenderClear,
+        SDL_RenderPresent, SDL_SetRenderDrawColor;
+    exposes only setScene, setBackgroundColor, setFrameDelay, initSDL, stop, run, cleanup;
+    invariant this.frameDelay >= 0;
+
+    constructor(w: int, h: int) {
+        requires w > 0 && h > 0;
+        ensures this.running == 0;
+    }
+    func setScene(s: Scene) {
+        writes this.scene;
+        ensures this.scene != null;
+    }
+    func setBackgroundColor(r: int, g: int, b: int) {
+        requires r >= 0 && r <= 255;
+        requires g >= 0 && g <= 255;
+        requires b >= 0 && b <= 255;
+        writes this.bgR, this.bgG, this.bgB;
+        ensures this.bgR == r && this.bgG == g && this.bgB == b;
+    }
+    func setFrameDelay(ms: int) {
+        requires ms >= 0;
+        writes this.frameDelay;
+        ensures this.frameDelay == ms;
+    }
+    func initSDL(title: string) -> int {
+        writes this.window, this.renderer, this.running;
+        ensures result == 0 || result == 1;
+        ensures result == 1 || this.running == 1;
+    }
+    func stop() {
+        writes this.running;
+        ensures this.running == 0;
+    }
+    func run() { ensures this.running != 1; }
+    func cleanup() { writes this.window, this.renderer; }
+}
+
+spec func glinda_draw_rect(ren: pointer, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int) {
+    uses only SDL_RenderFillRect, SDL_SetRenderDrawColor;
+}
+
+// 0 for keys SDL does not have.
+spec func glinda_key_down(state: pointer, scancode: int) -> int {
+    uses only memcpy;
+    ensures (scancode >= 0 && scancode < 512) || result == 0;
+}

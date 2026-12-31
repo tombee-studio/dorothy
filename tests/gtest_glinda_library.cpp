@@ -156,7 +156,7 @@ func main() -> int {
     if (r.pixel(32, 24) != -16777216) { return 5; }
     // Without ambient light only the spotlight shows anything.
     r.setCamera(0.0, 0.0, 0.0, 0.0, 0.0);
-    r.ambient = 0.0;
+    r.setAmbient(0.0, 1.0);
     r.setSpotlight(32.0, 24.0, 6.0, 6.0, 0.0);
     r.begin();
     r.drawMesh(m);
@@ -190,6 +190,8 @@ TEST(GlindaLibraryTest, AudioMixesAndPans) {
 import "string.h";
 import "frameworks/glinda/audio.dorothy";
 class Peek {
+}
+impl Peek {
     func at(audio: GlindaAudio, i: int) -> double {
         let out: pointer = audio.output;
         var f: float = 0.0; var v: double = 0.0;
@@ -199,8 +201,18 @@ class Peek {
         return v;
     }
 }
+class Hum { var calls: int; constructor() { this.calls = 0; } }
+impl GlindaAmbient for Hum {
+    func fill(audio: GlindaAudio, bus: pointer, frames: int) {
+        var i: int = 0; var v: double = 0.25;
+        this.calls = this.calls + 1;
+        if (bus == pointer.null) { return 0; }
+        while (i < (frames * 2)) { memcpy(bus + (i * 8), &v, 8); i = i + 1; }
+    }
+}
 func main() -> int {
-    let a: GlindaAudio = GlindaAudio();
+    let hum: Hum = Hum();
+    var a: GlindaAudio = GlindaAudio();
     let p: Peek = Peek();
     // Without a device nothing plays and nothing breaks.
     a.play("bell", 0.0);
@@ -224,6 +236,12 @@ func main() -> int {
     a.play("bell", 0.0);
     a.stop("bell");
     if (a.playing() != 0) { return 10; }
+    a.mix(1000);
+    if (p.at(a, 500) != 0.0) { return 11; }
+    a.setAmbient(hum);
+    a.mix(1000);
+    if (hum.calls != 1) { return 12; }
+    if (p.at(a, 500) < 0.1) { return 13; }
     a.pump();
     a.close();
     return 0;

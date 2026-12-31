@@ -15,6 +15,7 @@ import "stdlib.h";
 import "SDL2/SDL.h";
 import "math.dorothy";
 import "model.dorothy";
+import "raster.spec.dorothy";
 
 class GlindaRaster {
     var math: GlindaMath;
@@ -58,6 +59,23 @@ class GlindaRaster {
         this.scatter = 0.0; this.scatterGain = 0.0;
         this.background = -16777216;
     }
+}
+
+impl GlindaRaster {
+    // --- Settings. The fields say what they mean ---
+
+    func setLens(focal: double, near: double) { this.focal = focal; this.near = near; }
+    func setLamp(reach: double, gain: double, r: double, g: double, b: double) {
+        this.reach = reach; this.lampGain = gain; this.lampR = r; this.lampG = g; this.lampB = b;
+    }
+    func setAmbient(ambient: double, glow: double) { this.ambient = ambient; this.glow = glow; }
+    func setHaze(density: double, most: double, r: double, g: double, b: double) {
+        this.haze = density; this.hazeMost = most; this.hazeR = r; this.hazeG = g; this.hazeB = b;
+    }
+    func setScatter(density: double, gain: double) { this.scatter = density; this.scatterGain = gain; }
+    func setBackground(color: int) { this.background = color; }
+
+    // --- Drawing ---
 
     func setCamera(x: double, y: double, z: double, yaw: double, pitch: double) {
         this.camX = x; this.camY = y; this.camZ = z; this.yaw = yaw; this.pitch = pitch;

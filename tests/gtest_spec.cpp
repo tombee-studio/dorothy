@@ -14,16 +14,18 @@ struct Result {
     vector<string> warnings;
 };
 
-// Compiles main.dorothy, which imports the declarations in s.spec.dorothy.
+// Compiles the code in main.dorothy with the declarations in s.spec.dorothy.
 Result compile(const string &spec, const string &code) {
     auto dir = scratch();
     std::filesystem::create_directories(dir);
     std::ofstream(dir / "s.spec.dorothy") << spec;
-    std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
+    // Only the file that imports the .spec.dorothy file needs a spec for everything.
+    std::ofstream(dir / "all.dorothy") << "import \"s.spec.dorothy\"; import \"main.dorothy\";\n";
+    std::ofstream(dir / "main.dorothy") << "\n" << code;
     Result result;
     Parser parser;
     try {
-        parser.parse_file((dir / "main.dorothy").string());
+        parser.parse_file((dir / "all.dorothy").string());
     } catch (const std::exception &e) {
         result.error = e.what();
     }
@@ -224,4 +226,50 @@ TEST(SpecTest, Stereotypes) {
     expect_ok(kData + "stereotype S { writes Account.balance; } spec Other as S { writes Account.balance; }", poke);
     expect_error(kData + "stereotype S { uses only none; } spec Other as S { uses only Account; writes Account.balance; }", poke,
                  "Other.f uses 'Account'");
+}
+
+// A file that imports a .spec.dorothy file needs a spec for its types and
+// functions; the files it imports, and `main`, do not.
+TEST(SpecTest, FilesWithADesignNeedSpecs) {
+    auto dir = scratch();
+    std::filesystem::create_directories(dir);
+    auto error_of = [&](const string &spec, const string &code, bool require_all = false) -> string {
+        std::ofstream(dir / "a.spec.dorothy") << spec;
+        std::ofstream(dir / "plain.dorothy") << "class Plain { } func plain() -> int { return 1; }\n";
+        std::ofstream(dir / "a.dorothy") << code;
+        Parser parser;
+        parser.setRequireSpec(require_all);
+        try {
+            parser.parse_file((dir / "a.dorothy").string());
+        } catch (const std::exception &e) {
+            return e.what();
+        }
+        return "";
+    };
+    const string imports = "import \"a.spec.dorothy\"; import \"plain.dorothy\";\n";
+    const string code = "class A { } struct S { var x: int; constructor() { this.x = 0; } } trait T { func t(); }\n"
+                        "func f() -> int { return 0; } func main() { return 0; }\n";
+    string missing = error_of("", imports + code);
+    for (string text : {"a.dorothy:2:7: error[spec.required]: class A has no spec, which this file needs", "struct S has no spec",
+                        "function f has no spec"})
+        EXPECT_NE(missing.find(text), string::npos) << text << " got: " << missing;
+    for (string text : {"Plain", "plain", "main has", "T has"})
+        EXPECT_EQ(missing.find(text), string::npos) << text << " got: " << missing;
+    const string specs = "spec A { } spec S { } spec func f() -> int;";
+    EXPECT_EQ(error_of(specs, imports + code), "");
+    EXPECT_EQ(error_of("", "import \"plain.dorothy\";\n" + code), "");
+    string all = error_of(specs, imports + code, true);
+    EXPECT_NE(all.find("class Plain has no spec"), string::npos) << all;
+    EXPECT_EQ(all.find("class A"), string::npos) << all;
+    std::filesystem::remove_all(dir);
+}
+
+// Every class and function of the frameworks has a spec, and its contracts are proved.
+TEST(SpecTest, FrameworksFollowTheirDesigns) {
+    for (string module : {"glinda/audio", "glinda/raster", "glinda/region", "munchkin/check", "munchkin/screen"}) {
+        Parser parser;
+        parser.setRequireSpec(true);
+        EXPECT_NO_THROW(parser.parse_file("frameworks/" + module + ".dorothy")) << module;
+        for (auto &warning : parser.getWarnings()) EXPECT_EQ(warning, "") << module;
+    }
 }

@@ -30,9 +30,8 @@ static bool is_dorothy_import(const string &path) {
     return (path.size() >= 8 && path.substr(path.size() - 8) == ".dorothy");
 }
 
-static bool is_spec_file(const Token &token) {
+static bool is_spec_file(const string &file) {
     static const string suffix = ".spec.dorothy";
-    const string &file = token.file;
     return file.size() >= suffix.size() && file.compare(file.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
@@ -156,7 +155,7 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
                 throw ParseError("expected the name of the example", tokens[_pos + 1]);
             bool has_body;
             _example_tokens.push_back(take_method(tokens, has_body));
-        } else if (is_spec_file(tokens[_pos]) &&
+        } else if (is_spec_file(tokens[_pos].file) &&
                    (tokens[_pos].type == Token::KW_IMPL || tokens[_pos].type == Token::KW_FUNC)) {
             throw ParseError("error[spec.implementation]: a .spec.dorothy file cannot contain 'impl' or functions", tokens[_pos]);
         } else if (tokens[_pos].type == Token::KW_IMPL) {
@@ -175,6 +174,7 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
             if (consume(tokens, (Token::Type)';').type == Token::NONE) {
                 throw ParseError("expected ';' after import path", tokens[_pos]);
             }
+            if (is_spec_file(path_tok.id)) _designed_files.insert(import_tok.file);
             import_dorothy_file(path_tok.id, _base_dir, import_tok);
         } else {
             Function *func = parse_function(tokens);
@@ -209,6 +209,7 @@ void Parser::reset() {
     _defined_functions.clear();
     _defined_types.clear();
     _loaded_files.clear();
+    _designed_files.clear();
     _impls.clear();
     _traits.clear();
     _spec_tokens.clear();
@@ -238,7 +239,7 @@ void Parser::check_program() {
         parse_example(tokens);
     }
     SpecChecker checker(_specs, _functions, _warnings);
-    checker.check_declarations(_require_spec);
+    checker.check_declarations(_require_spec, _designed_files);
     weave_contracts();
     auto checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
@@ -252,7 +253,7 @@ void Parser::check_program() {
         for (auto clauses : {&contract.second.requires_, &contract.second.ensures, &contract.second.entry, &contract.second.exit})
             for (auto clause : *clauses) needed = needed || clause->needed;
     // Without a clause to check, the program is the same as without contracts.
-    if (_check_contracts && needed) {
+    if (_emit_runtime_checks && needed) {
         // A call on `this` skips the invariants, which may not hold until the
         // calling method ends.
         for (auto &call : record.self_calls) {
@@ -920,7 +921,7 @@ bool Parser::at_word(const vector<Token> &tokens, const char *word) const {
 
 // Keep the declaration at _pos until every type and function is known.
 void Parser::take_spec(vector<Token> &tokens) {
-    if (!is_spec_file(tokens[_pos]))
+    if (!is_spec_file(tokens[_pos].file))
         throw ParseError("error[spec.location]: '" + tokens[_pos].id + "' can only be written in a .spec.dorothy file", tokens[_pos]);
     bool has_body;
     _spec_tokens.push_back(take_method(tokens, has_body));

@@ -151,6 +151,7 @@ Answer solve(vector<Lin> rows, const vector<Lin> &different, Model &model, int d
 
 // ===== States =====
 
+const size_t kMostWork = 60000; // for one method; well under a second
 const long long kNewObject = 1LL << 40; // ids of objects made by the code
 const long long kLiteral = 1LL << 50;   // ids of the contents of strings
 const long long kNoLow = LLONG_MIN / 4, kNoHigh = LLONG_MAX / 4; // an atom without a limit
@@ -204,6 +205,9 @@ class Verifier {
     map<string, pair<const Statement *, vector<DeclVar *>>> bodies;
     map<string, vector<const CodeFact *>> facts;
     map<string, Written> written_by;
+    size_t work = 0;
+    std::set<string> following; // the methods being followed
+    map<string, std::set<string>> mentions; // what assigned() finds in a unit
     std::set<string> weak; // methods called on `this` while its invariants may not hold
     vector<Diagnostic> errors, warnings;
     std::set<string> reported;
@@ -512,6 +516,17 @@ class Verifier {
         return units;
     }
     string label_of(const string &name) const { return labels.count(name) ? labels.at(name) : name; }
+    // Using an object is not the same as making one.
+    bool constructs(const string &name, const string &type) {
+        auto body = bodies.find(name);
+        if (body == bodies.end() || g_struct_defs.count(type)) return true;
+        auto known = mentions.find(name);
+        if (known == mentions.end()) {
+            known = mentions.insert({name, {}}).first;
+            assigned(body->second.first, known->second);
+        }
+        return known->second.count("()" + type) > 0;
+    }
     const Written &written(const string &start) {
         auto known = written_by.find(start);
         if (known != written_by.end()) return known->second;
@@ -529,11 +544,35 @@ class Verifier {
                 if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = true;
                 if (fact->kind == CodeFact::USE_FUNCTION) next = {fact->name};
                 if (fact->kind == CodeFact::CALL_METHOD) next = units_behind(fact->type, fact->name);
-                if (fact->kind == CodeFact::USE_TYPE) next = {fact->type + ".constructor"};
+                if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) next = {fact->type + ".constructor"};
                 for (auto &n : next) if (seen.insert(n).second) pending.push_back(n);
             }
         }
         return written_by[start] = w;
+    }
+    // The part of what the unit writes that is written inside a loop. `names`
+    // comes from assigned().
+    Written written_in_loop(const std::set<string> &names) {
+        Written w;
+        auto it = facts.find(label_of(unit));
+        if (it == facts.end()) return w;
+        for (auto fact : it->second) {
+            vector<string> called;
+            bool here = names.count("()" + fact->name) > 0;
+            if ((fact->kind == CodeFact::WRITE_FIELD || fact->kind == CodeFact::FIELD_CALL) && names.count("." + fact->name))
+                w.fields.insert({fact->type, fact->name});
+            if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = w.arrays || names.count("[]");
+            if (fact->kind == CodeFact::USE_FUNCTION && here) called = {fact->name};
+            if (fact->kind == CodeFact::CALL_METHOD && here) called = units_behind(fact->type, fact->name);
+            if (fact->kind == CodeFact::USE_TYPE && (names.count("()" + fact->type) || g_struct_defs.count(fact->type)))
+                called = {fact->type + ".constructor"};
+            for (auto &name : called) {
+                auto &more = written(name);
+                w.fields.insert(more.fields.begin(), more.fields.end());
+                w.arrays = w.arrays || more.arrays;
+            }
+        }
+        return w;
     }
     void forget(State &s, const Written &w, const Value *receiver, const string &tag, bool structs = false) {
         for (auto &entry : s.heap) {
@@ -692,6 +731,9 @@ class Verifier {
     }
 
     Results eval(const Expression *e, const State &start) {
+        // Counted instead of timed, so that the outcome is always the same.
+        work += 1 + (start.heap.size() + start.vars.size() + start.le.size()) / 8;
+        if (work > kMostWork) throw TooComplex();
         State s = start;
         if (!e) return {{s, integer(number(0))}};
         if (auto x = dynamic_cast<const IntExp *>(e)) return {{s, integer(number(x->getValue()))}};
@@ -915,8 +957,9 @@ class Verifier {
         string saved_unit = unit, saved_type = unit_type, saved_location = location;
         unit = name; unit_type = name.find('.') == string::npos ? "" : name.substr(0, name.find('.'));
         quiet++; depth++;
+        following.insert(name);
         Results out;
-        auto restore = [&]() { quiet--; depth--; unit = saved_unit; unit_type = saved_type; location = saved_location; };
+        auto restore = [&]() { quiet--; depth--; following.erase(name); unit = saved_unit; unit_type = saved_type; location = saved_location; };
         try {
             for (auto &end : exec(body.first, {inner})) {
                 Value v = end.returned ? end.result : integer(number(0));
@@ -948,10 +991,12 @@ class Verifier {
                     if (!no.empty()) weak.insert(name);
                 }
         }
-        // Effect-free code can be followed instead of described.
+        // Effect-free code can be followed instead of described, but nothing is
+        // known about a fraction either way.
         size_t dot = name.find('.');
         string owner = dot == string::npos ? "" : name.substr(0, dot);
-        bool follow = units.size() == 1 && bodies.count(units[0]) && depth < 4 && !(self && is_trait_name(self->type)) &&
+        bool fraction = type.base_type == VarType::FLOAT || type.base_type == VarType::DOUBLE;
+        bool follow = !fraction && !following.count(name) && name != unit && units.size() == 1 && bodies.count(units[0]) && depth < 4 && !(self && is_trait_name(self->type)) &&
                       in.impurity(owner, name.substr(dot == string::npos ? 0 : dot + 1)).empty();
         Results out;
         for (auto &state : states) {
@@ -1175,7 +1220,9 @@ class Verifier {
         Answer answer = possible(failing, ids, &model);
         if (answer == IMPOSSIBLE) return;
         string reason = failing.vague;
-        for (int id : ids) if (reason.empty() && !failing.replaced_.count(id)) reason = atoms[id].tag;
+        // What the clause itself assumed about an unknown value is no knowledge.
+        for (int id : ids) if (reason.empty() && !before.replaced_.count(id)) reason = atoms[id].tag;
+        if (reason.empty() && clause->getKind() == ContractSt::INVARIANT && weak.count(unit)) reason = "it may not hold when '" + unit + "' is called";
         if (reason.empty() && answer == UNSURE) reason = "the condition is too complex";
         keep(clause);
 
@@ -1296,14 +1343,29 @@ class Verifier {
         }
         throw TooComplex();
     }
+    // Collects the assigned variables, and also ".field" for assigned fields,
+    // "()name" for calls and "[]" for what may change an array.
+    static void changed_members(const Expression *e, std::set<string> &names) {
+        for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
+            names.insert("." + m->getMember());
+    }
     static void assigned(const Expression *e, std::set<string> &names) {
         if (!e) return;
         if (auto x = dynamic_cast<const Assign *>(e)) {
             if (auto v = dynamic_cast<const Variable *>(x->getLeftSide())) names.insert(v->getVarName());
+            else names.insert("[]");
+            changed_members(x->getLeftSide(), names);
             assigned(x->getLeftSide(), names); assigned(x->getExpr(), names);
         }
         if (auto x = dynamic_cast<const Address *>(e))
             if (auto v = dynamic_cast<const Variable *>(x->children()[0])) names.insert(v->getVarName());
+        if (auto x = dynamic_cast<const Address *>(e)) changed_members(x->children()[0], names);
+        if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
+            names.insert("()" + x->getMethodName()); names.insert("[]");
+            changed_members(x->getObject(), names);
+        }
+        if (auto x = dynamic_cast<const CallFuncExp *>(e)) names.insert("()" + x->getId());
+        if (auto x = dynamic_cast<const ClassInit *>(e)) names.insert("()" + x->getClassName());
         auto parts = e->children();
         if (auto x = dynamic_cast<const MemberAccess *>(e)) parts = {x->getObject()};
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) parts = x->getArgs();
@@ -1351,6 +1413,8 @@ class Verifier {
                 return true;
             });
         };
+        for (auto &name : numbers)
+            out.push_back([=](State &s, Lin &l) { l = scaled(s.vars.at(name).e, -1); return true; }); // never negative
         for (size_t i = 0; i < numbers.size(); ++i)
             for (int sign : {1, -1}) {
                 add_bound(numbers[i], "", sign);
@@ -1385,7 +1449,7 @@ class Verifier {
             auto &v = it->second;
             v = unknown(v.base, v.type, true, "a loop changes '" + name + "'", v.info);
         }
-        forget(s, written(label_of(unit)), nullptr, "a loop may change a value", true);
+        forget(s, written_in_loop(names), nullptr, "a loop may change a value", true);
         for (auto &bound : bounds) {
             Lin l;
             if (bound(s, l) && !assume_le(s, l)) return false;
@@ -1444,6 +1508,7 @@ class Verifier {
     void check_unit(const string &name, const string &type, bool constructor) {
         auto &body = bodies.at(name);
         unit = name; unit_type = type;
+        work = 0;
         location.clear();
         auto found = in.contracts.find(name);
         static const ContractInfo none;
@@ -1503,7 +1568,17 @@ class Verifier {
         for (auto clause : info.ensures) keep(clause);
         for (auto clause : info.exit) keep(clause);
         for (auto &contract : in.contracts)
-            for (auto clause : contract.second.requires_) { keep(clause); relevant = true; }
+            for (auto clause : contract.second.requires_) keep(clause);
+        auto known = facts.find(name);
+        if (known != facts.end())
+            for (auto fact : known->second) {
+                string callee;
+                if (fact->kind == CodeFact::USE_FUNCTION) callee = fact->name;
+                if (fact->kind == CodeFact::CALL_METHOD) callee = fact->type + "." + fact->name;
+                if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) callee = fact->type + ".constructor";
+                auto contract = in.contracts.find(callee);
+                relevant = relevant || (contract != in.contracts.end() && !contract->second.requires_.empty());
+            }
         for (auto &contract : in.contracts)
             if (unit_type == contract.second.self && !contract.second.entry.empty()) weak.insert(contract.first);
         if (!relevant || !reported.insert("complex " + name).second) return;

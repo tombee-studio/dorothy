@@ -267,7 +267,7 @@ func main() -> int {
         if (ent == null) { return 7; }
         if (ent != null) {
             var tName: string = "Transform";
-            var tc: TransformComponent? = ent.getComponent(tName);
+            var tc: TransformComponent? = ent.getComponent(tName) as TransformComponent;
             if (tc == null) { return 8; }
             if (tc != null) {
                 var tx: int = tc.x;
@@ -287,7 +287,7 @@ func main() -> int {
 // 4. External Command & Function registration from Glinda outside language spec
 TEST(MunchkinTest, ExternalCommandAndFunctionRegistration) {
   std::string src = R"(
-class CustomShakeCmd : MunchkinCommand {
+class CustomShakeCmd {
     var shakeIntensity: int;
     var ticks: int;
 
@@ -295,19 +295,19 @@ class CustomShakeCmd : MunchkinCommand {
         this.shakeIntensity = 0;
         this.ticks = 0;
     }
+}
 
-    override func onStart(ctx: CommandContext) -> int {
+impl MunchkinCommand for CustomShakeCmd {
+    func onStart(ctx: CommandContext) -> int {
         this.shakeIntensity = ctx.argInt(0);
-        ctx.duration = ctx.argFloat(1);
-        ctx.elapsed = 0.0;
+        ctx.startTimer(ctx.argFloat(1));
         this.ticks = 0;
         return 1; // yield across frames
     }
 
-    override func onUpdate(ctx: CommandContext, dt: double) -> int {
+    func onUpdate(ctx: CommandContext, dt: double) -> int {
         this.ticks = this.ticks + 1;
-        ctx.elapsed = ctx.elapsed + dt;
-        if (ctx.elapsed >= ctx.duration) {
+        if (ctx.stepTimer(dt) == 1) {
             ctx.complete();
             return 0;
         }
@@ -315,10 +315,12 @@ class CustomShakeCmd : MunchkinCommand {
     }
 }
 
-class CustomTripleFn : MunchkinFunction {
+class CustomTripleFn {
     constructor() {}
+}
 
-    override func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
+impl MunchkinFunction for CustomTripleFn {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue {
         var out: MunchkinValue = MunchkinValue();
         if (args.length > 0) {
             var v: MunchkinValue = args[0];

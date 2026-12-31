@@ -7,6 +7,7 @@
 import "stdio.h";
 import "SDL2/SDL.h";
 import "SDL2/SDL_ttf.h";
+import "text.spec.dorothy";
 
 class GlindaText {
     var fontNames: Array<string>; var fontPaths: Array<string>;
@@ -28,6 +29,9 @@ class GlindaText {
             i = i + 1;
         }
     }
+}
+
+impl GlindaText {
     func addFont(name: string, path: string) {
         var i: int = 0;
         this.fontNames.push(name); this.fontPaths.push(path);

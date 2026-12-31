@@ -1,0 +1,117 @@
+// The design of the script checker. It finds mistakes before a script runs, and never runs one.
+
+// The wording of the mistakes.
+spec trait MunchkinMessages { }
+
+// Rules that a host adds.
+spec trait MunchkinCheckerHooks { }
+
+spec MunchkinStandardMessages {
+    uses only mck_int_to_str;
+    exposes only impl MunchkinMessages;
+}
+
+spec MunchkinStandardRules {
+    uses only MunchkinCommandTable, MunchkinScriptChecker;
+    exposes only impl MunchkinCheckerHooks;
+}
+
+spec func mck_report(path: string, line: int, message: string) {
+    uses only printf;
+}
+
+spec MunchkinCommandSpec {
+    uses only none;
+}
+
+spec MunchkinObjectSpec {
+    uses only none;
+}
+
+// What the scripts of a program may call and name.
+spec MunchkinCommandTable {
+    uses only MunchkinCommandSpec, MunchkinLexer, MunchkinMessages, MunchkinObjectSpec,
+        MunchkinToken, mck_has_prefix, mck_is_numbered_name, mck_param_type, mck_report, mck_str_in,
+        mck_str_len, mck_substr;
+    writes MunchkinCommandSpec.calls, MunchkinCommandSpec.functions, MunchkinCommandSpec.kinds,
+        MunchkinCommandSpec.most, MunchkinCommandSpec.required, MunchkinCommandSpec.strict,
+        MunchkinCommandSpec.types, MunchkinCommandSpec.waits, MunchkinObjectSpec.members;
+    exposes only declare, declareType, declareFunction, declareArgument, declareCoroutines,
+        declareStandard, collect, settle, find, isScripted, waits, kindOf, typeOf, objectAt,
+        isObjectType, knowsType, isInstanceOf, hasMember, isMemberName, argumentKind, knowsFunction,
+        usesFunction;
+
+    func declare(name: string, required: int, most: int, waits: int);
+    func declareType(name: string, kind: int);
+    func declareFunction(name: string);
+    func declareArgument(function: string, kind: int);
+    func declareCoroutines();
+    func declareStandard();
+    func collect(source: string, path: string) -> int { ensures result == 0 || result == 1; }
+    func settle() -> int { ensures result == 0 || result == 1; }
+    func find(name: string) -> int {
+        writes none;
+        ensures result >= -1;
+    }
+    func isScripted(name: string) -> int {
+        writes none;
+        ensures result == 0 || result == 1;
+    }
+    func waits(name: string) -> int { writes none; }
+    func kindOf(name: string, argument: int) -> int { writes none; }
+    func typeOf(name: string, argument: int) -> string { writes none; }
+    func objectAt(name: string) -> int {
+        writes none;
+        ensures result >= -1;
+    }
+    func isObjectType(type: string) -> int { writes none; }
+    func knowsType(type: string) -> int { writes none; }
+    func isInstanceOf(name: string, type: string) -> int { writes none; }
+    func hasMember(type: string, name: string) -> int { writes none; }
+    func isMemberName(name: string) -> int { writes none; }
+    func argumentKind(function: string) -> int { writes none; }
+    func knowsFunction(name: string) -> int {
+        writes none;
+        ensures result == 0 || result == 1;
+    }
+    func usesFunction(name: string, function: string) -> int { writes none; }
+    func fail(path: string, line: int, code: int, detail: string) -> int { ensures result == 0; }
+}
+
+// Checks one file against the table.
+spec MunchkinScriptChecker {
+    uses only MunchkinCheckerHooks, MunchkinCommandSpec, MunchkinCommandTable, MunchkinLexer,
+        MunchkinMessages, MunchkinStandardRules, MunchkinToken, mck_has_prefix, mck_int_to_str,
+        mck_param_type, mck_report, mck_str_in;
+    exposes only setHooks, setScenariosOnly, setEveryLoopWaits, setQuotedText, setOneLineStrings,
+        run, at, kind, nextKind, text, line, fail, failAt, failText, step, expect;
+
+    func setHooks(hooks: any MunchkinCheckerHooks);
+    func setScenariosOnly(on: int) {
+        requires on == 0 || on == 1;
+        ensures this.scenariosOnly == on;
+    }
+    func setEveryLoopWaits(on: int) {
+        requires on == 0 || on == 1;
+        ensures this.everyLoopWaits == on;
+    }
+    func setQuotedText(on: int) {
+        requires on == 0 || on == 1;
+        ensures this.quotedText == on;
+    }
+    func setOneLineStrings(on: int) {
+        requires on == 0 || on == 1;
+        ensures this.oneLineStrings == on;
+    }
+    func run(source: string) -> int { ensures result == 0 || result == 1; }
+    func at(index: int) -> MunchkinToken { writes none; }
+    func kind() -> int { writes none; }
+    func nextKind() -> int { writes none; }
+    func text() -> string { writes none; }
+    func line() -> int { writes none; }
+    func fail(code: int, detail: string);
+    func failAt(line: int, code: int, detail: string);
+    func failText(line: int, message: string) { ensures this.failed != 0; }
+    func step();
+    func expect(kind: int, code: int);
+}

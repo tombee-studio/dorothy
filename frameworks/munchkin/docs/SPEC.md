@@ -309,16 +309,25 @@ scenario battle {
 ### 5.1 カスタム `@` コマンドの外部登録インターフェース
 
 ```dorothy
-abstract class MunchkinCommand {
+trait MunchkinCommand {
     // コマンド開始時に呼ばれる。
-    // 戻り値: 0 = 即時完了(Sync), 1 = サスペンドして次フレーム以降 onStep を呼ぶ(Async)
-    abstract func onStart(ctx: CommandContext) -> int;
+    // 戻り値: 0 = 即時完了(Sync), 1 = サスペンドして次フレーム以降 onUpdate を呼ぶ(Async)
+    // 書かなければ、すぐに完了する。
+    func onStart(ctx: CommandContext) -> int { ctx.complete(); return 0; }
 
-    // サスペンド中に毎フレーム呼ばれる。
-    // 戻り値: 0 = 完了(次命令へ進む), 1 = 待機継続
-    abstract func onStep(ctx: CommandContext) -> int;
+    // サスペンド中に毎フレーム呼ばれる。dt は経過した秒数。
+    // 戻り値: 0 = 完了(次命令へ進む), 1 = 待機継続, 2 = 引数を評価し直す
+    func onUpdate(ctx: CommandContext, dt: double) -> int { ctx.complete(); return 0; }
+}
+
+trait MunchkinFunction {
+    func call(args: Array<MunchkinValue>, caller: MunchkinInstance?) -> MunchkinValue { return MunchkinValue(); }
 }
 ```
+
+`impl MunchkinCommand for 自分のクラス` を書き、`registerCommand(name, cmd)` で登録します。関数は `MunchkinFunction` を実装し、`registerFunction(name, fn)` で登録します。
+
+`onStart` から `onUpdate` へ値を引き継ぐ時は `ctx.setStateInt()`・`setStateFloat()`・`setStateStr()` を、時間を計る時は `ctx.startTimer(秒)` と `ctx.stepTimer(dt)` を使います。`ctx` のフィールドへ直接書き込むには、そのコマンドの `spec` に `writes` が必要です。
 
 ### 5.2 ホストからの状態の読み書き
 
@@ -329,11 +338,11 @@ abstract class MunchkinCommand {
 | `warnings` / `warningCount()` | コンパイル時・実行時の警告一覧。 |
 | `syncInstance(name, from)` | 別のランタイムのインスタンス `from` から、同じ名前の変数を写します。変わった数を返します。 |
 | `importCommands(from)` | 別のランタイムのスクリプトが `command …` で定義した命令を、このランタイムから呼べるようにします。中身は元のランタイムで動きます。 |
-| `registerType(name, type)` | 引数の型を足します。`MunchkinType` を継承し、`accepts(value)` で受け取れる値なら 1 を返します。スクリプトを読む前に登録します。 |
+| `registerType(name, type)` | 引数の型を足します。`MunchkinType` を実装し、`accepts(value)` で受け取れる値なら 1 を返します。スクリプトを読む前に登録します。 |
 | `emitWith(name, value)` / `emitAll(name, values)` / `recordEvent(name)` | イベントを値つきで起こす / 値をいくつでも渡す / ハンドラを動かさず、`@wait_event`・`@wait_signal`・`event_count()` にだけ伝える。 |
 | `stepFibers(dt)` | 待っている流れだけを進めます。`on start` や UI を自分で動かすホスト用です。 |
-| `paused`、`focusOwner` | 1 なら全体を止める / 空でなければ、その `scenario`（または entity）の流れだけを進める。 |
-| `pendingScript`、`hostSwitchesScripts` | `@next_script` で頼まれた名前 / 1 ならランタイムは切り替えず、ホストに任せる。 |
+| `setPaused(on)`、`setFocusOwner(owner)` | 1 なら全体を止める / 空でなければ、その `scenario`（または entity）の流れだけを進める。 |
+| `pendingScript`、`setHostSwitchesScripts(on)` | `@next_script` で頼まれた名前 / 1 ならランタイムは切り替えず、ホストに任せる。 |
 
 `load` し直すと、前のスクリプトが作った Entity は Scene から外れます。
 
@@ -372,13 +381,14 @@ abstract class MunchkinCommand {
 - `MunchkinCommandTable` に使える命令を登録します。標準のものは `declareStandard()`、ホストのものは `declare(名前, 最小, 最大, 待つか)`、スクリプトで定義した命令とオブジェクトは `collect(source, path)` と `settle()` です。
 - `declareType(名前, 種類)` で、ホストが登録した型を足します。種類は 4 以上の数で、`onArgument` に届きます。
 - 引数の数と型、オブジェクトの名前、`target.hp` の `hp` があるかも調べます。変数を渡した時の中身は、実行時に調べます。
-- `MunchkinScriptChecker` を継承すると、使えるイベント名や引数の決まりを足せます。
-- 説明の文章は `MunchkinMessages` を継承して差し替えられます。
+- `MunchkinCheckerHooks` を実装して `check.setHooks()` に渡すと、使えるイベント名や引数の決まりを足せます。
+- 説明の文章は `MunchkinMessages` を実装して差し替えられます。標準の英語の文章は `MunchkinStandardMessages()` です。
 
 ### 5.5 文字つきの画面 (`screen.dorothy`)
 
 SDL2_ttf が必要です。`MunchkinTextBridgeComponent` は `MunchkinBridgeComponent` の代わりに使い、`label` と `button` の文字も描きます。
 `MunchkinScreen` は、ファイルと同じ名前の `scenario`（変数）と `ui`（配置）を持つ `.mck` を一画面として扱います。標準の部品に加えて `fade` が使え、`label` には `font:` と `align:` を指定できます。
+部品を足す時や、描く前に変数を入れる時は、`MunchkinScreenHooks` を実装して `screen.setHooks()` に渡します。`MunchkinScreens` が作る画面に付けるには、`MunchkinScreenMaker` を実装して `screens.setMaker()` に渡します。
 
 ---
 

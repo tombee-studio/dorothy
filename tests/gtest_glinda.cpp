@@ -96,395 +96,258 @@ TEST(GlindaTest, KeyboardPointerReadsSingleBytes) {
   )"), 0);
 }
 
+// The core of Glinda without SDL: what an entity is made of, in the same form
+// as frameworks/glinda/glinda.dorothy.
+static const char *kCore = R"(
+import "string.h";
+trait Component {
+    func getName() -> string;
+    func init(owner: Entity) {}
+    func update(owner: Entity) {}
+    func render(owner: Entity, ren: pointer) {}
+}
+class Entity {
+    var active: int;
+    var components: Array<any Component>;
+    var next: Entity?;
+    constructor() {
+        this.active = 1;
+        this.components = [];
+        this.next = null;
+    }
+}
+impl Entity {
+    func addComponent(c: any Component) {
+        c.init(this);
+        this.components.push(c);
+    }
+    func getComponent(name: string) -> any Component? {
+        var i: int = 0;
+        while (i < this.components.length) {
+            let c: any Component = this.components[i];
+            if (c.getName() == name) { return c; }
+            i = i + 1;
+        }
+        return null;
+    }
+    func update() {
+        var i: int = 0;
+        while (i < this.components.length) {
+            let c: any Component = this.components[i];
+            c.update(this);
+            i = i + 1;
+        }
+    }
+    func render(ren: pointer) {
+        var i: int = 0;
+        while (i < this.components.length) {
+            let c: any Component = this.components[i];
+            c.render(this, ren);
+            i = i + 1;
+        }
+    }
+}
+)";
+
 // 1. Componentの基本ライフサイクル（init, update, render）の動作検証
 TEST(GlindaTest, ComponentLifecycle) {
-  std::string src =
-      "import \"string.h\";\n"
-      "abstract class Component {\n"
-      "    var entity: Entity?;\n"
-      "    var next: Component?;\n"
-      "    abstract func getName() -> long;\n"
-      "    abstract func init();\n"
-      "    abstract func update();\n"
-      "    abstract func render(ren: pointer);\n"
-      "}\n"
-      "class Entity {\n"
-      "    var active: int;\n"
-      "    var firstComponent: Component?;\n"
-      "    var next: Entity?;\n"
-      "    constructor() {\n"
-      "        this.active = 1;\n"
-      "        this.firstComponent = null;\n"
-      "        this.next = null;\n"
-      "    }\n"
-      "    func addComponent(c: Component) {\n"
-      "        c.entity = this;\n"
-      "        c.init();\n"
-      "        if (this.firstComponent == null) {\n"
-      "            this.firstComponent = c;\n"
-      "        } else {\n"
-      "            var curr: Component = this.firstComponent;\n"
-      "            while (curr.next != null) {\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "            curr.next = c;\n"
-      "        }\n"
-      "    }\n"
-      "    func update() {\n"
-      "        if (this.active == 1) {\n"
-      "            var curr: Component? = this.firstComponent;\n"
-      "            while (curr != null) {\n"
-      "                curr.update();\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "        }\n"
-      "    }\n"
-      "    func render(ren: pointer) {\n"
-      "        if (this.active == 1) {\n"
-      "            var curr: Component? = this.firstComponent;\n"
-      "            while (curr != null) {\n"
-      "                curr.render(ren);\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "        }\n"
-      "    }\n"
-      "}\n"
-      "class MockComponent: Component {\n"
-      "    var initCount: int;\n"
-      "    var updateCount: int;\n"
-      "    var renderCount: int;\n"
-      "    constructor() {\n"
-      "        this.initCount = 0;\n"
-      "        this.updateCount = 0;\n"
-      "        this.renderCount = 0;\n"
-      "    }\n"
-      "    override func getName() -> long {\n"
-      "        var n = \"Mock\";\n"
-      "        return n;\n"
-      "    }\n"
-      "    override func init() {\n"
-      "        this.initCount = this.initCount + 1;\n"
-      "    }\n"
-      "    override func update() {\n"
-      "        this.updateCount = this.updateCount + 1;\n"
-      "    }\n"
-      "    override func render(ren: pointer) {\n"
-      "        this.renderCount = this.renderCount + 1;\n"
-      "    }\n"
-      "}\n"
-      "func main() -> int {\n"
-      "    var e: Entity = Entity();\n"
-      "    var m: MockComponent = MockComponent();\n"
-      "    e.addComponent(m);\n"
-      "    e.update();\n"
-      "    e.update();\n"
-      "    e.render(pointer.null);\n"
-      "    // initCount=1, updateCount=2, renderCount=1 -> 1*100 + 2*10 + 1 = "
-      "121\n"
-      "    return m.initCount * 100 + m.updateCount * 10 + m.renderCount;\n"
-      "}\n";
+  std::string src = std::string(kCore) + R"(
+class MockComponent {
+    var initCount: int;
+    var updateCount: int;
+    var renderCount: int;
+    constructor() {
+        this.initCount = 0;
+        this.updateCount = 0;
+        this.renderCount = 0;
+    }
+}
+impl Component for MockComponent {
+    func getName() -> string {
+        return "Mock";
+    }
+    func init(owner: Entity) {
+        this.initCount = this.initCount + 1;
+    }
+    func update(owner: Entity) {
+        this.updateCount = this.updateCount + 1;
+    }
+    func render(owner: Entity, ren: pointer) {
+        this.renderCount = this.renderCount + 1;
+    }
+}
+func main() -> int {
+    var e: Entity = Entity();
+    var m: MockComponent = MockComponent();
+    e.addComponent(m);
+    e.update();
+    e.update();
+    e.render(pointer.null);
+    // initCount=1, updateCount=2, renderCount=1 -> 1*100 + 2*10 + 1 = 121
+    return m.initCount * 100 + m.updateCount * 10 + m.renderCount;
+}
+)";
   EXPECT_EQ(run_llvm(src), 121);
 }
 
 // 2. getComponent によるコンポーネント取得と操作
 TEST(GlindaTest, GetComponentByName) {
-  std::string src =
-      "import \"string.h\";\n"
-      "abstract class Component {\n"
-      "    var entity: Entity?;\n"
-      "    var next: Component?;\n"
-      "    abstract func getName() -> long;\n"
-      "    abstract func init();\n"
-      "    abstract func update();\n"
-      "    abstract func render(ren: pointer);\n"
-      "}\n"
-      "class Entity {\n"
-      "    var active: int;\n"
-      "    var firstComponent: Component?;\n"
-      "    var next: Entity?;\n"
-      "    constructor() {\n"
-      "        this.active = 1;\n"
-      "        this.firstComponent = null;\n"
-      "        this.next = null;\n"
-      "    }\n"
-      "    func addComponent(c: Component) {\n"
-      "        c.entity = this;\n"
-      "        c.init();\n"
-      "        if (this.firstComponent == null) {\n"
-      "            this.firstComponent = c;\n"
-      "        } else {\n"
-      "            var curr: Component = this.firstComponent;\n"
-      "            while (curr.next != null) {\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "            curr.next = c;\n"
-      "        }\n"
-      "    }\n"
-      "    func getComponent(name: long) -> Component? {\n"
-      "        var curr: Component? = this.firstComponent;\n"
-      "        while (curr != null) {\n"
-      "            var cname: long = curr.getName();\n"
-      "            if (strcmp(cname, name) == 0) {\n"
-      "                return curr;\n"
-      "            }\n"
-      "            curr = curr.next;\n"
-      "        }\n"
-      "        return null;\n"
-      "    }\n"
-      "    func update() {}\n"
-      "    func render(ren: pointer) {}\n"
-      "}\n"
-      "class PositionComponent: Component {\n"
-      "    var x: int;\n"
-      "    var y: int;\n"
-      "    constructor(x: int, y: int) {\n"
-      "        this.x = x;\n"
-      "        this.y = y;\n"
-      "    }\n"
-      "    override func getName() -> long {\n"
-      "        var n = \"Position\";\n"
-      "        return n;\n"
-      "    }\n"
-      "    override func init() {}\n"
-      "    override func update() {}\n"
-      "    override func render(ren: pointer) {}\n"
-      "}\n"
-      "class HealthComponent: Component {\n"
-      "    var hp: int;\n"
-      "    constructor(hp: int) {\n"
-      "        this.hp = hp;\n"
-      "    }\n"
-      "    override func getName() -> long {\n"
-      "        var n = \"Health\";\n"
-      "        return n;\n"
-      "    }\n"
-      "    override func init() {}\n"
-      "    override func update() {}\n"
-      "    override func render(ren: pointer) {}\n"
-      "}\n"
-      "func main() -> int {\n"
-      "    var e: Entity = Entity();\n"
-      "    var pos: PositionComponent = PositionComponent(100, 200);\n"
-      "    var hp: HealthComponent = HealthComponent(50);\n"
-      "    e.addComponent(pos);\n"
-      "    e.addComponent(hp);\n"
-      "    var posName = \"Position\";\n"
-      "    var hpName = \"Health\";\n"
-      "    var foundPos: PositionComponent? = e.getComponent(posName);\n"
-      "    var foundHp: HealthComponent? = e.getComponent(hpName);\n"
-      "    if(foundPos == null) { return 0; }\n"
-      "    if(foundHp == null) { return 0; }\n"
-      "    return foundPos.x + foundHp.hp; // 100 + 50 = 150\n"
-      "}\n";
+  std::string src = std::string(kCore) + R"(
+class PositionComponent {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) {
+        this.x = x;
+        this.y = y;
+    }
+}
+impl Component for PositionComponent {
+    func getName() -> string {
+        return "Position";
+    }
+}
+class HealthComponent {
+    var hp: int;
+    constructor(hp: int) {
+        this.hp = hp;
+    }
+}
+impl Component for HealthComponent {
+    func getName() -> string {
+        return "Health";
+    }
+}
+func main() -> int {
+    var e: Entity = Entity();
+    var pos: PositionComponent = PositionComponent(100, 200);
+    var hp: HealthComponent = HealthComponent(50);
+    e.addComponent(pos);
+    e.addComponent(hp);
+    var posName = "Position";
+    var hpName = "Health";
+    var foundPos: PositionComponent? = e.getComponent(posName) as PositionComponent;
+    var foundHp: HealthComponent? = e.getComponent(hpName) as HealthComponent;
+    if(foundPos == null) { return 0; }
+    if(foundHp == null) { return 0; }
+    return foundPos.x + foundHp.hp; // 100 + 50 = 150
+}
+)";
   EXPECT_EQ(run_llvm(src), 150);
 }
 
-// 3. Component内から this.entity.getComponent 経由で他Componentを連携操作
+// 3. Component内から owner.getComponent 経由で他Componentを連携操作
 TEST(GlindaTest, InterComponentAccessViaEntity) {
-  std::string src =
-      "import \"string.h\";\n"
-      "abstract class Component {\n"
-      "    var entity: Entity?;\n"
-      "    var next: Component?;\n"
-      "    abstract func getName() -> long;\n"
-      "    abstract func init();\n"
-      "    abstract func update();\n"
-      "    abstract func render(ren: pointer);\n"
-      "}\n"
-      "class Entity {\n"
-      "    var active: int;\n"
-      "    var firstComponent: Component?;\n"
-      "    var next: Entity?;\n"
-      "    constructor() {\n"
-      "        this.active = 1;\n"
-      "        this.firstComponent = null;\n"
-      "        this.next = null;\n"
-      "    }\n"
-      "    func addComponent(c: Component) {\n"
-      "        c.entity = this;\n"
-      "        c.init();\n"
-      "        if (this.firstComponent == null) {\n"
-      "            this.firstComponent = c;\n"
-      "        } else {\n"
-      "            var curr: Component = this.firstComponent;\n"
-      "            while (curr.next != null) {\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "            curr.next = c;\n"
-      "        }\n"
-      "    }\n"
-      "    func getComponent(name: long) -> Component? {\n"
-      "        var curr: Component? = this.firstComponent;\n"
-      "        while (curr != null) {\n"
-      "            var cname: long = curr.getName();\n"
-      "            if (strcmp(cname, name) == 0) {\n"
-      "                return curr;\n"
-      "            }\n"
-      "            curr = curr.next;\n"
-      "        }\n"
-      "        return null;\n"
-      "    }\n"
-      "    func update() {\n"
-      "        var curr: Component? = this.firstComponent;\n"
-      "        while (curr != null) {\n"
-      "            curr.update();\n"
-      "            curr = curr.next;\n"
-      "        }\n"
-      "    }\n"
-      "    func render(ren: pointer) {}\n"
-      "}\n"
-      "class TransformComponent: Component {\n"
-      "    var x: int;\n"
-      "    var y: int;\n"
-      "    constructor(x: int, y: int) {\n"
-      "        this.x = x;\n"
-      "        this.y = y;\n"
-      "    }\n"
-      "    override func getName() -> long {\n"
-      "        var n = \"Transform\";\n"
-      "        return n;\n"
-      "    }\n"
-      "    override func init() {}\n"
-      "    override func update() {}\n"
-      "    override func render(ren: pointer) {}\n"
-      "}\n"
-      "class MovementComponent: Component {\n"
-      "    var speedX: int;\n"
-      "    var speedY: int;\n"
-      "    constructor(sx: int, sy: int) {\n"
-      "        this.speedX = sx;\n"
-      "        this.speedY = sy;\n"
-      "    }\n"
-      "    override func getName() -> long {\n"
-      "        var n = \"Movement\";\n"
-      "        return n;\n"
-      "    }\n"
-      "    override func init() {}\n"
-      "    override func update() {\n"
-      "        var tName = \"Transform\";\n"
-      "        var entity = this.entity;\n"
-      "        if(entity == null) { return 0; }\n"
-      "        var t: TransformComponent? = entity.getComponent(tName);\n"
-      "        if (t != null) {\n"
-      "            t.x = t.x + this.speedX;\n"
-      "            t.y = t.y + this.speedY;\n"
-      "        }\n"
-      "    }\n"
-      "    override func render(ren: pointer) {}\n"
-      "}\n"
-      "func main() -> int {\n"
-      "    var e: Entity = Entity();\n"
-      "    var trans: TransformComponent = TransformComponent(10, 20);\n"
-      "    var move: MovementComponent = MovementComponent(3, 7);\n"
-      "    e.addComponent(trans);\n"
-      "    e.addComponent(move);\n"
-      "    e.update();\n"
-      "    e.update();\n"
-      "    // x = 10 + 3*2 = 16, y = 20 + 7*2 = 34 -> 16 + 34 = 50\n"
-      "    return trans.x + trans.y;\n"
-      "}\n";
+  std::string src = std::string(kCore) + R"(
+class TransformComponent {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) {
+        this.x = x;
+        this.y = y;
+    }
+}
+impl Component for TransformComponent {
+    func getName() -> string {
+        return "Transform";
+    }
+}
+class MovementComponent {
+    var speedX: int;
+    var speedY: int;
+    constructor(sx: int, sy: int) {
+        this.speedX = sx;
+        this.speedY = sy;
+    }
+}
+impl Component for MovementComponent {
+    func getName() -> string {
+        return "Movement";
+    }
+    func update(owner: Entity) {
+        var tName = "Transform";
+        var t: TransformComponent? = owner.getComponent(tName) as TransformComponent;
+        if (t != null) {
+            t.x = t.x + this.speedX;
+            t.y = t.y + this.speedY;
+        }
+    }
+}
+func main() -> int {
+    var e: Entity = Entity();
+    var trans: TransformComponent = TransformComponent(10, 20);
+    var move: MovementComponent = MovementComponent(3, 7);
+    e.addComponent(trans);
+    e.addComponent(move);
+    e.update();
+    e.update();
+    // x = 10 + 3*2 = 16, y = 20 + 7*2 = 34 -> 16 + 34 = 50
+    return trans.x + trans.y;
+}
+)";
   EXPECT_EQ(run_llvm(src), 50);
 }
 
 // 4. Scene による複数 Entity の一括管理
 TEST(GlindaTest, SceneEntityBatchExecution) {
-  std::string src =
-      "import \"string.h\";\n"
-      "abstract class Component {\n"
-      "    var entity: Entity?;\n"
-      "    var next: Component?;\n"
-      "    abstract func getName() -> long;\n"
-      "    abstract func init();\n"
-      "    abstract func update();\n"
-      "    abstract func render(ren: pointer);\n"
-      "}\n"
-      "class Entity {\n"
-      "    var active: int;\n"
-      "    var firstComponent: Component?;\n"
-      "    var next: Entity?;\n"
-      "    constructor() {\n"
-      "        this.active = 1;\n"
-      "        this.firstComponent = null;\n"
-      "        this.next = null;\n"
-      "    }\n"
-      "    func addComponent(c: Component) {\n"
-      "        c.entity = this;\n"
-      "        c.init();\n"
-      "        if (this.firstComponent == null) {\n"
-      "            this.firstComponent = c;\n"
-      "        } else {\n"
-      "            var curr: Component = this.firstComponent;\n"
-      "            while (curr.next != null) {\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "            curr.next = c;\n"
-      "        }\n"
-      "    }\n"
-      "    func update() {\n"
-      "        var curr: Component? = this.firstComponent;\n"
-      "        while (curr != null) {\n"
-      "            curr.update();\n"
-      "            curr = curr.next;\n"
-      "        }\n"
-      "    }\n"
-      "    func render(ren: pointer) {}\n"
-      "}\n"
-      "class CounterComponent: Component {\n"
-      "    var val: int;\n"
-      "    constructor(v: int) {\n"
-      "        this.val = v;\n"
-      "    }\n"
-      "    override func getName() -> long {\n"
-      "        var n = \"Counter\";\n"
-      "        return n;\n"
-      "    }\n"
-      "    override func init() {}\n"
-      "    override func update() {\n"
-      "        this.val = this.val + 1;\n"
-      "    }\n"
-      "    override func render(ren: pointer) {}\n"
-      "}\n"
-      "class Scene {\n"
-      "    var firstEntity: Entity?;\n"
-      "    constructor() {\n"
-      "        this.firstEntity = null;\n"
-      "    }\n"
-      "    func addEntity(e: Entity) {\n"
-      "        if (this.firstEntity == null) {\n"
-      "            this.firstEntity = e;\n"
-      "        } else {\n"
-      "            var curr: Entity = this.firstEntity;\n"
-      "            while (curr.next != null) {\n"
-      "                curr = curr.next;\n"
-      "            }\n"
-      "            curr.next = e;\n"
-      "        }\n"
-      "    }\n"
-      "    func update() {\n"
-      "        var curr: Entity? = this.firstEntity;\n"
-      "        while (curr != null) {\n"
-      "            curr.update();\n"
-      "            curr = curr.next;\n"
-      "        }\n"
-      "    }\n"
-      "    func render(ren: pointer) {}\n"
-      "}\n"
-      "func main() -> int {\n"
-      "    var scene: Scene = Scene();\n"
-      "    var e1: Entity = Entity();\n"
-      "    var c1: CounterComponent = CounterComponent(10);\n"
-      "    e1.addComponent(c1);\n"
-      "    var e2: Entity = Entity();\n"
-      "    var c2: CounterComponent = CounterComponent(20);\n"
-      "    e2.addComponent(c2);\n"
-      "    scene.addEntity(e1);\n"
-      "    scene.addEntity(e2);\n"
-      "    scene.update();\n"
-      "    scene.update();\n"
-      "    scene.update();\n"
-      "    // c1 = 10 + 3 = 13, c2 = 20 + 3 = 23 -> 13 + 23 = 36\n"
-      "    return c1.val + c2.val;\n"
-      "}\n";
+  std::string src = std::string(kCore) + R"(
+class CounterComponent {
+    var val: int;
+    constructor(v: int) {
+        this.val = v;
+    }
+}
+impl Component for CounterComponent {
+    func getName() -> string {
+        return "Counter";
+    }
+    func update(owner: Entity) {
+        this.val = this.val + 1;
+    }
+}
+class Scene {
+    var firstEntity: Entity?;
+    constructor() {
+        this.firstEntity = null;
+    }
+}
+impl Scene {
+    func addEntity(e: Entity) {
+        if (this.firstEntity == null) {
+            this.firstEntity = e;
+        } else {
+            var curr: Entity = this.firstEntity;
+            while (curr.next != null) {
+                curr = curr.next;
+            }
+            curr.next = e;
+        }
+    }
+    func update() {
+        var curr: Entity? = this.firstEntity;
+        while (curr != null) {
+            curr.update();
+            curr = curr.next;
+        }
+    }
+    func render(ren: pointer) {}
+}
+func main() -> int {
+    var scene: Scene = Scene();
+    var e1: Entity = Entity();
+    var c1: CounterComponent = CounterComponent(10);
+    e1.addComponent(c1);
+    var e2: Entity = Entity();
+    var c2: CounterComponent = CounterComponent(20);
+    e2.addComponent(c2);
+    scene.addEntity(e1);
+    scene.addEntity(e2);
+    scene.update();
+    scene.update();
+    scene.update();
+    // c1 = 10 + 3 = 13, c2 = 20 + 3 = 23 -> 13 + 23 = 36
+    return c1.val + c2.val;
+}
+)";
   EXPECT_EQ(run_llvm(src), 36);
 }
 
@@ -502,6 +365,8 @@ TEST(GlindaTest, NestedMemberAccess) {
       "    constructor(d: Data) {\n"
       "        this.data = d;\n"
       "    }\n"
+      "}\n"
+      "impl Container {\n"
       "    func getValue() -> int {\n"
       "        return this.data.value;\n"
       "    }\n"

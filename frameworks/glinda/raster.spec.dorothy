@@ -1,0 +1,31 @@
+// The design of the software renderer.
+
+// Draws models it is given; it never reads files.
+spec GlindaRaster {
+    uses only GlindaBuffer, GlindaMath, GlindaModel, calloc, memcpy, memset, SDL_CreateTexture,
+        SDL_RenderCopy, SDL_UpdateTexture;
+    exposes only setLens, setLamp, setAmbient, setHaze, setScatter, setBackground, setCamera,
+        setSpotlight, begin, drawMesh, pixel, present;
+
+    constructor(width: int, height: int) {
+        requires width > 0 && height > 0;
+        ensures this.width == width && this.height == height;
+    }
+    func setLens(focal: double, near: double);
+    func setLamp(reach: double, gain: double, r: double, g: double, b: double);
+    func setAmbient(ambient: double, glow: double);
+    func setHaze(density: double, most: double, r: double, g: double, b: double);
+    func setScatter(density: double, gain: double);
+    func setBackground(color: int) {
+        writes this.background;
+        ensures this.background == color;
+    }
+    func setCamera(x: double, y: double, z: double, yaw: double, pitch: double);
+    func setSpotlight(cx: double, cy: double, rx: double, ry: double, grainGain: double) {
+        writes none;
+    }
+    func begin() { writes none; }
+    func drawMesh(mesh: GlindaModel) { writes none; }
+    func pixel(x: int, y: int) -> int { writes none; }
+    func present(ren: pointer);
+}

@@ -6,11 +6,24 @@
 //   audio.loadWav("bell", "assets/bell.wav");
 //   audio.play("bell", 0.0);         // -1 left .. 1 right
 //
-// Subclass and override ambient() to add a continuous sound of your own.
+// To add a continuous sound of your own, implement GlindaAmbient and pass it
+// to audio.setAmbient().
 import "string.h";
 import "stdlib.h";
 import "SDL2/SDL.h";
 import "math.dorothy";
+import "audio.spec.dorothy";
+
+// The sound under the clips.
+trait GlindaAmbient {
+    // Writes `frames` stereo frames of doubles. The bus holds the previous
+    // sound, so an implementation must write every sample.
+    func fill(audio: GlindaAudio, bus: pointer, frames: int) { memset(bus, 0, frames * 16); }
+}
+
+class GlindaSilence {}
+
+impl GlindaAmbient for GlindaSilence {}
 
 class GlindaAudio {
     var math: GlindaMath;
@@ -26,10 +39,12 @@ class GlindaAudio {
     // Stereo frames kept queued ahead.
     var ahead: int;
     var bus: pointer; var output: pointer;
+    var ambient: any GlindaAmbient;
 
     constructor() {
         var i: int = 0;
         this.math = GlindaMath();
+        this.ambient = GlindaSilence();
         this.rate = 22050; this.device = 0; this.ahead = 2048;
         this.names = []; this.samples = []; this.lengths = [];
         this.voiceClip = []; this.voiceAt = []; this.voiceLeft = []; this.voiceRight = [];
@@ -40,7 +55,10 @@ class GlindaAudio {
         this.bus = calloc(this.ahead * 2, 8);
         this.output = calloc(this.ahead * 2, 4);
     }
+}
 
+impl GlindaAudio {
+    func setAmbient(sound: any GlindaAmbient) { this.ambient = sound; }
     // Returns 1 if there is a device to play on.
     func open() -> int {
         // SDL_AudioSpec: freq(0) format(4) channels(6) samples(8) callback(16)
@@ -146,6 +164,7 @@ class GlindaAudio {
     func addImpact(name: string, frequency: double, decay: double, seconds: double, strength: double, grit: double, seed: int) {
         let noise: GlindaRandom = GlindaRandom(seed);
         let count: int = this.rate * seconds;
+        if (count < 0) { return 0; }
         let data: pointer = this.reserve(name, count);
         let rate: double = this.rate;
         var i: int = 0;
@@ -199,10 +218,6 @@ class GlindaAudio {
         }
         return n;
     }
-    // Writes the continuous sound: `frames` pairs of doubles, left and right.
-    // The bus holds the previous sound, so an override must write every sample.
-    func ambient(bus: pointer, frames: int) { memset(bus, 0, frames * 16); }
-
     func addVoice(slot: int, frames: int) {
         let clip: int = this.voiceClip[slot];
         let left: double = this.voiceLeft[slot];
@@ -236,7 +251,7 @@ class GlindaAudio {
         var i: int = 0; var v: double = 0.0; var f: float = 0.0;
         if (bus == null) { return 0; }
         if (output == null) { return 0; }
-        this.ambient(bus, frames);
+        this.ambient.fill(this, bus, frames);
         while (i < this.voiceClip.length) {
             if (this.voiceClip[i] >= 0) { this.addVoice(i, frames); }
             i = i + 1;
