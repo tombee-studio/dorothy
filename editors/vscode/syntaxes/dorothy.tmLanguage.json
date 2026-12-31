@@ -6,7 +6,8 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#characters" },
-    { "include": "#class-declaration" },
+    { "include": "#type-declaration" },
+    { "include": "#spec-clauses" },
     { "include": "#function-declaration" },
     { "include": "#support-functions" },
     { "include": "#constants" },
@@ -115,12 +116,26 @@
           "match": "\\bfunc\\b"
         },
         {
-          "name": "storage.type.class.dorothy",
-          "match": "\\b(struct|class|trait|impl|any(?=\\s+[A-Za-z_])|as(?=\\s+[A-Z]))\\b"
+          "match": "\\b(any)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.dorothy" },
+            "2": { "name": "entity.name.type.trait.dorothy" }
+          }
         },
         {
-          "name": "keyword.other.spec.dorothy",
-          "match": "\\b(spec(?=\\s+(?:trait|impl|func|[A-Z]))|stereotype(?=\\s+[A-Z])|uses(?=\\s+only\\b)|exposes(?=\\s+only\\b)|(?<=uses |exposes )only|writes(?=\\s+(?:this|none|[A-Z]))|(?:requires|ensures|invariant|expect)(?=\\s+[^=;,):\\s])|example(?=\\s+\"))\\b"
+          "match": "\\b(as)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.operator.as.dorothy" },
+            "2": { "name": "entity.name.type.dorothy" }
+          }
+        },
+        {
+          "name": "storage.type.class.dorothy",
+          "match": "\\b(struct|class|trait|impl)\\b"
+        },
+        {
+          "name": "invalid.illegal.removed-keyword.dorothy",
+          "match": "\\b(abstract|override|super)\\b"
         },
         {
           "name": "storage.type.constructor.dorothy",
@@ -128,20 +143,106 @@
         },
         {
           "name": "storage.modifier.dorothy",
-          "match": "\\b(weak)\\b"
+          "match": "\\bweak\\b"
         }
       ]
     },
-    "class-declaration": {
-      "match": "\\b(class|struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
-      "captures": {
-        "1": {
-          "name": "storage.type.class.dorothy"
+    "type-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(class|struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.dorothy" },
+            "2": { "name": "entity.name.type.class.dorothy" }
+          }
         },
-        "2": {
-          "name": "entity.name.type.class.dorothy"
+        {
+          "match": "\\b(?:(spec)\\s+)?(trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "storage.type.class.dorothy" },
+            "3": { "name": "entity.name.type.trait.dorothy" }
+          }
+        },
+        {
+          "match": "\\b(?:(spec)\\s+)?(impl)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(for)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "storage.type.class.dorothy" },
+            "3": { "name": "entity.name.type.trait.dorothy" },
+            "4": { "name": "storage.type.class.dorothy" },
+            "5": { "name": "entity.name.type.class.dorothy" }
+          }
+        },
+        {
+          "match": "\\b(impl)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.class.dorothy" },
+            "2": { "name": "entity.name.type.class.dorothy" }
+          }
+        },
+        {
+          "match": "\\b(spec)\\s+(?!trait\\b|impl\\b|func\\b)([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(as)\\s+([A-Za-z_][A-Za-z0-9_]*))?(?=\\s*(?:\\{|//|$))",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "entity.name.type.class.dorothy" },
+            "3": { "name": "keyword.other.spec.dorothy" },
+            "4": { "name": "entity.name.type.stereotype.dorothy" }
+          }
+        },
+        {
+          "match": "\\b(stereotype)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:\\{|//|$))",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "entity.name.type.stereotype.dorothy" }
+          }
         }
-      }
+      ]
+    },
+    "spec-clauses": {
+      "patterns": [
+        {
+          "comment": "old and result have a meaning only in ensures",
+          "begin": "\\bensures\\b(?=\\s+[^=;,):\\s])",
+          "beginCaptures": {
+            "0": { "name": "keyword.other.spec.dorothy" }
+          },
+          "end": ";|(?=\\})",
+          "endCaptures": {
+            "0": { "name": "punctuation.separator.dorothy" }
+          },
+          "patterns": [
+            {
+              "name": "variable.language.result.dorothy",
+              "match": "(?<!\\.)\\bresult\\b"
+            },
+            {
+              "name": "keyword.other.spec.dorothy",
+              "match": "(?<!\\.)\\bold\\b(?=\\s*\\()"
+            },
+            { "include": "$self" }
+          ]
+        },
+        {
+          "match": "\\b(uses|exposes)\\s+(only)\\b(?:\\s+(none)\\b)?",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "keyword.other.spec.dorothy" },
+            "3": { "name": "constant.language.none.dorothy" }
+          }
+        },
+        {
+          "match": "\\b(writes)\\s+(none)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "constant.language.none.dorothy" }
+          }
+        },
+        {
+          "name": "keyword.other.spec.dorothy",
+          "match": "\\b(?:writes(?=\\s+(?:this\\b|[A-Z]))|(?:requires|invariant|expect)(?=\\s+[^=;,):\\s])|spec(?=\\s+func\\b)|example(?=\\s+\"))"
+        }
+      ]
     },
     "function-declaration": {
       "match": "\\b(func)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
