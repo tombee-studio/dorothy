@@ -238,6 +238,8 @@ class MunchkinCommandTable {
     func readParameters(target: MunchkinCommandSpec, tokens: Array<MunchkinToken>, at: int) {
         var spec: MunchkinCommandSpec = target;
         var i: int = at; var depth: int = 0; var first: int = 0;
+        // What was required before the latest parameter.
+        var before: int = 0;
         let open: MunchkinToken = tokens[at];
         if (open.kind != 12) { return 0; }
         while ((i + 2) < tokens.length) {
@@ -250,6 +252,7 @@ class MunchkinCommandTable {
                     spec.types.push(word.text); spec.kinds.push(this.kindOfType(word.text));
                 } else { spec.types.push(""); spec.kinds.push(3); }
                 spec.most = spec.kinds.length;
+                before = spec.required;
                 // Without a type, `on` takes whatever it gets.
                 if (spec.strict + (colon.kind == 16)) { spec.required = spec.most; }
             }
@@ -257,7 +260,7 @@ class MunchkinCommandTable {
             if ((t.kind == 12) + (t.kind == 14)) { depth = depth + 1; first = depth == 1; }
             if ((t.kind == 13) + (t.kind == 15)) { depth = depth - 1; if (depth <= 0) { return 0; } }
             if ((t.kind == 18) * (depth == 1)) { first = 1; }
-            if ((t.kind == 20) * (depth == 1) * (spec.required == spec.most)) { spec.required = spec.most - 1; }
+            if ((t.kind == 20) * (depth == 1)) { spec.required = before; }
             i = i + 1;
         }
     }
