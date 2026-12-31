@@ -7,11 +7,11 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
 ## Features
 
 - **Syntax Highlighting**:
-  - Keywords (`if`, `else`, `while`, `for`, `return`, `var`, `let`, `func`, `struct`, `class`, `abstract`, `override`, `constructor`, `import`, `null`, `this`, `super`, `weak`)
+  - Keywords (`if`, `else`, `while`, `for`, `return`, `var`, `let`, `func`, `struct`, `class`, `trait`, `impl`, `constructor`, `import`, `null`, `this`, `weak`)
   - Primitive Types (`int`, `long`, `char`, `float`, `double`, `string`, `String`) & User-defined Classes/Structs
   - String & Character Literals with escape sequence formatting (`\n`, `\t`, `\r`, `\"`, `\\`, etc.)
   - Function Declarations, Constructors, Method Invocations
-  - Class inheritance and Type annotations (`: Type`, `-> Type`, `Type?`, `Type[N]`)
+  - Type annotations (`: Type`, `-> Type`, `Type?`, `Type[N]`)
   - Arithmetic, Logical, Comparison, Null-safe, and Arrow operators (`->`, `==`, `!=`, `<=`, `>=`, `?`, etc.)
   - C Library (`printf`, `puts`, `print_int`, etc.) and SDL2 / Glinda Framework built-in symbols
 - **Code Snippets & Autocompletion**:
@@ -19,7 +19,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - **Glinda Framework**: `glinda-app`, `glinda-component`, `glinda-entity`, `glinda-get-component`, `glinda-draw-rect`
   - **SDL2 Library**: `sdl-init`, `sdl-create-window-renderer`, `sdl-poll-event`, `sdl-keyboard-state`, `sdl-set-color`, `sdl-clear`, `sdl-present`, `sdl-delay`
   - **C Standard Library**: `printf`, `puts`, `strlen`, `strcmp`, `malloc`, `free`, `exit`
-  - **Language Constructs**: `main`, `func`, `func-return`, `let`, `var`, `class`, `class-extends`, `abstract-class`, `struct`, `override`, `if`, `ifelse`, `while`, `for`
+  - **Language Constructs**: `main`, `func`, `func-return`, `let`, `var`, `class`, `impl`, `struct`, `if`, `ifelse`, `while`, `for`
 - **Language Configurations**:
   - Comment toggling (`//` for line comment, `/* ... */` for block comment)
   - Auto-closing pairs and surrounding pairs for brackets `{}`, `[]`, `()`, and quotes `""`, `''`

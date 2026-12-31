@@ -207,14 +207,6 @@ void SpecChecker::check_type(const SpecDef &spec) {
         else unimplemented(spec.location, "type " + type);
         return;
     }
-    if (is_class(type)) {
-        bool inherits = !g_class_defs.at(type).base_class.empty() || g_class_defs.at(type).is_abstract;
-        for (auto &entry : g_class_defs) inherits = inherits || entry.second.base_class == type;
-        if (inherits) {
-            error(spec.location, "spec.inheritance", "'" + type + "' uses inheritance, which cannot be combined with spec");
-            return;
-        }
-    }
     if (spec.constructor.signature) {
         auto declared = spec.constructor.signature;
         auto constructor = is_struct(type) ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
@@ -313,7 +305,7 @@ string SpecChecker::impurity(const string &type, const string &name, std::set<st
     } else {
         for (auto &entry : g_class_defs) {
             auto &c = entry.second;
-            if (c.is_trait || !(is_subclass_of(c.name, type, g_class_defs) || c.traits.count(type))) continue;
+            if (c.is_trait || !(c.name == type || c.traits.count(type))) continue;
             auto method = c.getMethod(name);
             if (method) units.push_back(method->class_name + "." + name);
         }

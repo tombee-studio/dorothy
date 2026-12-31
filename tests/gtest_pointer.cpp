@@ -73,17 +73,18 @@ TEST(PointerTest, FunctionArgumentsAndReturns) {
         "if(p == null) { return 0; } *p = 42; identity(pointer.null); return value; }",42);
 }
 TEST(PointerTest, StructFieldsAndMethodReturns) {
-    pointer_both("struct Holder { var address: pointer; func set(p: pointer) { this.address = p; } "
+    pointer_both("struct Holder { var address: pointer; } impl Holder { func set(p: pointer) { this.address = p; } "
         "func get() -> pointer { return this.address; } } "
         "func main() -> int { var h = Holder(); if(h.address != null) { return 1; } "
         "var value: long = 41; h.set(&value); var p = h.get(); "
         "if(p == null) { return 2; } *p = 42; return value; }",42);
 }
-TEST(PointerTest, ClassFieldsAndInheritedPointerMethods) {
-    EXPECT_EQ(pointer_native("class Base { var address: pointer; constructor(p: pointer) { this.address = p; } "
-        "func get() -> pointer { return this.address; } } "
-        "class Child: Base { constructor(p: pointer) { super(p); } "
-        "override func get() -> pointer { return super.get(); } } "
+TEST(PointerTest, ClassFieldsAndPointerMethodsBehindAny) {
+    EXPECT_EQ(pointer_native("trait Source { func get() -> pointer; } "
+        "class Base { var address: pointer; constructor(p: pointer) { this.address = p; } } "
+        "impl Source for Base { func get() -> pointer { return this.address; } } "
+        "class Child { var base: any Source; constructor(p: pointer) { this.base = Base(p); } } "
+        "impl Source for Child { func get() -> pointer { return this.base.get(); } } "
         "func main() -> int { var value: long = 41; var h = Child(&value); "
         "var p = h.get(); if(p == null) { return 1; } *p = 42; return value; }"),42);
 }
@@ -127,13 +128,13 @@ TEST(PointerTest, NativeRepresentationUsesPointerAbi) {
 
 TEST(PointerTest, PointerFieldsAndMissingReturnsDefaultToNull) {
     EXPECT_EQ(pointer_native("class Handle { var address: pointer; "
-        "func empty() -> pointer {} func get() -> pointer { return this.address; } } "
+        "} impl Handle { func empty() -> pointer {} func get() -> pointer { return this.address; } } "
         "func empty() -> pointer {} func main() -> int { var h = Handle(); "
         "if(h.get() != null) { return 1; } if(h.empty() != pointer.null) { return 2; } "
         "if(empty() == null) { return 42; } return 3; }"),42);
 }
-TEST(PointerTest, PointerAbiCannotBeChangedByOverrideOrMain) {
-    EXPECT_THROW(pointer_parse("class Base { func get() -> pointer { return null; } } "
-        "class Child: Base { override func get() -> long { return 0; } }"),ParseError);
+TEST(PointerTest, PointerAbiCannotBeChangedByImplOrMain) {
+    EXPECT_THROW(pointer_parse("trait Base { func get() -> pointer; } class Child { } "
+        "impl Base for Child { func get() -> long { return 0; } }"),ParseError);
     EXPECT_THROW(pointer_parse("func main() -> pointer { return pointer.null; }"),ParseError);
 }

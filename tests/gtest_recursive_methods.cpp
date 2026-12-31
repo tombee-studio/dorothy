@@ -53,7 +53,7 @@ static int run_methods_native(const string &source) {
 
 static const string recursive_counter =
     "struct Counter { var calls: int; constructor() { this.calls = 0; } "
-    "func factorial(n: int) -> int { this.calls = this.calls + 1; "
+    "} impl Counter { func factorial(n: int) -> int { this.calls = this.calls + 1; "
     "if(n <= 1) { return 1; } var saved = n; return saved * this.factorial(n - 1); } "
     "func even(n: int) -> int { this.calls = this.calls + 1; if(n == 0) { return 1; } return this.odd(n - 1); } "
     "func odd(n: int) -> int { this.calls = this.calls + 1; if(n == 0) { return 0; } return this.even(n - 1); } } ";
@@ -85,29 +85,32 @@ TEST(RecursiveMethodTest, StructRecursionBaseCases) {
     EXPECT_EQ(run_methods_native(source), 5);
 }
 
-TEST(RecursiveMethodTest, NativeInheritedSuperRecursion) {
+TEST(RecursiveMethodTest, NativeRecursionThroughAny) {
     EXPECT_EQ(run_methods_native(
-        "class Base { var calls: int; constructor() { this.calls = 0; } "
-        "func sum(n: int) -> int { this.calls = this.calls + 1; if(n == 0) { return 0; } return n + this.sum(n - 1); } } "
-        "class Child: Base { constructor() { super(); } override func sum(n: int) -> int { return super.sum(n); } } "
-        "func main() -> int { var a = Child(); var b = Child(); return a.sum(5) + a.calls + b.calls; }"), 21);
+        "trait Sums { func sum(n: int) -> int; } "
+        "class Child { var calls: int; constructor() { this.calls = 0; } } "
+        "impl Child { func again(self: any Sums, n: int) -> int { return n + self.sum(n - 1); } } "
+        "class Outer { var child: Child; constructor() { this.child = Child(); } } "
+        "impl Sums for Outer { func sum(n: int) -> int { this.child.calls = this.child.calls + 1; if(n == 0) { return 0; } "
+        "let self: any Sums = this; return this.child.again(self, n); } } "
+        "func main() -> int { var a = Outer(); var b = Outer(); return a.sum(5) + a.child.calls + b.child.calls; }"), 21);
 }
 
 TEST(RecursiveMethodTest, InvalidStructMethodCallsAreRejected) {
-    EXPECT_THROW(parse_methods("struct S { func value(n: int) -> int { return n; } } "
+    EXPECT_THROW(parse_methods("struct S { } impl S { func value(n: int) -> int { return n; } } "
         "func main() -> int { var s = S(); return s.value(); }"), CompileError);
     EXPECT_THROW(parse_methods("struct S {} func main() -> int { var s = S(); return s.missing(); }"), CompileError);
-    EXPECT_THROW(parse_methods("struct S { func f() -> int { return this.f(); } "
+    EXPECT_THROW(parse_methods("struct S { } impl S { func f() -> int { return this.f(); } "
         "func f() -> int { return 0; } }"), ParseError);
 }
 
 TEST(RecursiveMethodTest, NullableContractsApplyInsideStructMethods) {
     EXPECT_THROW(parse_methods("class Node { var x: int; } struct S { "
-        "func unsafe(n: Node?) -> int { return n.x; } }"), CompileError);
+        "} impl S { func unsafe(n: Node?) -> int { return n.x; } }"), CompileError);
 }
 
 TEST(RecursiveMethodTest, FloatingStructRecursionUsesNativeDoubleABI) {
-    const string definitions = "struct Sum { func value(n: int) -> double { "
+    const string definitions = "struct Sum { } impl Sum { func value(n: int) -> double { "
         "if(n == 0) { return 0.5; } return this.value(n - 1) + 0.5; } } ";
     EXPECT_EQ(run_methods_native(definitions +
         "func main() -> int { var s = Sum(); if(s.value(4) > 2.4) { return 42; } return 0; }"), 42);
@@ -118,7 +121,7 @@ TEST(RecursiveMethodTest, FloatingStructRecursionUsesNativeDoubleABI) {
 
 TEST(RecursiveMethodTest, ConstructorInsideMethodRestoresCallerReceiverAndBindings) {
     const string source = "struct S { var x: int; constructor(x: int) { this.x = x; } "
-        "func value(x: int) -> int { var other = S(x); return this.x + other.x + x; } } "
+        "} impl S { func value(x: int) -> int { var other = S(x); return this.x + other.x + x; } } "
         "func main() -> int { var s = S(3); return s.value(7); }";
     EXPECT_EQ(run_methods_vm(source), 17);
     EXPECT_EQ(run_methods_native(source), 17);
@@ -126,7 +129,7 @@ TEST(RecursiveMethodTest, ConstructorInsideMethodRestoresCallerReceiverAndBindin
 
 TEST(RecursiveMethodTest, MethodConstructorArgumentsUseOuterReceiver) {
     const string source = "struct S { var x: int; constructor(x: int) { this.x = x; } "
-        "func value() -> int { var other = S(this.x + 1); return this.x + other.x; } } "
+        "} impl S { func value() -> int { var other = S(this.x + 1); return this.x + other.x; } } "
         "func main() -> int { var s = S(3); return s.value(); }";
     EXPECT_EQ(run_methods_vm(source), 7);
     EXPECT_EQ(run_methods_native(source), 7);
@@ -135,23 +138,23 @@ TEST(RecursiveMethodTest, MethodConstructorArgumentsUseOuterReceiver) {
 TEST(RecursiveMethodTest, NativeClassMethodCanConstructIndependentLocalStruct) {
     EXPECT_EQ(run_methods_native("struct S { var x: int; constructor(x: int) { this.x = x; } } "
         "class C { var x: int; constructor(x: int) { this.x = x; } "
-        "func value() -> int { var s = S(7); return s.x + this.x; } } "
+        "} impl C { func value() -> int { var s = S(7); return s.x + this.x; } } "
         "func main() -> int { var c = C(3); return c.value(); }"), 10);
 }
 
 TEST(RecursiveMethodTest, VmRejectsUnsupportedImplicitFloatingRepresentations) {
-    EXPECT_THROW(run_methods_vm("struct S { func value() -> double { return 1; } } "
+    EXPECT_THROW(run_methods_vm("struct S { } impl S { func value() -> double { return 1; } } "
         "func main() { var s = S(); return s.value(); }"), CompileError);
-    EXPECT_THROW(run_methods_vm("struct S { func value(x: double) -> double { return x; } } "
+    EXPECT_THROW(run_methods_vm("struct S { } impl S { func value(x: double) -> double { return x; } } "
         "func main() { var s = S(); return s.value(1); }"), CompileError);
-    EXPECT_EQ(run_methods_native("struct S { func value(x: double) -> double { return x; } } "
+    EXPECT_EQ(run_methods_native("struct S { } impl S { func value(x: double) -> double { return x; } } "
         "func main() -> int { var s = S(); if(s.value(1) > 0.9) { return 42; } return 0; }"), 42);
 }
 
 TEST(RecursiveMethodTest, NativeReferenceReturnsTransferOwnership) {
     const string source = "class Node { var x: int; constructor(x: int) { this.x = x; } } "
         "struct S { var node: Node?; constructor(n: Node) { this.node = n; } "
-        "func get() -> Node? { return this.node; } } "
+        "} impl S { func get() -> Node? { return this.node; } } "
         "func main() -> int { var s = S(Node(7)); var n = s.get(); s.get(); "
         "if(n == null) { return 0; } return n.x; }";
     EXPECT_EQ(run_methods_native(source), 7);
@@ -179,9 +182,9 @@ TEST(NestedStructReceiverTest, DeepPathAndSiblingStorageBothBackends) {
 TEST(NestedStructReceiverTest, ThisFieldSelectsNestedReceiverBothBackends) {
     auto source = recursive_counter +
         "struct Branch { var padding: int; var selected: Counter; var sibling: Counter; "
-        "func run(n: int) -> int { return this.selected.factorial(n) + this.sibling.calls; } } "
+        "} impl Branch { func run(n: int) -> int { return this.selected.factorial(n) + this.sibling.calls; } } "
         "struct Root { var padding: int; var branch: Branch; var sibling: Counter; "
-        "func run(n: int) -> int { return this.branch.run(n) + this.sibling.calls; } } "
+        "} impl Root { func run(n: int) -> int { return this.branch.run(n) + this.sibling.calls; } } "
         "func main() -> int { var root = Root(); root.branch.sibling.calls = 3; root.sibling.calls = 5; "
         "var value = 7 + root.run(4); return value + root.branch.selected.calls; }";
     EXPECT_EQ(run_methods_vm(source), 43);
@@ -201,9 +204,9 @@ TEST(NestedStructReceiverTest, IndependentOuterValuesKeepIndependentNestedInstan
 TEST(NestedStructReceiverTest, ClassOwnedStructMethodsUseOriginalStorage) {
     EXPECT_EQ(run_methods_native(recursive_counter +
         "struct Branch { var padding: int; var selected: Counter; var sibling: Counter; "
-        "func run(n: int) -> int { return this.selected.factorial(n); } } "
+        "} impl Branch { func run(n: int) -> int { return this.selected.factorial(n); } } "
         "class Holder { var branch: Branch; var other: Branch; "
-        "func run(n: int) -> int { return this.branch.run(n); } } "
+        "} impl Holder { func run(n: int) -> int { return this.branch.run(n); } } "
         "func main() -> int { var h = Holder(); var alias = h; h.other.sibling.calls = 9; "
         "var result = alias.run(4); return result + h.branch.selected.calls + h.other.sibling.calls; }"), 37);
 }
@@ -225,7 +228,7 @@ TEST(NestedStructReceiverTest, InvalidNestedPathsFailBeforeExecution) {
 TEST(NestedStructReceiverTest, MethodLocalNestedStructCopyHasIndependentValueStorage) {
     auto source = recursive_counter +
         "struct Root { var padding: int; var inner: Counter; "
-        "func run() -> int { var copy: Counter = this.inner; "
+        "} impl Root { func run() -> int { var copy: Counter = this.inner; "
         "var value = copy.factorial(3); return value + copy.calls + this.inner.calls; } } "
         "func main() -> int { var root = Root(); return root.run(); }";
     EXPECT_EQ(run_methods_vm(source), 9);
@@ -234,7 +237,7 @@ TEST(NestedStructReceiverTest, MethodLocalNestedStructCopyHasIndependentValueSto
 
 TEST(NestedStructReceiverTest, FloatingRecursiveResultsKeepNestedReceiverType) {
     const string definitions =
-        "struct Fraction { func value(n: int) -> double { "
+        "struct Fraction { } impl Fraction { func value(n: int) -> double { "
         "if(n == 0) { return 0.5; } return this.value(n - 1) + 0.5; } } "
         "struct Box { var padding: int; var fraction: Fraction; } ";
     float expected = 3.0f; int bits;
@@ -248,7 +251,7 @@ TEST(NestedStructReceiverTest, FloatingRecursiveResultsKeepNestedReceiverType) {
 
 TEST(NestedStructReceiverTest, FirstLeafIsZeroBeforeRecursiveCall) {
     const string source =
-        "struct Counter { var calls: int; func total(n: int) -> int { "
+        "struct Counter { var calls: int; } impl Counter { func total(n: int) -> int { "
         "this.calls = this.calls + 1; if(n == 0) { return 0; } return n + this.total(n - 1); } } "
         "struct Inner { var counter: Counter; var sibling: int; } "
         "struct Outer { var inner: Inner; var other: Counter; } "
@@ -261,7 +264,7 @@ TEST(NestedStructReceiverTest, FirstLeafIsZeroBeforeRecursiveCall) {
 
 TEST(NestedStructReceiverTest, IntegralFloatingLiteralsRemainValidLlvmOperands) {
     const string source =
-        "struct Scale { func value(x: double) -> double { return x * 1.5; } } "
+        "struct Scale { } impl Scale { func value(x: double) -> double { return x * 1.5; } } "
         "struct Box { var scale: Scale; } func main() -> int { var b = Box(); "
         "if(b.scale.value(2.0) == 3.0) { return 42; } return 0; }";
     EXPECT_EQ(run_methods_vm(source), 42);

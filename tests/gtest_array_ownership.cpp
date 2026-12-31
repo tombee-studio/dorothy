@@ -111,6 +111,8 @@ void expect_clean(const string &source, int value) {
 const string kItem = "class Item { var id: int; constructor(id: int) { this.id = id; } }\n";
 const string kBag = kItem +
     "class Bag { var items: Array<Item>; constructor() { this.items = []; }\n"
+    "}\n"
+    "impl Bag {\n"
     "  func reset() -> int { this.items = []; return 0; } }\n"
     "func all(bag: Bag) -> Array<Item> { return bag.items; }\n";
 
@@ -210,16 +212,17 @@ TEST(ArrayOwnershipTest, NestedArraysOfInstances) {
     )", 7);
 }
 
-TEST(ArrayOwnershipTest, InheritedFields) {
+TEST(ArrayOwnershipTest, FieldsBehindAny) {
     expect_clean(kItem + R"(
-        class Base { var a: Array<int>; constructor() { this.a = [1]; } func total() -> int { return this.a.length; } }
-        class Mid: Base { var b: Array<string>; constructor() { super(); this.b = ["x"]; } }
-        class Leaf: Mid {
-            var c: Array<Item>;
-            constructor() { super(); this.c = [Item(1)]; this.a = [1, 2]; }
-            override func total() -> int { return this.a.length + this.b.length + this.c.length; }
+        trait Total { func total() -> int; }
+        class Base { var a: Array<int>; constructor() { this.a = [1]; } }
+        impl Total for Base { func total() -> int { return this.a.length; } }
+        class Leaf {
+            var base: Base; var b: Array<string>; var c: Array<Item>;
+            constructor() { this.base = Base(); this.b = ["x"]; this.c = [Item(1)]; this.base.a = [1, 2]; }
         }
-        func main() -> int { let x: Base = Leaf(); let y: Base = Mid(); return x.total() * 10 + y.total(); }
+        impl Total for Leaf { func total() -> int { return this.base.a.length + this.b.length + this.c.length; } }
+        func main() -> int { let x: any Total = Leaf(); let y: any Total = Base(); return x.total() * 10 + y.total(); }
     )", 41);
 }
 
@@ -241,7 +244,7 @@ TEST(ArrayOwnershipTest, TwoFieldsShareOneArray) {
 
 TEST(ArrayOwnershipTest, FieldReassignment) {
     expect_clean(R"(
-        class Q { var a: Array<int>; constructor() { this.a = []; } func reset() { this.a = []; } }
+        class Q { var a: Array<int>; constructor() { this.a = []; } } impl Q { func reset() { this.a = []; } }
         func main() -> int {
             var q: Q = Q();
             let old: Array<int> = q.a;
@@ -343,6 +346,8 @@ TEST(ArrayOwnershipTest, ReleaseDuringEvaluation) {
         class Q {
             var a: Array<int>;
             constructor() { this.a = [4, 5]; }
+        }
+        impl Q {
             func reset(n: int) -> int { this.a = [9]; return n; }
             func sum(x: Array<int>, n: int) -> int { return x[0] + n; }
         }
@@ -380,7 +385,7 @@ TEST(ArrayOwnershipTest, RemoveReleasesOnlyWhatItRemoved) {
 
 TEST(ArrayOwnershipTest, StructFields) {
     expect_clean(kItem + R"(
-        struct Inner { var a: Array<int>; constructor() { this.a = [1]; } func get() -> Array<int> { return this.a; } }
+        struct Inner { var a: Array<int>; constructor() { this.a = [1]; } } impl Inner { func get() -> Array<int> { return this.a; } }
         struct Pair { var b: Array<Item>; var n: int; constructor(b: Array<Item>) { while (b.length < 2) { b.push(Item(1)); } this.b = b; this.n = 1; } }
         class Holder { var inner: Inner; constructor() { this.inner.a = [1, 2]; } }
         func make() -> Inner { var p: Inner = Inner(); p.a.push(2); return p; }
@@ -403,6 +408,8 @@ TEST(ArrayOwnershipTest, StructFields) {
 const string kNode =
     "class Node { var id: int; var next: Node?; var tags: Array<int>;\n"
     "  constructor(id: int, next: Node?) { this.id = id; this.next = next; this.tags = [id]; }\n"
+    "}\n"
+    "impl Node {\n"
     "  func self() -> Node { return this; }\n"
     "  func child() -> Node { return Node(this.id + 1, this); }\n"
     "  func add(other: Node) -> int { return this.id + other.id; } }\n"
@@ -425,8 +432,8 @@ TEST(InstanceOwnershipTest, ReturnedInstances) {
 TEST(InstanceOwnershipTest, TemporaryArguments) {
     expect_clean(kNode + R"(
         class Base { var n: Node; constructor(n: Node) { this.n = n; } }
-        class Derived: Base { constructor(id: int) { super(Node(id, make(1))); } }
-        struct Box { var n: Node; constructor(n: Node) { var i: int = 0; while (i < 3) { i = i + 1; } this.n = n; } func with(o: Node) -> int { return o.id; } }
+        class Derived { var base: Base; constructor(id: int) { this.base = Base(Node(id, make(1))); } }
+        struct Box { var n: Node; constructor(n: Node) { var i: int = 0; while (i < 3) { i = i + 1; } this.n = n; } } impl Box { func with(o: Node) -> int { return o.id; } }
         func sum(var a: Node, b: Node) -> int { a = Node(a.id, b); return a.id + b.id; }
         func main() -> int {
             let keep: Node = Node(1, Node(2, make(3)));
@@ -434,7 +441,7 @@ TEST(InstanceOwnershipTest, TemporaryArguments) {
             var t: int = sum(make(1), Node(2, null)) + keep.add(make(5)) + Node(1, null).add(make(2));
             if (sum(make(1), make(1)) == 2) { t = t + 1; }
             while (sum(make(1), make(1)) == 3) { t = 0; }
-            return t + d.n.id;
+            return t + d.base.n.id;
         }
     )", 17);
 }
@@ -463,6 +470,8 @@ TEST(InstanceOwnershipTest, LiteralArgumentsAreNotFreedWhenOptimized) {
         calls += string("r.add(\"") + string(16, c) + "\", Item(1));\n";
     auto result = run(kItem +
         "class Names { var last: string; var total: int; constructor() { this.last = \"\"; this.total = 0; }\n"
+        "}\n"
+        "impl Names {\n"
         "  func add(name: string, item: Item) -> int { this.last = name; this.total = this.total + item.id; return 0; } }\n"
         "func main() -> int { var r: Names = Names();\n" + calls + "return r.total; }\n", "-O2");
     EXPECT_EQ(result.value, 16) << result.log;

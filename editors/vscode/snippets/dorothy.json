@@ -100,30 +100,16 @@
     ],
     "description": "Define a class with fields and a constructor"
   },
-  "Class Inheritance": {
-    "prefix": "class-extends",
+  "Implementation": {
+    "prefix": "impl",
     "body": [
-      "class ${1:ClassName}: ${2:BaseClass} {",
-      "\tvar ${3:field}: ${4:int};",
-      "",
-      "\tconstructor(${3:field}: ${4:int}) {",
-      "\t\tthis.${3:field} = ${3:field};",
+      "impl ${1:TypeName} {",
+      "\tfunc ${2:methodName}(${3:params}) -> ${4:int} {",
+      "\t\t${0}",
       "\t}",
-      "",
-      "\t${0}",
       "}"
     ],
-    "description": "Define a class extending a base class"
-  },
-  "Abstract Class": {
-    "prefix": "abstract-class",
-    "body": [
-      "abstract class ${1:ClassName} {",
-      "\tabstract func ${2:methodName}(${3:params}) -> ${4:int};",
-      "\t${0}",
-      "}"
-    ],
-    "description": "Define an abstract class"
+    "description": "Define methods of a class or struct"
   },
   "Structure Definition": {
     "prefix": "struct",
@@ -139,15 +125,6 @@
       "}"
     ],
     "description": "Define a struct with constructor"
-  },
-  "Override Method": {
-    "prefix": "override",
-    "body": [
-      "override func ${1:methodName}(${2:params}) -> ${3:string} {",
-      "\t${0}",
-      "}"
-    ],
-    "description": "Override a method from base class"
   },
   "If Statement": {
     "prefix": "if",

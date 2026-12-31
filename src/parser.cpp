@@ -98,6 +98,10 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
 
     // Pre-scan for forward references of struct and class names
     for (int i = 0; i < (int)tokens.size(); i++) {
+        if (tokens[i].type == Token::KW_ABSTRACT || tokens[i].type == Token::KW_OVERRIDE || tokens[i].type == Token::KW_SUPER)
+            throw ParseError(string("error[removed.keyword]: '") +
+                             (tokens[i].type == Token::KW_ABSTRACT ? "abstract" : tokens[i].type == Token::KW_OVERRIDE ? "override" : "super") +
+                             "' was removed; use 'trait' and 'impl'", tokens[i]);
         if (tokens[i].type == Token::KW_CLASS) {
             if (i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
                 string cname = tokens[i + 1].id;
@@ -114,20 +118,9 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
                 if (!_class_defs.count(tname)) {
                     ClassDefInfo tdef;
                     tdef.name = tname;
-                    tdef.is_abstract = tdef.is_trait = true;
+                    tdef.is_trait = true;
                     _class_defs[tname] = tdef;
                     g_class_defs[tname] = tdef;
-                }
-            }
-        } else if (tokens[i].type == Token::KW_ABSTRACT) {
-            if (i + 2 < (int)tokens.size() && tokens[i + 1].type == Token::KW_CLASS && tokens[i + 2].type == Token::TK_ID) {
-                string cname = tokens[i + 2].id;
-                if (!_class_defs.count(cname)) {
-                    ClassDefInfo cdef;
-                    cdef.name = cname;
-                    cdef.is_abstract = true;
-                    _class_defs[cname] = cdef;
-                    g_class_defs[cname] = cdef;
                 }
             }
         } else if (tokens[i].type == Token::KW_STRUCT) {
@@ -160,10 +153,7 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
             throw ParseError("error[spec.implementation]: a .spec.dorothy file cannot contain 'impl' or functions", tokens[_pos]);
         } else if (tokens[_pos].type == Token::KW_IMPL) {
             parse_impl(tokens);
-        } else if (tokens[_pos].type == Token::KW_CLASS ||
-                   (tokens[_pos].type == Token::KW_ABSTRACT &&
-                    _pos + 1 < (int)tokens.size() &&
-                    tokens[_pos + 1].type == Token::KW_CLASS)) {
+        } else if (tokens[_pos].type == Token::KW_CLASS) {
             parse_class_def(tokens);
         } else if (tokens[_pos].type == Token::KW_IMPORT &&
                    _pos + 1 < (int)tokens.size() &&
@@ -200,7 +190,6 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
 void Parser::reset() {
     _pos = 0;
     _current_class.clear();
-    _in_constructor = false;
     _struct_defs.clear();
     g_struct_defs.clear();
     _class_defs.clear();
@@ -369,36 +358,10 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
             auto body = parse_block(tokens);
             auto ci = new ConstructorInfo{params, body, params_decl};
             sdef.constructor = ci;
-        } else if (consume(tokens, Token::KW_FUNC).type != Token::NONE) {
-            Token name = consume(tokens, Token::TK_ID);
-            if (name.type == Token::NONE || sdef.methods.count(name.id))
-                throw ParseError("expected unique struct method name", tokens[_pos]);
-            auto params = parse_declargs(tokens);
-            for (auto param : params)
-                if (param->getType() == VarType::STRUCT)
-                    throw ParseError("struct method parameters must be primitive or reference types", tokens[_pos]);
-            TypeInfo result;
-            if (consume(tokens, Token::TK_ARROW).type != Token::NONE ||
-                consume(tokens, (Token::Type)':').type != Token::NONE) result = parse_type(tokens);
-            if (result.base_type == VarType::STRUCT)
-                throw ParseError("struct-valued method returns are not supported", tokens[_pos]);
-            auto body = parse_block(tokens);
-            if (!body) throw ParseError("expected struct method body", tokens[_pos]);
-            auto method = new MethodInfo();
-            method->location = name.location();
-            method->name = name.id; method->params = params; method->body = body;
-            method->ret_type = result.base_type; method->ret_type_name = result.type_name;
-            method->is_ret_nullable = result.is_nullable; method->class_name = struct_name;
-            method->ret_type_info = result;
-            sdef.methods[name.id] = method;
-            auto function = new Function(struct_name + "." + name.id, params, body,
-                                         result.base_type, result.type_name, true, result.is_nullable);
-            function->setReceiverStruct(struct_name);
-            function->setReturnTypeInfo(result);
-            function->location = method->location;
-            _functions.push_back(function);
+        } else if (tokens[_pos].type == Token::KW_FUNC) {
+            reject_method(tokens, struct_name);
         } else {
-            throw ParseError("expected field, constructor, or method in struct body", tokens[_pos]);
+            throw ParseError("expected field or constructor in struct body", tokens[_pos]);
         }
     }
 
@@ -410,12 +373,17 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
     _defined_types.insert(struct_name);
 }
 
+// Types hold data only: at `func` in the body of a class or struct.
+void Parser::reject_method(const vector<Token> &tokens, const string &type_name) {
+    if (tokens[_pos + 1].type == Token::KW_CONSTRUCTOR)
+        throw ParseError("constructors must not use the 'func' keyword; use 'constructor(...)' instead", tokens[_pos + 1]);
+    if (tokens[_pos + 1].id == type_name)
+        throw ParseError("constructors must be declared with 'constructor(...)', not 'func " + type_name + "(...)'", tokens[_pos + 1]);
+    throw ParseError("error[class.method]: method '" + tokens[_pos + 1].id + "' must be written in 'impl " + type_name + " { ... }'",
+                     tokens[_pos]);
+}
+
 void Parser::parse_class_def(vector<Token> &tokens) {
-    bool is_abstract = false;
-    if (tokens[_pos].type == Token::KW_ABSTRACT) {
-        is_abstract = true;
-        _pos++;
-    }
     Token class_tok = consume(tokens, Token::KW_CLASS);
     if (class_tok.type == Token::NONE)
         throw ParseError("expected 'class'", tokens[_pos]);
@@ -430,31 +398,11 @@ void Parser::parse_class_def(vector<Token> &tokens) {
 
     ClassDefInfo cdef;
     cdef.name = class_name;
-    cdef.is_abstract = is_abstract;
     cdef.location = name_tok.location();
 
-    // Inheritance: class A: B
-    if (consume(tokens, (Token::Type)':').type != Token::NONE) {
-        Token base_tok = consume(tokens, Token::TK_ID);
-        if (base_tok.type == Token::NONE)
-            throw ParseError("expected base class name after ':'", tokens[_pos]);
-        string base_name = base_tok.id;
-        if (!_class_defs.count(base_name))
-            throw ParseError("unknown base class: " + base_name, base_tok);
-        if (_class_defs[base_name].is_trait)
-            throw ParseError("'" + base_name + "' is a trait; write 'impl " + base_name + " for " + class_name + "' instead", base_tok);
-        cdef.base_class = base_name;
-        const auto &base_def = _class_defs[base_name];
-
-        // Inherit fields
-        cdef.fields = base_def.fields;
-
-        // Inherit vtable methods
-        cdef.vtable_methods = base_def.vtable_methods;
-        for (auto *m : cdef.vtable_methods) {
-            cdef.methods[m->name] = m;
-        }
-    }
+    if (tokens[_pos].type == (Token::Type)':')
+        throw ParseError("error[class.inheritance]: class '" + class_name + "' cannot inherit; use a trait and 'impl Trait for " +
+                         class_name + "'", tokens[_pos]);
 
     if (consume(tokens, (Token::Type)'{').type == Token::NONE)
         throw ParseError("expected '{' in class definition", tokens[_pos]);
@@ -517,121 +465,11 @@ void Parser::parse_class_def(vector<Token> &tokens) {
             vector<pair<string, VarType>> params;
             for (auto *d : params_decl)
                 params.push_back({d->getId(), d->getType()});
-            _in_constructor = true;
             auto body = parse_block(tokens);
-            _in_constructor = false;
             if (!body) throw ParseError("expected constructor body", tokens[_pos]);
             cdef.constructor = new ConstructorInfo{params, body, params_decl};
-        } else if (tokens[_pos].type == Token::KW_ABSTRACT) {
-            // abstract func mname(params): ret; OR abstract func mname(params) -> ret;
-            if (!is_abstract) {
-                throw ParseError("cannot declare abstract method in non-abstract class '" + class_name + "'", tokens[_pos]);
-            }
-            _pos++;
-            if (consume(tokens, Token::KW_FUNC).type == Token::NONE)
-                throw ParseError("expected 'func' after 'abstract'", tokens[_pos]);
-            Token mname = consume(tokens, Token::TK_ID);
-            if (mname.type == Token::NONE)
-                throw ParseError("expected method name", tokens[_pos]);
-            auto params_decl = parse_declargs(tokens);
-            VarType ret_type = VarType::LONG;
-            string ret_type_name = "";
-            bool is_ret_nullable = false;
-            TypeInfo ret_type_info;
-            if (consume(tokens, (Token::Type)':').type != Token::NONE ||
-                consume(tokens, Token::TK_ARROW).type != Token::NONE) {
-                ret_type_info = parse_return_type(tokens, ret_type, ret_type_name, is_ret_nullable);
-            }
-            if (consume(tokens, (Token::Type)';').type == Token::NONE)
-                throw ParseError("expected ';' after abstract method declaration", tokens[_pos]);
-
-            auto *minfo = new MethodInfo();
-            minfo->name = mname.id;
-            minfo->location = mname.location();
-            minfo->params = params_decl;
-            minfo->ret_type = ret_type;
-            minfo->ret_type_name = ret_type_name;
-            minfo->ret_type_info = ret_type_info;
-            minfo->is_ret_nullable = is_ret_nullable || ret_type == VarType::POINTER;
-            minfo->body = nullptr;
-            minfo->is_abstract = true;
-            minfo->is_override = false;
-            minfo->class_name = class_name;
-
-            int existing_vtable_idx = cdef.getMethodVtableIndex(mname.id);
-            if (existing_vtable_idx >= 0) {
-                minfo->vtable_index = existing_vtable_idx;
-                cdef.vtable_methods[existing_vtable_idx] = minfo;
-            } else {
-                minfo->vtable_index = (int)cdef.vtable_methods.size();
-                cdef.vtable_methods.push_back(minfo);
-            }
-            cdef.methods[mname.id] = minfo;
-        } else if (tokens[_pos].type == Token::KW_OVERRIDE || tokens[_pos].type == Token::KW_FUNC) {
-            bool is_override = (tokens[_pos].type == Token::KW_OVERRIDE);
-            if (is_override) {
-                _pos++;
-            }
-            if (consume(tokens, Token::KW_FUNC).type == Token::NONE)
-                throw ParseError("expected 'func' in method declaration", tokens[_pos]);
-            if (tokens[_pos].type == Token::KW_CONSTRUCTOR) {
-                throw ParseError("constructors must not use the 'func' keyword; use 'constructor(...)' instead", tokens[_pos]);
-            }
-            Token mname = consume(tokens, Token::TK_ID);
-            if (mname.type == Token::NONE)
-                throw ParseError("expected method name", tokens[_pos]);
-            if (mname.id == class_name) {
-                throw ParseError("constructors must be declared with 'constructor(...)', not 'func " + class_name + "(...)'", mname);
-            }
-            auto params_decl = parse_declargs(tokens);
-            VarType ret_type = VarType::LONG;
-            string ret_type_name = "";
-            bool is_ret_nullable = false;
-            TypeInfo ret_type_info;
-            if (consume(tokens, (Token::Type)':').type != Token::NONE ||
-                consume(tokens, Token::TK_ARROW).type != Token::NONE) {
-                ret_type_info = parse_return_type(tokens, ret_type, ret_type_name, is_ret_nullable);
-            }
-            auto body = parse_block(tokens);
-
-            int existing_vtable_idx = cdef.getMethodVtableIndex(mname.id);
-            if (is_override && existing_vtable_idx < 0) {
-                throw ParseError("method '" + mname.id + "' marked override does not override any base class method", mname);
-            }
-            if (existing_vtable_idx >= 0) {
-                auto inherited = cdef.vtable_methods[existing_vtable_idx];
-                if ((inherited->ret_type == VarType::POINTER) != (ret_type == VarType::POINTER))
-                    throw ParseError("override must preserve the pointer return ABI", mname);
-                if (is_float_type(inherited->ret_type) != is_float_type(ret_type))
-                    throw ParseError("override must preserve the floating-point return ABI", mname);
-                if (inherited->params.size() == params_decl.size()) {
-                    for (size_t i = 0; i < params_decl.size(); ++i)
-                        if (llvm_type_str(inherited->params[i]->getType()) != llvm_type_str(params_decl[i]->getType()))
-                            throw ParseError("override must preserve parameter ABI types", mname);
-                }
-            }
-
-            auto *minfo = new MethodInfo();
-            minfo->name = mname.id;
-            minfo->location = mname.location();
-            minfo->params = params_decl;
-            minfo->ret_type = ret_type;
-            minfo->ret_type_name = ret_type_name;
-            minfo->ret_type_info = ret_type_info;
-            minfo->is_ret_nullable = is_ret_nullable || ret_type == VarType::POINTER;
-            minfo->body = body;
-            minfo->is_abstract = false;
-            minfo->is_override = is_override || (existing_vtable_idx >= 0);
-            minfo->class_name = class_name;
-
-            if (existing_vtable_idx >= 0) {
-                minfo->vtable_index = existing_vtable_idx;
-                cdef.vtable_methods[existing_vtable_idx] = minfo;
-            } else {
-                minfo->vtable_index = (int)cdef.vtable_methods.size();
-                cdef.vtable_methods.push_back(minfo);
-            }
-            cdef.methods[mname.id] = minfo;
+        } else if (tokens[_pos].type == Token::KW_FUNC) {
+            reject_method(tokens, class_name);
         } else {
             throw ParseError("unexpected token in class body", tokens[_pos]);
         }
@@ -639,15 +477,6 @@ void Parser::parse_class_def(vector<Token> &tokens) {
 
     if (consume(tokens, (Token::Type)'}').type == Token::NONE)
         throw ParseError("expected '}' to close class", tokens[_pos]);
-
-    // Validation: Concrete class must implement all abstract methods
-    if (!cdef.is_abstract) {
-        for (auto *m : cdef.vtable_methods) {
-            if (m->is_abstract) {
-                throw ParseError("class '" + class_name + "' must implement abstract method '" + m->name + "'", name_tok);
-            }
-        }
-    }
 
     _class_defs[class_name] = cdef;
     g_class_defs[class_name] = cdef;
@@ -721,7 +550,7 @@ void Parser::parse_trait_def(vector<Token> &tokens) {
 
     ClassDefInfo tdef;
     tdef.name = name.id;
-    tdef.is_abstract = tdef.is_trait = true;
+    tdef.is_trait = true;
     tdef.location = name.location();
     auto &methods = _traits[name.id];
     while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
@@ -738,7 +567,6 @@ void Parser::parse_trait_def(vector<Token> &tokens) {
             throw ParseError("error[impl.duplicate_method]: '" + method->name + "' is already declared in trait " +
                              name.id + " at " + tdef.methods[method->name]->location, at);
         if (has_body) tdef.trait_defaults.push_back(new MethodInfo(*method));
-        method->is_abstract = true;
         method->body = nullptr;
         tdef.methods[method->name] = method;
         methods.push_back({method, has_body ? method_tokens : vector<Token>()});
@@ -829,13 +657,6 @@ void Parser::resolve_impls() {
         bool is_struct = _struct_defs.count(type_name) > 0;
         if (!_defined_types.count(type_name) || (!is_struct && _class_defs[type_name].is_trait))
             throw ParseError("error[impl.unknown_type]: '" + type_name + "' is not a class or struct", impl.type);
-        if (!is_struct) {
-            bool inherits = !_class_defs[type_name].base_class.empty() || _class_defs[type_name].is_abstract;
-            for (auto &entry : _class_defs) inherits = inherits || entry.second.base_class == type_name;
-            if (inherits)
-                throw ParseError("error[impl.inheritance]: '" + type_name +
-                                 "' uses inheritance, which cannot be combined with impl", impl.type);
-        }
         if (impl.trait.type == Token::NONE) {
             for (auto &method : impl.methods) add_method(parse_tokens(method, type_name), method[0]);
             continue;
@@ -1698,9 +1519,6 @@ Expression *Parser::parse_class_init(vector<Token> &tokens) {
     string class_name = tokens[_pos].id;
     if (_class_defs[class_name].is_trait)
         throw ParseError("cannot create an instance of trait '" + class_name + "'", tokens[_pos]);
-    if (_class_defs[class_name].is_abstract) {
-        throw ParseError("cannot instantiate abstract class '" + class_name + "'", tokens[_pos]);
-    }
     string location = tokens[_pos].location();
     _pos += 2;  // consume ClassName and (
     vector<Expression *> args;
@@ -1839,22 +1657,6 @@ Expression *Parser::parse_term(vector<Token> &tokens) {
     Token token;
     Expression *exp;
     if (_clause && (exp = parse_clause_name(tokens))) return exp;
-    if (consume(tokens, Token::KW_SUPER).type != Token::NONE) {
-        if (_current_class.empty() || _class_defs.at(_current_class).base_class.empty())
-            throw ParseError("super requires a derived class body", tokens[_pos]);
-        string base = _class_defs.at(_current_class).base_class;
-        if (tokens[_pos].type == (Token::Type)'(') {
-            if (!_in_constructor)
-                throw ParseError("super(...) is only valid in a constructor", tokens[_pos]);
-            return new SuperConstructorExp(base, parse_arg(tokens));
-        }
-        if (consume(tokens, (Token::Type)'.').type == Token::NONE)
-            throw ParseError("expected '(' or '.' after super", tokens[_pos]);
-        Token name = consume(tokens, Token::TK_ID);
-        if (name.type == Token::NONE)
-            throw ParseError("expected method name after super.", tokens[_pos]);
-        return new CallMethodExp(new SuperExpr(base), name.id, parse_arg(tokens));
-    }
     if (consume(tokens, Token::KW_POINTER).type != Token::NONE) {
         if (consume(tokens, (Token::Type)'.').type == Token::NONE ||
             consume(tokens, Token::KW_NULL).type == Token::NONE)

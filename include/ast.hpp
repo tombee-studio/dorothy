@@ -76,8 +76,6 @@ struct MethodInfo {
   TypeInfo ret_type_info; // full return type (element type for arrays)
   bool is_ret_nullable = false;
   Statement *body = nullptr;
-  bool is_abstract = false;
-  bool is_override = false;
   int vtable_index = -1;
   string class_name;
   string location; // "file:line:column" of the declaration, or ""
@@ -88,9 +86,7 @@ struct MethodInfo {
 
 struct ClassDefInfo {
   string name;
-  string base_class;
-  bool is_abstract = false;
-  // A trait is stored as an abstract class without fields: a value of type
+  // A trait is stored as a class without fields: a value of type
   // `any Trait` is a class reference whose static type is the trait.
   bool is_trait = false;
   string location;
@@ -133,18 +129,6 @@ inline bool is_trait_name(const string &name) {
 }
 extern string g_this_class;
 extern map<string, string> g_var_class_types;
-
-inline bool is_subclass_of(const string &derived, const string &base,
-                           const map<string, ClassDefInfo> &defs) {
-  if (derived == base)
-    return true;
-  auto it = defs.find(derived);
-  if (it == defs.end())
-    return false;
-  if (it->second.base_class.empty())
-    return false;
-  return is_subclass_of(it->second.base_class, base, defs);
-}
 
 class CompileError : public std::runtime_error {
 public:
@@ -1117,34 +1101,6 @@ public:
     static string this_key = "$this";
     return this_key;
   }
-};
-
-// Lexically bound base receiver, used only by super.method(...).
-class SuperExpr : public ThisExpr {
-  string _base_class;
-public:
-  explicit SuperExpr(string base_class) : _base_class(std::move(base_class)) {}
-  const string &getBaseClass() const { return _base_class; }
-  void print(ostream &os, int) override { os << "super"; }
-};
-
-class SuperConstructorExp : public Expression {
-  string _base_class;
-  vector<Expression *> _args;
-public:
-  const string &getBaseClass() const { return _base_class; }
-  const vector<Expression *> &getArgs() const { return _args; }
-  SuperConstructorExp(string base_class, vector<Expression *> args)
-      : _base_class(std::move(base_class)), _args(std::move(args)) {}
-  void print(ostream &, int) override;
-  void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
-    throw CompileError("classes are only supported in LLVM target");
-  }
-  void lcompile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
-    throw CompileError("super constructor call is not assignable");
-  }
-  string llvm_rval(LLVMGenCtx &) override;
-  void collect_strings(LLVMGenCtx &) override;
 };
 
 // ===== Class expression and statement nodes =====

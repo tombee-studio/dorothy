@@ -82,6 +82,8 @@ string plain_error(const string &source) {
 TEST(LogicalTest, ShortCircuitOnBothBackends) {
     const string source = R"(
 struct Log { var n: int; constructor() { this.n = 0; }
+}
+impl Log {
     func hit(value: int) -> int { this.n = this.n + 1; return value; } }
 func main() -> int {
     var l: Log = Log();
@@ -160,7 +162,6 @@ TEST(SpecTest, SignaturesAndMissingImplementations) {
     expect_error(kData + "spec Account { } spec Account { }", kImpl, "error[spec.duplicate]");
     expect_error(kData + "spec Other { func area() -> int; }", "impl Shape for Other { func area() -> int { return 1; } }",
                  "error[spec.trait_method]");
-    expect_error("spec A { }", "class B { } class A: B { }", "error[spec.inheritance]");
 }
 
 TEST(SpecTest, UsesOnly) {

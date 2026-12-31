@@ -136,6 +136,8 @@ TEST(NullSafetyTest, ParseNullableFieldAndMethod) {
         "class Node {\n"
         "    var next: Node?;\n"
         "    var val: int;\n"
+        "}\n"
+        "impl Node {\n"
         "    func getNext(): Node? {\n"
         "        return this.next;\n"
         "    }\n"
@@ -356,6 +358,8 @@ TEST(NullSafetyTest, CompileRejectsNullPointerMethodCall) {
     EXPECT_THROW(llvm_emit_ir(
         "class Calculator {\n"
         "    var total: int;\n"
+        "}\n"
+        "impl Calculator {\n"
         "    func add(a: int): int {\n"
         "        return this.total + a;\n"
         "    }\n"
@@ -375,7 +379,7 @@ static void check_source(const std::string &source) {
 
 static const std::string null_node =
     "class Node { var x: int; var next: Node?; "
-    "func value() -> int { return this.x; } } ";
+    "} impl Node { func value() -> int { return this.x; } } ";
 
 TEST(StaticNullSafetyTest, RejectsNestedUnsafeExpressions) {
     for (const auto &code : {
@@ -426,7 +430,7 @@ TEST(StaticNullSafetyTest, ChecksArgumentsAndReturnContracts) {
         "func f() -> Node { return null; }",
         "func f(flag: int) -> Node { if(flag) { return Node(); } }",
         "class Holder { constructor(n: Node) {} } func f(n: Node?) -> int { var h = Holder(n); return 0; }",
-        "class Holder { func set(n: Node) -> int { return n.x; } } func f(n: Node?) -> int { var h = Holder(); return h.set(n); }",
+        "class Holder { } impl Holder { func set(n: Node) -> int { return n.x; } } func f(n: Node?) -> int { var h = Holder(); return h.set(n); }",
         "func maybe() -> Node? { return null; } func f() -> int { var n = maybe(); return n.x; }",
         "func f(n: Node?) -> int { var sure: Node = n; return 0; }",
         "func f() -> int { var n: Node? = 0; return 0; }"})
@@ -436,7 +440,7 @@ TEST(StaticNullSafetyTest, ChecksArgumentsAndReturnContracts) {
 }
 
 TEST(StaticNullSafetyTest, FieldsAndAliasingRequireFreshProofs) {
-    const std::string box = null_node + "class Box { var node: Node?; func clear() { this.node = null; } } ";
+    const std::string box = null_node + "class Box { var node: Node?; } impl Box { func clear() { this.node = null; } } ";
     EXPECT_THROW(check_source(box +
         "func f(b: Box) -> int { if(b.node != null) { b.clear(); return b.node.x; } return 0; }"), CompileError);
     EXPECT_THROW(check_source(box +
@@ -451,11 +455,11 @@ TEST(StaticNullSafetyTest, ChecksConstructorsAndThisEscape) {
         "class Box { var node: Node; constructor(flag: int) { if(flag) { this.node = Node(); } } }",
         "class Box { var node: Node; constructor() { this.node.x = 1; this.node = Node(); } }",
         "class Box { var node: Node; constructor() { var self = this; this.node = Node(); } }",
-        "class Box { var node: Node; constructor() { this.fill(); } func fill() { this.node = Node(); } }"})
+        "class Box { var node: Node; constructor() { this.fill(); } } impl Box { func fill() { this.node = Node(); } }"})
         EXPECT_THROW(check_source(null_node + code), CompileError) << code;
     EXPECT_NO_THROW(check_source(null_node +
         "class Box { var node: Node; constructor(n: Node) { this.node = n; } } "
-        "class Child: Box { constructor(n: Node) { super(n); } }"));
+        "class Child { var box: Box; constructor(n: Node) { this.box = Box(n); } }"));
 }
 
 TEST(StaticNullSafetyTest, ChecksArrayElementsAndMutableVariance) {
@@ -470,19 +474,18 @@ TEST(StaticNullSafetyTest, ChecksArrayElementsAndMutableVariance) {
         "func f() -> int { var a: Array<Node?> = [null]; var n = a[0]; if(n == null) { return 0; } return n.x; }"));
 }
 
-TEST(StaticNullSafetyTest, OverridesPreserveNullContracts) {
+TEST(StaticNullSafetyTest, ImplsPreserveNullContracts) {
     EXPECT_THROW(check_source(null_node +
-        "class A { func get() -> Node { return Node(); } } "
-        "class B: A { override func get() -> Node? { return null; } }"), CompileError);
+        "trait A { func get() -> Node; } class B { } "
+        "impl A for B { func get() -> Node? { return null; } }"), ParseError);
     EXPECT_THROW(check_source(null_node +
-        "class A { func put(n: Node?) {} } class B: A { override func put(n: Node) {} }"), CompileError);
+        "trait A { func put(n: Node?); } class B { } impl A for B { func put(n: Node) {} }"), ParseError);
 }
 
 TEST(StaticNullSafetyTest, RejectsVirtualDispatchDuringConstruction) {
     EXPECT_THROW(check_source(null_node +
-        "class A { constructor() { this.ready(); } func ready() {} } "
-        "class B: A { var node: Node; constructor() { super(); this.node = Node(); } "
-        "override func ready() { this.node.x = 1; } }"), CompileError);
+        "trait Ready { func ready(); } class A { var node: Node; constructor() { this.ready(); this.node = Node(); } } "
+        "impl Ready for A { func ready() { this.node.x = 1; } }"), CompileError);
 }
 
 TEST(StaticNullSafetyTest, NestedStructReferencesMustBeInitialized) {
@@ -503,7 +506,7 @@ TEST(StaticNullSafetyTest, RejectsMissingReferenceArguments) {
     EXPECT_THROW(check_source(null_node +
         "class Box { constructor(n: Node) {} } func main() -> int { var b = Box(); return 0; }"), CompileError);
     EXPECT_THROW(check_source(null_node +
-        "class Box { func need(n: Node) -> int { return n.x; } } func main() -> int { var b = Box(); return b.need(); }"), CompileError);
+        "class Box { } impl Box { func need(n: Node) -> int { return n.x; } } func main() -> int { var b = Box(); return b.need(); }"), CompileError);
 }
 
 TEST(StaticNullSafetyTest, EmptyArrayAliasCannotEraseElementContracts) {
@@ -533,17 +536,17 @@ TEST(StaticNullSafetyTest, NativeNullableArrayGuard) {
 
 TEST(StaticNullSafetyTest, NativeNullableConstructorParameterAndMethodReturn) {
     EXPECT_EQ(run_llvm(
-        "class Node { var x: int; constructor(x: int) { this.x = x; } func value() -> int { return this.x; } } "
+        "class Node { var x: int; constructor(x: int) { this.x = x; } } impl Node { func value() -> int { return this.x; } } "
         "class Box { var node: Node?; var copied: int; constructor(n: Node?) { this.node = n; "
-        "if(n != null) { this.copied = n.value(); } } func get() -> Node? { return this.node; } } "
+        "if(n != null) { this.copied = n.value(); } } } impl Box { func get() -> Node? { return this.node; } } "
         "func main() -> int { var b = Box(Node(21)); var n = b.get(); "
         "if(n == null) { return 0; } return n.x + b.copied; }"), 42);
 }
 
-TEST(StaticNullSafetyTest, NonNullFieldsAndSuperArgumentsRejectNullableValues) {
+TEST(StaticNullSafetyTest, NonNullFieldsAndConstructorArgumentsRejectNullableValues) {
     EXPECT_THROW(check_source(null_node +
         "class Box { var node: Node; constructor(n: Node) { this.node = n; } } "
         "func f(b: Box, n: Node?) { b.node = n; }"), CompileError);
     EXPECT_THROW(check_source(null_node +
-        "class Box { constructor(n: Node) {} } class Child: Box { constructor(n: Node?) { super(n); } }"), CompileError);
+        "class Box { constructor(n: Node) {} } class Child { var box: Box; constructor(n: Node?) { this.box = Box(n); } }"), CompileError);
 }

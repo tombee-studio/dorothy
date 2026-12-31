@@ -1,18 +1,23 @@
 // Dorothy Class System Demo:
-// - Class definitions & constructor
+// - Class definitions & constructor (data)
+// - Methods in `impl` blocks (behaviour)
 // - Reference semantics (pass-by-reference)
-// - Inheritance (class A: B)
-// - Abstract classes & methods (abstract class, abstract func)
-// - Method override & dynamic polymorphism (override func)
+// - Traits (trait, impl Trait for Class)
+// - Dynamic dispatch (any Trait) and getting the class back (as)
 
 import "stdio.h";
 
-abstract class Shape {
-    abstract func area() -> int;
-    abstract func describe();
+trait Shape {
+    func area() -> int;
+    func describe();
+
+    // A default: classes get it without writing it.
+    func isLargerThan(limit: int) -> int {
+        return this.area() > limit;
+    }
 }
 
-class Rectangle: Shape {
+class Rectangle {
     var width: int;
     var height: int;
 
@@ -20,29 +25,33 @@ class Rectangle: Shape {
         this.width = w;
         this.height = h;
     }
+}
 
-    override func area() -> int {
+impl Shape for Rectangle {
+    func area() -> int {
         return this.width * this.height;
     }
 
-    override func describe() {
+    func describe() {
         let msg: string = "Rectangle(w=%d, h=%d, area=%d)\n";
         printf(msg, this.width, this.height, this.area());
     }
 }
 
-class Square: Shape {
+class Square {
     var side: int;
 
     constructor(s: int) {
         this.side = s;
     }
+}
 
-    override func area() -> int {
+impl Shape for Square {
+    func area() -> int {
         return this.side * this.side;
     }
 
-    override func describe() {
+    func describe() {
         let msg: string = "Square(side=%d, area=%d)\n";
         printf(msg, this.side, this.area());
     }
@@ -54,7 +63,9 @@ class Counter {
     constructor(initial: int) {
         this.count = initial;
     }
+}
 
+impl Counter {
     func increment(delta: int) {
         this.count = this.count + delta;
     }
@@ -69,8 +80,15 @@ func modifyCounter(c: Counter, addVal: int) {
     c.increment(addVal);
 }
 
-func printShapeInfo(s: Shape) {
+func printShapeInfo(s: any Shape) {
     s.describe();
+    if (s.isLargerThan(30)) {
+        printf("  larger than 30\n");
+    }
+    let square: Square? = s as Square;
+    if (square != null) {
+        printf("  a square with side %d\n", square.side);
+    }
 }
 
 func main() -> int {
@@ -93,8 +111,8 @@ func main() -> int {
     let msg_mod: string = "After modifyCounter(c1, 20) -> c1: %d, c2: %d\n\n";
     printf(msg_mod, c1.getCount(), c2.getCount());
 
-    // 2. Inheritance & Polymorphism Demo
-    let sec2: string = "--- 2. Inheritance & Polymorphism ---\n";
+    // 2. Traits & dynamic dispatch demo
+    let sec2: string = "--- 2. Traits & Dynamic Dispatch ---\n";
     printf(sec2);
     let rect: Rectangle = Rectangle(6, 7);
     let sq: Square = Square(5);

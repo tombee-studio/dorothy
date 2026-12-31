@@ -1,6 +1,6 @@
 # class・impl・trait 仕様書
 
-- 状態: 草案。9.3 の段階1（`trait`、`impl`、`any`、`as`）まで実装済み。Glinda と Munchkin は移行済み
+- 状態: 草案。実装済み。継承と `class` 内のメソッドは廃止した
 - 対象: Dorothy 言語コア
 - 範囲外: `spec` ブロック（[spec 仕様書](spec-block.md)で定める）、ジェネリックな関数と型、アクセス修飾子
 
@@ -111,7 +111,7 @@ CastExpr     = PostfixExpr [ "as" ID ] ;
 
 ### 4.2 コンストラクタ
 
-コンストラクタの規則は、継承に関するものを除き現行と同じとする。
+コンストラクタの規則は、継承に関するものを除き従来と同じとする。
 
 - 呼び出しは `Square(10)` と書く。
 - 非 null の参照フィールドは、すべての終了経路で初期化しなければならない。
@@ -235,7 +235,6 @@ if (square != null) {
 | `removed.keyword` | `abstract`、`override`、`super` を使った |
 | `impl.unknown_type` | 対象が `class` でも `struct` でもない |
 | `impl.unknown_trait` | `for` の前の名前が trait ではない |
-| `impl.inheritance` | 継承を使う `class` か `abstract class` に `impl` を書いた（9.3 の移行期間だけ） |
 | `impl.member` | `impl` にフィールド、`constructor`、本体のない `func` がある |
 | `impl.duplicate_trait` | 同じ trait と型の `impl` が複数ある |
 | `impl.duplicate_method` | 1つの型に同名のメソッドが複数ある |
@@ -324,12 +323,7 @@ Glinda と Munchkin は、次のとおり移行した。
 
 ### 9.3 段階
 
-1. `trait`、`impl`、`any`、`as` を追加する。`class` 内の `func` と継承は、まだ使える。
-2. `class` 内の `func`、継承、`abstract`、`override`、`super` を警告にする。
-3. フレームワーク、例、テストを書き換える。
-4. 警告をエラーに変える。
-
-段階1から3の間、継承を使う `class` への `impl` は認めない。古い規則と新しい規則の組み合わせを定義せずに済ませるためである。
+移行は完了した。`class` と `struct` の本体の `func`、継承、`abstract`、`override`、`super` は、7章のエラーになる。
 
 ## 10. 今回は決めないこと
 

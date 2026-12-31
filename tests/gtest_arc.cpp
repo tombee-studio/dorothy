@@ -465,7 +465,7 @@ TEST(ArcTest, WeakRequiresNullableClassField) {
         "func main() -> int { return 0; }\n");
     expect_parse_error(
         "class A {\n"
-        "    weak func f() {}\n"
+        "    weak } impl A { func f() {}\n"
         "}\n"
         "func main() -> int { return 0; }\n");
 }

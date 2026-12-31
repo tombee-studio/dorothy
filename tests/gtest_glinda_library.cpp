@@ -24,6 +24,8 @@ import "frameworks/glinda/math.dorothy";
 class Check {
     var math: GlindaMath; var failed: int;
     constructor() { this.math = GlindaMath(); this.failed = 0; }
+}
+impl Check {
     func near(id: int, got: double, want: double) {
         let scale: double = this.math.max(1.0, this.math.abs(want));
         if (this.math.abs(got - want) > (scale * 0.000000001)) {

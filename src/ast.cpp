@@ -1376,9 +1376,7 @@ void CallMethodSt::compile(vector<Code>& codes, map<string, int>& vars,
 
 void ClassDef::print(ostream& os, int tab) {
     Node::addTab(os, tab);
-    if (_info.is_abstract) os << "abstract ";
     os << "class " << _info.name;
-    if (!_info.base_class.empty()) os << ": " << _info.base_class;
     os << " {" << endl;
     for (auto& f : _info.fields) {
         Node::addTab(os, tab + 1);
@@ -1416,15 +1414,6 @@ void ArrayLiteralExp::collect_strings(LLVMGenCtx& ctx) {
 }
 
 
-
-void SuperConstructorExp::print(ostream &os, int tab) {
-    os << "super(";
-    for (int i = 0; i < (int)_args.size(); ++i) {
-        if (i) os << ", ";
-        _args[i]->print(os, tab);
-    }
-    os << ")";
-}
 
 void AsExp::print(ostream &os, int tab) {
     _value->print(os, tab);

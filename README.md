@@ -218,7 +218,8 @@ return values, and array elements. A nullable result cannot be assigned or passe
 to a non-null type without a proof that it is non-null.
 
 ```dorothy
-class Player {
+class Player { }
+impl Player {
     func score() -> int { return 42; }
 }
 func score(player: Player?) -> int {
@@ -250,11 +251,10 @@ if (player != null) {
 ```
 
 Every non-null reference field must be initialized on every constructor exit
-path, including reference fields nested inside value structs. Parent fields are
-initialized by an explicit `super(...)` call or explicit assignments. Constructors
-cannot expose a class's `this` or call instance methods (including
-`super.method(...)`): a subclass may still have uninitialized fields. Overrides cannot weaken non-null return guarantees or
-require non-null arguments where the parent accepts nullable arguments.
+path, including reference fields nested inside value structs. Constructors
+cannot expose a class's `this` or call instance methods, because fields may
+still be uninitialized. The signature of an `impl` method must match its trait,
+including which references are nullable.
 
 Mutable arrays preserve element nullability: `Array<Player>` and `Array<Player?>`
 cannot alias through an implicit conversion. Capture nullable elements in a local
@@ -269,43 +269,47 @@ the LLVM target.
 
 ---
 
-### Classes & Object-Oriented Programming
+### Classes, `impl` and Traits
 
-Dorothy provides a full class-based OOP system with Automatic Reference Counting (ARC) memory management:
+A class holds data. Its methods are written in `impl` blocks, and types share behaviour through traits. Memory is managed by Automatic Reference Counting (ARC):
 
-- **Classes & Constructors**: `class Name { ... constructor(...) { ... } }`
-- **Inheritance & Polymorphism**: `class Dog: Animal { override func speak() { ... } }`
-- **Abstract Classes**: `abstract class Shape { abstract func area() -> int; }`
+- **Classes & Constructors**: `class Name { var ...; constructor(...) { ... } }`
+- **Methods**: `impl Name { func ... }`
+- **Traits & Dynamic Dispatch**: `trait Speaks { func speak(); }`, `impl Speaks for Dog { ... }`, `any Speaks`
 - **Reference Semantics**: Objects are passed by reference and automatically cleaned up when references reach zero.
 
 ```dorothy
 import "stdio.h";
 
-abstract class Animal {
-    abstract func speak();
+trait Animal {
+    func speak();
 }
 
-class Dog: Animal {
+class Dog {
     var name: string;
     constructor(name: string) {
         this.name = name;
     }
+}
 
-    override func speak() {
+impl Animal for Dog {
+    func speak() {
         printf("%s says: Woof!\n", this.name);
     }
 }
 
 func main() {
-    let dog: Animal = Dog("Pochi");
+    let dog: any Animal = Dog("Pochi");
     dog.speak();
     return 0;
 }
 ```
 
+There is no inheritance: `class A: B`, `abstract`, `override`, `super`, and methods inside a `class` or `struct` body are errors. To share data, hold it in a field and call its methods.
+
 #### Behaviour with `impl` and `trait`
 
-Methods can be written outside the class or struct, in `impl` blocks. A `trait` lists methods that several types provide; a method with a body is a default that an `impl` may replace. Declarations can be in any order and in different files.
+Methods are written outside the class or struct, in `impl` blocks. A `trait` lists methods that several types provide; a method with a body is a default that an `impl` may replace. Declarations can be in any order and in different files.
 
 ```dorothy
 class Square {
@@ -330,7 +334,6 @@ func report(shape: any Shape) {                 // any class that implements Sha
 
 - `any Trait` holds a class instance and calls its implementation at run time. Structs can implement traits, but cannot be converted to `any`.
 - `any` and `as` need the LLVM target. `impl` blocks for structs also run on the VM.
-- Classes that use inheritance cannot have `impl` blocks. Inheritance is going to be replaced by traits.
 
 See [example/trait_demo.dorothy](example/trait_demo.dorothy) and the [specification](docs/spec/class-impl-trait.md) (in Japanese).
 
@@ -412,6 +415,8 @@ struct receivers and recursive calls through those receivers.
 ```dorothy
 struct Counter {
     var value: int;
+}
+impl Counter {
     func add(amount: int) -> int {
         this.value = this.value + amount;
         return this.value;
@@ -419,6 +424,8 @@ struct Counter {
 }
 struct Container {
     var counter: Counter;
+}
+impl Container {
     func add(amount: int) -> int { return this.counter.add(amount); }
 }
 func main() -> int {
@@ -431,9 +438,7 @@ LLVM also supports mixed paths through class and struct fields. Classes own
 backing storage for their struct fields; nested struct methods mutate that
 storage directly. Whole struct fields inside classes cannot be assigned or
 copied as values; copy their individual fields instead. Class-valued leaves
-copied into local class references retain normal ARC ownership. Nested class
-receivers keep their inherited methods and lexical `super` behavior. As with
-other class features, paths containing class instances require LLVM.
+copied into local class references retain normal ARC ownership. As with other class features, paths containing class instances require LLVM.
 
 Nullable receivers must be proved non-null before use. Missing fields or
 methods, primitive receivers, and incorrect argument counts are compile errors.
@@ -702,42 +707,9 @@ dorothy/
 MIT License
 
 
-### Calling the base class with `super`
-
-In a derived constructor, `super(...)` calls the immediate base class constructor
-on the same instance. In a derived constructor or method, `super.method(...)`
-calls the parent's implementation directly, bypassing the instance's vtable.
-Inherited implementations are resolved to the class that defines them. Floating-point
-methods preserve their fractional return values through both virtual and `super`
-calls; `float` and `double` method results use the canonical `double` computation
-type. Virtual
-calls made by the parent implementation still dispatch on the original instance.
-
-```dorothy
-class Base {
-    var x: int;
-    constructor(x: int) { this.x = x; }
-    func value() -> int { return this.x; }
-}
-class Child: Base {
-    constructor(x: int) { super(x); }
-    override func value() -> int { return super.value() + 1; }
-}
-func main() -> int {
-    var child = Child(10);
-    return child.value();
-}
-```
-
-Both forms require matching argument counts. A parent without a constructor
-accepts only `super()`, which does nothing. Parent construction is explicit;
-`super(...)` is not inserted automatically. Calling an abstract parent method
-or using `super` outside a derived class is an error. Classes, including `super`,
-use the LLVM target (`--emit-llvm` or `--target`); the VM does not support classes.
-
 ### Recursive struct methods
 
-Structs can define instance methods with `func`. Calls use runtime call frames,
+Structs get instance methods from `impl` blocks. Calls use runtime call frames,
 so direct and mutual recursion preserve each invocation's parameters and locals.
 The receiver is passed by reference: updates through `this` affect the original
 struct, while separate struct instances remain independent.
@@ -746,6 +718,8 @@ struct, while separate struct instances remain independent.
 struct Factorial {
     var calls: int;
     constructor() { this.calls = 0; }
+}
+impl Factorial {
     func value(n: int) -> int {
         this.calls = this.calls + 1;
         if (n <= 1) { return 1; }
@@ -767,6 +741,6 @@ ABI in LLVM. The VM rejects implicit integer/floating representation changes at
 struct method argument and return boundaries; use floating expressions for a
 floating declaration. LLVM supports its normal numeric coercions at these
 boundaries. Method signatures are known before generation, so mutually recursive
-methods may refer to a later method in the same struct. Existing class methods
-also support recursion, including calls through inherited and `super` methods,
-on the LLVM target. Structs themselves retain value semantics and do not inherit.
+methods may refer to a later method of the same struct. Class methods also
+support recursion on the LLVM target, including calls through `any`. Structs
+themselves retain value semantics.
