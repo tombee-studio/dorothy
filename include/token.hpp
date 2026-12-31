@@ -24,7 +24,8 @@ struct Token {
         KW_RETURN = 11,
         KW_FUNC = 12,
         KW_IMPORT = 13,
-        KW_FOR,
+        // Operators such as '+' use their character code, so the rest starts above.
+        KW_FOR = 256,
         KW_CHAR,
         KW_LONG,
         KW_FLOAT,
@@ -45,6 +46,8 @@ struct Token {
         TK_ARROW,     // ->
         TK_RAWSTRING, // "string literal" (raw content, not expanded to char array)
         KW_WEAK,
+        TK_AND,
+        TK_OR,
         KW_TRAIT,
         KW_IMPL,
     } type;

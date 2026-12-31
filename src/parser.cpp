@@ -29,6 +29,12 @@ static bool is_dorothy_import(const string &path) {
     return (path.size() >= 8 && path.substr(path.size() - 8) == ".dorothy");
 }
 
+static bool is_spec_file(const Token &token) {
+    static const string suffix = ".spec.dorothy";
+    const string &file = token.file;
+    return file.size() >= suffix.size() && file.compare(file.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 // Positions are shown relative to the current directory when possible.
 static string display_path(const string &path) {
     std::error_code ignored;
@@ -102,7 +108,7 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
                     g_class_defs[cname] = cdef;
                 }
             }
-        } else if (tokens[i].type == Token::KW_TRAIT) {
+        } else if (tokens[i].type == Token::KW_TRAIT && !(i > 0 && tokens[i - 1].id == "spec")) {
             if (i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
                 string tname = tokens[i + 1].id;
                 if (!_class_defs.count(tname)) {
@@ -142,6 +148,13 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
             parse_struct_def(tokens);
         } else if (tokens[_pos].type == Token::KW_TRAIT) {
             parse_trait_def(tokens);
+        } else if (at_word(tokens, "spec") || at_word(tokens, "stereotype")) {
+            take_spec(tokens);
+        } else if (at_word(tokens, "example")) {
+            throw ParseError("'example' is not supported yet", tokens[_pos]);
+        } else if (is_spec_file(tokens[_pos]) &&
+                   (tokens[_pos].type == Token::KW_IMPL || tokens[_pos].type == Token::KW_FUNC)) {
+            throw ParseError("error[spec.implementation]: a .spec.dorothy file cannot contain 'impl' or functions", tokens[_pos]);
         } else if (tokens[_pos].type == Token::KW_IMPL) {
             parse_impl(tokens);
         } else if (tokens[_pos].type == Token::KW_CLASS ||
@@ -194,6 +207,22 @@ void Parser::reset() {
     _loaded_files.clear();
     _impls.clear();
     _traits.clear();
+    _spec_tokens.clear();
+    _specs.clear();
+    _warnings.clear();
+}
+
+void Parser::check_program() {
+    resolve_impls();
+    for (auto &tokens : _spec_tokens) {
+        _pos = 0;
+        _specs.push_back(parse_spec(tokens));
+    }
+    SpecChecker checker(_specs, _functions, _warnings);
+    checker.check_declarations();
+    std::set<CodeFact> facts;
+    check_null_safety(_functions, _specs.empty() ? nullptr : &facts);
+    checker.check_code(facts);
 }
 
 vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) {
@@ -201,8 +230,7 @@ vector<Function *> Parser::parse(vector<Token> &tokens, const string &base_dir) 
     _base_dir = base_dir;
 
     parse_top_level(tokens, base_dir);
-    resolve_impls();
-    check_null_safety(_functions);
+    check_program();
     return _functions;
 }
 
@@ -226,8 +254,7 @@ vector<Function *> Parser::parse_file(const string &filepath) {
 
     string base_dir = p.parent_path().string();
     parse_top_level(tokens, base_dir);
-    resolve_impls();
-    check_null_safety(_functions);
+    check_program();
     return _functions;
 }
 
@@ -246,6 +273,7 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
 
     StructDefInfo sdef;
     sdef.name = struct_name;
+    sdef.location = name_tok.location();
 
     while (tokens[_pos].type != (Token::Type)'}') {
         if (tokens[_pos].type == Token::KW_VAR) {
@@ -319,6 +347,7 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
                                          result.base_type, result.type_name, true, result.is_nullable);
             function->setReceiverStruct(struct_name);
             function->setReturnTypeInfo(result);
+            function->location = method->location;
             _functions.push_back(function);
         } else {
             throw ParseError("expected field, constructor, or method in struct body", tokens[_pos]);
@@ -580,38 +609,6 @@ void Parser::parse_class_def(vector<Token> &tokens) {
 
 // ===== trait / impl =====
 
-static string type_text(const TypeInfo &t) {
-    string name;
-    if (t.is_array()) name = "Array<" + type_text(t.get_element_type()) + ">";
-    else if (is_trait_name(t.type_name)) name = "any " + t.type_name;
-    else if (!t.type_name.empty()) name = t.type_name;
-    else switch (t.base_type) {
-        case VarType::CHAR: name = "char"; break;
-        case VarType::INT: name = "int"; break;
-        case VarType::FLOAT: name = "float"; break;
-        case VarType::DOUBLE: name = "double"; break;
-        case VarType::STRING: name = "string"; break;
-        case VarType::POINTER: return "pointer";
-        default: name = "long";
-    }
-    return name + (t.is_nullable ? "?" : "");
-}
-
-static string signature_text(const MethodInfo *m) {
-    string text = "func " + m->name + "(";
-    for (size_t i = 0; i < m->params.size(); ++i)
-        text += (i ? ", " : "") + m->params[i]->getId() + ": " + type_text(m->params[i]->getTypeInfo());
-    return text + ") -> " + type_text(m->ret_type_info);
-}
-
-static bool same_signature(const MethodInfo *a, const MethodInfo *b) {
-    if (a->params.size() != b->params.size() ||
-        type_text(a->ret_type_info) != type_text(b->ret_type_info)) return false;
-    for (size_t i = 0; i < a->params.size(); ++i)
-        if (type_text(a->params[i]->getTypeInfo()) != type_text(b->params[i]->getTypeInfo())) return false;
-    return true;
-}
-
 // Copy the tokens of the method at _pos, from `func` to its ';' or closing brace.
 vector<Token> Parser::take_method(vector<Token> &tokens, bool &has_body) {
     vector<Token> method;
@@ -633,8 +630,8 @@ vector<Token> Parser::take_method(vector<Token> &tokens, bool &has_body) {
     return method;
 }
 
-// func name(params) [-> type] ( body | ';' )
-MethodInfo *Parser::parse_method(vector<Token> &tokens, const string &type_name) {
+// func name(params) [-> type]
+MethodInfo *Parser::parse_signature(vector<Token> &tokens, const string &type_name) {
     Token start = tokens[_pos];
     consume(tokens, Token::KW_FUNC);
     Token name = consume(tokens, Token::TK_ID);
@@ -650,6 +647,12 @@ MethodInfo *Parser::parse_method(vector<Token> &tokens, const string &type_name)
         method->ret_type_info = parse_return_type(tokens, method->ret_type, method->ret_type_name,
                                                   method->is_ret_nullable);
     method->is_ret_nullable = method->is_ret_nullable || method->ret_type == VarType::POINTER;
+    return method;
+}
+
+// A signature followed by a body or ';'.
+MethodInfo *Parser::parse_method(vector<Token> &tokens, const string &type_name) {
+    auto method = parse_signature(tokens, type_name);
     method->body = parse_block(tokens);
     if (!method->body && consume(tokens, (Token::Type)';').type == Token::NONE)
         throw ParseError("expected method body", tokens[_pos]);
@@ -760,6 +763,7 @@ void Parser::add_method(MethodInfo *method, const Token &at) {
                                  method->ret_type_info.type_name, true, method->is_ret_nullable);
     function->setReceiverStruct(type_name);
     function->setReturnTypeInfo(method->ret_type_info);
+    function->location = method->location;
     _functions.push_back(function);
 }
 
@@ -801,6 +805,7 @@ void Parser::resolve_impls() {
         std::set<string> provided;
         for (auto &tokens : impl.methods) {
             auto method = parse_tokens(tokens, type_name);
+            method->trait = trait_name;
             auto signature = declared.find(method->name);
             if (signature == declared.end())
                 throw ParseError("error[impl.extra_method]: trait " + trait_name + " has no method '" +
@@ -816,8 +821,11 @@ void Parser::resolve_impls() {
             if (provided.count(method.signature->name)) continue;
             if (method.default_body.empty())
                 missing += "\n  missing: " + signature_text(method.signature) + " (" + method.signature->location + ")";
-            else
-                add_method(parse_tokens(method.default_body, type_name), impl.trait);
+            else {
+                auto adopted = parse_tokens(method.default_body, type_name);
+                adopted->trait = trait_name;
+                add_method(adopted, impl.trait);
+            }
         }
         if (!missing.empty())
             throw ParseError("error[impl.missing_method]: " + type_name + " does not implement all of " +
@@ -853,6 +861,159 @@ void Parser::assign_trait_slots() {
             if (table[i] != &unused) table[i]->vtable_index = (int)i;
         cdef.vtable_methods = table;
     }
+}
+
+// ===== spec / stereotype =====
+
+// The words of a spec are identifiers everywhere else.
+bool Parser::at_word(const vector<Token> &tokens, const char *word) const {
+    return tokens[_pos].type == Token::TK_ID && tokens[_pos].id == word;
+}
+
+// Keep the declaration at _pos until every type and function is known.
+void Parser::take_spec(vector<Token> &tokens) {
+    if (!is_spec_file(tokens[_pos]))
+        throw ParseError("error[spec.location]: '" + tokens[_pos].id + "' can only be written in a .spec.dorothy file", tokens[_pos]);
+    bool has_body;
+    _spec_tokens.push_back(take_method(tokens, has_body));
+}
+
+SpecDef Parser::parse_spec(vector<Token> &tokens) {
+    SpecDef spec;
+    spec.location = tokens[_pos].location();
+    bool is_stereotype = at_word(tokens, "stereotype");
+    _pos++;
+    auto name = [&](const char *what) {
+        Token token = consume(tokens, Token::TK_ID);
+        if (token.type == Token::NONE) throw ParseError(string("expected ") + what, tokens[_pos]);
+        return token.id;
+    };
+    auto open = [&]() {
+        if (consume(tokens, (Token::Type)'{').type == Token::NONE) throw ParseError("expected '{'", tokens[_pos]);
+    };
+    if (is_stereotype) {
+        spec.kind = SpecDef::STEREOTYPE;
+        Token at = tokens[_pos];
+        spec.name = name("stereotype name");
+        if (_defined_types.count(spec.name)) throw ParseError("redefinition of type '" + spec.name + "'", at);
+        open();
+        parse_spec_items(tokens, spec, nullptr, {"uses", "writes", "exposes"});
+    } else if (tokens[_pos].type == Token::KW_FUNC) {
+        spec.kind = SpecDef::FUNCTION;
+        SpecMethod function;
+        function.signature = parse_signature(tokens, "");
+        spec.name = function.signature->name;
+        spec.methods.push_back(function);
+        if (consume(tokens, (Token::Type)';').type == Token::NONE) {
+            open();
+            parse_spec_items(tokens, spec, nullptr, {"requires", "ensures", "uses", "writes"});
+        }
+    } else if (consume(tokens, Token::KW_TRAIT).type != Token::NONE) {
+        spec.kind = SpecDef::TRAIT;
+        spec.name = name("trait name");
+        open();
+        parse_spec_items(tokens, spec, nullptr, {"func", "requires", "ensures"});
+    } else if (consume(tokens, Token::KW_IMPL).type != Token::NONE) {
+        spec.kind = SpecDef::IMPL;
+        spec.trait = name("trait name");
+        if (consume(tokens, Token::KW_FOR).type == Token::NONE)
+            throw ParseError("expected 'for'; the methods of the type itself are written in 'spec " + spec.trait + "'", tokens[_pos]);
+        spec.name = name("type name");
+        open();
+        parse_spec_items(tokens, spec, nullptr, {"func", "ensures", "writes"});
+    } else {
+        spec.name = name("type name, 'trait', 'impl' or 'func' after 'spec'");
+        if (at_word(tokens, "as")) {
+            _pos++;
+            spec.stereotype.location = tokens[_pos].location();
+            spec.stereotype.name = name("stereotype name");
+        }
+        open();
+        parse_spec_items(tokens, spec, nullptr,
+                         {"uses", "writes", "exposes", "invariant", "constructor", "func", "requires", "ensures", "example"});
+    }
+    if (tokens[_pos].type != Token::TK_EOF) throw ParseError("unexpected text after the declaration", tokens[_pos]);
+    return spec;
+}
+
+// The items of a spec, or those of one of its methods, up to '}'.
+void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *method, const std::set<string> &allowed) {
+    while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
+        Token at = tokens[_pos];
+        string word = at.type == Token::KW_FUNC ? "func" : at.type == Token::KW_CONSTRUCTOR ? "constructor" :
+                      at.type == Token::TK_ID ? at.id : "";
+        bool contract = word == "requires" || word == "ensures";
+        // In a type, trait or impl these only appear inside a method.
+        bool misplaced = contract && !method && spec.kind != SpecDef::FUNCTION;
+        if (word.empty() || !allowed.count(word) || misplaced)
+            throw ParseError(word.empty() ? "unexpected text in a spec" : "'" + word + "' cannot be used here", at);
+        if (contract || word == "invariant" || word == "example")
+            throw ParseError("'" + word + "' is not supported yet", at);
+        if (word == "constructor") {
+            if (spec.constructor) throw ParseError("the constructor is already specified", at);
+            _pos++;
+            spec.constructor = new MethodInfo();
+            spec.constructor->location = at.location();
+            spec.constructor->params = parse_declargs(tokens);
+            if (consume(tokens, (Token::Type)'{').type == Token::NONE) throw ParseError("expected '{'", tokens[_pos]);
+            SpecMethod constructor;
+            parse_spec_items(tokens, spec, &constructor, {"requires", "ensures"});
+        } else if (word == "func") {
+            SpecMethod item;
+            item.signature = parse_signature(tokens, spec.name);
+            for (auto &other : spec.methods)
+                if (other.signature->name == item.signature->name)
+                    throw ParseError("error[spec.duplicate]: '" + item.signature->name + "' is already specified at " +
+                                     other.signature->location, at);
+            bool only_signature = spec.kind == SpecDef::TYPE && consume(tokens, (Token::Type)';').type != Token::NONE;
+            if (!only_signature) {
+                if (consume(tokens, (Token::Type)'{').type == Token::NONE) throw ParseError("expected '{'", tokens[_pos]);
+                std::set<string> items{"ensures"};
+                if (spec.kind != SpecDef::IMPL) items.insert("requires");
+                if (spec.kind != SpecDef::TRAIT) items.insert("writes");
+                parse_spec_items(tokens, spec, &item, items);
+            }
+            spec.methods.push_back(item);
+        } else {
+            SpecList &list = method ? method->writes : word == "uses" ? spec.uses : word == "writes" ? spec.writes : spec.exposes;
+            if (list.present) throw ParseError("'" + word + "' can only be written once", at);
+            list = parse_spec_list(tokens, word);
+        }
+    }
+}
+
+// uses only ... ;  |  writes ... ;  |  exposes only ... ;
+SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
+    SpecList list;
+    list.present = true;
+    _pos++;
+    if (keyword != "writes") {
+        if (!at_word(tokens, "only")) throw ParseError("expected 'only' after '" + keyword + "'", tokens[_pos]);
+        _pos++;
+    }
+    if (at_word(tokens, "none") && tokens[_pos + 1].type == (Token::Type)';') {
+        _pos += 2;
+        return list;
+    }
+    do {
+        SpecName item;
+        item.location = tokens[_pos].location();
+        if (keyword == "exposes") item.is_impl = consume(tokens, Token::KW_IMPL).type != Token::NONE;
+        if (keyword == "writes") {
+            item.owner = tokens[_pos].type == Token::KW_THIS ? "this" : tokens[_pos].id;
+            if (tokens[_pos].type != Token::KW_THIS && tokens[_pos].type != Token::TK_ID)
+                throw ParseError("expected 'this.field' or 'Type.field'", tokens[_pos]);
+            _pos++;
+            if (consume(tokens, (Token::Type)'.').type == Token::NONE)
+                throw ParseError("expected 'this.field' or 'Type.field'", tokens[_pos]);
+        }
+        Token name = consume(tokens, Token::TK_ID);
+        if (name.type == Token::NONE) throw ParseError("expected a name", tokens[_pos]);
+        item.name = name.id;
+        list.names.push_back(item);
+    } while (consume(tokens, (Token::Type)',').type != Token::NONE);
+    if (consume(tokens, (Token::Type)';').type == Token::NONE) throw ParseError("expected ';'", tokens[_pos]);
+    return list;
 }
 
 Function *Parser::parse_function(vector<Token> &tokens) {
@@ -901,6 +1062,7 @@ Function *Parser::parse_function(vector<Token> &tokens) {
     auto function = new Function(id_token.id, declargs, block, ret_type, ret_struct_name,
                                  has_explicit_ret_type, is_ret_nullable);
     function->setReturnTypeInfo(return_ti);
+    function->location = id_token.location();
     return function;
 }
 
@@ -1315,6 +1477,28 @@ Statement *Parser::parse_callst(vector<Token> &tokens) {
     return new CallFuncSt(id_token.id, args);
 }
 
+Expression *Parser::parse_or(vector<Token> &tokens) {
+    Expression *exp = parse_and(tokens);
+    while (tokens[_pos].type == Token::TK_OR) {
+        Token op = consume(tokens, Token::TK_OR);
+        Expression *right = parse_and(tokens);
+        if (!exp || !right) throw ParseError("expected an expression on both sides of '||'", op);
+        exp = new LogicalExp(LogicalExp::OR, exp, right);
+    }
+    return exp;
+}
+
+Expression *Parser::parse_and(vector<Token> &tokens) {
+    Expression *exp = parse_eq(tokens);
+    while (tokens[_pos].type == Token::TK_AND) {
+        Token op = consume(tokens, Token::TK_AND);
+        Expression *right = parse_eq(tokens);
+        if (!exp || !right) throw ParseError("expected an expression on both sides of '&&'", op);
+        exp = new LogicalExp(LogicalExp::AND, exp, right);
+    }
+    return exp;
+}
+
 Expression *Parser::parse_eq(vector<Token> &tokens) {
     Expression *exp = parse_add(tokens);
     if (consume(tokens, Token::TK_EQ).type != Token::NONE) {
@@ -1369,6 +1553,11 @@ Expression *Parser::parse_unary(vector<Token> &tokens) {
         return new Access(parse_unary(tokens));
     } else if (consume(tokens, (Token::Type)'&').type != Token::NONE) {
         return new Address(parse_unary(tokens));
+    } else if (tokens[_pos].type == (Token::Type)'!') {
+        Token op = tokens[_pos++];
+        Expression *exp = parse_unary(tokens);
+        if (!exp) throw ParseError("expected an expression after '!'", op);
+        return new LogicalExp(LogicalExp::NOT, exp);
     } else {
         return parse_array_index(tokens);
     }
@@ -1633,7 +1822,7 @@ Expression *Parser::parse_expression(vector<Token> &tokens) {
 
 Expression *Parser::parse_assign(vector<Token> &tokens) {
     Expression *exp;
-    if ((exp = parse_eq(tokens))) {
+    if ((exp = parse_or(tokens))) {
         if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
             return new Assign(exp, parse_expression(tokens));
         } else {

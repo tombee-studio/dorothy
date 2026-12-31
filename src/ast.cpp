@@ -827,6 +827,65 @@ void NEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
     codes.push_back(Code::makeCode("PUSHR 2 0"));
 }
 
+void LogicalExp::print(ostream& os, int tab) {
+    if (_op == NOT) {
+        os << "!(";
+        _left->print(os, tab);
+        os << ")";
+        return;
+    }
+    os << "(";
+    _left->print(os, tab);
+    os << (_op == AND ? " && " : " || ");
+    _right->print(os, tab);
+    os << ")";
+}
+
+void LogicalExp::compile(vector<Code>& ofs, map<string, int>& vars,
+                         map<string, int>& functions, int offset) {
+    // Leave out the code after the returned jump when the operand is 0.
+    auto jump_if_zero = [&](Expression *operand) {
+        operand->compile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
+        return ofs.size() - 1;
+    };
+    auto push = [&](int value) {
+        ofs.push_back(Code::makeCode(Code::PUSHI, value, 0));
+    };
+    auto jump = [&]() {
+        ofs.push_back(Code::makeCode(Code::JMP, 0, 0));
+        return ofs.size() - 1;
+    };
+    auto land = [&](size_t from) { ofs[from].op1 = ofs.size() - 1 + offset; };
+
+    size_t left_zero = jump_if_zero(_left);
+    if (_op == AND) {
+        size_t right_zero = jump_if_zero(_right);
+        push(1);
+        size_t end = jump();
+        land(left_zero);
+        land(right_zero);
+        push(0);
+        land(end);
+        return;
+    }
+    push(_op == OR);
+    size_t end = jump();
+    land(left_zero);
+    if (_op == NOT) {
+        push(1);
+    } else {
+        size_t right_zero = jump_if_zero(_right);
+        push(1);
+        size_t right_end = jump();
+        land(right_zero);
+        push(0);
+        land(right_end);
+    }
+    land(end);
+}
+
 void LTExp::print(ostream& os, int tab) {
     _left->print(os, tab);
     os << "<";

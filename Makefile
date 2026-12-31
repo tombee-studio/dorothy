@@ -28,6 +28,7 @@ test: | obj dist
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
+		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		g++ --std=c++17 $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
@@ -36,7 +37,7 @@ test: | obj dist
 			tests/gtest_integration.cpp \
 			tests/gtest_struct.cpp \
 			tests/gtest_recursive_methods.cpp \
-			tests/gtest_class.cpp tests/gtest_impl_trait.cpp \
+			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \
@@ -62,6 +63,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
+		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		ar -rcs Lib/libdorothy.a obj/*.o
 obj dist Lib:
 		mkdir -p $@
