@@ -67,6 +67,8 @@ The release holds only the compiler. To use the Glinda or Munchkin framework, cl
 
 ## Usage
 
+`dorothy --help` lists the commands and options. A command takes one input file.
+
 ### Run on the built-in VM
 
 ```sh

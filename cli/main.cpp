@@ -205,28 +205,72 @@ static int compile_unix(const string &ir_file, const string &out_file,
     return system(cmd.c_str()) == 0 ? 0 : 1;
 }
 
+static const char kUsage[] =
+    R"(Usage:
+  dorothy [options] <file>                  Run <file> on the built-in VM
+  dorothy check [--json] <file>             Report problems and run each example
+  dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart
+
+Options:
+  -h, --help             Show this help
+  --emit-llvm            Print LLVM IR instead of running the program
+  -t, --target <target>  Build an executable for win, linux or macos
+  --no-contracts         Leave out the contract checks made at run time
+
+Options for check:
+  --json                 Print one JSON object per line
+
+Options for graph:
+  --focus <name>         Show only this type or function and its direct
+                         neighbors; repeat it for more
+)";
+
+static bool is_help(const string &arg) { return arg == "--help" || arg == "-h"; }
+
+static int show_help() {
+    cout << kUsage;
+    return 0;
+}
+
+static int usage_error(const string &message) {
+    cerr << "error: " << message << endl
+         << "Run 'dorothy --help' for usage." << endl;
+    return 1;
+}
+
+// Handles an argument that is not a known option: the input file, or a mistake.
+// `command` is "" or the name of the subcommand. Returns false after an error.
+static bool take_input_file(const char *arg, const string &command,
+                            const char *&input_file) {
+    if (arg[0] == '-') {
+        usage_error("unknown option '" + string(arg) + "'" +
+                    (command.empty() ? "" : " for " + command));
+        return false;
+    }
+    if (input_file != nullptr) {
+        usage_error("more than one input file: '" + string(input_file) +
+                    "' and '" + arg + "'");
+        return false;
+    }
+    input_file = arg;
+    return true;
+}
+
 static int graph_command(int argc, char **argv) {
     GraphOptions options;
     const char *input_file = nullptr;
     for (int i = 2; i < argc; i++) {
         string arg(argv[i]);
-        if (arg == "--focus") {
-            if (i + 1 >= argc) {
-                cerr << "error: --focus requires the name of a type or function" << endl;
-                return 1;
-            }
+        if (is_help(arg)) {
+            return show_help();
+        } else if (arg == "--focus") {
+            if (i + 1 >= argc) return usage_error("--focus requires the name of a type or function");
             options.focus.insert(argv[++i]);
-        } else if (arg.compare(0, 2, "--") == 0) {
-            cerr << "error: unknown option '" << arg << "' for graph" << endl;
+        } else if (!take_input_file(argv[i], "graph", input_file)) {
             return 1;
-        } else {
-            input_file = argv[i];
         }
     }
-    if (input_file == nullptr) {
-        cerr << "error: graph requires a file" << endl;
-        return 1;
-    }
+    if (input_file == nullptr) return usage_error("graph requires a file");
     return run_graph(input_file, options, cout, cerr);
 }
 
@@ -240,35 +284,31 @@ int main(int argc, char **argv) {
 
     for (int i = check ? 2 : 1; i < argc; i++) {
         string arg(argv[i]);
-        if (check && arg == "--json") {
-            options.json = true;
-        } else if (check && arg.compare(0, 2, "--") == 0) {
-            cerr << "error: unknown option '" << arg << "' for check" << endl;
-            return 1;
+        if (is_help(arg)) {
+            return show_help();
+        } else if (check) {
+            if (arg == "--json") {
+                options.json = true;
+            } else if (!take_input_file(argv[i], "check", input_file)) {
+                return 1;
+            }
         } else if (arg == "--no-contracts") {
             emit_runtime_checks = false;
         } else if (arg == "--emit-llvm") {
             emit_llvm = true;
         } else if (arg == "--target" || arg == "-t") {
-            if (i + 1 >= argc) {
-                cerr << "error: --target requires an argument (win|linux|macos)" << endl;
-                return 1;
-            }
+            if (i + 1 >= argc) return usage_error("--target requires an argument (win|linux|macos)");
             target = parse_target(argv[++i]);
             if (target == Target::NONE) {
-                cerr << "error: unknown target '" << argv[i]
-                     << "' (use: win, linux, macos)" << endl;
-                return 1;
+                return usage_error("unknown target '" + string(argv[i]) +
+                                   "' (use: win, linux, macos)");
             }
-        } else if (arg.compare(0, 2, "--") == 0) {
-            cerr << "error: unknown option '" << arg << "'" << endl;
+        } else if (!take_input_file(argv[i], "", input_file)) {
             return 1;
-        } else {
-            input_file = argv[i];
         }
     }
 
-    if (input_file == nullptr) return 1;
+    if (input_file == nullptr) return usage_error(check ? "check requires a file" : "no input file");
     if (check) {
         options.build = [](const string &ir, const string &exe) { return compile_unix(ir, exe, Target::NONE) == 0; };
         return run_check(input_file, options, cout, cerr);
