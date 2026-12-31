@@ -517,6 +517,7 @@ spec Account as DomainLogic {
 
 - `uses only` limits the types and functions that are used directly.
 - `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
+- To give several names to one of these, write them in a block, one on each line: `exposes only {` … `}`. Commas are not allowed.
 - `spec trait T`, `spec impl T for C` and `spec func f(...)` describe traits, implementations and functions.
 
 Contracts are proved at compile time:

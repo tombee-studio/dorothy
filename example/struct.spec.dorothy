@@ -8,7 +8,10 @@ spec Point {
 
 spec Rect {
     uses only Point;
-    writes Point.x, Point.y;
+    writes {
+        Point.x
+        Point.y
+    }
 
     constructor(x: int, y: int, w: int, h: int) { ensures this.width == w && this.height == h; }
 }

@@ -865,7 +865,8 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
     }
 }
 
-// uses only ... ;  |  writes ... ;  |  exposes only ... ;
+// uses only X;  |  writes X;  |  exposes only X;
+// Two or more names are written in a block, one on each line: uses only { ... }
 SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
     SpecList list;
     list.present = true;
@@ -878,7 +879,11 @@ SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
         _pos += 2;
         return list;
     }
-    do {
+    auto reject_separator = [&](char separator) {
+        if (tokens[_pos].type == (Token::Type)separator)
+            throw ParseError(string("'") + separator + "' cannot be used here; write the names in '{ }', one on each line", tokens[_pos]);
+    };
+    auto parse_name = [&]() {
         SpecName item;
         item.location = tokens[_pos].location();
         if (keyword == "exposes") item.is_impl = consume(tokens, Token::KW_IMPL).type != Token::NONE;
@@ -894,7 +899,20 @@ SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
         if (name.type == Token::NONE) throw ParseError("expected a name", tokens[_pos]);
         item.name = name.id;
         list.names.push_back(item);
-    } while (consume(tokens, (Token::Type)',').type != Token::NONE);
+        reject_separator(',');
+    };
+    if (consume(tokens, (Token::Type)'{').type != Token::NONE) {
+        if (tokens[_pos].type == (Token::Type)'}') throw ParseError("expected a name; write 'none' to allow nothing", tokens[_pos]);
+        while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
+            if (at_word(tokens, "none")) throw ParseError("'none' cannot be used in a block", tokens[_pos]);
+            if (!list.names.empty() && tokens[_pos].line == tokens[_pos - 1].line)
+                throw ParseError("expected a new line; write one name on each line", tokens[_pos]);
+            parse_name();
+            reject_separator(';');
+        }
+        return list;
+    }
+    parse_name();
     if (consume(tokens, (Token::Type)';').type == Token::NONE) throw ParseError("expected ';'", tokens[_pos]);
     return list;
 }

@@ -6,7 +6,13 @@ spec trait Component { }
 
 spec Entity {
     uses only Component;
-    exposes only setActive, addComponent, getComponent, update, render;
+    exposes only {
+        setActive
+        addComponent
+        getComponent
+        update
+        render
+    }
 
     constructor() {
         ensures this.active == 1;
@@ -33,7 +39,12 @@ spec Entity {
 spec Scene {
     uses only Entity;
     writes Entity.next;
-    exposes only addEntity, removeEntity, update, render;
+    exposes only {
+        addEntity
+        removeEntity
+        update
+        render
+    }
 
     constructor() { ensures this.firstEntity == null; }
     func addEntity(e: Entity) { ensures this.firstEntity != null; }
@@ -58,10 +69,31 @@ spec Scene {
 
 // The only part of the core that owns SDL resources.
 spec GlindaApp {
-    uses only Scene, printf, SDL_CreateRenderer, SDL_CreateWindow, SDL_Delay, SDL_DestroyRenderer,
-        SDL_DestroyWindow, SDL_GetError, SDL_Init, SDL_PollEvent, SDL_Quit, SDL_RenderClear,
-        SDL_RenderPresent, SDL_SetRenderDrawColor;
-    exposes only setScene, setBackgroundColor, setFrameDelay, initSDL, stop, run, cleanup;
+    uses only {
+        Scene
+        printf
+        SDL_CreateRenderer
+        SDL_CreateWindow
+        SDL_Delay
+        SDL_DestroyRenderer
+        SDL_DestroyWindow
+        SDL_GetError
+        SDL_Init
+        SDL_PollEvent
+        SDL_Quit
+        SDL_RenderClear
+        SDL_RenderPresent
+        SDL_SetRenderDrawColor
+    }
+    exposes only {
+        setScene
+        setBackgroundColor
+        setFrameDelay
+        initSDL
+        stop
+        run
+        cleanup
+    }
     invariant this.frameDelay >= 0;
 
     constructor(w: int, h: int) {
@@ -76,7 +108,11 @@ spec GlindaApp {
         requires r >= 0 && r <= 255;
         requires g >= 0 && g <= 255;
         requires b >= 0 && b <= 255;
-        writes this.bgR, this.bgG, this.bgB;
+        writes {
+            this.bgR
+            this.bgG
+            this.bgB
+        }
         ensures this.bgR == r && this.bgG == g && this.bgB == b;
     }
     func setFrameDelay(ms: int) {
@@ -85,7 +121,11 @@ spec GlindaApp {
         ensures this.frameDelay == ms;
     }
     func initSDL(title: string) -> int {
-        writes this.window, this.renderer, this.running;
+        writes {
+            this.window
+            this.renderer
+            this.running
+        }
         ensures result == 0 || result == 1;
         ensures result == 1 || this.running == 1;
     }
@@ -94,11 +134,19 @@ spec GlindaApp {
         ensures this.running == 0;
     }
     func run() { ensures this.running != 1; }
-    func cleanup() { writes this.window, this.renderer; }
+    func cleanup() {
+        writes {
+            this.window
+            this.renderer
+        }
+    }
 }
 
 spec func glinda_draw_rect(ren: pointer, x: int, y: int, w: int, h: int, r: int, g: int, b: int, a: int) {
-    uses only SDL_RenderFillRect, SDL_SetRenderDrawColor;
+    uses only {
+        SDL_RenderFillRect
+        SDL_SetRenderDrawColor
+    }
 }
 
 // 0 for keys SDL does not have.

@@ -7,13 +7,22 @@ spec TransformComponent {
 }
 
 spec RectRendererComponent {
-    uses only Entity, TransformComponent, glinda_draw_rect;
+    uses only {
+        Entity
+        TransformComponent
+        glinda_draw_rect
+    }
     exposes only impl Component;
 }
 
 // Moves the paddle with the keyboard.
 spec PaddleControllerComponent {
-    uses only Entity, TransformComponent, glinda_key_down, SDL_GetKeyboardState;
+    uses only {
+        Entity
+        TransformComponent
+        glinda_key_down
+        SDL_GetKeyboardState
+    }
     writes TransformComponent.x;
     exposes only impl Component;
 }
@@ -25,26 +34,70 @@ spec BlockComponent {
 
 // The score, the lives, and the state of the game.
 spec GameManagerComponent {
-    uses only BlockComponent, Entity, Scene, TransformComponent, glinda_draw_rect, glinda_key_down,
-        printf, SDL_GetKeyboardState;
-    writes BlockComponent.alive, TransformComponent.x, TransformComponent.y, TransformComponent.vx,
-        TransformComponent.vy;
-    exposes only setReferences, onBlockHit, onBallLost, impl Component;
+    uses only {
+        BlockComponent
+        Entity
+        Scene
+        TransformComponent
+        glinda_draw_rect
+        glinda_key_down
+        printf
+        SDL_GetKeyboardState
+    }
+    writes {
+        BlockComponent.alive
+        TransformComponent.x
+        TransformComponent.y
+        TransformComponent.vx
+        TransformComponent.vy
+    }
+    exposes only {
+        setReferences
+        onBlockHit
+        onBallLost
+        impl Component
+    }
 
     func setReferences(ballT: TransformComponent, padT: TransformComponent) {
-        writes this.ballTrans, this.paddleTrans;
+        writes {
+            this.ballTrans
+            this.paddleTrans
+        }
     }
-    func onBlockHit(block: BlockComponent) { writes this.score, this.remainingBlocks, this.gameState; }
+    func onBlockHit(block: BlockComponent) {
+        writes {
+            this.score
+            this.remainingBlocks
+            this.gameState
+        }
+    }
     func onBallLost() {
-        writes this.lives, this.gameState, TransformComponent.x, TransformComponent.y,
-            TransformComponent.vx, TransformComponent.vy;
+        writes {
+            this.lives
+            this.gameState
+            TransformComponent.x
+            TransformComponent.y
+            TransformComponent.vx
+            TransformComponent.vy
+        }
     }
 }
 
 // Moves the ball back from the walls, the paddle and the blocks.
 spec BallPhysicsComponent {
-    uses only BlockComponent, Entity, GameManagerComponent, Scene, TransformComponent;
-    writes BlockComponent.alive, TransformComponent.x, TransformComponent.y, TransformComponent.vx,
-        TransformComponent.vy;
+    uses only {
+        BlockComponent
+        Entity
+        GameManagerComponent
+        Scene
+        TransformComponent
+    }
+    writes {
+        BlockComponent.alive
+        TransformComponent.x
+        TransformComponent.y
+        TransformComponent.vx
+        TransformComponent.vy
+    }
     exposes only impl Component;
 }

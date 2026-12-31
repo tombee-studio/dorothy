@@ -240,7 +240,7 @@
         },
         {
           "name": "keyword.other.spec.dorothy",
-          "match": "\\b(?:writes(?=\\s+(?:this\\b|[A-Z]))|(?:requires|invariant|expect)(?=\\s+[^=;,):\\s])|spec(?=\\s+func\\b)|example(?=\\s+\"))"
+          "match": "\\b(?:writes(?=\\s+(?:this\\b|[A-Z])|\\s*\\{)|(?:requires|invariant|expect)(?=\\s+[^=;,):\\s])|spec(?=\\s+func\\b)|example(?=\\s+\"))"
         }
       ]
     },

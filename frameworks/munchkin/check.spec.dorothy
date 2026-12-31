@@ -12,7 +12,10 @@ spec MunchkinStandardMessages {
 }
 
 spec MunchkinStandardRules {
-    uses only MunchkinCommandTable, MunchkinScriptChecker;
+    uses only {
+        MunchkinCommandTable
+        MunchkinScriptChecker
+    }
     exposes only impl MunchkinCheckerHooks;
 }
 
@@ -30,16 +33,55 @@ spec MunchkinObjectSpec {
 
 // What the scripts of a program may call and name.
 spec MunchkinCommandTable {
-    uses only MunchkinCommandSpec, MunchkinLexer, MunchkinMessages, MunchkinObjectSpec,
-        MunchkinToken, mck_has_prefix, mck_is_numbered_name, mck_param_type, mck_report, mck_str_in,
-        mck_str_len, mck_substr;
-    writes MunchkinCommandSpec.calls, MunchkinCommandSpec.functions, MunchkinCommandSpec.kinds,
-        MunchkinCommandSpec.most, MunchkinCommandSpec.required, MunchkinCommandSpec.strict,
-        MunchkinCommandSpec.types, MunchkinCommandSpec.waits, MunchkinObjectSpec.members;
-    exposes only declare, declareType, declareFunction, declareArgument, declareCoroutines,
-        declareStandard, collect, settle, find, isScripted, waits, kindOf, typeOf, objectAt,
-        isObjectType, knowsType, isInstanceOf, hasMember, isMemberName, argumentKind, knowsFunction,
-        usesFunction;
+    uses only {
+        MunchkinCommandSpec
+        MunchkinLexer
+        MunchkinMessages
+        MunchkinObjectSpec
+        MunchkinToken
+        mck_has_prefix
+        mck_is_numbered_name
+        mck_param_type
+        mck_report
+        mck_str_in
+        mck_str_len
+        mck_substr
+    }
+    writes {
+        MunchkinCommandSpec.calls
+        MunchkinCommandSpec.functions
+        MunchkinCommandSpec.kinds
+        MunchkinCommandSpec.most
+        MunchkinCommandSpec.required
+        MunchkinCommandSpec.strict
+        MunchkinCommandSpec.types
+        MunchkinCommandSpec.waits
+        MunchkinObjectSpec.members
+    }
+    exposes only {
+        declare
+        declareType
+        declareFunction
+        declareArgument
+        declareCoroutines
+        declareStandard
+        collect
+        settle
+        find
+        isScripted
+        waits
+        kindOf
+        typeOf
+        objectAt
+        isObjectType
+        knowsType
+        isInstanceOf
+        hasMember
+        isMemberName
+        argumentKind
+        knowsFunction
+        usesFunction
+    }
 
     func declare(name: string, required: int, most: int, waits: int);
     func declareType(name: string, kind: int);
@@ -80,11 +122,38 @@ spec MunchkinCommandTable {
 
 // Checks one file against the table.
 spec MunchkinScriptChecker {
-    uses only MunchkinCheckerHooks, MunchkinCommandSpec, MunchkinCommandTable, MunchkinLexer,
-        MunchkinMessages, MunchkinStandardRules, MunchkinToken, mck_has_prefix, mck_int_to_str,
-        mck_param_type, mck_report, mck_str_in;
-    exposes only setHooks, setScenariosOnly, setEveryLoopWaits, setQuotedText, setOneLineStrings,
-        run, at, kind, nextKind, text, line, fail, failAt, failText, step, expect;
+    uses only {
+        MunchkinCheckerHooks
+        MunchkinCommandSpec
+        MunchkinCommandTable
+        MunchkinLexer
+        MunchkinMessages
+        MunchkinStandardRules
+        MunchkinToken
+        mck_has_prefix
+        mck_int_to_str
+        mck_param_type
+        mck_report
+        mck_str_in
+    }
+    exposes only {
+        setHooks
+        setScenariosOnly
+        setEveryLoopWaits
+        setQuotedText
+        setOneLineStrings
+        run
+        at
+        kind
+        nextKind
+        text
+        line
+        fail
+        failAt
+        failText
+        step
+        expect
+    }
 
     func setHooks(hooks: any MunchkinCheckerHooks);
     func setScenariosOnly(on: int) {

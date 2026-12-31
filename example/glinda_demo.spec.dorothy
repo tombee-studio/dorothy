@@ -7,28 +7,56 @@ spec TransformComponent {
 }
 
 spec RectRendererComponent {
-    uses only Entity, TransformComponent, glinda_draw_rect;
+    uses only {
+        Entity
+        TransformComponent
+        glinda_draw_rect
+    }
     exposes only impl Component;
 }
 
 // Turns around at the edges of the screen.
 spec BouncingPhysicsComponent {
-    uses only Entity, TransformComponent;
-    writes TransformComponent.x, TransformComponent.y, TransformComponent.vx, TransformComponent.vy;
+    uses only {
+        Entity
+        TransformComponent
+    }
+    writes {
+        TransformComponent.x
+        TransformComponent.y
+        TransformComponent.vx
+        TransformComponent.vy
+    }
     exposes only impl Component;
 }
 
 // Moves left and right with the keyboard.
 spec PlayerControllerComponent {
-    uses only Entity, TransformComponent, glinda_key_down, SDL_GetKeyboardState;
+    uses only {
+        Entity
+        TransformComponent
+        glinda_key_down
+        SDL_GetKeyboardState
+    }
     writes TransformComponent.x;
     exposes only impl Component;
 }
 
 spec func create_ball(scene: Scene, x: int, y: int, vx: int, vy: int, size: int, r: int, g: int, b: int) {
-    uses only BouncingPhysicsComponent, Entity, RectRendererComponent, Scene, TransformComponent;
+    uses only {
+        BouncingPhysicsComponent
+        Entity
+        RectRendererComponent
+        Scene
+        TransformComponent
+    }
 }
 
 spec func create_block(scene: Scene, x: int, y: int, w: int, h: int, r: int, g: int, b: int) {
-    uses only Entity, RectRendererComponent, Scene, TransformComponent;
+    uses only {
+        Entity
+        RectRendererComponent
+        Scene
+        TransformComponent
+    }
 }

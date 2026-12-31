@@ -3,7 +3,21 @@
 // Uses nothing, not even the C library.
 spec GlindaMath {
     uses only none;
-    exposes only min, max, clamp, abs, lerp, floor, mod, sin, cos, atan2, exp, sqrt, hypot;
+    exposes only {
+        min
+        max
+        clamp
+        abs
+        lerp
+        floor
+        mod
+        sin
+        cos
+        atan2
+        exp
+        sqrt
+        hypot
+    }
 
     func min(a: double, b: double) -> double { writes none; }
     func max(a: double, b: double) -> double { writes none; }
@@ -31,7 +45,12 @@ spec GlindaMath {
 // The same seed always gives the same numbers.
 spec GlindaRandom {
     uses only none;
-    exposes only unit, noise, range, below;
+    exposes only {
+        unit
+        noise
+        range
+        below
+    }
 
     func unit() -> double;
     func noise() -> double;
