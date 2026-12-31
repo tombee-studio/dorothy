@@ -3,37 +3,16 @@ const vscode = require('vscode');
 const { buildIndex, buildSequence, handlerAt, findCommand } = require('./sequence/sequence');
 const { renderSvg } = require('./sequence/svg');
 const { commandsOf, typedCommand } = require('./snippets/commands');
+const { createSources } = require('./sources');
+const navigation = require('./navigation/provider');
 
 const HOVER_WIDTH = 715;
-const isMck = document => document.uri.path.endsWith('.mck');
 
 function activate(context) {
-    // フォルダーごとに見つけた .mck の中身。ファイルが変わったら捨てて読み直す
-    const cache = new Map();
+    navigation.register(context);
+    const { filesOf, matches: isMck, clear } = createSources('.mck');
     let panel = null, shown = null, timer = null;
 
-    async function filesOf(document) {
-        const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-        const files = new Map();
-        if (folder) {
-            const key = folder.uri.toString();
-            if (!cache.has(key)) cache.set(key, readFolder(folder));
-            for (const [path, text] of await cache.get(key)) files.set(path, text);
-        }
-        // 保存していない書きかけを優先する
-        for (const open of vscode.workspace.textDocuments) {
-            if (isMck(open) && (open === document || files.has(open.uri.path))) files.set(open.uri.path, open.getText());
-        }
-        return [...files].map(([path, text]) => ({ path, text })).sort((a, b) => a.path < b.path ? -1 : 1);
-    }
-    async function readFolder(folder) {
-        const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(folder, '**/*.mck'),
-            new vscode.RelativePattern(folder, '{.claude,build,lib,node_modules}/**'));
-        return Promise.all(uris.map(async uri => {
-            try { return [uri.path, Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8')]; }
-            catch { return [uri.path, '']; }   // 一覧を取ったあとに消えたファイル
-        }));
-    }
     function draw(index, handler) {
         const kind = vscode.window.activeColorTheme.kind;
         const light = kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
@@ -110,7 +89,7 @@ function activate(context) {
     }
 
     const watcher = vscode.workspace.createFileSystemWatcher('**/*.mck');
-    const reload = () => { cache.clear(); schedule(); };
+    const reload = () => { clear(); schedule(); };
     context.subscriptions.push(
         watcher, watcher.onDidChange(reload), watcher.onDidCreate(reload), watcher.onDidDelete(reload),
         vscode.languages.registerHoverProvider({ pattern: '**/*.mck' }, { provideHover }),
