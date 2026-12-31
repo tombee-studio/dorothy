@@ -33,15 +33,33 @@ spec TransformComponent {
 }
 
 spec RectRenderComponent {
-    uses only Entity, TransformComponent, glinda_draw_rect;
+    uses only {
+        Entity
+        TransformComponent
+        glinda_draw_rect
+    }
     exposes only impl Component;
 }
 
 // Runs a script as part of a Glinda scene.
 spec MunchkinBridgeComponent {
-    uses only Entity, MunchkinProgramImage, MunchkinRuntime, MunchkinUIDef, MunchkinUINodeDef,
-        glinda_draw_rect, glinda_key_down, mck_or, mck_str_eq, SDL_GetKeyboardState;
-    exposes only setStepDt, enableSDLInput, impl Component;
+    uses only {
+        Entity
+        MunchkinProgramImage
+        MunchkinRuntime
+        MunchkinUIDef
+        MunchkinUINodeDef
+        glinda_draw_rect
+        glinda_key_down
+        mck_or
+        mck_str_eq
+        SDL_GetKeyboardState
+    }
+    exposes only {
+        setStepDt
+        enableSDLInput
+        impl Component
+    }
 
     func setStepDt(seconds: double);
     func enableSDLInput();
@@ -73,7 +91,10 @@ spec func mck_char_at(s: string, idx: int) -> int {
 }
 
 spec func mck_substr(s: string, start: int, len: int) -> string {
-    uses only calloc, free;
+    uses only {
+        calloc
+        free
+    }
 }
 
 spec func mck_unescape_char(c: int) -> int {
@@ -91,15 +112,27 @@ spec func mck_str_in(list: Array<string>, s: string) -> int {
 }
 
 spec func mck_split_path(path: string, parts: Array<string>) {
-    uses only mck_char_at, mck_str_len, mck_substr;
+    uses only {
+        mck_char_at
+        mck_str_len
+        mck_substr
+    }
 }
 
 spec func mck_last_path_part(path: string) -> string {
-    uses only mck_char_at, mck_str_len, mck_substr;
+    uses only {
+        mck_char_at
+        mck_str_len
+        mck_substr
+    }
 }
 
 spec func mck_is_numbered_name(name: string, prefix: string) -> int {
-    uses only mck_char_at, mck_is_digit, mck_str_len;
+    uses only {
+        mck_char_at
+        mck_is_digit
+        mck_str_len
+    }
     ensures result == 0 || result == 1;
 }
 
@@ -112,20 +145,38 @@ spec func mck_print_warning(text: string) {
 }
 
 spec func mck_int_to_str(val: int) -> string {
-    uses only calloc, free;
+    uses only {
+        calloc
+        free
+    }
 }
 
 spec func mck_read_file_text(path: string) -> string {
-    uses only calloc, fclose, fopen, fread, free, fseek, ftell;
+    uses only {
+        calloc
+        fclose
+        fopen
+        fread
+        free
+        fseek
+        ftell
+    }
 }
 
 spec func mck_has_prefix(s: string, prefix: string) -> int {
-    uses only mck_str_len, strncmp;
+    uses only {
+        mck_str_len
+        strncmp
+    }
     ensures result == 0 || result == 1;
 }
 
 spec func mck_has_suffix(s: string, suffix: string) -> int {
-    uses only mck_str_eq, mck_str_len, mck_substr;
+    uses only {
+        mck_str_eq
+        mck_str_len
+        mck_substr
+    }
     ensures result == 0 || result == 1;
 }
 
@@ -140,12 +191,18 @@ spec func mck_is_digit(ch: int) -> int {
 }
 
 spec func mck_is_alnum(ch: int) -> int {
-    uses only mck_is_alpha, mck_is_digit;
+    uses only {
+        mck_is_alpha
+        mck_is_digit
+    }
     ensures result == 0 || result == 1;
 }
 
 spec func mck_param_type(name: string) -> int {
-    uses only mck_str_eq, mck_str_len;
+    uses only {
+        mck_str_eq
+        mck_str_len
+    }
     ensures result >= 0 && result <= 6;
 }
 
@@ -154,13 +211,37 @@ spec func mck_values_after_first(args: Array<MunchkinValue>) -> Array<MunchkinVa
 }
 
 spec func registerMunchkinCoroutinePack(rt: MunchkinRuntime) {
-    uses only CmdEmit, CmdFocus, CmdNextScript, CmdStopTimeline, CmdWait, CmdWaitEvent,
-        CmdWaitSignal, CmdWaitUntil, FnArg, FnEmit, FnEventCount, MunchkinRuntime;
+    uses only {
+        CmdEmit
+        CmdFocus
+        CmdNextScript
+        CmdStopTimeline
+        CmdWait
+        CmdWaitEvent
+        CmdWaitSignal
+        CmdWaitUntil
+        FnArg
+        FnEmit
+        FnEventCount
+        MunchkinRuntime
+    }
 }
 
 spec func registerGlindaStandardPack(rt: MunchkinRuntime) {
-    uses only CmdDestroy, CmdHideUI, CmdShowUI, CmdSpawn, CmdTween, FnAbs, FnClamp, FnCollides,
-        FnCountTag, FnKeyDown, MunchkinRuntime, registerMunchkinCoroutinePack;
+    uses only {
+        CmdDestroy
+        CmdHideUI
+        CmdShowUI
+        CmdSpawn
+        CmdTween
+        FnAbs
+        FnClamp
+        FnCollides
+        FnCountTag
+        FnKeyDown
+        MunchkinRuntime
+        registerMunchkinCoroutinePack
+    }
 }
 
 // --- Source to program image ---
@@ -171,8 +252,22 @@ spec MunchkinToken {
 
 // Knows characters, not grammar.
 spec MunchkinLexer {
-    uses only MunchkinToken, atoi, calloc, free, mck_and, mck_char_at, mck_is_alnum, mck_is_alpha,
-        mck_is_digit, mck_or, mck_str_eq, mck_str_len, mck_substr, mck_unescape_char;
+    uses only {
+        MunchkinToken
+        atoi
+        calloc
+        free
+        mck_and
+        mck_char_at
+        mck_is_alnum
+        mck_is_alpha
+        mck_is_digit
+        mck_or
+        mck_str_eq
+        mck_str_len
+        mck_substr
+        mck_unescape_char
+    }
     exposes only tokenize;
 
     func tokenize(src: string);
@@ -181,9 +276,26 @@ spec MunchkinLexer {
 // A value of the script language.
 // kind: 0 none, 1 integer, 2 fraction, 3 string, 4 list.
 spec MunchkinValue {
-    uses only atoi, mck_and, mck_int_to_str, mck_str_eq, mck_str_len;
-    exposes only setInt, setFloat, setString, setList, asNumber, asInt, asBool, asString, equals,
-        plain, clone;
+    uses only {
+        atoi
+        mck_and
+        mck_int_to_str
+        mck_str_eq
+        mck_str_len
+    }
+    exposes only {
+        setInt
+        setFloat
+        setString
+        setList
+        asNumber
+        asInt
+        asBool
+        asString
+        equals
+        plain
+        clone
+    }
 
     constructor() { ensures this.kind == 0; }
     func setInt(v: int) { ensures this.kind == 1 && this.intVal == v; }
@@ -221,15 +333,26 @@ spec MunchkinUINodeDef {
 }
 
 spec MunchkinUIDef {
-    uses only MunchkinUINodeDef, mck_str_eq;
+    uses only {
+        MunchkinUINodeDef
+        mck_str_eq
+    }
     exposes only findNode;
 
     func findNode(nodeId: string) -> MunchkinUINodeDef? { writes none; }
 }
 
 spec MunchkinParamDef {
-    uses only MunchkinValue, mck_and, mck_or, mck_param_type;
-    exposes only accepts, convert;
+    uses only {
+        MunchkinValue
+        mck_and
+        mck_or
+        mck_param_type
+    }
+    exposes only {
+        accepts
+        convert
+    }
 
     func accepts(v: MunchkinValue) -> int {
         writes none;
@@ -239,8 +362,18 @@ spec MunchkinParamDef {
 }
 
 spec MunchkinEventHandlerDef {
-    uses only MunchkinParamDef, mck_has_prefix, mck_str_eq, mck_str_len, mck_substr;
-    exposes only handles, commandName, required;
+    uses only {
+        MunchkinParamDef
+        mck_has_prefix
+        mck_str_eq
+        mck_str_len
+        mck_substr
+    }
+    exposes only {
+        handles
+        commandName
+        required
+    }
 
     func handles(ev: string) -> int {
         writes none;
@@ -262,13 +395,29 @@ spec MunchkinComponentInitDef {
 }
 
 spec MunchkinBlueprintDef {
-    uses only MunchkinComponentInitDef, MunchkinEventHandlerDef, MunchkinWhenDef;
+    uses only {
+        MunchkinComponentInitDef
+        MunchkinEventHandlerDef
+        MunchkinWhenDef
+    }
 }
 
 // The compiled program. Only the compiler and the binary reader fill it.
 spec MunchkinProgramImage {
-    uses only MunchkinBlueprintDef, MunchkinUIDef, mck_and, mck_str_eq;
-    exposes only lineAt, internString, internFloat, emit, currentAddr, patchArg1;
+    uses only {
+        MunchkinBlueprintDef
+        MunchkinUIDef
+        mck_and
+        mck_str_eq
+    }
+    exposes only {
+        lineAt
+        internString
+        internFloat
+        emit
+        currentAddr
+        patchArg1
+    }
 
     func lineAt(addr: int) -> int { writes none; }
     func internString(s: string) -> int { ensures result >= 0; }
@@ -283,18 +432,48 @@ spec MunchkinProgramImage {
 
 // Knows grammar; it never runs anything.
 spec MunchkinCompiler {
-    uses only MunchkinBlueprintDef, MunchkinComponentInitDef, MunchkinEventHandlerDef,
-        MunchkinLexer, MunchkinParamDef, MunchkinProgramImage, MunchkinToken, MunchkinUIDef,
-        MunchkinUINodeDef, MunchkinWhenDef, mck_and, mck_format_warning, mck_int_to_str,
-        mck_is_numbered_name, mck_last_path_part, mck_or, mck_param_type, mck_print_warning,
-        mck_split_path, mck_str_eq, mck_str_in, mck_str_len;
-    writes MunchkinBlueprintDef.components, MunchkinBlueprintDef.handlers,
-        MunchkinBlueprintDef.initCodeStart, MunchkinBlueprintDef.tag, MunchkinBlueprintDef.whens,
-        MunchkinComponentInitDef.propExprStarts, MunchkinComponentInitDef.propNames,
-        MunchkinEventHandlerDef.codeStart, MunchkinEventHandlerDef.params,
-        MunchkinProgramImage.blueprints, MunchkinProgramImage.curLine, MunchkinProgramImage.uis,
-        MunchkinUIDef.nodes, MunchkinUINodeDef.clickHandlerStart, MunchkinUINodeDef.propExprStarts,
-        MunchkinUINodeDef.propNames;
+    uses only {
+        MunchkinBlueprintDef
+        MunchkinComponentInitDef
+        MunchkinEventHandlerDef
+        MunchkinLexer
+        MunchkinParamDef
+        MunchkinProgramImage
+        MunchkinToken
+        MunchkinUIDef
+        MunchkinUINodeDef
+        MunchkinWhenDef
+        mck_and
+        mck_format_warning
+        mck_int_to_str
+        mck_is_numbered_name
+        mck_last_path_part
+        mck_or
+        mck_param_type
+        mck_print_warning
+        mck_split_path
+        mck_str_eq
+        mck_str_in
+        mck_str_len
+    }
+    writes {
+        MunchkinBlueprintDef.components
+        MunchkinBlueprintDef.handlers
+        MunchkinBlueprintDef.initCodeStart
+        MunchkinBlueprintDef.tag
+        MunchkinBlueprintDef.whens
+        MunchkinComponentInitDef.propExprStarts
+        MunchkinComponentInitDef.propNames
+        MunchkinEventHandlerDef.codeStart
+        MunchkinEventHandlerDef.params
+        MunchkinProgramImage.blueprints
+        MunchkinProgramImage.curLine
+        MunchkinProgramImage.uis
+        MunchkinUIDef.nodes
+        MunchkinUINodeDef.clickHandlerStart
+        MunchkinUINodeDef.propExprStarts
+        MunchkinUINodeDef.propNames
+    }
     exposes only compileSource;
 
     func compileSource(src: string) -> MunchkinProgramImage;
@@ -309,19 +488,52 @@ spec MunchkinCompiler {
 
 // The only part that knows the .mckb format.
 spec MunchkinBinaryIO {
-    uses only MunchkinBlueprintDef, MunchkinComponentInitDef, MunchkinEventHandlerDef,
-        MunchkinParamDef, MunchkinProgramImage, MunchkinUIDef, MunchkinUINodeDef, MunchkinWhenDef,
-        calloc, fclose, fopen, fread, free, fwrite, mck_and, mck_or, mck_str_len;
-    writes MunchkinBlueprintDef.components, MunchkinBlueprintDef.handlers,
-        MunchkinBlueprintDef.initCodeStart, MunchkinBlueprintDef.tag, MunchkinBlueprintDef.whens,
-        MunchkinComponentInitDef.propExprStarts, MunchkinComponentInitDef.propNames,
-        MunchkinEventHandlerDef.codeStart, MunchkinEventHandlerDef.isCommand,
-        MunchkinEventHandlerDef.params, MunchkinProgramImage.blueprints,
-        MunchkinProgramImage.codeArg1, MunchkinProgramImage.codeArg2, MunchkinProgramImage.codeOp,
-        MunchkinProgramImage.floatPool, MunchkinProgramImage.stringPool, MunchkinProgramImage.uis,
-        MunchkinUIDef.nodes, MunchkinUINodeDef.clickHandlerStart, MunchkinUINodeDef.propExprStarts,
-        MunchkinUINodeDef.propNames;
-    exposes only saveToFile, loadFromFile;
+    uses only {
+        MunchkinBlueprintDef
+        MunchkinComponentInitDef
+        MunchkinEventHandlerDef
+        MunchkinParamDef
+        MunchkinProgramImage
+        MunchkinUIDef
+        MunchkinUINodeDef
+        MunchkinWhenDef
+        calloc
+        fclose
+        fopen
+        fread
+        free
+        fwrite
+        mck_and
+        mck_or
+        mck_str_len
+    }
+    writes {
+        MunchkinBlueprintDef.components
+        MunchkinBlueprintDef.handlers
+        MunchkinBlueprintDef.initCodeStart
+        MunchkinBlueprintDef.tag
+        MunchkinBlueprintDef.whens
+        MunchkinComponentInitDef.propExprStarts
+        MunchkinComponentInitDef.propNames
+        MunchkinEventHandlerDef.codeStart
+        MunchkinEventHandlerDef.isCommand
+        MunchkinEventHandlerDef.params
+        MunchkinProgramImage.blueprints
+        MunchkinProgramImage.codeArg1
+        MunchkinProgramImage.codeArg2
+        MunchkinProgramImage.codeOp
+        MunchkinProgramImage.floatPool
+        MunchkinProgramImage.stringPool
+        MunchkinProgramImage.uis
+        MunchkinUIDef.nodes
+        MunchkinUINodeDef.clickHandlerStart
+        MunchkinUINodeDef.propExprStarts
+        MunchkinUINodeDef.propNames
+    }
+    exposes only {
+        saveToFile
+        loadFromFile
+    }
 
     func saveToFile(prog: MunchkinProgramImage, outPath: string) -> int { writes none; }
     func loadFromFile(inPath: string) -> MunchkinProgramImage?;
@@ -330,8 +542,16 @@ spec MunchkinBinaryIO {
 // --- Running ---
 
 spec MunchkinInstance {
-    uses only Entity, MunchkinBlueprintDef, MunchkinValue, mck_str_eq;
-    exposes only setVar, getVar;
+    uses only {
+        Entity
+        MunchkinBlueprintDef
+        MunchkinValue
+        mck_str_eq
+    }
+    exposes only {
+        setVar
+        getVar
+    }
 
     func setVar(k: string, v: MunchkinValue);
     func getVar(k: string) -> MunchkinValue? { writes none; }
@@ -339,9 +559,25 @@ spec MunchkinInstance {
 
 // What a command sees of the coroutine that called it.
 spec CommandContext {
-    uses only MunchkinFiber, MunchkinInstance, MunchkinValue;
-    exposes only argCount, argInt, argFloat, argString, argValue, setStateInt, setStateFloat,
-        setStateStr, complete, pass, startTimer, stepTimer;
+    uses only {
+        MunchkinFiber
+        MunchkinInstance
+        MunchkinValue
+    }
+    exposes only {
+        argCount
+        argInt
+        argFloat
+        argString
+        argValue
+        setStateInt
+        setStateFloat
+        setStateStr
+        complete
+        pass
+        startTimer
+        stepTimer
+    }
 
     func argCount() -> int {
         writes none;
@@ -375,8 +611,18 @@ spec CommandContext {
 
 // One coroutine of a script.
 spec MunchkinFiber {
-    uses only CommandContext, MunchkinCommand, MunchkinInstance, MunchkinValue, mck_str_eq;
-    exposes only setLocal, getLocal, clearYielded;
+    uses only {
+        CommandContext
+        MunchkinCommand
+        MunchkinInstance
+        MunchkinValue
+        mck_str_eq
+    }
+    exposes only {
+        setLocal
+        getLocal
+        clearYielded
+    }
 
     func setLocal(k: string, v: MunchkinValue);
     func getLocal(k: string) -> MunchkinValue? { writes none; }
@@ -385,38 +631,151 @@ spec MunchkinFiber {
 
 // Runs a program image. The rest of its methods are private.
 spec MunchkinRuntime {
-    uses only CommandContext, Entity, MunchkinBinaryIO, MunchkinBlueprintDef, MunchkinCommand,
-        MunchkinCompiler, MunchkinComponentInitDef, MunchkinEventHandlerDef, MunchkinFiber,
-        MunchkinFunction, MunchkinInstance, MunchkinParamDef, MunchkinProgramImage,
-        MunchkinScriptCommand, MunchkinType, MunchkinUIDef, MunchkinUINodeDef, MunchkinValue,
-        MunchkinWhenDef, RectRenderComponent, Scene, TransformComponent, mck_and, mck_char_at,
-        mck_format_warning, mck_has_suffix, mck_int_to_str, mck_or, mck_print_warning,
-        mck_read_file_text, mck_split_path, mck_str_concat, mck_str_eq, mck_str_in, mck_str_len,
-        mck_substr;
-    writes CommandContext.callPc, CommandContext.carry, CommandContext.consumed,
-        CommandContext.flow, CommandContext.mustYield, CommandContext.seen,
-        MunchkinCompiler.sourceName, MunchkinFiber.active, MunchkinFiber.activeCmd,
-        MunchkinFiber.activeCtx, MunchkinFiber.args, MunchkinFiber.carry, MunchkinFiber.cmdEntryPc,
-        MunchkinFiber.consumed, MunchkinFiber.eventName, MunchkinFiber.flow, MunchkinFiber.isInit,
-        MunchkinFiber.looped, MunchkinFiber.passed, MunchkinFiber.pc, MunchkinFiber.refNames,
-        MunchkinFiber.seen, MunchkinFiber.stack, MunchkinFiber.steppedInFrame,
-        MunchkinInstance.alive, MunchkinUIDef.isShown, MunchkinUINodeDef.colorA,
-        MunchkinUINodeDef.colorB, MunchkinUINodeDef.colorG, MunchkinUINodeDef.colorR,
-        MunchkinUINodeDef.height, MunchkinUINodeDef.maxValue, MunchkinUINodeDef.padding,
-        MunchkinUINodeDef.propNames, MunchkinUINodeDef.spacing, MunchkinUINodeDef.text,
-        MunchkinUINodeDef.value, MunchkinUINodeDef.visible, MunchkinUINodeDef.width,
-        MunchkinUINodeDef.x, MunchkinUINodeDef.y, MunchkinValue.strVal,
-        MunchkinWhenDef.hasTriggered, RectRenderComponent.a, RectRenderComponent.b,
-        RectRenderComponent.g, RectRenderComponent.height, RectRenderComponent.r,
-        RectRenderComponent.width, TransformComponent.x, TransformComponent.y;
-    exposes only setPaused, setFocusOwner, setScriptDir, setPendingScript, setHostSwitchesScripts,
-        registerCommand, registerType, registerFunction, importCommands, startCommand, commandArg,
-        syncInstance, loadSource, loadSourceNamed, compileToFile, saveBinary, loadBinary, load,
-        loadPendingScript, stepFrame, stepFibers, stepFiber, fiberCount, emit, emitWith, emitAll,
-        recordEvent, eventCount, lastEventSerial, hasEmittedEvent, clickUIButton, evalExpr,
-        warningCount, findInstance, getPathValue, setPathValue, getInstanceVar, setInstanceVar,
-        findUI, findUINode, showUI, hideUI, isUIShown, setUINodeProp, updateUILayouts, stopTimeline,
-        spawnPrefab, destroyTarget, setKeyDown, isKeyDown, checkCollides, countTag;
+    uses only {
+        CommandContext
+        Entity
+        MunchkinBinaryIO
+        MunchkinBlueprintDef
+        MunchkinCommand
+        MunchkinCompiler
+        MunchkinComponentInitDef
+        MunchkinEventHandlerDef
+        MunchkinFiber
+        MunchkinFunction
+        MunchkinInstance
+        MunchkinParamDef
+        MunchkinProgramImage
+        MunchkinScriptCommand
+        MunchkinType
+        MunchkinUIDef
+        MunchkinUINodeDef
+        MunchkinValue
+        MunchkinWhenDef
+        RectRenderComponent
+        Scene
+        TransformComponent
+        mck_and
+        mck_char_at
+        mck_format_warning
+        mck_has_suffix
+        mck_int_to_str
+        mck_or
+        mck_print_warning
+        mck_read_file_text
+        mck_split_path
+        mck_str_concat
+        mck_str_eq
+        mck_str_in
+        mck_str_len
+        mck_substr
+    }
+    writes {
+        CommandContext.callPc
+        CommandContext.carry
+        CommandContext.consumed
+        CommandContext.flow
+        CommandContext.mustYield
+        CommandContext.seen
+        MunchkinCompiler.sourceName
+        MunchkinFiber.active
+        MunchkinFiber.activeCmd
+        MunchkinFiber.activeCtx
+        MunchkinFiber.args
+        MunchkinFiber.carry
+        MunchkinFiber.cmdEntryPc
+        MunchkinFiber.consumed
+        MunchkinFiber.eventName
+        MunchkinFiber.flow
+        MunchkinFiber.isInit
+        MunchkinFiber.looped
+        MunchkinFiber.passed
+        MunchkinFiber.pc
+        MunchkinFiber.refNames
+        MunchkinFiber.seen
+        MunchkinFiber.stack
+        MunchkinFiber.steppedInFrame
+        MunchkinInstance.alive
+        MunchkinUIDef.isShown
+        MunchkinUINodeDef.colorA
+        MunchkinUINodeDef.colorB
+        MunchkinUINodeDef.colorG
+        MunchkinUINodeDef.colorR
+        MunchkinUINodeDef.height
+        MunchkinUINodeDef.maxValue
+        MunchkinUINodeDef.padding
+        MunchkinUINodeDef.propNames
+        MunchkinUINodeDef.spacing
+        MunchkinUINodeDef.text
+        MunchkinUINodeDef.value
+        MunchkinUINodeDef.visible
+        MunchkinUINodeDef.width
+        MunchkinUINodeDef.x
+        MunchkinUINodeDef.y
+        MunchkinValue.strVal
+        MunchkinWhenDef.hasTriggered
+        RectRenderComponent.a
+        RectRenderComponent.b
+        RectRenderComponent.g
+        RectRenderComponent.height
+        RectRenderComponent.r
+        RectRenderComponent.width
+        TransformComponent.x
+        TransformComponent.y
+    }
+    exposes only {
+        setPaused
+        setFocusOwner
+        setScriptDir
+        setPendingScript
+        setHostSwitchesScripts
+        registerCommand
+        registerType
+        registerFunction
+        importCommands
+        startCommand
+        commandArg
+        syncInstance
+        loadSource
+        loadSourceNamed
+        compileToFile
+        saveBinary
+        loadBinary
+        load
+        loadPendingScript
+        stepFrame
+        stepFibers
+        stepFiber
+        fiberCount
+        emit
+        emitWith
+        emitAll
+        recordEvent
+        eventCount
+        lastEventSerial
+        hasEmittedEvent
+        clickUIButton
+        evalExpr
+        warningCount
+        findInstance
+        getPathValue
+        setPathValue
+        getInstanceVar
+        setInstanceVar
+        findUI
+        findUINode
+        showUI
+        hideUI
+        isUIShown
+        setUINodeProp
+        updateUILayouts
+        stopTimeline
+        spawnPrefab
+        destroyTarget
+        setKeyDown
+        isKeyDown
+        checkCollides
+        countTag
+    }
 
     func setPaused(on: int) {
         requires on == 0 || on == 1;
@@ -521,96 +880,181 @@ spec CmdWait as BuiltInCommand {
 }
 
 spec CmdWaitEvent as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime, mck_or;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+        mck_or
+    }
     writes CommandContext.stateStr;
 
     func check(ctx: CommandContext) -> int { ensures result == 0 || result == 1; }
 }
 
 spec CmdWaitUntil as BuiltInCommand {
-    uses only CommandContext, mck_and;
+    uses only {
+        CommandContext
+        mck_and
+    }
 }
 
 spec CmdWaitSignal as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
     writes CommandContext.stateStr;
 
     func check(ctx: CommandContext) -> int { ensures result == 0 || result == 1; }
 }
 
 spec CmdFocus as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
 }
 
 spec CmdNextScript as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
 }
 
 spec CmdTween as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime, MunchkinValue;
-    writes CommandContext.duration, CommandContext.endVal, CommandContext.startVal,
-        CommandContext.stateStr;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+        MunchkinValue
+    }
+    writes {
+        CommandContext.duration
+        CommandContext.endVal
+        CommandContext.startVal
+        CommandContext.stateStr
+    }
 }
 
 spec CmdShowUI as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
 }
 
 spec CmdHideUI as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
 }
 
 spec CmdStopTimeline as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
 }
 
 spec CmdEmit as BuiltInCommand {
-    uses only CommandContext, MunchkinInstance, MunchkinRuntime, MunchkinValue, mck_and, mck_str_eq,
-        mck_values_after_first;
+    uses only {
+        CommandContext
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+        mck_and
+        mck_str_eq
+        mck_values_after_first
+    }
 }
 
 spec CmdSpawn as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime, MunchkinValue;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+        MunchkinValue
+    }
 }
 
 spec CmdDestroy as BuiltInCommand {
-    uses only CommandContext, MunchkinRuntime;
+    uses only {
+        CommandContext
+        MunchkinRuntime
+    }
 }
 
 // A command written in a script.
 spec MunchkinScriptCommand as BuiltInCommand {
-    uses only CommandContext, MunchkinFiber, MunchkinRuntime;
-    writes CommandContext.carry, CommandContext.child;
+    uses only {
+        CommandContext
+        MunchkinFiber
+        MunchkinRuntime
+    }
+    writes {
+        CommandContext.carry
+        CommandContext.child
+    }
 }
 
 spec FnKeyDown as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinRuntime, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+    }
 }
 
 spec FnCollides as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinRuntime, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+    }
 }
 
 spec FnCountTag as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinRuntime, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+    }
 }
 
 spec FnClamp as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinValue
+    }
 }
 
 spec FnAbs as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinValue
+    }
 }
 
 spec FnEmit as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinRuntime, MunchkinValue, mck_values_after_first;
+    uses only {
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+        mck_values_after_first
+    }
 }
 
 spec FnArg as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinRuntime, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+    }
 }
 
 spec FnEventCount as BuiltInFunction {
-    uses only MunchkinInstance, MunchkinRuntime, MunchkinValue;
+    uses only {
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinValue
+    }
 }

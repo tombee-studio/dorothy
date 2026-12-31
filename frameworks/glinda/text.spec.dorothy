@@ -2,10 +2,26 @@
 
 // The only part that talks to SDL2_ttf.
 spec GlindaText {
-    uses only printf, SDL_CreateTextureFromSurface, SDL_DestroyTexture, SDL_FreeSurface,
-        SDL_GetError, SDL_QueryTexture, SDL_RenderCopy, SDL_SetTextureColorMod, TTF_Init,
-        TTF_OpenFont, TTF_RenderUTF8_Blended;
-    exposes only addFont, fontIndex, open, draw, drawIndexed;
+    uses only {
+        printf
+        SDL_CreateTextureFromSurface
+        SDL_DestroyTexture
+        SDL_FreeSurface
+        SDL_GetError
+        SDL_QueryTexture
+        SDL_RenderCopy
+        SDL_SetTextureColorMod
+        TTF_Init
+        TTF_OpenFont
+        TTF_RenderUTF8_Blended
+    }
+    exposes only {
+        addFont
+        fontIndex
+        open
+        draw
+        drawIndexed
+    }
 
     func addFont(name: string, path: string);
     func fontIndex(name: string) -> int {

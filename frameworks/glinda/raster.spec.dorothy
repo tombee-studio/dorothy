@@ -2,10 +2,31 @@
 
 // Draws models it is given; it never reads files.
 spec GlindaRaster {
-    uses only GlindaBuffer, GlindaMath, GlindaModel, calloc, memcpy, memset, SDL_CreateTexture,
-        SDL_RenderCopy, SDL_UpdateTexture;
-    exposes only setLens, setLamp, setAmbient, setHaze, setScatter, setBackground, setCamera,
-        setSpotlight, begin, drawMesh, pixel, present;
+    uses only {
+        GlindaBuffer
+        GlindaMath
+        GlindaModel
+        calloc
+        memcpy
+        memset
+        SDL_CreateTexture
+        SDL_RenderCopy
+        SDL_UpdateTexture
+    }
+    exposes only {
+        setLens
+        setLamp
+        setAmbient
+        setHaze
+        setScatter
+        setBackground
+        setCamera
+        setSpotlight
+        begin
+        drawMesh
+        pixel
+        present
+    }
 
     constructor(width: int, height: int) {
         requires width > 0 && height > 0;

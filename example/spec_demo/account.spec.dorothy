@@ -39,5 +39,8 @@ spec Account as DomainLogic {
 }
 
 spec func report(account: Account) {
-    uses only Account, printf;
+    uses only {
+        Account
+        printf
+    }
 }

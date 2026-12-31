@@ -7,19 +7,37 @@ spec trait MunchkinScreenHooks { }
 spec trait MunchkinScreenMaker { }
 
 spec MunchkinStandardScreenHooks {
-    uses only MunchkinScreen, MunchkinStyle, MunchkinUINodeDef;
+    uses only {
+        MunchkinScreen
+        MunchkinStyle
+        MunchkinUINodeDef
+    }
     exposes only impl MunchkinScreenHooks;
 }
 
 spec MunchkinStandardScreenMaker {
-    uses only MunchkinScreen, MunchkinScreens;
+    uses only {
+        MunchkinScreen
+        MunchkinScreens
+    }
     exposes only impl MunchkinScreenMaker;
 }
 
 spec MunchkinTextBridgeComponent {
-    uses only Entity, GlindaText, MunchkinBridgeComponent, MunchkinProgramImage, MunchkinRuntime,
-        MunchkinUIDef, MunchkinUINodeDef;
-    exposes only setStepDt, enableSDLInput, impl Component;
+    uses only {
+        Entity
+        GlindaText
+        MunchkinBridgeComponent
+        MunchkinProgramImage
+        MunchkinRuntime
+        MunchkinUIDef
+        MunchkinUINodeDef
+    }
+    exposes only {
+        setStepDt
+        enableSDLInput
+        impl Component
+    }
 
     func setStepDt(seconds: double) { writes none; }
     func enableSDLInput() { writes none; }
@@ -31,14 +49,49 @@ spec MunchkinStyle {
 
 // One screen, read from the `ui` block of a file.
 spec MunchkinScreen {
-    uses only GlindaMath, GlindaText, MunchkinInstance, MunchkinProgramImage, MunchkinRuntime,
-        MunchkinScreenHooks, MunchkinStandardScreenHooks, MunchkinStyle, MunchkinUIDef,
-        MunchkinUINodeDef, MunchkinValue, Scene, glinda_draw_rect, mck_last_path_part, mck_str_in,
-        printf, registerGlindaStandardPack, SDL_SetRenderDrawBlendMode;
-    writes MunchkinStyle.align, MunchkinStyle.distance, MunchkinStyle.font, MunchkinStyle.least,
-        MunchkinStyle.strip;
-    exposes only setHooks, load, has, setValue, setText, setNumber, number, words, restore, draw,
-        fill, drawFade, knowsStandardWidget, drawStandardWidget;
+    uses only {
+        GlindaMath
+        GlindaText
+        MunchkinInstance
+        MunchkinProgramImage
+        MunchkinRuntime
+        MunchkinScreenHooks
+        MunchkinStandardScreenHooks
+        MunchkinStyle
+        MunchkinUIDef
+        MunchkinUINodeDef
+        MunchkinValue
+        Scene
+        glinda_draw_rect
+        mck_last_path_part
+        mck_str_in
+        printf
+        registerGlindaStandardPack
+        SDL_SetRenderDrawBlendMode
+    }
+    writes {
+        MunchkinStyle.align
+        MunchkinStyle.distance
+        MunchkinStyle.font
+        MunchkinStyle.least
+        MunchkinStyle.strip
+    }
+    exposes only {
+        setHooks
+        load
+        has
+        setValue
+        setText
+        setNumber
+        number
+        words
+        restore
+        draw
+        fill
+        drawFade
+        knowsStandardWidget
+        drawStandardWidget
+    }
 
     func setHooks(hooks: any MunchkinScreenHooks);
     func load() -> int;
@@ -65,8 +118,21 @@ spec MunchkinScreen {
 
 // The screens of a program, one of them shown.
 spec MunchkinScreens {
-    uses only GlindaText, MunchkinScreen, MunchkinScreenMaker, MunchkinStandardScreenMaker;
-    exposes only setMaker, find, open, get, current, show, restore;
+    uses only {
+        GlindaText
+        MunchkinScreen
+        MunchkinScreenMaker
+        MunchkinStandardScreenMaker
+    }
+    exposes only {
+        setMaker
+        find
+        open
+        get
+        current
+        show
+        restore
+    }
 
     func setMaker(maker: any MunchkinScreenMaker);
     func find(name: string) -> int {

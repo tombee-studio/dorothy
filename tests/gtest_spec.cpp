@@ -148,7 +148,7 @@ TEST(SpecTest, SignaturesAndMissingImplementations) {
     expect_ok(kData + "spec Account { constructor(i: int) { } func withdraw(n: int) -> int; func note(); }\n"
                       "spec func go(a: Account) -> int;",
               kImpl + "func go(x: Account) -> int { return 1; }");
-    auto missing = compile(kData + "spec Account { exposes only withdraw, impl Shape; func withdraw(n: int) -> int; }\n"
+    auto missing = compile(kData + "spec Account { exposes only {\nwithdraw\nimpl Shape\n} func withdraw(n: int) -> int; }\n"
                                    "spec Ghost { }\nspec func go();\nspec impl Shape for Other { }", "").error;
     for (string text : {"unimplemented: Account: func withdraw(n: int) -> int", "unimplemented: impl Shape for Account",
                         "unimplemented: type Ghost", "unimplemented: func go() -> long", "unimplemented: impl Shape for Other"})
@@ -165,19 +165,19 @@ TEST(SpecTest, SignaturesAndMissingImplementations) {
 TEST(SpecTest, UsesOnly) {
     const string code = "import \"stdio.h\"; func helper() { return 0; }\n"
                         "impl Other { func f(a: Account) -> int { let i = a.balance; helper(); puts(\"\"); return i; } }";
-    expect_ok(kData + "spec Other { uses only Account, helper, puts; }", code);
-    expect_error(kData + "spec Other { uses only helper, puts; }", code, "Other.f uses 'Account'");
-    expect_error(kData + "spec Other { uses only Account, puts; }", code, "Other.f uses 'helper'");
-    expect_error(kData + "spec Other { uses only Account, helper; }", code, "error[uses.violation]: Other.f uses 'puts'");
+    expect_ok(kData + "spec Other { uses only {\nAccount\nhelper\nputs\n} }", code);
+    expect_error(kData + "spec Other { uses only {\nhelper\nputs\n} }", code, "Other.f uses 'Account'");
+    expect_error(kData + "spec Other { uses only {\nAccount\nputs\n} }", code, "Other.f uses 'helper'");
+    expect_error(kData + "spec Other { uses only {\nAccount\nhelper\n} }", code, "error[uses.violation]: Other.f uses 'puts'");
     // Inferred types count, and a stereotype stands for the types that have it.
     const string inferred = "func make() -> Account { return Account(1); } impl Other { func f() -> int { let a = make(); return a.balance; } }";
     expect_error(kData + "spec Other { uses only make; }", inferred, "Other.f uses 'Account'");
-    expect_ok(kData + "stereotype D { uses only D, make, Point; } spec Account as D { } spec Other as D { }",
+    expect_ok(kData + "stereotype D { uses only {\nD\nmake\nPoint\n} } spec Account as D { } spec Other as D { }",
               "func make() -> int { return 1; } impl Other { func f(a: Account) -> int { return a.balance; } }");
 }
 
 TEST(SpecTest, UsesWarnings) {
-    auto result = compile(kData + "spec Other { uses only Account, fopen; }", "import \"stdio.h\";");
+    auto result = compile(kData + "spec Other { uses only {\nAccount\nfopen\n} }", "import \"stdio.h\";");
     EXPECT_EQ(result.error, "");
     EXPECT_EQ(result.warnings.size(), 2u);
     expect_error(kData + "spec Other { uses only Acount; }", "", "error[constraint.unknown]");
@@ -195,7 +195,7 @@ TEST(SpecTest, Writes) {
     expect_ok(kData + "spec Account { }", "impl Account { func f() { this.pos.x = 1; } }");
     expect_error(kData + "spec Other { }", "impl Other { " + outside + " }", "Other.poke writes Account.balance");
     // Methods: calls on `this` count.
-    expect_ok(kData + "spec Account { func withdraw(n: int) -> int { writes this.balance, this.log; } }", kImpl);
+    expect_ok(kData + "spec Account { func withdraw(n: int) -> int { writes {\nthis.balance\nthis.log\n} } }", kImpl);
     expect_error(kData + "spec Account { func withdraw(n: int) -> int { writes this.balance; } }", kImpl,
                  "Account.note (called by withdraw) writes this.log");
     expect_error(kData + "spec Account { func withdraw(n: int) -> int { writes none; } }", kImpl, "writes this.balance");
@@ -225,6 +225,22 @@ TEST(SpecTest, Stereotypes) {
     expect_ok(kData + "stereotype S { writes Account.balance; } spec Other as S { writes Account.balance; }", poke);
     expect_error(kData + "stereotype S { uses only none; } spec Other as S { uses only Account; writes Account.balance; }", poke,
                  "Other.f uses 'Account'");
+}
+
+// Several names are written in a block, one on each line.
+TEST(SpecTest, ListsAreBlocksWithOneNamePerLine) {
+    auto rejects = [](const string &list, const string &text) {
+        expect_error(kData + "spec Other { " + list + " }", "", text);
+    };
+    for (string list : {"uses only Account, puts;", "exposes only f, impl Shape;", "writes this.a, this.b;",
+                        "uses only {\nAccount,\nputs\n}", "writes {\nthis.a,\n}"})
+        rejects(list, "',' cannot be used here");
+    rejects("uses only { Account puts }", "expected a new line");
+    rejects("uses only {\nAccount;\nputs;\n}", "';' cannot be used here");
+    rejects("uses only { }", "write 'none' to allow nothing");
+    rejects("writes {\nnone\n}", "'none' cannot be used in a block");
+    rejects("uses only {\nAccount\n} uses only puts;", "can only be written once");
+    expect_ok(kData + "spec Account { exposes only { withdraw } }", kImpl);
 }
 
 // Every class, struct and function needs a spec, in all files. `main`, traits

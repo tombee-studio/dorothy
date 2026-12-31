@@ -4,7 +4,10 @@ spec trait Shape { }
 
 spec Square {
     uses only none;
-    exposes only grow, impl Shape;
+    exposes only {
+        grow
+        impl Shape
+    }
 
     constructor(side: int) { ensures this.side == side; }
     func grow(amount: int) { ensures this.side == old(this.side) + amount; }
@@ -16,7 +19,11 @@ spec Circle {
 }
 
 spec func show(shape: any Shape) {
-    uses only Shape, Square, printf;
+    uses only {
+        Shape
+        Square
+        printf
+    }
 }
 
 example "a square grows" {

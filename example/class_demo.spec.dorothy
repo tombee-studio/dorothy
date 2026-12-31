@@ -14,7 +14,10 @@ spec Square {
 
 spec Counter {
     uses only none;
-    exposes only increment, getCount;
+    exposes only {
+        increment
+        getCount
+    }
 
     constructor(initial: int) { ensures this.count == initial; }
     func increment(delta: int) { ensures this.count == old(this.count) + delta; }
@@ -29,7 +32,11 @@ spec func modifyCounter(c: Counter, addVal: int) {
 }
 
 spec func printShapeInfo(s: any Shape) {
-    uses only Shape, Square, printf;
+    uses only {
+        Shape
+        Square
+        printf
+    }
 }
 
 example "both names see the change" {

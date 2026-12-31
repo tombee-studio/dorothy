@@ -10,10 +10,35 @@ spec GlindaRegion {
 }
 
 spec GlindaRegionMap {
-    uses only GlindaBuffer, GlindaMath, GlindaModel, GlindaRegion, calloc, free, memset, strchr,
-        strcpy, strlen, strncmp, strstr;
-    writes GlindaRegion.x, GlindaRegion.z;
-    exposes only loadRegions, named, nameAfter, collect, find, contains, any, firstAt, nearest;
+    uses only {
+        GlindaBuffer
+        GlindaMath
+        GlindaModel
+        GlindaRegion
+        calloc
+        free
+        memset
+        strchr
+        strcpy
+        strlen
+        strncmp
+        strstr
+    }
+    writes {
+        GlindaRegion.x
+        GlindaRegion.z
+    }
+    exposes only {
+        loadRegions
+        named
+        nameAfter
+        collect
+        find
+        contains
+        any
+        firstAt
+        nearest
+    }
 
     func loadRegions(directory: string, name: string) -> int {
         ensures result == 0 || result == 1;

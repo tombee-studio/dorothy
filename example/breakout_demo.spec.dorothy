@@ -2,7 +2,17 @@
 
 // Moves the paddle, shows the score, and stops the app at the end.
 spec BreakoutMonitorComponent {
-    uses only Entity, GlindaApp, MunchkinInstance, MunchkinRuntime, MunchkinUINodeDef, MunchkinValue,
-        mck_and, mck_or, mck_str_eq, printf;
+    uses only {
+        Entity
+        GlindaApp
+        MunchkinInstance
+        MunchkinRuntime
+        MunchkinUINodeDef
+        MunchkinValue
+        mck_and
+        mck_or
+        mck_str_eq
+        printf
+    }
     exposes only impl Component;
 }

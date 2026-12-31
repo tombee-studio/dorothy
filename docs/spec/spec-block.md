@@ -121,14 +121,23 @@ Ensures        = "ensures" Expression ";" ;
 Invariant      = "invariant" Expression ";" ;
 Expect         = "expect" Expression ";" ;
 
-Uses           = "uses" "only" ( "none" | ID { "," ID } ) ";" ;
-Writes         = "writes" ( "none" | FieldRef { "," FieldRef } ) ";" ;
+Uses           = "uses" "only" ( "none" ";" | ID ";" | "{" ID { NEWLINE ID } "}" ) ;
+Writes         = "writes" ( "none" ";" | FieldRef ";" | "{" FieldRef { NEWLINE FieldRef } "}" ) ;
 FieldRef       = ( "this" | ID ) "." ID ;
-Exposes        = "exposes" "only" ( "none" | Exposed { "," Exposed } ) ";" ;
+Exposes        = "exposes" "only" ( "none" ";" | Exposed ";" | "{" Exposed { NEWLINE Exposed } "}" ) ;
 Exposed        = ID | "impl" ID ;
 ```
 
 `requires`、`ensures`、`invariant`、`expect` は何度でも書け、すべてを満たさなければならない。`uses only`、`writes`、`exposes only` は、1つのブロックに1つだけ書ける。
+
+`uses only`、`writes`、`exposes only` に複数の名前を書くときは、波かっこの中に1行に1つずつ書く。`,` や `;` で区切ることはできない。空のブロックは書けず、何も許可しない場合は `none` を使う。
+
+```dorothy
+writes {
+    this.balance
+    this.log
+}
+```
 
 ### 3.1 予約語
 
@@ -311,7 +320,12 @@ C ヘッダーの関数は、コードを生成するまで分からない。そ
 
 ```dorothy
 stereotype Repository {
-    uses only DomainLogic, fopen, fprintf, fclose;
+    uses only {
+        DomainLogic
+        fopen
+        fprintf
+        fclose
+    }
 }
 ```
 
@@ -368,8 +382,14 @@ stereotype GameComponent {
 
 // 速度に応じて位置を更新する
 spec MoveComponent as GameComponent {
-    uses only Entity, TransformComponent;
-    writes TransformComponent.x, TransformComponent.y;
+    uses only {
+        Entity
+        TransformComponent
+    }
+    writes {
+        TransformComponent.x
+        TransformComponent.y
+    }
 }
 ```
 
