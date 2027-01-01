@@ -863,8 +863,38 @@ class Verifier {
         vector<Value> lefts;
         Results out;
         auto rights = eval_both(children[0], children[1], s, lefts);
-        for (size_t i = 0; i < rights.size(); ++i) operate(e, rights[i].first, lefts[i], rights[i].second, out);
+        const bool divides = dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e);
+        const bool alone = divides && read_once(children[0], s);
+        for (size_t i = 0; i < rights.size(); ++i) {
+            if (alone && !is_float_value(lefts[i]) && !is_reference(lefts[i].base)) {
+                Lin divisor = settled(rights[i].first, rights[i].second.e);
+                if (divisor.is_constant() && divisor.constant > 0) {
+                    out.push_back({rights[i].first, quotient(dynamic_cast<const ModExp *>(e), divisor.constant)});
+                    continue;
+                }
+            }
+            operate(e, rights[i].first, lefts[i], rights[i].second, out);
+        }
         return out;
+    }
+
+    // Whether nothing else can refer to the value of `e`: each time that it is
+    // read, a variable behind a pointer has another unknown value.
+    static bool read_once(const Expression *e, const State &s) {
+        if (auto x = dynamic_cast<const Variable *>(e)) {
+            auto it = s.vars.find(x->getVarName());
+            return it != s.vars.end() && it->second.shared;
+        }
+        if (!dynamic_cast<const DivExp *>(e) && !dynamic_cast<const ModExp *>(e)) return false;
+        auto children = e->children();
+        return children.size() == 2 && dynamic_cast<const IntExp *>(children[1]) && read_once(children[0], s);
+    }
+    // Such a value divided by a positive constant. Two cases for its sign would
+    // tell no more, but double the states with every division.
+    Value quotient(bool remainder, long long divisor) {
+        const string why = "it depends on a variable that is changed through a pointer";
+        if (!remainder) return unknown(VarType::LONG, "", true, why);
+        return integer(atom(new_atom(why, 1 - divisor, divisor - 1)));
     }
 
     void operate(const Expression *e, State s, const Value &a, const Value &b, Results &out) {

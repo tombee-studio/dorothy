@@ -20,6 +20,7 @@ spec class GlindaGpu {
     var height: int;
     var window: pointer;
     var context: pointer;
+    var renderer: pointer;
     var meshes: Array<GlindaGpuMesh>;
     var focal: double;
     var near: double;
@@ -47,18 +48,28 @@ spec class GlindaGpu {
         glNewList
         glVertex3dv
         glViewport
+        memcpy
         printf
+        SDL_CreateRenderer
         SDL_CreateWindow
+        SDL_DestroyRenderer
         SDL_DestroyWindow
         SDL_GetError
+        SDL_GetNumRenderDrivers
+        SDL_GetRenderDriverInfo
         SDL_GL_CreateContext
         SDL_GL_DeleteContext
+        SDL_GL_GetCurrentContext
         SDL_GL_GetDrawableSize
+        SDL_GL_MakeCurrent
         SDL_GL_SetAttribute
         SDL_GL_SetSwapInterval
         SDL_GL_SwapWindow
         SDL_InitSubSystem
         SDL_QuitSubSystem
+        SDL_RenderFlush
+        SDL_RenderPresent
+        strcmp
     }
     writes {
         GlindaGpuMesh.front
@@ -71,6 +82,7 @@ spec class GlindaGpu {
         setCulling
         setVsync
         open
+        overlay
         close
         setCamera
         begin
@@ -79,6 +91,8 @@ spec class GlindaGpu {
         present
         release
     }
+
+    invariant this.vsync == 0 || this.vsync == 1;
 
     constructor(width: int, height: int) {
         requires width > 0 && height > 0;
@@ -96,9 +110,11 @@ spec class GlindaGpu {
     }
     func setVsync(on: int) {
         requires on == 0 || on == 1;
-        writes none;
+        writes this.vsync;
+        ensures this.vsync == on;
     }
     func open(title: string) -> int { ensures result == 0 || result == 1; }
+    func overlay() -> pointer;
     func close();
     func setCamera(x: double, y: double, z: double, yaw: double, pitch: double);
     func begin() { writes none; }

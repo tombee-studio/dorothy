@@ -439,6 +439,18 @@ TEST(ContractTest, ChecksAtRunTime) {
     EXPECT_EQ(run(add, "func add(a: float, b: float) -> float { return a - b; } func main() { add(1.0, 2.0); return 7; }"), 1);
 }
 
+// Dividing such a variable leaves only a range, without a case for each sign.
+TEST(ContractTest, DividesVariablesBehindPointers) {
+    const string start = "func f(n: int) -> int { var x: int = 8; let p: pointer<int> = &x; x = 8; *p = n; ";
+    left_to_run_time("spec func f(n: int) -> int { ensures result == 1; }", start + "return x / 8; }", "a pointer");
+    left_to_run_time("spec func f(n: int) -> int { ensures result == 0; }", start + "return x % 8; }", "a pointer");
+    left_to_run_time("spec func f(n: int) -> int { ensures result >= 0; }", start + "return x % 8; }", "a pointer");
+    left_to_run_time("spec func f(n: int) -> int { ensures result == 0; }", start + "return x / 8 - x / 8; }", "a pointer");
+    proved("spec func f(n: int) -> int { ensures result > -8 && result < 8; }", start + "return x % 8; }");
+    // A copy is an ordinary variable.
+    proved("spec func f(n: int) -> int { ensures result == 0; }", start + "let y: int = x; return y / 8 - y / 8; }");
+}
+
 TEST(ContractTest, ChecksWritesThroughPointersAtRunTime) {
     const string spec = "spec func f(n: int) -> int { ensures result == 1; }";
     const string code = "func f(n: int) -> int { var x: int = 0; let p: pointer = &x; x = 1; *p = n; return x; }";

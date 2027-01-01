@@ -17,6 +17,19 @@ static std::string write_file(const std::string &name,
   return dir;
 }
 
+// The path of a font for GlindaText, or "" if it or SDL2_ttf is not installed.
+static std::string test_font() {
+  if (command_output("pkg-config --libs SDL2_ttf").empty())
+    return "";
+  for (const char *path : {"/System/Library/Fonts/Supplemental/Arial.ttf",
+                           "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                           "/usr/share/fonts/TTF/DejaVuSans.ttf"}) {
+    if (access(path, R_OK) == 0)
+      return path;
+  }
+  return "";
+}
+
 TEST(GlindaLibraryTest, MathMatchesLibm) {
   EXPECT_EQ(run_dorothy(R"(
 import "stdio.h";
@@ -306,13 +319,16 @@ static const char *const kOpenGL = "-Wl,--no-as-needed -lGL";
 // Runs main() with a window of 160 x 120 that nobody sees, drawn by the software
 // OpenGL of Mesa where there is no GPU. `gpu` is open, and check() returns 0 if
 // it shows the same as a GlindaRaster that draws `model` with the same settings.
-static int run_gpu(const std::string &body) {
+// `extra` holds imports and classes.
+static int run_gpu(const std::string &body, const std::string &extra = "",
+                   bool with_ttf = false) {
   setenv("SDL_VIDEODRIVER", "offscreen", 1);
   int code = run_dorothy(R"(
 import "stdlib.h";
 import "string.h";
 import "frameworks/glinda/gpu.dorothy";
 import "frameworks/glinda/raster.dorothy";
+)" + extra + R"(
 // Pixels that differ; those on the edge of a triangle may.
 func differences(raster: GlindaRaster) -> int {
     let pixels: pointer = calloc(160 * 120, 4);
@@ -350,15 +366,15 @@ func main() -> int {
     return 0;
 }
 )",
-                         false, kOpenGL);
+                         with_ttf, kOpenGL);
   unsetenv("SDL_VIDEODRIVER");
   return code;
 }
 
 // On CI, missing OpenGL is a failure, so that these tests cannot vanish unseen.
-#define EXPECT_GPU(body)                                     \
+#define EXPECT_GPU(...)                                      \
   do {                                                       \
-    int code = run_gpu(body);                                \
+    int code = run_gpu(__VA_ARGS__);                         \
     if (code == 77 && !getenv("CI"))                         \
       GTEST_SKIP() << "no OpenGL without a screen";          \
     EXPECT_EQ(code, 0);                                      \
@@ -502,6 +518,196 @@ TEST(GlindaLibraryTest, GpuFollowsReloadsAndFreesLists) {
 )");
 }
 
+// Reads the window with 2D on it, and compares it with what it should show.
+static const char *const kOverlayView = R"(
+class View {
+    var ren: pointer; var pixels: pointer; var first: pointer;
+    constructor(ren: pointer) {
+        this.ren = ren; this.pixels = calloc(160 * 120, 4); this.first = calloc(160 * 120, 4);
+    }
+}
+impl View {
+    // 372645892: SDL_PIXELFORMAT_ARGB8888
+    func read() -> int { return SDL_RenderReadPixels(this.ren, null, 372645892, this.pixels, 640); }
+    func keep() { memcpy(this.first, this.pixels, 76800); }
+    func changed() -> int { return memcmp(this.first, this.pixels, 76800) != 0; }
+    func at(x: int, y: int) -> int {
+        let p: pointer = this.pixels;
+        var c: int = 0;
+        if (p == null) { return -1; }
+        memcpy(&c, p + (((y * 160) + x) * 4), 4);
+        return ((c % 16777216) + 16777216) % 16777216;
+    }
+    func want(raster: GlindaRaster, x: int, y: int) -> int {
+        return ((raster.pixel(x, y) % 16777216) + 16777216) % 16777216;
+    }
+    // Pixels from (x, y) to (right, bottom) that are not as the 3D picture.
+    func covered(raster: GlindaRaster, x: int, y: int, right: int, bottom: int) -> int {
+        var n: int = 0; var i: int = 0;
+        while (y < bottom) {
+            i = x;
+            while (i < right) { if (this.at(i, y) != this.want(raster, i, y)) { n = n + 1; } i = i + 1; }
+            y = y + 1;
+        }
+        return n;
+    }
+}
+)";
+
+TEST(GlindaLibraryTest, GpuKeeps2DAndTextOverThePicture) {
+  std::string font = test_font();
+  if (font.empty())
+    GTEST_SKIP() << "SDL2_ttf or a test font is not installed";
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  EXPECT_GPU(R"(
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    let text: GlindaText = GlindaText();
+    text.addFont("body", ")" + font + R"(");
+    if (text.open() == 0) { return 2; }
+    let ren: pointer = gpu.overlay();
+    if (ren == pointer.null) { return 3; }
+    if (gpu.overlay() != ren) { return 4; }
+    let view: View = View(ren);
+    var i: int = 0; var x: int = 0; var bad: int = 0; var c: int = 0; var w: int = 0;
+    gpu.setVsync(0);
+    gpu.setBackground(-15654349); raster.setBackground(-15654349);
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    SDL_SetRenderDrawBlendMode(ren, 1);
+    while (i < 200) {
+        gpu.begin();
+        gpu.drawMesh(model);
+        SDL_SetRenderDrawColor(ren, 200, 30, 40, 255);
+        box(ren, 10, 5, 40, 20);
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 128);
+        box(ren, 60, 50, 50, 30);
+        text.draw(ren, 10, 90, "Hello", "body", 20, 255, 255, 255, 0);
+        // Outside the window: textures come and go while 3D is drawn
+        text.draw(ren, 400, 0, words(i), "body", 12, 255, 255, 255, 0);
+        // The display list is made again with 2D on its way
+        if ((i % 50) == 49) { gpu.release(model); }
+        if (view.read() != 0) { return 5; }
+        if (i == 0) { view.keep(); }
+        if (view.changed()) { printf("frame %d changed\n", i); return 6; }
+        gpu.present();
+        i = i + 1;
+    }
+    raster.begin(); raster.drawMesh(model);
+    // Around the shapes the 3D picture is as without them
+    if (view.covered(raster, 0, 25, 160, 50) > 10) { return 7; }
+    if (view.covered(raster, 0, 80, 160, 90) > 10) { return 8; }
+    if (view.covered(raster, 110, 0, 160, 120) > 10) { return 9; }
+    // Opaque, half transparent, text
+    if (view.at(10, 5) != 13114920) { return 10; }
+    if (view.at(49, 24) != 13114920) { return 11; }
+    x = 60;
+    while (x < 110) {
+        c = view.at(x, 65) % 256; w = view.want(raster, x, 65) % 256;
+        if (((c * 2) > (w + 3)) + ((c * 2) < (w - 3))) { bad = bad + 1; }
+        x = x + 1;
+    }
+    if (bad > 2) { return 12; }
+    c = view.covered(raster, 10, 90, 80, 120);
+    if ((c < 50) + (c > 1000)) { return 13; }
+    // 3D may also be drawn over 2D, and the order of the calls counts
+    gpu.begin();
+    SDL_SetRenderDrawColor(ren, 200, 30, 40, 255);
+    box(ren, 0, 0, 160, 120);
+    gpu.drawMesh(model);
+    view.read();
+    // The red box shows only where the picture is empty
+    bad = 0; i = 0;
+    while (i < 19200) {
+        w = view.want(raster, i % 160, i / 160);
+        if (w == 1122867) { w = 13114920; } else { x = x + 1; }
+        if (view.at(i % 160, i / 160) != w) { bad = bad + 1; }
+        i = i + 1;
+    }
+    if (bad > 20) { return 14; }
+    if (x < 2000) { return 15; }
+    if (glGetError() != 0) { return 16; }
+)",
+             std::string("import \"frameworks/glinda/text.dorothy\";") + kOverlayView + R"(
+func box(ren: pointer, x: int, y: int, w: int, h: int) {
+    var rect: int[4];
+    rect[0] = x; rect[1] = y; rect[2] = w; rect[3] = h;
+    SDL_RenderFillRect(ren, rect);
+}
+func words(n: int) -> string {
+    var out: string = "a";
+    while (n > 0) { if ((n % 2) == 1) { out = out + "b"; } else { out = out + "c"; } n = n / 2; }
+    return out;
+}
+)",
+             true);
+}
+
+// An app with one component that draws 3D and one that only knows SDL_Renderer.
+TEST(GlindaLibraryTest, GpuWindowRunsAnApp) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  EXPECT_GPU(R"(
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    raster.begin(); raster.drawMesh(model);
+    let app: GlindaApp = GlindaApp(160, 120);
+    if (app.useWindow(gpu.window, pointer.null) != 1) { return 2; }
+    if (app.useWindow(gpu.window, gpu.overlay()) != 0) { return 3; }
+    let world: World = World(gpu, model);
+    let hud: Hud = Hud(app, View(gpu.overlay()), raster);
+    let entity: Entity = Entity();
+    let scene: Scene = Scene();
+    entity.addComponent(world);
+    entity.addComponent(hud);
+    scene.addEntity(entity);
+    app.setScene(scene);
+    app.setFrameDelay(0);
+    app.run();
+    if (hud.frames != 30) { return 4; }
+    if (hud.bad != 0) { return 5; }
+    // The app leaves the window to gpu, however often it cleans up
+    app.cleanup();
+    if (SDL_WasInit(32) == 0) { return 6; }
+    gpu.begin(); gpu.drawMesh(model); gpu.present();
+    gpu.close();
+    if (SDL_WasInit(32) != 0) { return 7; }
+    if (gpu.overlay() != pointer.null) { return 8; }
+    // Everything works again in a new window
+    if (gpu.open("again") == 0) { return 9; }
+    let view: View = View(gpu.overlay());
+    gpu.begin(); gpu.drawMesh(model);
+    glinda_draw_rect(gpu.overlay(), 0, 0, 20, 20, 200, 30, 40, 255);
+    view.read();
+    if (view.at(19, 19) != 13114920) { return 10; }
+    if (view.covered(raster, 20, 20, 160, 120) > 20) { return 11; }
+)",
+             std::string("import \"frameworks/glinda/glinda.dorothy\";") + kOverlayView + R"(
+class World {
+    var gpu: GlindaGpu; var model: GlindaModel;
+    constructor(gpu: GlindaGpu, model: GlindaModel) { this.gpu = gpu; this.model = model; }
+}
+impl Component for World {
+    func getName() -> string { return "World"; }
+    func render(owner: Entity, ren: pointer) { this.gpu.begin(); this.gpu.drawMesh(this.model); }
+}
+class Hud {
+    var app: GlindaApp; var view: View; var raster: GlindaRaster; var frames: int; var bad: int;
+    constructor(app: GlindaApp, view: View, raster: GlindaRaster) {
+        this.app = app; this.view = view; this.raster = raster; this.frames = 0; this.bad = 0;
+    }
+}
+impl Component for Hud {
+    func getName() -> string { return "Hud"; }
+    func render(owner: Entity, ren: pointer) {
+        glinda_draw_rect(ren, 0, 0, 160, 30, 200, 30, 40, 255);
+        this.view.read();
+        if (this.view.at(80, 29) != 13114920) { this.bad = this.bad + 1; }
+        if (this.view.covered(this.raster, 0, 30, 160, 120) > 20) { this.bad = this.bad + 1; }
+        this.frames = this.frames + 1;
+        if (this.frames == 30) { this.app.stop(); }
+    }
+}
+)");
+}
+
 TEST(GlindaLibraryTest, GpuReportsMissingOpenGL) {
   setenv("SDL_VIDEODRIVER", "dummy", 1);
   ::testing::internal::CaptureStdout();
@@ -511,8 +717,9 @@ func main() -> int {
     let gpu: GlindaGpu = GlindaGpu(160, 120);
     let model: GlindaModel = GlindaModel();
     if (gpu.open("test") != 0) { return 1; }
-    gpu.begin(); gpu.drawMesh(model); gpu.present(); gpu.close();
+    gpu.begin(); gpu.drawMesh(model); gpu.setVsync(0); gpu.present(); gpu.close();
     if (SDL_WasInit(32) != 0) { return 2; }
+    if (gpu.overlay() != pointer.null) { return 3; }
     return 0;
 }
 )",
@@ -607,17 +814,8 @@ func main() -> int {
 }
 
 TEST(GlindaLibraryTest, TextIsCachedAndDrawn) {
-  std::string font = ::testing::TempDir() + "missing.ttf";
-  for (const char *path : {"/System/Library/Fonts/Supplemental/Arial.ttf",
-                           "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                           "/usr/share/fonts/TTF/DejaVuSans.ttf"}) {
-    if (access(path, R_OK) == 0) {
-      font = path;
-      break;
-    }
-  }
-  if (command_output("pkg-config --libs SDL2_ttf").empty() ||
-      access(font.c_str(), R_OK) != 0)
+  std::string font = test_font();
+  if (font.empty())
     GTEST_SKIP() << "SDL2_ttf or a test font is not installed";
   EXPECT_EQ(run_dorothy(R"(
 import "string.h";
