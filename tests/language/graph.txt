@@ -1,0 +1,141 @@
+### Diagrams (`dorothy graph`).
+### docs/spec/language-tests.md describes this form.
+
+=== file types.dorothy
+class A { var n: int; var m: int; constructor() { this.n = 0; this.m = 0; } }
+class B { var a: A; constructor(a: A) { this.a = a; } }
+class C { constructor() {} }
+
+=== used only by limits the users
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+stereotype Store { used only by Service; }
+stereotype Service { }
+spec class A as Store { uses only none; var n: int; }
+spec class B as Service { uses only A; }
+spec class C { uses only A; writes A.n; }
+--- command graph
+--- output
+flowchart LR
+    n_C["C"]
+    subgraph s_Service["Service"]
+        n_B["B"]
+    end
+    subgraph s_Store["Store"]
+        n_A["A"]
+    end
+    n_B --> n_A
+
+=== draws uses and writes
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class A { uses only none; }
+spec class B {
+    uses only {
+        A
+        printf
+    }
+    writes {
+        A.n
+        A.m
+    }
+}
+spec class C { }
+spec func f(b: B) { uses only B; }
+--- command graph
+--- output
+flowchart LR
+    n_A["A"]
+    n_B["B"]
+    n_C["C"]:::unrestricted
+    n_f(["f"])
+    n_B --> n_A
+    n_f --> n_B
+    n_B -. "n, m" .-> n_A
+    classDef unrestricted stroke-dasharray: 5 5
+
+=== expands stereotypes
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+stereotype Domain { uses only Domain; }
+spec class A as Domain { }
+spec class B as Domain {
+    uses only {
+        A
+        C
+    }
+}
+spec class C { uses only Domain; }
+--- command graph
+--- output
+flowchart LR
+    n_C["C"]
+    subgraph s_Domain["Domain"]
+        n_A["A"]
+        n_B["B"]
+    end
+    n_A --> n_B
+    n_B --> n_A
+    n_C --> n_A
+    n_C --> n_B
+
+=== focus keeps the neighbours
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class A { uses only none; }
+spec class B { uses only A; }
+spec class C { uses only B; }
+--- command graph --focus A
+--- output
+flowchart LR
+    n_A["A"]
+    n_B["B"]
+    n_B --> n_A
+--- command graph --focus X
+--- exit 1
+--- output
+error: 'X' is not a type or function in the graph
+
+=== draws what is not implemented or breaks its spec
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+trait T { func go() -> int; }
+spec trait T { }
+spec class A { func later() -> int; }
+spec class B { uses only none; }
+spec class C { uses only T; }
+--- command graph
+--- output
+flowchart LR
+    n_A["A"]:::unrestricted
+    n_B["B"]
+    n_C["C"]
+    n_T{{"T"}}
+    n_C --> n_T
+    classDef unrestricted stroke-dasharray: 5 5
+
+=== draws types that only have a spec
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class A { var b: B; uses only B; }
+spec struct B { uses only none; }
+--- command graph
+--- output
+flowchart LR
+    n_A["A"]
+    n_B["B"]
+    n_A --> n_B
+
+=== reports syntax errors
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class A {
+--- command graph
+--- exit 1
+--- output
+error: main.spec.dorothy:2:1: expected '}' to close the method

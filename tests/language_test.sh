@@ -5,6 +5,7 @@
 #   sh tests/language_test.sh dist/dorothy
 # docs/spec/language-tests.md describes the files and the stages.
 export LC_ALL=C
+export DOROTHY_Z3=off # the result must not depend on whether there is a Z3
 
 usage() {
     cat <<'END'
@@ -13,10 +14,11 @@ Usage: sh tests/language_test.sh [options] <dorothy> [<file>]...
 Without a file, the tests are all in tests/language.
 
 Options:
-  --stage <stage>   How far to go; repeat it for more (default: syntax, run and commands)
+  --stage <stage>   How far to go; repeat it for more (default: syntax, run, verify and commands)
                       syntax    read each program, without checking types
                       errors    compile each program to LLVM IR, and compare the errors
                       run       the same, and also build and run the programs; needs clang
+                      verify    only the tests that prove contracts, in the same way as 'run'
                       commands  only the tests of other commands, such as 'dorothy check'
   --jobs <number>   How many processes to use at the same time (default: 2)
   --keep <folder>   Keep the programs and all output in this folder, which must be new
@@ -45,8 +47,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                syntax | errors | run | commands) stages="$stages $2" ;;
-                *) fail "--stage needs syntax, errors, run or commands" ;;
+                syntax | errors | run | verify | commands) stages="$stages $2" ;;
+                *) fail "--stage needs syntax, errors, run, verify or commands" ;;
             esac
             shift 2 ;;
         --jobs)
@@ -71,7 +73,7 @@ esac
 shift
 [ $# -gt 0 ] || set -- tests/language/*.txt
 for file in "$@"; do [ -f "$file" ] || fail "no such file: '$file'"; done
-[ -n "$stages" ] || stages='syntax run commands'
+[ -n "$stages" ] || stages='syntax run verify commands'
 
 if [ -n "$keep" ]; then
     mkdir "$keep" || exit 2
@@ -82,6 +84,7 @@ else
     trap 'exit 2' HUP INT TERM
 fi
 tab='	'
+mkdir "$work/.git" # a program without settings must not find those of a folder above
 
 # ===== Read the files =====
 
@@ -136,25 +139,38 @@ function add(text) {
     return contents
 }
 
-# One program, with a value for each parameter.
-function program(    i, n, label) {
+function add_file(path, text) {
+    written[++files] = path
+    text_of[files] = add(text)
+}
+
+# One program, with a value for each parameter. `line` is where its last value is written.
+function program(line,    i, n, label, folder, options) {
     n = ++programs
-    folders[n] = work "/" n
+    folder = work "/" n
+    folders[++folder_count] = folder
     label = name
     for (i = 1; i <= params; i++)
         if (param[i] in value) label = label (label == name ? " [" : ", ") "@" param[i] " = " value[param[i]]
     if (params) label = label "]"
-    for (i = 1; i <= shared; i++) { written[++files] = folders[n] "/" shared_name[i]; text_of[files] = add(shared_text[i]) }
-    for (i = 1; i <= own; i++) { written[++files] = folders[n] "/" own_name[i]; text_of[files] = add(fill(trim(own_text[i]))) }
-    written[++files] = folders[n] "/main.dorothy"; text_of[files] = add(fill(trim(source)))
-    for (i = 1; i <= results; i++) {
-        written[++files] = folders[n] "/want." result_name[i]
-        # `@` starts a name in the IR.
-        text_of[files] = add(result_name[i] ~ /ir$/ ? trim(result_text[i]) : fill(trim(result_text[i])))
+    for (i = 1; i <= shared; i++) add_file(folder "/" shared_name[i], shared_text[i])
+    for (i = 1; i <= own; i++) {
+        add_file(folder "/" own_name[i], fill(trim(own_text[i])))
+        if (own_name[i] ~ /\//) {
+            folders[++folder_count] = folder "/" own_name[i]
+            sub(/\/[^\/]*$/, "", folders[folder_count])
+        }
     }
-    if (command != "") { written[++files] = folders[n] "/command"; text_of[files] = add(fill(command) "\n") }
-    plan = plan n "\t" place "\t" (command != "" ? "command" : error_stage == "" ? "run" : error_stage) "\t" \
-           exit_code + 0 "\t" (flags == "" ? "-" : flags) "\t" label "\n"
+    add_file(folder "/main.dorothy", fill(trim(source)))
+    # `@` starts a name in the IR.
+    for (i = 1; i <= results; i++)
+        add_file(folder "/want." result_name[i], result_name[i] ~ /ir$/ ? trim(result_text[i]) : fill(trim(result_text[i])))
+    if (command != "") add_file(folder "/command", fill(command) "\n")
+    options = flags
+    if (mode != "") options = options (options == "" ? "" : ",") mode
+    if (mode == "verify" && !run) options = options ",not run"
+    plan = plan n "\t" place ":" line "\t" (command != "" ? "command" : error_stage == "" ? "run" : error_stage) "\t" \
+           exit_code + 0 "\t" (options == "" ? "-" : options) "\t" label "\n"
 }
 
 # Whether the program contains the parameter.
@@ -166,41 +182,67 @@ function contains(key,    i, text) {
     return text ~ ("@" key "([^A-Z0-9]|$)")
 }
 
-# Every combination of the values.
-function combine(i,    j) {
-    if (i > params) { program(); return }
+# Every combination of the values waits for what is expected.
+function combine(i,    j, line) {
+    if (i > params) {
+        waiting_count++
+        line = first_line
+        for (j = 1; j <= params; j++) {
+            if (!(param[j] in value)) continue
+            waiting_value[waiting_count, param[j]] = value[param[j]]
+            if (value_line[param[j]] > line) line = value_line[param[j]]
+        }
+        waiting_line[waiting_count] = line
+        return
+    }
     if (!contains(param[i])) { delete value[param[i]]; combine(i + 1); return }
     used[param[i]]
     for (j = 1; j <= choices[param[i]]; j++) {
         value[param[i]] = choice[param[i], j]
+        value_line[param[i]] = choice_line[param[i], j]
         combine(i + 1)
     }
 }
 
 # What the lines before this one say is complete.
-function flush() {
+function flush(    i, j) {
     if (name == "") return
-    if (error_stage != "" && (exit_code != 0 || flags != "" || results != 1))
+    run = exit_code != "" || "output" in expected
+    if (error_stage != "" && (run || flags != "" || results != 1))
         fail("a program with an error is not run, so nothing else can be expected of \"" name "\"")
-    if (flags ~ /not run/ && (exit_code != 0 || flags ~ /,/ || "output" in expected))
+    if (flags ~ /not run/ && (run || flags ~ /,/))
         fail("nothing can be expected of \"" name "\", which is not run")
-    if (command != "" && (error_stage != "" || flags != "" || "ir" in expected || "not-ir" in expected))
+    if (command != "" && (error_stage != "" || flags != "" || mode != "" || results > ("output" in expected)))
         fail("only the output and the exit code of a command can be expected in \"" name "\"")
-    split("", expected)
+    if ("design" in expected) {
+        if (run || results > 1 || command error_stage flags mode != "") fail("nothing else can be expected of the design \"" name "\"")
+        command = "check"
+        flags = "design"
+    }
+    if (accepted && (mode != "verify" || run || results || flags != ""))
+        fail("\"--- accepted\" is for a program that is only verified, and nothing else can be expected of it")
+    if (mode == "verify" && !run && flags != "")
+        fail("\"" name "\" runs only with \"--- exit\" or \"--- output\"")
     combine(1)
-    results = 0
-    exit_code = 0
-    error_stage = flags = command = ""
-    waiting = 0
+    for (i = 1; i <= waiting_count; i++) {
+        split("", value)
+        for (j = 1; j <= params; j++)
+            if ((i, param[j]) in waiting_value) value[param[j]] = waiting_value[i, param[j]]
+        program(waiting_line[i])
+    }
+    waiting_count = results = accepted = waiting = 0
+    split("", waiting_value)
+    split("", expected)
     split("", fresh)
+    exit_code = error_stage = flags = command = ""
+    started = 1
 }
 
 function start_case(    i) {
     flush()
     for (i = 1; i <= params; i++) if (!(param[i] in used)) fail("\"" name "\" does not use @" param[i])
-    name = ""
-    source = ""
-    own = params = 0
+    name = mode = source = ""
+    own = params = started = 0
     split("", used)
     split("", choices)
     split("", value)
@@ -230,7 +272,8 @@ FNR == 1 { start_case(); shared = 0; target = "" }
         name = substr($0, 5)
         if ((FILENAME, name) in names) fail("this file already has a test \"" name "\"")
         names[FILENAME, name]
-        place = FILENAME ":" FNR
+        place = FILENAME
+        first_line = FNR
         waiting = 1 # for something that is expected
         target = "source"
     } else fail("expected \"=== <name>\" or \"=== file <name>\"")
@@ -244,8 +287,12 @@ FNR == 1 { start_case(); shared = 0; target = "" }
         if (!waiting) { flush(); waiting = 1 }
         match($0, /^--- @[A-Z]*/)
         key = substr($0, 6, RLENGTH - 5)
-        rest = substr($0, RLENGTH + 2)
-        if (substr($0, RLENGTH + 1, 1) != " " || rest == "") fail("expected a value after \"@" key "\"")
+        rest = substr($0, RLENGTH + 1)
+        whole = key != "" && rest ~ /^:( |$)/ # the rest of the line is one value
+        rest = whole ? substr(rest, 3) : rest
+        if (!whole && !sub(/^ /, "", rest) || !whole && rest == "") fail("expected a value after \"@" key "\"")
+        # After the values of `@`, this starts the next ones.
+        if (whole && (key in fresh || "" in fresh)) { combine(1); split("", fresh) }
         if (!(key in choices)) {
             # `@` comes first, because the other parameters can be used only in its values.
             param[++params] = key
@@ -253,10 +300,12 @@ FNR == 1 { start_case(); shared = 0; target = "" }
         }
         if (!(key in fresh)) choices[key] = 0
         fresh[key]
-        if (key == "") choice[key, ++choices[key]] = rest
-        else {
-            count = split(rest, words, " ")
-            for (i = 1; i <= count; i++) choice[key, ++choices[key]] = words[i]
+        count = 1
+        words[1] = rest
+        if (key != "" && !whole) count = split(rest, words, " ")
+        for (i = 1; i <= count; i++) {
+            choice[key, ++choices[key]] = words[i]
+            choice_line[key, choices[key]] = FNR
         }
     } else if ($0 ~ /^--- file [^ ]+$/) {
         own_name[++own] = substr($0, 10)
@@ -272,6 +321,13 @@ FNR == 1 { start_case(); shared = 0; target = "" }
     else if ($0 == "--- syntax error") { result("error"); error_stage = "syntax" }
     else if ($0 == "--- ir") result("ir")
     else if ($0 == "--- not in ir") result("not-ir")
+    else if ($0 == "--- warning") result("warning")
+    else if ($0 == "--- design") result("design")
+    else if ($0 == "--- accepted") { accepted = 1; waiting = 0 }
+    else if ($0 ~ /^--- (verify|contracts)$/) {
+        if (started || mode != "" || !waiting) fail("\"" $0 "\" is about the whole test, and comes before what is expected")
+        mode = substr($0, 5)
+    }
     else if ($0 ~ /^--- (not run|vm|memory)$/) { flags = flags (flags == "" ? "" : ",") substr($0, 5); waiting = 0 }
     else fail("unknown line \"" $0 "\"")
     next
@@ -286,8 +342,8 @@ target == "result" { result_text[results] = result_text[results] $0 "\n"; next }
 END {
     if (failed) exit 2
     start_case()
-    make = "xargs mkdir"
-    for (i = 1; i <= programs; i++) print "\"" folders[i] "\"" | make
+    make = "xargs mkdir -p"
+    for (i = 1; i <= folder_count; i++) print "\"" folders[i] "\"" | make
     if (close(make) != 0) exit 2
     for (i = 1; i <= files; i++) {
         printf "%s", content[text_of[i]] >written[i]
@@ -317,12 +373,23 @@ in_parallel() {
     for pid in $pids; do wait "$pid" || exit 2; done
 }
 
-# The options for a stage. The errors do not depend on the verifier, and neither does the IR.
+# options_of <stage> <flags>: the options for a program, without `--emit-llvm` for the VM. Most
+# programs have no contracts, and their errors and IR do not depend on the verifier.
 options_of() {
-    case $1 in
-        syntax) echo --emit-ast ;;
-        commands) ;; # each has its own
-        *) echo --no-spec --no-verify --no-contracts --emit-llvm ;;
+    case $1,$2, in
+        syntax,*) echo --emit-ast ;;
+        *,verify,*) echo --no-spec ;;
+        *,contracts,*) echo --no-spec --no-verify ;;
+        *) echo --no-spec --no-verify --no-contracts ;;
+    esac
+}
+
+# belongs <kind> <flags>: whether the stage has something to do for a program.
+belongs() {
+    case $1,$2, in
+        command,*) [ "$stage" = commands ] ;;
+        *,verify,*) [ "$stage" = verify ] || [ "$stage" = syntax ] ;;
+        *) [ "$stage" != verify ] && [ "$stage" != commands ] ;;
     esac
 }
 
@@ -340,17 +407,15 @@ compile() {
     turn=0
     while IFS=$tab read -r number place kind exit_code flags name; do
         turn=$((turn + 1))
-        [ $((turn % jobs)) -eq "$1" ] || continue
-        case $stage$kind in
-            commandscommand) read -r options <"$work/$number/command" ;;
-            commands* | *command) continue ;;
-        esac
+        [ $((turn % jobs)) -eq "$1" ] && belongs "$kind" "$flags" || continue
         cd "$work/$number" || exit 2
-        if [ "$stage" = commands ]; then
-            capture got-command "$dorothy" $options main.dorothy
-        else
-            "$dorothy" $options main.dorothy >"$stage.out" 2>"$stage.err" </dev/null
-        fi
+        case $stage in
+            commands)
+                read -r options <command
+                capture got-command "$dorothy" $options main.dorothy ;;
+            syntax) "$dorothy" $(options_of syntax) main.dorothy >syntax.out 2>syntax.err </dev/null ;;
+            *) "$dorothy" $(options_of "$stage" "$flags") --emit-llvm main.dorothy >"$stage.out" 2>"$stage.err" </dev/null ;;
+        esac
         echo "$number $?"
     done <"$work/plan" >"$work/codes.$stage.$1"
 }
@@ -362,7 +427,7 @@ compile() {
 # instead of one for each program. The names of a program get its number, except that equal
 # copies of the runtime become one.
 merge() {
-    awk -v work="$work" -v memory="$1" '
+    awk -v work="$work" -v stage="$stage" -v memory="$1" '
     function name_at(line, at) {
         match(substr(line, at + 1), /^[A-Za-z0-9$._-]+/)
         return substr(line, at + 1, RLENGTH)
@@ -386,7 +451,7 @@ merge() {
 
     {
         number = $1
-        file = work "/" number "/run.out"
+        file = work "/" number "/" stage ".out"
         lines = 0
         split("", defined)
         while ((getline line <file) > 0) {
@@ -508,9 +573,9 @@ run_on_vm() {
     while IFS=$tab read -r number place kind exit_code flags name; do
         turn=$((turn + 1))
         [ $((turn % jobs)) -eq "$1" ] || continue
-        case ",$flags," in *,vm,*) ;; *) continue ;; esac
+        case ",$flags," in *,vm,*) belongs "$kind" "$flags" || continue ;; *) continue ;; esac
         cd "$work/$number" || exit 2
-        capture got-vm "$dorothy" --no-spec --no-verify --no-contracts main.dorothy
+        capture got-vm "$dorothy" $(options_of run "$flags") main.dorothy
         echo "$number -vm $?"
     done <"$work/plan" >"$work/codes.vm.$1"
 }
@@ -523,7 +588,11 @@ judge() {
     awk -F '\t' -v work="$work" -v stage="$stage" '
     function read_lines(file, lines,    count, line) {
         count = 0
-        while ((getline line <file) > 0) { sub(/\r$/, "", line); lines[++count] = line }
+        while ((getline line <file) > 0) {
+            sub(/\r$/, "", line)
+            # What `dorothy check` says about Z3, which is always off here.
+            if (line !~ /^(Z3 is turned off by |\{"code":"contract\.z3",)/) lines[++count] = line
+        }
         close(file)
         while (count && lines[count] == "") count--
         return count
@@ -557,11 +626,22 @@ judge() {
     {
         number = $1; place = $2; kind = $3; exit_code = $4; flags = $5; name = $6
         folder = work "/" number "/"
-        if ((kind == "command") != (stage == "commands")) next
+        if ((kind == "command" ? "commands" : stage == "syntax" ? stage : flags ~ /verify/ ? "verify" : stage == "errors" ? stage : "run") != stage) next
         total++
         bad = 0
         lines = read_lines(folder (kind == "command" ? "got-command" : stage) ".err", got)
         if (code[number] != 0 && lines && got[lines] ~ / is not supported yet$/) { unsupported++; next }
+        if (flags == "design") { # what `dorothy check` says, except that there is no implementation
+            wanted = read_lines(folder "want.design", want)
+            lines = read_lines(folder "got-command", got)
+            count = 0
+            for (i = 1; i <= lines && got[i] !~ /^contracts: /; i++)
+                if (got[i] !~ /^[^ ]+: unimplemented: /) got[++count] = got[i]
+            if (i > lines) problem("the command did not reach its end")
+            compare("the design", wanted, count)
+            if (bad) failures++; else passed++
+            next
+        }
         if (kind == "command") {
             if (code[number] != exit_code) problem("exit code: " code[number] ", expected " exit_code)
             wanted = read_lines(folder "want.output", want)
@@ -570,33 +650,46 @@ judge() {
             next
         }
 
-        # The errors: without the word "error" and the name of the main file.
+        # The errors or warnings: without the word "error" and the name of the main file.
         for (i = 1; i <= lines; i++) {
             if (i == 1) sub(/^error: /, "", got[i])
             sub(/^main\.dorothy:/, "", got[i])
         }
         expect_error = kind == "syntax" || (kind == "errors" && stage != "syntax")
-        wanted = expect_error ? read_lines(folder "want.error", want) : 0
+        wanted = expect_error || stage != "syntax" ? read_lines(folder (expect_error ? "want.error" : "want.warning"), want) : 0
         if (expect_error && code[number] == 0) problem("the compiler reports no error, expected: " want[1])
         else {
-            compare("the errors", wanted, lines)
+            compare(code[number] ? "the errors" : "the warnings", wanted, lines)
             if (code[number] != expect_error) problem("exit code of the compiler: " code[number] ", expected " expect_error + 0)
         }
 
         if (stage != "syntax" && !expect_error && !bad) {
             wanted = read_lines(folder "want.ir", want)
             unwanted = read_lines(folder "want.not-ir", not_want)
-            lines = wanted || unwanted ? read_lines(folder stage ".out", got) : 0
+            lines = wanted || unwanted || stage == "verify" ? read_lines(folder stage ".out", got) : 0
             for (i = 1; i <= wanted; i++) if (!contains(want[i])) problem("not in the IR: " want[i])
             for (i = 1; i <= unwanted; i++) if (contains(not_want[i])) problem("in the IR: " not_want[i])
+            # A check stays in the program exactly when there is a warning about it.
+            if (stage == "verify" && !wanted && !unwanted) {
+                i = contains("\047 does not hold")
+                wanted = read_lines(folder "want.warning", want)
+                for (j = 1; j <= wanted && !index(want[j], "when the program runs"); j++) { }
+                if (i && j > wanted) problem("the program checks a contract, but there is no warning about it")
+                if (!i && j <= wanted) problem("the program does not check the contract that the warning is about")
+            }
         }
-        if (stage == "run" && kind == "run" && flags !~ /not run/ && !bad) {
+        if ((stage == "run" || stage == "verify") && kind == "run" && flags !~ /not run/ && !bad) {
             count = split(modes[number], mode, " ")
             if (count != (flags ~ /memory/ ? 3 : 2) + (flags ~ /vm/ ? 1 : 0)) problem("the program did not run")
             for (i = 1; i <= count; i++) {
                 result = native[number, mode[i]]
                 how = mode[i] == "-vm" ? "the VM" : "the program (" mode[i] ")"
                 lines = read_lines(folder "got" mode[i], got)
+                if (mode[i] == "-vm") { # it also prints the warnings, and no output here comes before them
+                    unwanted = read_lines(folder "want.warning", want)
+                    for (j = 1; j <= lines; j++) got[j] = got[j + unwanted]
+                    lines -= unwanted
+                }
                 if (result == "build") { problem("clang rejects the IR (" mode[i] "): " got[1]); continue }
                 if (result != exit_code) problem("exit code of " how ": " result ", expected " exit_code)
                 wanted = read_lines(folder "want.output", want)
@@ -614,7 +707,8 @@ judge() {
 
 status=0
 for stage in $stages; do
-    options=$(options_of "$stage")
+    options=$(options_of "$stage" "$stage")
+    [ "$stage" = syntax ] || options="$options --emit-llvm"
     # A compiler that does not know the options must not count as one that reports errors.
     mkdir -p "$work/probe"
     echo 'func main() -> int { return 0; }' >"$work/probe/main.dorothy"
@@ -625,8 +719,8 @@ for stage in $stages; do
     rm -f "$work"/codes.native.* "$work"/codes.vm.*
     in_parallel compile
 
-    if [ "$stage" = run ]; then
-        command -v clang >/dev/null || fail "the stage 'run' needs clang"
+    if [ "$stage" = run ] || [ "$stage" = verify ]; then
+        command -v clang >/dev/null || fail "the stage '$stage' needs clang"
         math=-lm
         ! clang --version | grep -q windows || math=
         # Freed memory gets other values, so that using it changes the result.
@@ -649,8 +743,9 @@ END
             "$work/probe/main.exe" || sanitize=
 
         # The programs that compiled, in groups of 100, each with and without optimization.
-        mkdir -p "$work/build"
-        cat "$work"/codes.run.* >"$work/codes"
+        rm -rf "$work/build"
+        mkdir "$work/build"
+        cat "$work/codes.$stage".* >"$work/codes"
         awk '
             FILENAME == ARGV[1] { if ($2 == 0) ok[$1]; next }
             { split($0, field, "\t") }

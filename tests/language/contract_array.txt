@@ -1,0 +1,601 @@
+### Contracts: the elements of arrays.
+### docs/spec/language-tests.md describes this form.
+
+### Most questions about these elements have very many cases. There is a limit for
+### all of them together, and what does not need many cases is still proved.
+=== many cases
+import "main.spec.dorothy";
+func f(a: long[], b: long[], x: long, n: long, k: long) -> long {
+    a[k] = a[k / 2];
+    a[k + 1] = 0;
+    return n - 1;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], b: long[], x: long, n: long, k: long) -> long {
+    requires 0 <= k && k < a.length;
+    requires (b[2] == 3 || a[k] != 1 + n) ==> (a[k - 1] > x && a[k] > x && a[k + 1] > x);
+    requires (a[k + 1] == n + x ==> x + x <= a[0]) && (k * n >= a[k] || n / 2 != k + x);
+    ensures (a[k + 1] == n + x ==> x + x <= a[0]) && (k * n >= a[k] || n / 2 != k + x);
+    ensures k >= 0;
+}
+--- verify
+--- warning
+main.spec.dorothy:5:5: warning[contract.unproved]: '(a[k + 1] == n + x ==> x + x <= a[0]) && (k * n >= a[k] || n / 2 != k + x)' in f will be checked when the program runs, because the value of 'a[k + 1]' is not known
+main.spec.dorothy:3:16: warning[array.unproved]: 'b[2]' in f may be out of bounds, because two references may be to the same object
+main.spec.dorothy:3:49: warning[array.unproved]: 'a[k - 1]' in f may be out of bounds, because the value of 'b[2]' is not known
+main.spec.dorothy:3:77: warning[array.unproved]: 'a[k + 1]' in f may be out of bounds, because the value of 'b[2]' is not known
+main.spec.dorothy:4:16: warning[array.unproved]: 'a[k + 1]' in f may be out of bounds, because the value of 'b[2]' is not known
+4:6: warning[array.unproved]: 'a[k + 1]' in f may be out of bounds, because the value of 'a[k + 1]' is not known
+
+=== reads what was written (1)
+import "main.spec.dorothy";
+func put(a: int[]) -> int { a[0] = 5; return a[0]; }
+--- file main.spec.dorothy
+spec func put(a: int[]) -> int { requires a.length > 0; ensures result == 5; }
+--- verify
+
+=== reads what was written (2)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == x;
+--- @ a[i] = x; return a[i];
+--- @SPEC: ensures result == 0;
+--- @ return a[i] - a[i];
+--- @SPEC: ensures a[i] == old(a[j]) && a[j] == old(a[i]);
+--- @ let t: int = a[i]; a[i] = a[j]; a[j] = t; return 0;
+--- @SPEC: ensures result == 5;
+--- @ var m: int[][] = [a, b]; m[0][1] = 5; return a[1];
+--- @SPEC: ensures result > 0;
+--- @ if (a[i] > 0) { return a[i]; } return 1;
+
+=== a wrong value is an error
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == 6;
+--- @ a[0] = 5; return a[0];
+--- error
+main.spec.dorothy:4:5: error[contract.ensures]: 'result == 6' in f does not hold when result = 5 (implemented at main.dorothy:3:6)
+--- @SPEC: ensures result == 1;
+--- @ let c: int[] = [1, 2, 3]; return c[1];
+--- error
+main.spec.dorothy:4:5: error[contract.ensures]: 'result == 1' in f does not hold when result = 2 (implemented at main.dorothy:3:6)
+### But not if it depends on an element that is not known.
+--- @SPEC: ensures result > 0;
+--- @ return a[i];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[i]' is not known
+
+=== other elements keep their values
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == 5;
+--- @ a[0] = 5; a[1] = 6; return a[0];
+--- @SPEC: ensures result == x;
+--- @ a[i] = x; a[i + 1] = 3; return a[i];
+--- @ if (i == j) { return x; } a[i] = x; a[j] = 3; return a[i];
+
+=== indices that may be the same
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == x;
+--- @ a[i] = x; return a[j];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == x' in f will be checked when the program runs, because two indices of an array may be the same
+--- @SPEC: ensures result == 5;
+--- @ a[i] = 5; a[j] = 6; return a[i];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because two indices of an array may be the same
+--- @SPEC: ensures i != j || result == x;
+--- @ a[i] = x; return a[j];
+--- @SPEC: ensures result == 5 || result == 6;
+--- @ a[i] = 5; a[j] = 6; return a[i];
+### The cases are also told apart by what is known later.
+--- @SPEC: ensures result == x;
+--- @ a[i] = x; let r: int = a[j]; if (i == j) { return r; } return x;
+--- @SPEC: ensures result == 0;
+--- @ if (a[i] == 5) { if (a[j] == 6) { if (i == j) { return 1; } } } return 0;
+--- @SPEC: ensures result <= 3 && result >= 1;
+--- @ let c: int[] = [1, 2, 3]; if (i < 3) { return c[i]; } return 1;
+
+=== references to the same array (1)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == 5;
+--- @ a[0] = 5; b[0] = 6; return a[0];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because two references may be to the same array
+--- @SPEC: ensures result == 5 || (result == 6 && a == b);
+--- @SPEC: ensures result == 5;
+--- @ if (a == b) { return 5; } a[0] = 5; b[0] = 6; return a[0];
+--- @SPEC: ensures result == 6;
+--- @ if (a != b) { return 6; } a[0] = 5; b[0] = 6; return a[0];
+--- @SPEC: ensures result == 5;
+--- @ a[0] = 5; b[1] = 6; return a[0];
+### `c` is a new array.
+--- @ a[0] = 5; var c: int[] = [1]; c[0] = 6; return a[0];
+--- accepted
+### An `int[]` is only used as a `long[]` through a pointer.
+--- @ var d: int[] = a; var p: pointer<long[]> = &d; var c: long[] = *p; if (c.length == 0) { return 5; } a[0] = 5; c[0] = 5000000000; return a[0];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because the array is also used with elements of another type
+--- @ var d: int[] = a; var p: pointer<long[]> = &d; var c: long[] = *p; if (c.length == 0) { return 5; } c[0] = 5000000000; if (a[0] <= 2147483647) { return 5; } return 0;
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because two references may be to the same object
+
+### Objects in arrays.
+=== references to the same array (2)
+import "main.spec.dorothy";
+class C { var n: int; constructor() { this.n = 0; } }
+func f(a: C[], i: int, j: int) -> int { a[i].n = 5; return a[i].n; }
+--- file main.spec.dorothy
+spec class C { var n: int; constructor() { } }
+spec func f(a: C[], i: int, j: int) -> int {
+    requires a.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    writes C.n;
+    ensures result == 5;
+}
+--- verify
+
+### These cannot be in an array of numbers.
+=== references to the same array (3)
+import "main.spec.dorothy";
+class C { var n: int; constructor() { this.n = 0; } }
+func f(a: int[], c: C[]) -> int {
+    a[0] = 5;
+    c[0] = C();
+    return a[0];
+}
+--- file main.spec.dorothy
+spec class C { constructor() { } }
+spec func f(a: int[], c: C[]) -> int { requires a.length > 0 && c.length > 0; ensures result == 5; }
+--- verify
+
+=== references to the same array (4)
+import "main.spec.dorothy";
+class C { var n: int; constructor() { this.n = 0; } }
+func f(a: C[], i: int, j: int) -> int {
+    a[i].n = 5;
+    a[j].n = 6;
+    return a[i].n;
+}
+--- file main.spec.dorothy
+spec class C { var n: int; constructor() { } }
+spec func f(a: C[], i: int, j: int) -> int {
+    requires a.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    writes C.n;
+    ensures result == 5 || result == 6;
+}
+--- verify
+
+=== products
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result >= 0;
+--- @ if (a[i] > 1000 || a[i] < -1000 || a[j] > 1000 || a[j] < -1000) { return 0; } return a[i] * a[i];
+--- @ if (a[i] > 1000 || a[i] < -1000 || a[j] > 1000 || a[j] < -1000) { return 0; } if (i == j) { return a[i] * a[j]; } return 0;
+--- @SPEC: ensures result == 0;
+--- @ if (a[i] > 1000 || a[i] < -1000 || a[j] > 1000 || a[j] < -1000) { return 0; } return a[i] * a[j] - a[j] * a[i];
+--- @SPEC: ensures result >= 4;
+--- @ if (x < 2 || x > 9) { return 4; } a[i] = x; return a[i] * a[i];
+--- @SPEC: ensures result >= 0 || i != j;
+--- @ if (x < 2 || x > 9) { return 4; } a[i] = x; let r: int = a[j]; if (r > 1000 || r < -1000) { return 4; } return r * x;
+--- accepted
+--- @SPEC: ensures result >= 0;
+--- @ if (a[i] > 1000 || a[i] < -1000 || a[j] > 1000 || a[j] < -1000) { return 0; } return a[i] * a[j];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result >= 0' in f will be checked when the program runs, because the value of 'a[i]' is not known
+--- @SPEC: ensures result == 24;
+--- @ a[0] = 5; a[1] = 5; return a[0] * a[1];
+--- error
+main.spec.dorothy:4:5: error[contract.ensures]: 'result == 24' in f does not hold when result = 25 (implemented at main.dorothy:3:6)
+
+### A violation is certain only if the program certainly gets there.
+=== paths that depend on elements
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ return 0; }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    ensures result == 0;
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @ if (a[i] == 5) { return 1; }
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because the value of 'a[i]' is not known
+--- @ a[i] = 5; if (a[j] == 5) { return 1; }
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because two indices of an array may be the same
+--- @ a[i] = 5; if (a[i] == 5) { return 1; }
+--- @ a[i] = x; if (a[i] == 5) { return 1; }
+--- @ a[i] = 5; if (i == j) { if (a[j] == 5) { return 1; } }
+--- error
+main.spec.dorothy:4:5: error[contract.ensures]: 'result == 0' in f does not hold when result = 1 (implemented at main.dorothy:3:6)
+--- @ a[i] = 5; let r: int = a[j]; if (r == 3) { if (i == j) { return 1; } }
+--- @ let c: int[] = [1, 2]; if (i > 1) { return 0; } let r: int = c[i]; if (r == 2) { if (i == 0) { return 1; } }
+
+=== push and remove
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == 5;
+--- @ a[0] = 5; a.push(7); return a[0];
+--- @SPEC: ensures result == x;
+--- @ a.push(x); return a[a.length - 1];
+--- accepted
+--- @SPEC: ensures result == 5;
+--- @ a[0] = 5; a.remove(7); return a[0];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because 'remove' may have moved the elements of an array
+--- @ a[0] = 5; b.remove(7); return a[0];
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because 'remove' may have moved the elements of an array
+3:92: warning[array.unproved]: 'a[0]' in f may be out of bounds, because two references may be to the same object
+--- @ a[0] = 5; var c: int[] = [1]; c.remove(7); return a[0];
+
+=== calls and loops (1)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    a[0] = 5;
+    @
+    return a[0];
+}
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    ensures result == 5;
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @ set(b);
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because 'set' may change a value and its contract does not say how
+--- @ outer(b);
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because 'outer' may change a value and its contract does not say how
+--- @ get(b);
+--- accepted
+--- @ abs(x);
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because it depends on the C function 'abs'
+--- @ var c: int[3]; let p: pointer = &c; *p = 6;
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because it depends on a pointer
+--- @ for (i = 0; i < 9; i = i + 1) { b[i] = 1; }
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because the loop at main.dorothy:5:5 may change a value
+--- @ for (i = 0; i < 9; i = i + 1) { x = 1; }
+
+### What the contract says about an element is used.
+=== calls and loops (2)
+import "main.spec.dorothy";
+func one(a: int[]) -> int { a[0] = 1; return 0; }
+func f(a: int[]) -> int { one(a); return a[0]; }
+--- file main.spec.dorothy
+spec func one(a: int[]) -> int { requires a.length > 0; ensures a[0] == 1; }
+spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 1; }
+--- verify
+
+=== a calculation that may not fit
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int { @ }
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    @SPEC
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- @SPEC: ensures result == x + 1;
+--- @ a[0] = x + 1; return a[0];
+--- warning
+3:70: warning[overflow.range]: 'x + 1' in f does not fit in int when x = 2147483647, so 'result == x + 1' of f will be checked when the program runs
+--- @SPEC: ensures result == 5;
+--- @ a[0] = 5; a[i - x + 1] = 6; if (i - x + 1 == 1) { return a[0]; } return 5;
+--- warning
+3:72: warning[array.bounds]: 'a[i - x + 1]' in f is out of bounds when i - x + 1 = -1, a.length = 0, i = 0, x = 2
+
+### The list of accesses has a limit, and a question has one for its cases.
+=== limits (1)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    a[0] = 5;
+    b[1] = 1;
+    b[2] = 1;
+    b[3] = 1;
+    b[4] = 1;
+    b[5] = 1;
+    b[6] = 1;
+    b[7] = 1;
+    b[8] = 1;
+    b[9] = 1;
+    b[1] = 1;
+    b[2] = 1;
+    b[3] = 1;
+    b[4] = 1;
+    b[5] = 1;
+    b[6] = 1;
+    b[7] = 1;
+    b[8] = 1;
+    b[9] = 1;
+    b[1] = 1;
+    b[2] = 1;
+    b[3] = 1;
+    b[4] = 1;
+    b[5] = 1;
+    b[6] = 1;
+    b[7] = 1;
+    b[8] = 1;
+    b[9] = 1;
+    b[1] = 1;
+    b[2] = 1;
+    b[3] = 1;
+    b[4] = 1;
+    b[5] = 1;
+    b[6] = 1;
+    b[7] = 1;
+    b[8] = 1;
+    b[9] = 1;
+    b[1] = 1;
+    b[2] = 1;
+    b[3] = 1;
+    b[4] = 1;
+    return a[0];
+}
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    ensures result == 5;
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 5' in f will be checked when the program runs, because the value of 'a[0]' is not known
+
+=== limits (2)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    a[i] = 1;
+    a[j] = 1;
+    b[j] = 2;
+    a[(i + j) / 2] = 1;
+    b[(i + j) / 2] = 2;
+    a[(i + 1) / 2] = 1;
+    b[(i + 1) / 2] = 2;
+    a[(j + 1) / 3] = 1;
+    b[(j + 1) / 3] = 2;
+    a[i / 2] = 1;
+    b[i / 2] = 2;
+    a[j / 2] = 1;
+    b[j / 2] = 2;
+    a[i / 3] = 1;
+    b[i / 3] = 2;
+    return a[i];
+}
+func set(a: int[]) -> int {
+    if (a.length > 0) { a[0] = 1; }
+    return 0;
+}
+func get(a: int[]) -> int {
+    var n: int = 0;
+    if (a.length > 0) { n = a[0]; }
+    return n;
+}
+func outer(a: int[]) -> int { set(a); return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int {
+    requires a.length > 9 && b.length > 9;
+    requires i >= 0 && i < 9 && j >= 0 && j < 9;
+    ensures result == 1 || result == 2;
+}
+spec func set(a: int[]) -> int { }
+spec func get(a: int[]) -> int { }
+spec func outer(a: int[]) -> int { }
+--- verify
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'result == 1 || result == 2' in f will be checked when the program runs, because two references may be to the same array
