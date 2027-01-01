@@ -108,6 +108,18 @@ static void convert(vector<Code>& ofs, int reg, VarType from, VarType to) {
         ofs.push_back(Code::makeCode(is_float_type(to) ? Code::ITOF : Code::FTOI, reg, 0));
 }
 
+// Evaluate a condition and leave in register 2 whether it is not zero. Unlike its
+// bits, the real number -0.0 is zero.
+static void compile_truth(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                   int offset, Expression* condition) {
+    bool real = is_float_type(condition->compile_type(vars));
+    condition->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    if (!real) return;
+    ofs.push_back(Code::makeCode(Code::MOVEI, 3, 0)); // the bits of 0.0
+    ofs.push_back(Code::makeCode(Code::FNE, 0, 0));
+}
+
 // The types of the functions compiled so far are kept in `functions`, and copied
 // to the variables of each function, where compile_type finds the results.
 static void reset_vars(map<string, int>& vars, const map<string, int>& functions, int slots) {
@@ -427,8 +439,7 @@ void IfSt::compile(vector<Code>& ofs, map<string, int>& vars,
                    map<string, int>& functions, int offset) {
     int jumpToElse;
     int jumpFromTrue;
-    _cond->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    compile_truth(ofs, vars, functions, offset, _cond);
     ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
     jumpToElse = ofs.size() - 1;
     _truest->compile(ofs, vars, functions, offset);
@@ -455,8 +466,7 @@ void WhileSt::compile(vector<Code>& ofs, map<string, int>& vars,
                       map<string, int>& functions, int offset) {
     int jumpToBottom = 0;
     int top = ofs.size() - 1 + offset;
-    _cond->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    compile_truth(ofs, vars, functions, offset, _cond);
     ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
     jumpToBottom = ofs.size() - 1;
     _body->compile(ofs, vars, functions, offset);
@@ -483,8 +493,7 @@ void ForSt::compile(vector<Code>& ofs, map<string, int>& vars,
     _init->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     int top = ofs.size() + offset - 1;
-    _cond->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    compile_truth(ofs, vars, functions, offset, _cond);
     ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
     jumpToBottom = ofs.size() - 1;
     _body->compile(ofs, vars, functions, offset);
@@ -904,8 +913,7 @@ void LogicalExp::compile(vector<Code>& ofs, map<string, int>& vars,
                          map<string, int>& functions, int offset) {
     // Leave out the code after the returned jump when the operand is 0.
     auto jump_if_zero = [&](Expression *operand) {
-        operand->compile(ofs, vars, functions, offset);
-        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        compile_truth(ofs, vars, functions, offset, operand);
         ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
         return ofs.size() - 1;
     };

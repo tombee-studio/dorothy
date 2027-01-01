@@ -624,3 +624,19 @@ TEST(ConversionTest, RemainderOfRealNumbers) {
         "if (7.5 % -2.0 != 1.5) { return 5; } n = x % y; if (n != -3) { return 6; } if (1 + x % 2 * 2 != -2.0) { return 7; } "
         "if (7 % 4 != 3) { return 8; } var r = x % y; if (r != -3.5) { return 9; } return 42; }");
 }
+
+// ===== #251: a real number is a condition =====
+
+TEST(ConversionTest, RealConditions) {
+    for (const string zero : {"0.0", "-zero", "0.0 * -1.0", "half - 0.5"}) {
+        SCOPED_TRACE(zero);
+        pointer_each_real("func main() -> int { var zero: @T = 0.0; var half: @T = 0.5; var n: int = 0; var x: @T = " + zero + "; "
+            "if (x) { return 1; } if (x) { return 2; } else { n = n + 1; } while (x) { return 3; } for (n = 1; x; n = n + 1) { return 4; } "
+            "if (!x) { n = n + 1; } if (x || zero) { return 5; } if (half && x) { return 6; } "
+            "if (half) { n = n + 1; } if (-half) { n = n + 1; } if (0.25) { n = n + 1; } if (n != 5) { return 7; } return 42; }");
+    }
+    pointer_each_real("func less(x: @T) -> @T { return x - 1; } struct P { var v: @T; } func main() -> int { var x: @T = 2.0; var n: int = 0; "
+        "while (x) { x = x - 1.0; n = n + 1; } for (x = 3.0; x; x = x - 1.5) { n = n + 1; } if (n != 4) { return 1; } "
+        "if (less(1.0)) { return 2; } if (less(1.5)) { n = 0; } if (n) { return 3; } var p = P(); if (p.v) { return 4; } p.v = 0.5; if (!p.v) { return 5; } "
+        "var xs: @T[2] = {0.0, 0.5}; if (xs[0]) { return 6; } if (xs[1]) { return 42; } return 7; }");
+}

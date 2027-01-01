@@ -1115,6 +1115,17 @@ static string llvm_promote_to_double(LLVMGenCtx& ctx, const string& val,
     return val;
 }
 
+// An i1 that tells whether a condition is not zero.
+static string emit_truth(LLVMGenCtx& ctx, Expression* operand) {
+    string value = operand->llvm_rval(ctx);
+    string truth = ctx.fresh("truth");
+    if (operand->llvm_etype(ctx) == VarType::DOUBLE)
+        ctx.out << "  " << truth << " = fcmp une double " << value << ", 0.0\n";
+    else
+        ctx.out << "  " << truth << " = icmp ne i64 " << value << ", 0\n";
+    return truth;
+}
+
 // ===== Scope & ARC helper implementations =====
 
 // Retain/release a reference held in a `ptr` register, by the kind of
@@ -2717,9 +2728,7 @@ void IfSt::llvm_emit(LLVMGenCtx& ctx) {
     string end_label = ctx.freshLabel("if.end");
 
     RefTempScope temps(ctx);
-    string cond = _cond->llvm_rval(ctx);
-    string cond_bool = ctx.fresh("cond.br");
-    ctx.out << "  " << cond_bool << " = icmp ne i64 " << cond << ", 0\n";
+    string cond_bool = emit_truth(ctx, _cond);
     temps.flush();
     ctx.out << "  br i1 " << cond_bool << ", label %" << then_label
             << ", label %" << (_falsest ? else_label : end_label) << "\n";
@@ -2761,9 +2770,7 @@ void WhileSt::llvm_emit(LLVMGenCtx& ctx) {
 
     ctx.startBlock(cond_label);
     RefTempScope temps(ctx);
-    string cond = _cond->llvm_rval(ctx);
-    string cond_bool = ctx.fresh("cond.br");
-    ctx.out << "  " << cond_bool << " = icmp ne i64 " << cond << ", 0\n";
+    string cond_bool = emit_truth(ctx, _cond);
     temps.flush();
     ctx.out << "  br i1 " << cond_bool << ", label %" << body_label
             << ", label %" << end_label << "\n";
@@ -2794,9 +2801,7 @@ void ForSt::llvm_emit(LLVMGenCtx& ctx) {
 
     ctx.startBlock(cond_label);
     RefTempScope cond_temps(ctx);
-    string cond = _cond->llvm_rval(ctx);
-    string cond_bool = ctx.fresh("cond.br");
-    ctx.out << "  " << cond_bool << " = icmp ne i64 " << cond << ", 0\n";
+    string cond_bool = emit_truth(ctx, _cond);
     cond_temps.flush();
     ctx.out << "  br i1 " << cond_bool << ", label %" << body_label
             << ", label %" << end_label << "\n";
@@ -3480,17 +3485,6 @@ static string emitCmp(LLVMGenCtx& ctx, Expression* left, Expression* right,
     }
     ctx.out << "  " << reg << " = zext i1 " << cmp << " to i64\n";
     return reg;
-}
-
-// An i1 that tells whether the operand of a logical expression is not zero.
-static string emit_truth(LLVMGenCtx& ctx, Expression* operand) {
-    string value = operand->llvm_rval(ctx);
-    string truth = ctx.fresh("truth");
-    if (operand->llvm_etype(ctx) == VarType::DOUBLE)
-        ctx.out << "  " << truth << " = fcmp une double " << value << ", 0.0\n";
-    else
-        ctx.out << "  " << truth << " = icmp ne i64 " << value << ", 0\n";
-    return truth;
 }
 
 string LogicalExp::llvm_rval(LLVMGenCtx& ctx) {
