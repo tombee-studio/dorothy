@@ -209,7 +209,7 @@ clang を 1 件ごとに動かすと 1 件に約 0.1 秒かかる。そこで、
 
 | 残したもの | 件数 | 理由 |
 |---|---|---|
-| 乱数で作ったプログラムを、実行した結果と比べる（`AgreesWithRunningIt`、`AgreesWithRunningThem`） | 2 | プログラムが 850 個あり、期待する結果を計算で求める |
+| 乱数で作ったプログラムを、実行した結果と比べる（`AgreesWithRunningIt`、`AgreesWithRunningThem`） | 2 | プログラムが 850 個あり、期待する結果を計算で求める。後者は Z3 への質問に時間がかかるので、CI の 4 つのジョブに分かれるように、4 つの部分に分けてある |
 | `example/` と `frameworks/` の `spec` と構文（`gtest_spec.cpp`、`gtest_lint.cpp`） | 5 | リポジトリのファイルを調べる |
 | 改行が CRLF のファイルの `lint:ignore`（`gtest_lint.cpp`） | 1 | `language_test.sh` は `\r` を取り除く |
 | 移したテストのうち、検証の計算の量（`ManyCases`） | （1） | 検証器の中の数を調べる |
