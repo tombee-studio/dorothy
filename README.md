@@ -707,16 +707,16 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
   - Any other method, or a wrong number of arguments, is a compile error (`array.method`).
-- **Comparison**: `==` and `!=` tell whether both sides are the same array, not whether the elements are
-  equal. The same holds for instances of a class. Both can also be compared with `null`, a plain
-  `pointer` and an address that a C function returned, and an instance with a `long`, which can hold its
-  address. Any other comparison is a compile error (`operand.type`): `a < b`, `a == 1`, or two arrays or
-  classes of different types. Compare `a.length`, an element or a field instead.
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
     they do for a struct in a field. `p = arr[i];` replaces an existing variable with a copy.
     `arr.remove` does not accept structs; `dorothy check` reports this as `struct.element`.
+- **Comparison**: `==` and `!=` tell whether both sides are the same array, not whether the elements are
+  equal. The same holds for instances of a class. Both can also be compared with `null`, a plain
+  `pointer` and an address that a C function returned, and an instance with a `long`, which can hold its
+  address. Any other comparison is a compile error (`operand.type`): `a < b`, `a == 1`, or two arrays or
+  classes of different types. Compare `a.length`, an element or a field instead.
 - **Memory**: On the LLVM target an array is freed together with the strings, objects
   and arrays it holds when its last reference goes away (see
   [Memory management](#memory-management-arc-and-weak)).
