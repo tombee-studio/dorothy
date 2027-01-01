@@ -1,0 +1,211 @@
+// The part of the parser for expressions. See parser.dorothy.
+//
+// Each method returns null if there is no expression, without moving over a token.
+import "token.dorothy";
+import "ast.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // --- Internal: operators, from those that bind the least ---
+
+    func parseExpression() -> any Expression? {
+        let target: any Expression? = this.parseImplies();
+        if (target == null || this.kind != '=') { return target; }
+        let value: any Expression? = this.operand(this.take(), this.parseExpression());
+        if (value == null) { return null; }
+        return Assign(target, value);
+    }
+    // An expression that cannot be left out.
+    func expression() -> any Expression {
+        let value: any Expression? = this.parseExpression();
+        if (value == null) { this.failWithNumber("exprected 'expression' at "); return NullLiteral(0); }
+        return value;
+    }
+    // `a ==> b ==> c` is `a ==> (b ==> c)`.
+    func parseImplies() -> any Expression? {
+        let start: int = this.at;
+        let left: any Expression? = this.parseOr();
+        if (this.kind != tkImplies()) { return left; }
+        let center: int = this.takeNumber();
+        let right: any Expression? = this.parseImplies();
+        if (left == null) { return this.binary(start, center, left, right); }
+        return this.binary(start, center, Unary('!', left), right);
+    }
+    func parseOr() -> any Expression? {
+        let start: int = this.at;
+        var left: any Expression? = this.parseAnd();
+        while (this.kind == tkOr()) { left = this.binary(start, this.takeNumber(), left, this.parseAnd()); }
+        return left;
+    }
+    func parseAnd() -> any Expression? {
+        let start: int = this.at;
+        var left: any Expression? = this.parseComparison();
+        while (this.kind == tkAnd()) { left = this.binary(start, this.takeNumber(), left, this.parseComparison()); }
+        return left;
+    }
+    // `a == b == c` is `a == (b == c)`.
+    func parseComparison() -> any Expression? {
+        let start: int = this.at;
+        let left: any Expression? = this.parseSum();
+        if (!isComparison(this.kind)) { return left; }
+        return this.binary(start, this.takeNumber(), left, this.parseComparison());
+    }
+    func parseSum() -> any Expression? {
+        let start: int = this.at;
+        var left: any Expression? = this.parseProduct();
+        while (this.kind == '+' || this.kind == '-') {
+            left = this.binary(start, this.takeNumber(), left, this.parseProduct());
+        }
+        return left;
+    }
+    func parseProduct() -> any Expression? {
+        let start: int = this.at;
+        var left: any Expression? = this.parseUnary();
+        while (this.kind == '*' || this.kind == '/' || this.kind == '%') {
+            left = this.binary(start, this.takeNumber(), left, this.parseUnary());
+        }
+        return left;
+    }
+    func parseUnary() -> any Expression? {
+        let kind: int = this.kind;
+        if (kind != '-' && kind != '*' && kind != '&' && kind != '!') { return this.parsePostfix(); }
+        let start: int = this.takeNumber();
+        let operand: any Expression? = this.operand(this.tokens[start], this.parseUnary());
+        if (operand == null) { return null; }
+        if (kind == '-') { return this.binary(start, start, IntLiteral(0), operand); }
+        return Unary(kind, operand);
+    }
+    // The numbers are those of the first token and of the operator. An operator without one of its
+    // operands is an error at the operator.
+    func binary(start: int, center: int, left: any Expression?, right: any Expression?) -> any Expression? {
+        let at: Token = this.tokens[center];
+        if (left == null || right == null) {
+            this.failAt(at, "expected an expression on both sides of '" + spellingOf(at.kind) + "'");
+            return null;
+        }
+        let result: Binary = Binary(at.kind, at, left, right);
+        result.setRange(start, center, this.at);
+        return result;
+    }
+    func operand(at: Token, operand: any Expression?) -> any Expression? {
+        if (operand == null) { this.failAt(at, "expected an expression after '" + spellingOf(at.kind) + "'"); }
+        return operand;
+    }
+
+    // --- Internal: a value, and what follows it directly ---
+
+    func parsePostfix() -> any Expression? {
+        let start: int = this.at;
+        var value: any Expression? = this.parseValue();
+        while (this.kind == '[' || this.kind == '.') {
+            if (value == null) { this.fail("expected an expression before '.'"); return null; }
+            if (this.kind == '[') { value = this.parseIndex(start, value); } else { value = this.parseMember(value); }
+        }
+        // `as` is only special between an expression and a type name.
+        if (value != null && this.kind == tkId() && this.kindAfter(1) == tkId()) { return this.parseAs(value); }
+        return value;
+    }
+    func parseIndex(start: int, object: any Expression) -> any Expression {
+        let center: int = this.takeNumber();
+        let at: Token = this.tokens[center];
+        let index: any Expression? = this.parseExpression();
+        if (index == null) { this.failAt(at, "expected an index in '[ ]'"); return object; }
+        this.expect(']', "expected ']'");
+        let result: Index = Index(at, object, index);
+        result.setRange(start, center, this.at);
+        return result;
+    }
+    func parseMember(object: any Expression) -> any Expression {
+        this.advance();
+        let name: Token = this.token();
+        this.expect(tkId(), "expected member name after '.'");
+        if (this.kind == '(') { return CallMethod(name, object, name.text, this.parseArguments()); }
+        return Member(object, name.text);
+    }
+    func parseAs(value: any Expression) -> any Expression {
+        if (this.token().text != "as") { return value; }
+        this.advance();
+        let name: Token = this.take();
+        if (this.program.types.get(name.text, 0) != kwClass()) {
+            this.failWithCode(name, "as.target", "'" + name.text + "' is not a class");
+        }
+        return As(value, name.text);
+    }
+    func parseValue() -> any Expression? {
+        let at: Token = this.token();
+        if (this.kind == tkId()) { return this.parseNamed(at); }
+        if (this.accept(tkInt())) { return IntLiteral(at.number); }
+        if (this.accept(kwThis())) { return This(); }
+        if (this.accept(tkString())) { return StringLiteral(at); }
+        if (this.accept(kwNull())) { return NullLiteral(0); }
+        if (this.accept(tkFloat())) { return RealLiteral(at.real); }
+        if (this.accept('(')) { return this.parseParentheses(at); }
+        if (this.accept('[')) { return this.parseArrayLiteral(); }
+        if (this.accept(kwPointer())) {
+            if (!this.accept('.') || !this.accept(kwNull())) { this.fail("expected pointer.null"); }
+            return NullLiteral(1);
+        }
+        return null;
+    }
+    func parseParentheses(open: Token) -> any Expression? {
+        let value: any Expression? = this.parseExpression();
+        if (value == null) { this.failAt(open, "expected an expression in '( )'"); }
+        this.expect(')', "expected ')'");
+        return value;
+    }
+    // A name, or a call of a function or a constructor.
+    func parseNamed(at: Token) -> any Expression {
+        let name: string = at.text;
+        if (this.kindAfter(1) != '(') {
+            this.advance();
+            return Name(at, name);
+        }
+        let type: long = this.program.types.get(name, 0);
+        if (type == kwTrait()) { this.fail("cannot create an instance of trait '" + name + "'"); }
+        this.advance();
+        if (type == kwClass()) { return NewClass(at, name, this.parseConstructorArguments("class constructor call")); }
+        if (type == kwStruct()) { return NewStruct(at, name, this.parseConstructorArguments("struct initializer")); }
+        return Call(at, name, this.parseArguments());
+    }
+
+    // --- Internal: lists ---
+
+    // Expressions with ',' between them, or none.
+    func parseList() -> Array<any Expression> {
+        let list: Array<any Expression> = [];
+        var value: any Expression? = this.parseExpression();
+        while (value != null) {
+            list.push(value);
+            if (!this.accept(',')) { return list; }
+            value = this.parseExpression();
+            if (value == null) { this.failWithNumber("expected 'expression' at "); }
+        }
+        return list;
+    }
+    func parseArguments() -> Array<any Expression> {
+        this.advance();
+        let arguments: Array<any Expression> = this.parseList();
+        this.expectAt(')', "expected ')' at ");
+        return arguments;
+    }
+    // Here, and in an array literal, a ',' can also follow the last one.
+    func parseConstructorArguments(place: string) -> Array<any Expression> {
+        this.advance();
+        return this.parseItems(')', place);
+    }
+    func parseArrayLiteral() -> any Expression { return ArrayLiteral(this.parseItems(']', "array literal")); }
+    func parseItems(end: int, place: string) -> Array<any Expression> {
+        let items: Array<any Expression> = [];
+        while (!this.accept(end)) {
+            let value: any Expression? = this.parseExpression();
+            if (value == null) { this.fail("expected expression in " + place); return items; }
+            items.push(value);
+            if (this.kind != end) { this.expect(',', "expected ',' or '" + spellingOf(end) + "' in " + place); }
+        }
+        return items;
+    }
+}
+
+func isComparison(kind: int) -> int {
+    return kind == tkEq() || kind == tkNe() || kind == '<' || kind == '>' || kind == tkLe() || kind == tkGe();
+}

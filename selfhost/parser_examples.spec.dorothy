@@ -1,0 +1,76 @@
+// The examples for the parser and for the text of the tree. See #310.
+
+spec func parsed(text: string) -> Program;
+spec func parsedFunction(text: string) -> Function;
+spec func returned(text: string) -> any Expression;
+spec func lastPart(node: any Expression) -> any Expression;
+spec func firstDeclaration(text: string) -> Declare;
+spec func typeOfFirst(text: string) -> string;
+spec func treeOf(text: string) -> string;
+
+example "the operators that bind more are deeper in the tree" {
+    let product: Binary? = returned("1 + 2 * x") as Binary;
+    expect product != null && product.operator == '+';
+    let last: Binary? = lastPart(returned("1 + 2 * x")) as Binary;
+    expect last != null && last.operator == '*';
+    let first: Binary? = returned("a - b - c").parts()[0] as Binary;
+    expect first != null && first.operator == '-';
+    let right: Binary? = lastPart(returned("a == b == c")) as Binary;
+    expect right != null && right.operator == tkEq();
+}
+
+example "an implication has the negation of its left side" {
+    let whole: Binary? = returned("a ==> b") as Binary;
+    expect whole != null && whole.operator == tkImplies();
+    let left: Unary? = returned("a ==> b").parts()[0] as Unary;
+    expect left != null && left.operator == '!';
+}
+
+example "the numbers of the tokens give the source of an operation" {
+    // func f ( ) { return ( a + b ) / c ; }: the '(' after `return` is the token 6
+    let whole: Binary? = returned("(a + b) / c") as Binary;
+    expect whole != null && whole.start == 6 && whole.center == 11 && whole.end == 13;
+    let element: Index? = returned("list[i + 1]") as Index;
+    expect element != null && element.start == 6 && element.center == 7 && element.end == 12;
+}
+
+example "names of types are known from the program" {
+    let object: NewClass? = returned("Shape(1)") as NewClass;
+    let record: NewStruct? = returned("Point(x=1, y=2)") as NewStruct;
+    let call: Call? = returned("shape(1)") as Call;
+    let target: As? = returned("value as Shape") as As;
+    expect object != null && object.name == "Shape";
+    expect record != null && record.arguments.length == 2;
+    expect call != null && call.name == "shape";
+    expect target != null && target.name == "Shape";
+}
+
+example "the parameters of a function have a type" {
+    let function: Function = parsedFunction("func f(let a: any Drawable?, b: Point[]) -> pointer<char> { }");
+    let result: Type? = function.result;
+    expect function.parameters.length == 2;
+    expect function.parameters[0].isConstant == 1;
+    expect function.parameters[0].type.text() == "any Drawable?";
+    expect function.parameters[1].type.text() == "Array<Point>";
+    expect result != null && result.text() == "pointer<char>";
+}
+
+example "a '>=' after a type is its end and a '='" {
+    let declaration: Declare = firstDeclaration("var p: Array<pointer<int>>=c;");
+    expect declaration.variable.type.text() == "Array<pointer<int>>";
+    expect declaration.value != null;
+}
+
+example "a variable gets its type from what it starts with" {
+    expect typeOfFirst("let a = \"text\";") == "string";
+    expect typeOfFirst("let a = \"text\" + b;") == "auto";
+    expect typeOfFirst("let a = Shape();") == "Shape";
+    expect typeOfFirst("let a = [Point(x=1)];") == "Array<Point>";
+    expect typeOfFirst("let a = [1];") == "Array";
+    expect typeOfFirst("let a: char[3] = \"ab\";") == "char[3]";
+}
+
+example "the text of the tree has a line for each node" {
+    expect treeOf("func f() { }") == "func a.dorothy:1:6 f -\n  block -\n";
+    expect treeOf("import puts; import \"stdio.h\";") == "import a.dorothy:1:8 puts\ninclude - \"stdio.h\"\n";
+}

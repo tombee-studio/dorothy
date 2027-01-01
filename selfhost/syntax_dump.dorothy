@@ -1,17 +1,20 @@
-// The tokens as text, for the compiler written in Dorothy. selfhost/compare.sh compares it with
-// the output of the C++ version. The form is described in docs/spec/selfhost-compare.md.
+// The tokens and the syntax tree as text, for the compiler written in Dorothy.
+// selfhost/compare.sh compares it with the output of the C++ version. The form is described in
+// docs/spec/selfhost-compare.md.
 import "text.dorothy";
 import "buffer.dorothy";
 import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
 import "syntax_dump.spec.dorothy";
 
 // Adds one line for each token.
 func addTokens(tokens: Array<Token>, out: Buffer) {
-    let value: Buffer = Buffer();
     var i: int = 0;
     while (i < tokens.length) {
         let token: Token = tokens[i];
-        out.add(fromLong(token.line) + ":" + fromLong(token.column) + " ");
+        addPosition(token, out);
+        out.addByte(' ');
         if (token.kind == tkEof()) {
             out.add("EOF");
         } else if (token.kind == tkId()) {
@@ -21,16 +24,243 @@ func addTokens(tokens: Array<Token>, out: Buffer) {
         } else if (token.kind == tkFloat()) {
             out.add("FLOAT " + fromDouble(token.real, 17));
         } else if (token.kind == tkString()) {
-            value.clear();
-            token.addValue(value);
-            out.add("STRING \"");
-            out.addEscaped(value);
-            out.addByte('"');
+            out.add("STRING ");
+            addQuoted(token, out);
         } else {
             out.add(spellingOf(token.kind));
         }
         out.addByte(10);
         i = i + 1;
     }
+}
+// Adds "line:column".
+func addPosition(token: Token, out: Buffer) {
+    out.add(fromLong(token.line));
+    out.addByte(':');
+    out.add(fromLong(token.column));
+}
+// Adds the value of a string literal, between '"'.
+func addQuoted(token: Token, out: Buffer) {
+    let value: Buffer = Buffer();
+    token.addValue(value);
+    out.addByte('"');
+    out.addEscaped(value);
+    out.addByte('"');
     value.release();
+}
+
+// Adds one line for each node of the tree. What a node contains is one level deeper.
+func addTree(program: Program, out: Buffer) {
+    let writer: TreeWriter = TreeWriter(out);
+    var i: int = 0;
+    while (i < program.items.length) { writer.item(program.items[i]); i = i + 1; }
+}
+
+class TreeWriter {
+    var out: Buffer;
+    var depth: int;
+
+    constructor(out: Buffer) { this.out = out; this.depth = 0; }
+}
+
+impl TreeWriter {
+    func item(node: any Item) {
+        let function: Function? = node as Function;
+        let header: ImportHeader? = node as ImportHeader;
+        let name: ImportFunction? = node as ImportFunction;
+        if (function != null) { this.function(function); }
+        if (header != null) { this.begin("include - "); addQuoted(header.at, this.out); this.end(); }
+        if (name != null) { this.line("import " + name.at.location() + " ", name.name()); }
+    }
+
+    // --- Internal: lines ---
+
+    func begin(text: string) {
+        var i: int = 0;
+        while (i < this.depth) { this.out.add("  "); i = i + 1; }
+        this.out.add(text);
+    }
+    func end() { this.out.addByte(10); }
+    func line(text: string, name: string) {
+        this.begin(text);
+        this.out.add(name);
+        this.end();
+    }
+    // "kind line:column name"
+    func placed(kind: string, at: Token, name: string) {
+        this.begin(kind);
+        addPosition(at, this.out);
+        if (name != "") { this.out.addByte(' '); this.out.add(name); }
+        this.end();
+    }
+
+    // --- Internal: declarations ---
+
+    func function(node: Function) {
+        var result: string = "-";
+        let type: Type? = node.result;
+        let body: Block? = node.body as Block;
+        var i: int = 0;
+        if (type != null) { result = type.text(); }
+        this.line("func " + node.at.location() + " " + node.name() + " ", result);
+        this.depth = this.depth + 1;
+        while (i < node.parameters.length) { this.parameter(node.parameters[i]); i = i + 1; }
+        // The C++ version does not keep the position of this block.
+        this.line("block -", "");
+        this.depth = this.depth + 1;
+        if (body != null) { this.statements(body.statements); }
+        this.depth = this.depth - 2;
+    }
+    func parameter(variable: Variable) {
+        if (variable.isConstant) { this.begin("let-param - "); } else { this.begin("param - "); }
+        this.out.add(variable.name);
+        this.out.addByte(' ');
+        this.out.add(variable.type.text());
+        this.end();
+    }
+    func declaration(node: Declare) {
+        let value: any Expression? = node.value;
+        let values: Array<any Expression>? = node.values;
+        var word: string = "var ";
+        if (node.variable.isConstant) { word = "let "; }
+        this.placed(word, node.at, node.variable.name + " " + node.variable.type.text());
+        this.depth = this.depth + 1;
+        if (value != null) { this.expression(value); }
+        if (values != null) { this.line("values -", ""); this.expressions(values); }
+        this.depth = this.depth - 1;
+    }
+
+    // --- Internal: statements ---
+
+    func statement(node: any Statement) {
+        let declare: Declare? = node as Declare;
+        if (declare != null) { this.declaration(declare); return 0; }
+        this.placed(wordOf(node), node.start(), "");
+        this.depth = this.depth + 1;
+        this.insideOf(node);
+        this.depth = this.depth - 1;
+    }
+    func insideOf(node: any Statement) {
+        let evaluate: Evaluate? = node as Evaluate;
+        let block: Block? = node as Block;
+        let choice: If? = node as If;
+        let end: Return? = node as Return;
+        let loop: While? = node as While;
+        let count: For? = node as For;
+        if (evaluate != null) { this.expression(evaluate.value); return 0; }
+        if (block != null) { this.statements(block.statements); return 0; }
+        if (choice != null) { this.choice(choice); return 0; }
+        if (end != null) { this.expression(end.value); return 0; }
+        if (loop != null) { this.expression(loop.condition); this.statement(loop.body); }
+        if (count != null) {
+            this.expression(count.first);
+            this.expression(count.condition);
+            this.expression(count.next);
+            this.statement(count.body);
+        }
+    }
+    func statements(list: Array<any Statement>) {
+        var i: int = 0;
+        while (i < list.length) { this.statement(list[i]); i = i + 1; }
+    }
+    func choice(node: If) {
+        let otherwise: any Statement? = node.otherwise;
+        this.expression(node.condition);
+        this.statement(node.body);
+        if (otherwise != null) { this.statement(otherwise); }
+    }
+
+    // --- Internal: expressions ---
+
+    // Adds the list one level deeper.
+    func expressions(list: Array<any Expression>) {
+        var i: int = 0;
+        this.depth = this.depth + 1;
+        while (i < list.length) { this.expression(list[i]); i = i + 1; }
+        this.depth = this.depth - 1;
+    }
+    func expression(node: any Expression) {
+        if (!this.literal(node) && !this.named(node)) { this.operation(node); }
+        this.expressions(node.parts());
+    }
+    // Each of these returns 0 if the expression is another one.
+    func literal(node: any Expression) -> int {
+        let integer: IntLiteral? = node as IntLiteral;
+        let text: StringLiteral? = node as StringLiteral;
+        let real: RealLiteral? = node as RealLiteral;
+        let nothing: NullLiteral? = node as NullLiteral;
+        if (integer != null) { this.line("int - ", fromLong(integer.value)); return 1; }
+        if (text != null) { this.begin("string - "); addQuoted(text.at, this.out); this.end(); return 1; }
+        if (real != null) { this.line("float - ", fromDouble(real.value, 17)); return 1; }
+        if (nothing == null) { return 0; }
+        if (nothing.isPointer) { this.line("pointer.null -", ""); } else { this.line("null -", ""); }
+        return 1;
+    }
+    func named(node: any Expression) -> int {
+        let name: Name? = node as Name;
+        let member: Member? = node as Member;
+        let call: Call? = node as Call;
+        let method: CallMethod? = node as CallMethod;
+        let object: NewClass? = node as NewClass;
+        let record: NewStruct? = node as NewStruct;
+        let target: As? = node as As;
+        if (name != null) { this.placed("name ", name.at, name.name); return 1; }
+        if (member != null) { this.line("member - ", member.name); return 1; }
+        if (call != null) { this.placed("call ", call.at, call.name); return 1; }
+        if (method != null) { this.placed("call-method ", method.at, method.name); return 1; }
+        if (object != null) { this.placed("new-class ", object.at, object.name); return 1; }
+        if (record != null) { this.placed("new-struct ", record.at, record.name); return 1; }
+        if (target != null) { this.line("as - ", target.name); return 1; }
+        return 0;
+    }
+    func operation(node: any Expression) {
+        let index: Index? = node as Index;
+        let binary: Binary? = node as Binary;
+        let unary: Unary? = node as Unary;
+        if (binary != null) {
+            if (isArithmetic(binary.operator)) {
+                this.placed(wordOfOperator(binary.operator), binary.at, "");
+            } else {
+                this.line(wordOfOperator(binary.operator), "-");
+            }
+        }
+        if (index != null) { this.placed("index ", index.at, ""); }
+        if (unary != null) { this.line(wordOfUnary(unary.operator), "-"); }
+        if ((node as This) != null) { this.line("this -", ""); }
+        if ((node as Assign) != null) { this.line("assign -", ""); }
+        if ((node as ArrayLiteral) != null) { this.line("array -", ""); }
+    }
+}
+
+func wordOf(node: any Statement) -> string {
+    if ((node as Evaluate) != null) { return "expr "; }
+    if ((node as Block) != null) { return "block "; }
+    if ((node as If) != null) { return "if "; }
+    if ((node as Return) != null) { return "return "; }
+    if ((node as While) != null) { return "while "; }
+    return "for ";
+}
+func isArithmetic(operator: int) -> int {
+    return operator == '+' || operator == '-' || operator == '*' || operator == '/' || operator == '%';
+}
+func wordOfOperator(operator: int) -> string {
+    if (operator == '+') { return "add "; }
+    if (operator == '-') { return "sub "; }
+    if (operator == '*') { return "mul "; }
+    if (operator == '/') { return "div "; }
+    if (operator == '%') { return "mod "; }
+    if (operator == tkEq()) { return "eq "; }
+    if (operator == tkNe()) { return "ne "; }
+    if (operator == '<') { return "lt "; }
+    if (operator == tkLe()) { return "le "; }
+    if (operator == '>') { return "gt "; }
+    if (operator == tkGe()) { return "ge "; }
+    if (operator == tkAnd()) { return "and "; }
+    if (operator == tkOr()) { return "or "; }
+    return "implies ";
+}
+func wordOfUnary(operator: int) -> string {
+    if (operator == '!') { return "not "; }
+    if (operator == '*') { return "deref "; }
+    return "address ";
 }

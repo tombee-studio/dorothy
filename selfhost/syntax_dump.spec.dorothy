@@ -1,3 +1,17 @@
-// The design of the output for the comparison with the C++ version. See #308 and #309.
+// The design of the text of the tokens and the syntax tree. See #309 and #310.
 
 spec func addTokens(tokens: Array<Token>, out: Buffer);
+spec func addPosition(token: Token, out: Buffer);
+spec func addQuoted(token: Token, out: Buffer);
+spec func addTree(program: Program, out: Buffer);
+
+spec class TreeWriter {
+    exposes only item;
+
+    func item(node: any Item);
+}
+
+spec func wordOf(node: any Statement) -> string;
+spec func isArithmetic(operator: int) -> int;
+spec func wordOfOperator(operator: int) -> string;
+spec func wordOfUnary(operator: int) -> string;

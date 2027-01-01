@@ -13,13 +13,15 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens` だけを受け取る（#309）。次のようにビルドして比べる。
+今の Dorothy 版は `--emit-tokens`（#309）と `--emit-ast`（#310）を受け取る。次のようにビルドして比べる。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
 clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
+
+`--emit-ast` は、`class`、`struct`、`trait`、`impl` と、ほかの `.dorothy` ファイルの `import` がまだ読めず、`'class' is not supported yet` のようなエラーになる（#311）。`import "x.spec.dorothy";` は読み飛ばす。
 
 `sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較を続けて行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。
 
