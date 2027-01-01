@@ -1688,21 +1688,57 @@ static map<string, string> struct_source_fields(LLVMGenCtx &ctx, Expression *exp
     return struct_receiver_fields(ctx, expr);
 }
 
+// True for an expression that makes a struct value, which has no storage yet.
+static bool is_new_struct(const Expression *expr) {
+    return dynamic_cast<const StructInit *>(expr) || dynamic_cast<const CallFuncExp *>(expr);
+}
+
+// The leaves of any struct value, which must be a `name`. The current scope
+// owns a new one.
+static map<string, string> struct_value_fields(LLVMGenCtx &ctx, Expression *expr, const string &name) {
+    if (!is_new_struct(expr)) return struct_source_fields(ctx, expr, name);
+    if (resolve_expr_type(ctx, expr).type_name != name)
+        throw CompileError(("expected a value of struct '" + name + "'").c_str());
+    string id = "$elem." + to_string(ctx.counter++);
+    InitializedDeclVar(id, VarType::STRUCT, false, expr, name).llvm_emit(ctx);
+    auto fields = ctx.struct_field_ptrs[id];
+    forget_binding(ctx, id);
+    return fields;
+}
+
+// Set the fields that `P(x=1)` names in a new struct variable, whose leaves are 0 or null.
+static void emit_field_arguments(LLVMGenCtx &ctx, const StructInit *init, const string &var_id) {
+    const string &name = init->getStructName();
+    const auto &definition = g_struct_defs.at(name);
+    for (auto &argument : init->getFieldArgs()) {
+        int index = definition.fieldIndex(argument.first);
+        if (index < 0) throw CompileError(("no field '" + argument.first + "' in " + name).c_str());
+        const auto &field = definition.fields[index];
+        if (field.type == VarType::STRUCT) {
+            ctx.push_scope();
+            auto fields = struct_value_fields(ctx, argument.second, field.struct_name);
+            for (auto &leaf : get_leaf_fields(field.struct_name))
+                copy_struct_leaf(ctx, leaf.type, fields.at(leaf.path),
+                                 ctx.struct_field_ptrs[var_id][field.name + "." + leaf.path]);
+            ctx.pop_scope();
+            continue;
+        }
+        // Another name for the variable, which may be constant.
+        string id = "$init." + to_string(ctx.counter++);
+        ctx.struct_field_ptrs[id] = ctx.struct_field_ptrs[var_id];
+        ctx.struct_var_types[id] = name;
+        Variable variable(id);
+        MemberAccess target(&variable, field.name);
+        Assign(&target, argument.second).llvm_rval(ctx);
+        forget_binding(ctx, id);
+    }
+}
+
 // Copy a struct value into a new box. The caller owns the result.
 static string box_struct(LLVMGenCtx &ctx, Expression *expr, const string &name) {
     ctx.struct_boxes.insert({name, false});
     ctx.push_scope();
-    map<string, string> fields;
-    if (dynamic_cast<StructInit *>(expr) || dynamic_cast<CallFuncExp *>(expr)) {
-        if (resolve_expr_type(ctx, expr).type_name != name)
-            throw CompileError(("expected a value of struct '" + name + "'").c_str());
-        string id = "$elem." + to_string(ctx.counter++);
-        InitializedDeclVar(id, VarType::STRUCT, false, expr, name).llvm_emit(ctx);
-        fields = ctx.struct_field_ptrs[id];
-        forget_binding(ctx, id);
-    } else {
-        fields = struct_source_fields(ctx, expr, name);
-    }
+    auto fields = struct_value_fields(ctx, expr, name);
     string layout = struct_box_type(name);
     string end = ctx.fresh("box.end"), size = ctx.fresh("box.size"), box = ctx.fresh("box");
     ctx.out << "  " << end << " = getelementptr " << layout << ", ptr null, i32 1\n";
@@ -2467,6 +2503,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
         const auto& sdef = g_struct_defs[_struct_name];
 
         const auto ctor = sdef.constructor;
+        emit_field_arguments(ctx, si, _id);
         if (!ctor) return;
         LLVMGenCtx saved = ctx;
         auto restore = [&]() {

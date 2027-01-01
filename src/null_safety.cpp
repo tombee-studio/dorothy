@@ -11,7 +11,7 @@ vector<Expression *> parts_of(const Expression *e) {
         return parts;
     }
     if (auto init = dynamic_cast<const ClassInit *>(e)) return init->getArgs();
-    if (auto init = dynamic_cast<const StructInit *>(e)) return init->getArgs();
+    if (auto init = dynamic_cast<const StructInit *>(e)) return init->getValues();
     if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) return literal->getElements();
     if (auto index = dynamic_cast<const ArrayIndex *>(e)) return {index->getPointer(), index->getIndex()};
     return e->children();
@@ -268,6 +268,30 @@ class NullChecker {
         if (ctor) arguments(args, ctor->param_decls, f, callee);
         else for (auto arg : args) expr(arg, f);
     }
+    // `P(x=1)` sets fields of a struct without a constructor. The others are 0 or null.
+    void field_arguments(const StructInit *init, Flow &f) {
+        const string &name = init->getStructName();
+        std::set<string> given;
+        for (auto &arg : init->getFieldArgs()) {
+            // Only the code of the type may set what an invariant uses.
+            if (g_struct_defs.at(name).constructor)
+                type_error("struct.field", "struct " + name + " has an invariant; give it a constructor to set its fields");
+            if (arg.first.empty())
+                type_error("struct.field", "struct " + name + " has no constructor; write its values as 'field=value'");
+            auto info = field(type(VarType::STRUCT, name), arg.first);
+            if (!info) type_error("struct.field", "struct " + name + " has no field '" + arg.first + "'");
+            if (!given.insert(arg.first).second)
+                type_error("struct.field", "field '" + arg.first + "' of struct " + name + " is given twice");
+            record(CodeFact::ACCESS_FIELD, name, arg.first);
+            auto t = field_type(*info);
+            auto v = expr(arg.second, f, &t);
+            string where = "field '" + arg.first + "' of " + name;
+            compatible(v, t, where);
+            if (t.base_type == VarType::STRUCT && v.type.base_type != VarType::STRUCT)
+                type_error("struct.type", "expected struct " + t.type_name + " as " + where);
+            copied(arg.second, v, where);
+        }
+    }
     static const Binding *binding(const Expression *e, const Flow &f) {
         auto variable = dynamic_cast<const Variable *>(e);
         auto it = variable ? f.vars.find(variable->getVarName()) : f.vars.end();
@@ -423,7 +447,9 @@ class NullChecker {
             use(type(VarType::STRUCT, c->getStructName()));
             record(CodeFact::IMPURE, "", "creates an object");
             auto it = g_struct_defs.find(c->getStructName());
-            ctor_arguments(c->getArgs(), it == g_struct_defs.end() ? nullptr : it->second.constructor, f, c->getStructName());
+            auto constructor = it == g_struct_defs.end() ? nullptr : it->second.constructor;
+            if (constructor && !constructor->implicit) ctor_arguments(c->getArgs(), constructor, f, c->getStructName());
+            else field_arguments(c, f);
             invalidate(f);
             return {type(VarType::STRUCT, c->getStructName())};
         }

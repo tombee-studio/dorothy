@@ -324,7 +324,7 @@ TEST(ParserTest, ImportDorothyFileSuccess) {
         std::ofstream ofs(tmp_dir / "main.dorothy");
         ofs << "import \"lib.dorothy\";\n"
             << "func main(): int {\n"
-            << "  var p: Point = Point(1, 2);\n"
+            << "  var p: Point = Point(x=1, y=2);\n"
             << "  return add(p.x, p.y);\n"
             << "}\n";
     }

@@ -488,6 +488,23 @@ func main() {
 }
 ```
 
+A struct without a constructor takes the values of its fields by name. The order
+is free, and a field that is left out is `0` or `null`. Values without a name, unknown
+fields and fields given twice are errors (`struct.field`), and so are values for a
+struct whose `spec` has an `invariant`, which needs a constructor.
+
+```dorothy
+struct Size {
+    var w: int;
+    var h: int;
+}
+
+func main() -> int {
+    let s: Size = Size(w=3, h=4);
+    return s.w * s.h;
+}
+```
+
 
 #### Nested method receivers
 

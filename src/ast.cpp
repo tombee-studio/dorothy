@@ -117,6 +117,49 @@ static void reset_vars(map<string, int>& vars, const map<string, int>& functions
         vars.insert(*it);
 }
 
+// Push the address of one leaf of a struct value.
+static void vm_push_leaf(const VMStructReceiver &value, int leaf, vector<Code> &ofs, map<string, int> &vars) {
+    bool hidden = value.root == "$this" && vars.count("$thisptr");
+    if (hidden) {
+        map<string, int> unused;
+        Variable("$thisptr").compile(ofs, vars, unused, 0);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    } else {
+        ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
+    }
+    ofs.push_back(Code::makeCode(Code::PUSHI, (hidden ? 0 : vars.at(value.root)) + value.offset + leaf, 0));
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
+    ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+}
+
+// Copy the struct value of an expression into existing storage.
+static void vm_store_struct(const VMStructReceiver &target, Expression *value, vector<Code> &ofs,
+                            map<string, int> &vars, map<string, int> &functions, int offset) {
+    VMStructReceiver source;
+    if (dynamic_cast<StructInit *>(value)) {
+        string id = "$value." + to_string(vars.size());
+        InitializedDeclVar(id, VarType::STRUCT, false, value, target.type).compile(ofs, vars, functions, offset);
+        source = {id, target.type, 0};
+    } else {
+        source = vm_struct_receiver(value);
+    }
+    if (source.type != target.type)
+        throw CompileError(("cannot copy struct '" + source.type +
+                            "' into variable of type '" + target.type + "'").c_str());
+    int leaves = count_leaves(target.type);
+    for (int leaf = 0; leaf < leaves; ++leaf) {
+        vm_push_leaf(target, leaf, ofs, vars);
+        vm_push_leaf(source, leaf, ofs, vars);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
+        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+    }
+}
+
 void DeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                       map<string, int>& functions, int offset) {
     if (!vars[_id]) {
@@ -178,31 +221,7 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
     if (_type == VarType::STRUCT) {
         // Copy the selected value's leaves, including a nested hidden receiver.
         if (!dynamic_cast<StructInit *>(_init)) {
-            auto source = vm_struct_receiver(_init);
-            if (source.type != _struct_name)
-                throw CompileError(("cannot copy struct '" + source.type +
-                                    "' into variable of type '" + _struct_name + "'").c_str());
-            int leaves = count_leaves(_struct_name);
-            for (int fi = 0; fi < leaves; ++fi) {
-                if (source.root == "$this" && vars.count("$thisptr")) {
-                    Variable("$thisptr").compile(ofs, vars, functions, offset);
-                    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-                    ofs.push_back(Code::makeCode(Code::PUSHI, source.offset + fi, 0));
-                } else {
-                    ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-                    ofs.push_back(Code::makeCode(Code::PUSHI, vars.at(source.root) + source.offset + fi, 0));
-                }
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-                ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
-                ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-                ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-                ofs.push_back(Code::makeCode(Code::PUSHI, vars.at(_id) + fi, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-            }
+            vm_store_struct({_id, _struct_name, 0}, _init, ofs, vars, functions, offset);
             return;
         }
 
@@ -214,6 +233,22 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
         // Constructors remain inline, but their receiver and parameter bindings
         // must not replace an enclosing recursive method's call-frame bindings.
         const auto ctor = sdef.constructor;
+        for (auto &field : si->getFieldArgs()) {
+            // Another name for the variable, which may be constant.
+            string alias = "$init:" + _id;
+            vars[alias] = vars.at(_id);
+            g_var_struct_types[alias] = _struct_name;
+            Variable self(alias);
+            MemberAccess target(&self, field.first);
+            int index = sdef.fieldIndex(field.first);
+            if (index < 0) throw CompileError(("no field '" + field.first + "' in struct " + _struct_name).c_str());
+            if (sdef.fields[index].type == VarType::STRUCT) {
+                vm_store_struct(vm_struct_receiver(&target), field.second, ofs, vars, functions, offset);
+                continue;
+            }
+            Assign(&target, field.second).compile(ofs, vars, functions, offset);
+            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        }
         if (!ctor) return;
         auto saved_vars = vars;
         auto saved_types = g_var_struct_types;
@@ -1292,7 +1327,29 @@ void ThisExpr::lcompile(vector<Code>& codes, map<string, int>& vars,
     throw CompileError("'this' cannot be used as a standalone lvalue");
 }
 
-// ===== StructInit::print =====
+// ===== StructInit =====
+
+vector<pair<string, Expression *>> StructInit::getFieldArgs() const {
+    vector<pair<string, Expression *>> result;
+    auto def = g_struct_defs.find(_struct_name);
+    if (def == g_struct_defs.end()) return result;
+    auto constructor = def->second.constructor;
+    if (constructor && !constructor->implicit) return result;
+    for (auto arg : _args) {
+        auto assign = dynamic_cast<Assign *>(arg);
+        auto field = assign ? dynamic_cast<Variable *>(assign->getLeftSide()) : nullptr;
+        result.push_back({field ? field->getVarName() : "", field ? assign->getExpr() : arg});
+    }
+    return result;
+}
+
+vector<Expression *> StructInit::getValues() const {
+    auto fields = getFieldArgs();
+    if (fields.empty()) return _args;
+    vector<Expression *> result;
+    for (auto &field : fields) result.push_back(field.second);
+    return result;
+}
 
 void StructInit::print(ostream& os, int tab) {
     os << _struct_name << "(";

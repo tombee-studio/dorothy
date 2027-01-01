@@ -844,7 +844,7 @@ class Verifier {
         }
         if (auto x = dynamic_cast<const Assign *>(e)) return assign(x, s);
         if (auto x = dynamic_cast<const ClassInit *>(e)) return create(x->getClassName(), VarType::CLASS, x->getArgs(), x->location, s);
-        if (auto x = dynamic_cast<const StructInit *>(e)) return create(x->getStructName(), VarType::STRUCT, x->getArgs(), x->location, s);
+        if (auto x = dynamic_cast<const StructInit *>(e)) return create(x->getStructName(), VarType::STRUCT, x->getValues(), x->location, s, x->getFieldArgs());
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) return call_function(x, s);
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) return call_method(x, s);
         auto children = e->children();
@@ -1160,13 +1160,16 @@ class Verifier {
         }
         return out;
     }
-    Results create(const string &type, VarType base, const vector<Expression *> &arguments, const string &site, const State &s) {
+    Results create(const string &type, VarType base, const vector<Expression *> &arguments, const string &site, const State &s,
+                   const vector<pair<string, Expression *>> &fields = {}) {
         auto constructor = base == VarType::STRUCT ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
         string name = type + ".constructor";
         auto found = in.contracts.find(name);
         Results out;
         for (auto &r : eval_all(arguments, s)) {
             auto args = r.second;
+            vector<Value> given; // the values of `fields`
+            if (!fields.empty()) given.swap(args);
             State state = r.first;
             if (constructor)
                 for (size_t i = 0; i < args.size() && i < constructor->param_decls.size(); ++i)
@@ -1181,6 +1184,9 @@ class Verifier {
             }
             for (auto &ready : states) {
                 clear_fields(ready, object);
+                for (size_t i = 0; i < given.size(); ++i)
+                    for (auto &f : *fields_of(type))
+                        if (f.name == fields[i].first) write_field(ready, object, f.name, converted(ready, given[i], field_type(f)));
                 Results ends;
                 if (bodies.count(name) && depth < 4) {
                     map<string, Value> locals{{"this", object}};
@@ -1431,7 +1437,7 @@ class Verifier {
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) parts = x->getArgs();
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) { parts = x->getArgs(); parts.push_back(x->getObject()); }
         if (auto x = dynamic_cast<const ClassInit *>(e)) parts = x->getArgs();
-        if (auto x = dynamic_cast<const StructInit *>(e)) parts = x->getArgs();
+        if (auto x = dynamic_cast<const StructInit *>(e)) parts = x->getValues();
         if (auto x = dynamic_cast<const ArrayLiteralExp *>(e)) parts = x->getElements();
         if (auto x = dynamic_cast<const ArrayIndex *>(e)) parts = {x->getPointer(), x->getIndex()};
         for (auto part : parts) assigned(part, names);

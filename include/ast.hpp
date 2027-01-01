@@ -44,6 +44,7 @@ struct ConstructorInfo {
   vector<pair<string, VarType>> params;
   Statement *body;
   vector<DeclVar *> param_decls;
+  bool implicit = false; // made for the checks of a type without a constructor
 };
 
 struct StructDefInfo {
@@ -1055,7 +1056,9 @@ public:
 
 class StructInit : public Expression {
   string _struct_name;
-  vector<Expression *> _args; // positional args matching constructor params
+  // positional args matching constructor params, or `field=value` without a
+  // constructor
+  vector<Expression *> _args;
 
 public:
   string location; // "file:line:column", or ""
@@ -1064,6 +1067,11 @@ public:
 
   const string &getStructName() const { return _struct_name; }
   const vector<Expression *> &getArgs() const { return _args; }
+  // The field and the value of each argument when the struct has no
+  // constructor. The name is "" for an argument without one.
+  vector<pair<string, Expression *>> getFieldArgs() const;
+  // The expressions that are evaluated: the arguments without field names.
+  vector<Expression *> getValues() const;
 
   virtual void print(ostream &, int tab);
   // StructInit cannot be used as a standalone expression; only via

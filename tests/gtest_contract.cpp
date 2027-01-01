@@ -548,3 +548,25 @@ TEST(CheckTest, StaticErrors) {
     EXPECT_TRUE(contains(check("", "example \"a\" { expect 1; } example \"a\" { expect 1; }").out, "error[example.duplicate]"));
     EXPECT_TRUE(contains(check("", "example \"a\" { return 1; }").out, "error[example.no_expect]"));
 }
+
+// ===== Structs as values =====
+
+TEST(StructValueTest, FieldArgumentsAreFollowed) {
+    const string types = "struct P { var x: int; var y: int; } struct R { var p: P; var n: int; }\n";
+    const string specs = "spec struct P { var x: int; var y: int; } spec struct R { var p: P; var n: int; }\n";
+    proved(specs + "spec func f(a: int) -> int { requires a > 0 && a < 9; ensures result == a + 3; }",
+           types + "func f(a: int) -> int { var x: int = 1; let p = P(y=a, x=x); let r = R(p=p, n=2); return r.p.x + r.p.y + r.n + p.x - x; }");
+    found(specs + "spec func f() -> int { ensures result == 1; }",
+          types + "func f() -> int { let p = P(y=2); return p.x; }", "error[contract.ensures]");
+    // The values of a loop are not written to a variable with the name of a field.
+    proved(specs + "spec func f() -> int { ensures result == 7; }",
+           types + "func f() -> int { var x: int = 7; var i: int = 0; while (i < 3) { let p = P(x=i); i = i + 1; } return x; }");
+    found("spec struct P { var x: int; } ", "struct P { var x: int; var y: int; } func main() -> int { let p = P(y=1); return p.x; }", "error[property.access]: main refers to P.y");
+}
+
+// Only the code of a type may set the fields that its invariant uses.
+TEST(StructValueTest, FieldArgumentsNeedAConstructorForAnInvariant) {
+    const string spec = "spec struct P { var x: int; invariant this.x >= 0; }", type = "struct P { var x: int; }\n";
+    proved(spec, type + "func main() -> int { let p = P(); return p.x; }");
+    found(spec, type + "func main() -> int { let p = P(x=0-1); return p.x; }", "main.dorothy:3:22: error[struct.field]");
+}

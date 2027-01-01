@@ -681,3 +681,28 @@ TEST(StructArrayTest, CheckRejectsElementsInClassMethods) {
     EXPECT_NE(check_error(types + "impl K { func f(ps: P[]) -> P { return ps[0]; } }" + end).find("error[struct.element]"),
               string::npos);
 }
+
+// ===== Structs without a constructor (#225) =====
+
+TEST(StructFieldArgumentsTest, EveryFieldTypeIsSet) {
+    expect_clean(kStructs + R"(
+        struct Plain { var n: int; var d: double; var c: char; var name: string?; var item: Item?; var p: P; }
+        struct Outer { var plain: Plain; var tags: Array<string>?; }
+        func main() -> int {
+            var n: int = 2; var total: int = 0;
+            while (n > 0) {
+                let item = Item(n);
+                let a: Plain = Plain(name="a" + "b", item=item, d=n + 0.5, n=n, c=3, p=P(4));
+                let b = Plain(item=Item(9), name=a.name);
+                var ps: Plain[] = [Plain(n=1, item=item), a];
+                ps.push(Plain(p=a.p));
+                let o = Outer(plain=ps[1], tags=["x" + "y"]);
+                let q = Outer(plain=Plain(name="c" + "d"));
+                var twice: int = o.plain.d * 2.0;
+                total = total + twice + o.plain.n + o.plain.c + o.plain.p.x + ps[2].p.x + ps[0].n + b.n + b.p.x + q.plain.n;
+                n = n - 1;
+            }
+            return total;
+        }
+    )", 35);
+}
