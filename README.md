@@ -868,9 +868,38 @@ gpu.close();
 - The shading of a model is fixed when it is loaded, and turns with it.
 - `load()` may replace a model at any time. Call `gpu.release(model)` when a model is
   no longer needed; `close()` releases all of them.
-- It opens its own window, in which `GlindaApp`, `GlindaText` and other users of
-  `SDL_Renderer` cannot draw. It has no spotlight or haze; use `GlindaRaster` for these.
+- It has no spotlight or haze; use `GlindaRaster` for these.
 - When the program also imports `glinda.dorothy`, import `GL/gl.h` or `gpu.dorothy` before it.
+
+#### 2D and Text over 3D
+
+`gpu.overlay()` returns an `SDL_Renderer` for the same window. Shapes, `GlindaText` and
+components draw over the 3D picture with it, without any change:
+
+```dorothy
+let ren: pointer = gpu.overlay();           // after open(); null if SDL cannot do it
+// Every frame:
+gpu.begin();
+gpu.drawMesh(room);
+glinda_draw_rect(ren, 20, 20, 200, 16, 220, 60, 60, 255);
+text.draw(ren, 20, 40, "Health", "body", 18, 255, 255, 255, 0);
+gpu.present();
+```
+
+A `GlindaApp` can run in this window too. Call `useWindow` instead of `initSDL`, and draw
+the 3D picture in the `render` of a component that comes first in the scene:
+
+```dorothy
+if (app.useWindow(gpu.window, gpu.overlay()) != 0) { return 1; }
+app.setScene(scene);
+app.run();      // shows each frame itself: no gpu.present()
+gpu.close();    // the app leaves the window open
+```
+
+- What is drawn later covers what was drawn before, in 3D and in 2D. `begin()` empties the
+  whole window, so call it before any 2D.
+- `close()` also frees the textures made with the renderer. Make a new `GlindaText` if you
+  open the window again.
 
 The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 
@@ -913,6 +942,13 @@ Or walk through a room drawn on the GPU (on macOS, write `-framework OpenGL` for
 ```sh
 dorothy --emit-llvm example/glinda_3d_demo.dorothy | clang -x ir - -o glinda_3d_demo $(pkg-config --cflags --libs sdl2) -lGL
 ./glinda_3d_demo
+```
+
+Or see a health bar and a line of text over a 3D room. It needs SDL2_ttf and the path of a font:
+
+```sh
+dorothy --emit-llvm example/glinda_3d_overlay_demo.dorothy | clang -x ir - -o glinda_3d_overlay_demo $(pkg-config --cflags --libs sdl2 SDL2_ttf) -lGL
+./glinda_3d_overlay_demo /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
 ```
 
 ---

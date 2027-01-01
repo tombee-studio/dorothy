@@ -1,0 +1,105 @@
+// Glinda Framework - 2D shapes and text over a 3D picture
+//
+// Run it in the top folder of the repository, where example/models/ is found,
+// with the path of a font: ./glinda_3d_overlay_demo /path/to/font.ttf
+// Left and right: turn, Space: lose health, Esc: quit.
+import "stdio.h";
+import "string.h";
+import "SDL2/SDL.h";
+// Before glinda.dorothy, as its functions are compiled when they are reached (#230)
+import "GL/gl.h";
+import "../frameworks/glinda/glinda.dorothy";
+import "../frameworks/glinda/gpu.dorothy";
+import "../frameworks/glinda/text.dorothy";
+import "glinda_3d_overlay_demo.spec.dorothy";
+
+// Draws the 3D picture. Its entity comes first in the scene, because begin()
+// empties the whole window.
+class World {
+    var gpu: GlindaGpu; var math: GlindaMath;
+    var room: GlindaModel; var robot: GlindaModel;
+    var yaw: double; var time: double;
+
+    constructor(gpu: GlindaGpu) {
+        this.gpu = gpu; this.math = GlindaMath();
+        this.room = GlindaModel(); this.robot = GlindaModel();
+        this.yaw = 0.0; this.time = 0.0;
+    }
+}
+
+impl World {
+    func load() -> int {
+        if (this.room.load("example/models/", "demo_room.obj") == 0) { return 0; }
+        return this.robot.load("example/models/", "demo_robot.obj");
+    }
+}
+
+impl Component for World {
+    func getName() -> string { return "World"; }
+    func update(owner: Entity) {
+        let keys: pointer = SDL_GetKeyboardState(pointer.null);
+        // 79: right, 80: left
+        this.yaw = this.yaw + ((glinda_key_down(keys, 79) - glinda_key_down(keys, 80)) * 0.03);
+        this.time = this.time + 0.016;
+    }
+    func render(owner: Entity, ren: pointer) {
+        let gpu: GlindaGpu = this.gpu;
+        gpu.setCamera(0.0, 1.6, -1.0, this.yaw, -0.08);
+        gpu.begin();
+        gpu.drawMesh(this.room);
+        gpu.drawMeshAt(this.robot, this.math.sin(this.time) * 1.5, 0.0, 3.5, this.time, 1.0);
+    }
+}
+
+// An ordinary 2D component: it does not know that the picture below is 3D.
+class Hud {
+    var text: GlindaText; var health: int;
+    constructor(text: GlindaText) { this.text = text; this.health = 100; }
+}
+
+impl Component for Hud {
+    func getName() -> string { return "Hud"; }
+    func update(owner: Entity) {
+        // 44: space
+        if (glinda_key_down(SDL_GetKeyboardState(pointer.null), 44)) { this.health = this.health - 1; }
+        if (this.health < 0) { this.health = 100; }
+    }
+    func render(owner: Entity, ren: pointer) {
+        // 1: SDL_BLENDMODE_BLEND
+        SDL_SetRenderDrawBlendMode(ren, 1);
+        glinda_draw_rect(ren, 20, 20, 208, 24, 0, 0, 0, 160);
+        glinda_draw_rect(ren, 24, 24, this.health * 2, 16, 220, 60, 60, 255);
+        this.text.draw(ren, 240, 20, "Health", "body", 18, 255, 255, 255, 0);
+        glinda_draw_rect(ren, 60, 390, 680, 80, 16, 20, 48, 190);
+        this.text.draw(ren, 400, 412, "Hello! I am drawn by the GPU, and this text lies over me.", "body", 20, 255, 255, 255, 1);
+    }
+}
+
+func addTo(scene: Scene, component: any Component) {
+    let entity: Entity = Entity();
+    entity.addComponent(component);
+    scene.addEntity(entity);
+}
+
+func main(argc: int, argv: pointer) -> int {
+    let app: GlindaApp = GlindaApp(800, 500);
+    let gpu: GlindaGpu = GlindaGpu(800, 500);
+    let text: GlindaText = GlindaText();
+    let world: World = World(gpu);
+    let scene: Scene = Scene();
+    var font: string = "";
+    if (argc < 2) { printf("Give the path of a font (.ttf)\n"); return 1; }
+    if (argv != null) { memcpy(&font, argv + 8, 8); }
+    text.addFont("body", font);
+    if (world.load() == 0) { return 1; }
+    if (text.open() == 0) { return 1; }
+    if (gpu.open("Glinda 3D with 2D on top") == 0) { return 1; }
+    // The app runs in the window of the GPU instead of calling initSDL().
+    if (app.useWindow(gpu.window, gpu.overlay()) != 0) { gpu.close(); return 1; }
+    addTo(scene, world);
+    addTo(scene, Hud(text));
+    app.setScene(scene);
+    app.run();
+    gpu.close();
+    return 0;
+}

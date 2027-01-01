@@ -1,0 +1,40 @@
+// The design of the demo of 2D over 3D.
+
+// The only part of the demo that draws with the GPU.
+spec class World {
+    uses only {
+        Entity
+        GlindaGpu
+        GlindaMath
+        GlindaModel
+        glinda_key_down
+        SDL_GetKeyboardState
+    }
+    exposes only {
+        load
+        impl Component
+    }
+
+    func load() -> int { ensures result == 0 || result == 1; }
+}
+
+// Drawn with SDL_Renderer alone, as in a program without 3D.
+spec class Hud {
+    uses only {
+        Entity
+        GlindaText
+        glinda_draw_rect
+        glinda_key_down
+        SDL_GetKeyboardState
+        SDL_SetRenderDrawBlendMode
+    }
+    exposes only impl Component;
+}
+
+spec func addTo(scene: Scene, component: any Component) {
+    uses only {
+        Component
+        Entity
+        Scene
+    }
+}
