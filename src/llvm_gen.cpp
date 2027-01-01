@@ -909,6 +909,8 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
                     final_args.push_back({"ptr", r});
                 }
             } else {
+                if (canonical == VarType::STRING && is_real_llvm_type(ptype))
+                    fail("argument " + to_string(i + 1) + " of the C function '" + id + "' is a real number, not a string");
                 final_args.push_back({ptype, emit_c_number(ctx, val, canonical, ptype)});
             }
         } else {
@@ -4760,6 +4762,9 @@ VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
     return VarType::LONG;
 }
 
+// `+` and the comparisons use this type, so a string is joined and compared by its text. The
+// declared type stays LONG: a variadic C function still receives the address as an i64.
 VarType CallFuncExp::llvm_etype(LLVMGenCtx &ctx) const {
+    if (!called_c_function(ctx, _id) && ctx.func_return_string.count(_id)) return VarType::STRING;
     return llvm_declared_type(ctx) == VarType::DOUBLE ? VarType::DOUBLE : VarType::LONG;
 }

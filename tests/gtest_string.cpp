@@ -670,3 +670,38 @@ TEST(StringOperandTest, TextFromCIsAccepted) {
         "  let names: string?[] = [\"a\", null, \"b\"]; names.remove(\"b\"); names.remove(null); if (names.length != 1) { return 14; }\n"
         "  return 42; }"), 42);
 }
+
+// =======================================================
+// Strings returned by functions are text, also when both operands are calls (#334)
+// =======================================================
+TEST(StringResultTest, CallsAreComparedByTheirText) {
+    EXPECT_EQ(run_llvm(R"(
+import "string.h"; func f(a: string) -> string { return a + ""; }
+func maybe(n: int) -> string? { if (n == 0) { return null; } return f("m"); }
+func main() -> int {
+  if (!(f("x") == f("x")) || f("x") == f("y")) { return 1; }
+  if (f("x") != f("x") || !(f("x") != f("y"))) { return 2; }
+  if (!(f("a") < f("b")) || f("b") < f("a") || f("a") < f("a")) { return 3; }
+  if (!(f("b") > f("a")) || f("a") > f("b") || f("a") > f("a")) { return 4; }
+  if (!(f("a") <= f("a")) || f("b") <= f("a") || !(f("a") >= f("a")) || f("a") >= f("b")) { return 5; }
+  if (f("x") + f("y") != f("xy") || f("x") + f("y") + f("z") != f("x") + (f("y") + f("z"))) { return 6; }
+  if (maybe(0) != null || maybe(1) == null || maybe(0) == maybe(1) || maybe(1) != maybe(1) || maybe(0) != maybe(0)) { return 7; }
+  // Text from C, which has the type of a number
+  var b: char[4] = "xyz"; let p: pointer<char> = &b[1]; var at: long = strstr("hello", "lo");
+  if (f("xyz") != b || b != f("xyz") || f("yz") != p || f("lo") != at || strstr("hello", "lo") != f("lo")) { return 8; }
+  if (f("a") + b != "axyz" || p + f("a") != "yza" || f("a") + at != "alo" || strstr("hello", "lo") + f("a") != "loa") { return 9; }
+  return 42; }
+)"), 42);
+}
+
+TEST(StringResultTest, AStringIsNotARealArgument) {
+    for (std::string value : {"s", "f(s)", "s + s"}) {
+        std::string error;
+        try {
+            llvm_emit_ir("import \"math.h\";\nfunc f(a: string) -> string { return a; }\nfunc main() -> int { let s: string = \"1\";\nlet r = sqrt(" + value + "); return 0; }");
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        EXPECT_EQ(error, "4:9: argument 1 of the C function 'sqrt' is a real number, not a string") << value;
+    }
+}

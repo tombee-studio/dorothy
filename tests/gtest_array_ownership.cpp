@@ -946,3 +946,41 @@ TEST(StructInClassTest, CheckRejectsWhatDoesNotCompile) {
     EXPECT_EQ(error("k.g(); n = k.f(k.g());"), "");
     EXPECT_NE(check_error(kStructs + "class K { constructor() {} } impl K { func g() -> P { return 1; } }").find("error[struct.type]"), string::npos);
 }
+
+// ===== Strings returned by functions (#334) =====
+
+TEST(StringResultOwnershipTest, EachStringIsReleasedOnce) {
+    const string declarations = R"(
+        import "string.h";
+        class K { var text: string; constructor(text: string) { this.text = text; } }
+        impl K { func join(s: string) -> string { return this.text + s; } }
+        struct S { var text: string; constructor(text: string) { this.text = text; } }
+        func f(s: string) -> string { return s + ""; }
+        func same(s: string) -> string { return s; }
+        func both(a: string, b: string) -> string { return f(a) + f(b); }
+        func repeat(s: string, n: int) -> string { if (n == 0) { return ""; } return repeat(s, n - 1) + same(s); }
+        func maybe(n: int) -> string? { if (n == 0) { return null; } return f("m"); }
+        func size(s: string) -> int { return strlen(s); }
+        func list() -> Array<string> { return [f("x") + f("y"), f("z")]; }
+        func boxed(s: string) -> S { return S(f(s) + f("!")); }
+        func main() -> int {
+    )";
+    for (const char *use : {
+             R"(if (f("x") == f("x") && same("x") != same("y") && f("x") < f("y")) { return 7; })",
+             R"(if (f("x") + f("y") == f("xy")) { return 7; })",
+             R"(let s: string = f("x") + f("y") + f("z"); if (s == "xyz") { return 7; })",
+             R"(let s = f("x") + (f("y") + same("z")); if (s == "xyz") { return 7; })",
+             R"(var s: string = ""; s = f("x") + f("y"); s = s + f("z"); s = same(s) + same(s); if (s == "xyzxyz") { return 7; })",
+             R"(if (size(f("x") + f("y")) == 2 && f(f("x") + f("y")) == f("xy")) { return 7; })",
+             R"(if (both("x", "y") == both("x", "y") && repeat("ab", 3) == repeat("ababab", 1)) { return 7; })",
+             R"(var a: Array<string> = []; a.push(f("x") + f("y")); a[0] = f("z") + same(a[0]); a.push(f("x")); a.remove(a[0]); if (a.length == 1 && a[0] == "x") { return 7; })",
+             R"(let a = [f("x") + f("y"), f("z")]; if (a[0] + a[1] == list()[0] + list()[1]) { return 7; })",
+             R"(var k = K(f("x") + f("y")); k.text = k.text + f("z"); k.text = f("x") + f("y"); if (k.join(f("a") + f("b")) == f("xy") + f("ab")) { return 7; })",
+             R"(var s: S = S(f("x") + f("y")); s = boxed(s.text); if (s.text == f("xy") + f("!")) { return 7; })",
+             R"(if (maybe(0) != maybe(1) && maybe(1) == maybe(1) && maybe(0) == null && maybe(1) != null) { return 7; })",
+             R"(var i: int = 0; while (i < 9 && f("x") + f("y") == f("xy")) { i = i + 1; } for (i = 9; f("x") != f("x"); i = 0) { i = 1; } if (i == 9) { return 7; })",
+             R"(var b: char[3] = "yz"; if (f("x") + b == f("x") + f("yz") && f("yz") == b && f("lo") == strstr("hello", "lo")) { return 7; })"}) {
+        SCOPED_TRACE(use);
+        expect_clean(declarations + use + "\nreturn 1; }", 7);
+    }
+}
