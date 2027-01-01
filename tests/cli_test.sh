@@ -58,6 +58,7 @@ echo 'import "first.dorothy"; import "main.spec.dorothy"; func main() -> int { r
 echo 'func main() -> int { let s: string = "abc; return 0; }' >"$tmp/text.dorothy"
 printf '%s' 'func main() -> int { let s: string = "abc\' >"$tmp/backslash.dorothy"
 echo "func main() -> int { let c: char = 'ab'; return 0; }" >"$tmp/character.dorothy"
+echo 'func main() -> int { let a: int[2] = {1, 2}; a[0] = 3; return a[0]; }' >"$tmp/elements.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -133,7 +134,9 @@ expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 # An assignment to a constant
 for call in '' --emit-llvm; do
     expect 1 '' "constant.dorothy:1:38: error[constant.assign]: cannot assign to constant 'n'" $call "$tmp/constant.dorothy"
+    expect 1 '' "elements.dorothy:1:46: error[constant.assign]: cannot assign to a part of constant 'a'" $call "$tmp/elements.dorothy"
 done
+expect 1 'elements.dorothy:1:46: error[constant.assign]' '1 error' check "$tmp/elements.dorothy"
 expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
 
 # The methods of an array

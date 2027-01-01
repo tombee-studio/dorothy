@@ -97,6 +97,11 @@ TEST(Names, ReportsAssignmentsToConstants) {
     EXPECT_EQ(errors_in(in_main("let n = 1; for (n = 0; n < 3; n = n + 1) { }")), "2:17 constant.assign\n2:31 constant.assign\n");
     EXPECT_EQ(errors_in(in_main("let xs: int[] = [1]; xs.push(2); xs[0] = 3;")), "2:34 constant.assign\n");
     EXPECT_EQ(errors_in(in_main("let p: pointer<int> = null; p[0] = 3; *p = 3;")), "2:29 constant.assign\n");
+    // #337: an array with a fixed size
+    EXPECT_EQ(errors_in(in_main("let xs: int[2] = {1, 2}; xs[0] = xs[1]; { var xs: int[1] = {1}; xs[0] = 2; } (xs)[1] = 3;")),
+              "2:26 constant.assign\n2:80 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let text: char[3] = \"ab\"; text[0] = 99; text = null;")), "2:28 constant.assign\n2:43 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let xs: int[2] = {1, 2}; let p: pointer<int> = xs; *p = xs[1];")), "");
     EXPECT_EQ(errors_in("func f(let n: int, m: int) { m = 1; n = 2; }\n" + in_main("")), "1:37 constant.assign\n");
     const string types = "struct P { var x: int; } class K { var p: P; constructor() { let q = 1; q = 2; this.p.x = 1; } }\n";
     const string constructor = "1:73 constant.assign\n";

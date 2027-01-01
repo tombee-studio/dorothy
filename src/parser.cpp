@@ -1291,7 +1291,7 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
             if (consume(tokens, (Token::Type)';').type == Token::NONE)
                 throw ParseError("expected ';'", tokens[_pos]);
             return new DeclVarSt(
-                new InitializedDeclArrayVar(id_token.id, num_token.int_val, vals, vtype));
+                new InitializedDeclArrayVar(id_token.id, num_token.int_val, vals, vtype, is_const));
         }
         if (is_const)
             throw ParseError("'let' array requires an initializer", tokens[_pos]);
