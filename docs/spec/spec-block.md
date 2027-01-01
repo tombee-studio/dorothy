@@ -298,7 +298,7 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 
 **判定できないもの**
 
-- C 関数の結果、ポインタ、配列の要素、`weak` のフィールド、文字列の連結
+- C 関数の結果、ポインタ、値の分からない配列の要素（下の「配列の要素」）、`weak` のフィールド、文字列の連結
 - 関数のどこかで `&` を使ってアドレスを取ったローカル変数と引数。ポインタを通した書き込みは追わないので、代入や比較の直後でも値は分からないとみなす。一度ほかの変数に写せば、写した値は変わらないものとして扱う。条項の中の引数は、呼び出し時の値なので影響を受けない
 - 浮動小数点数の計算と比較
 - 定数でない値どうしの掛け算のうち、次の「掛け算」で分かること以外。正の定数以外での割り算
@@ -311,7 +311,7 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 
 反例があっても、そこへ着く経路を通れると確かめられなければ、違反とはせず、警告にして実行時に検査する。次の場合である。
 
-- C 関数の結果や配列の要素など、分からない値で分岐した先。`if (atoi(s) < 0) return 1;` の `1` が条項に反しても、`atoi` が負の数を返すとは限らない
+- C 関数の結果や、値の分からない配列の要素で分岐した先。`if (atoi(s) < 0) return 1;` の `1` が条項に反しても、`atoi` が負の数を返すとは限らない
 - ループの4回目以降の繰り返しと、途中で抜けうるループを4回以上繰り返した後
 - 経路の条件が複雑で、満たす値があるかどうかを判定できない場合
 - 呼んだ関数の `ensures` が `result == 0 || result == 1` のように複数の場合を認めるときの、そのうちの1つだけで起こる違反
@@ -372,6 +372,40 @@ func dbl(n: int) -> int {
 ```text
 total.spec.dorothy:3:5: warning[contract.unproved]: 'result == 2 * n' in total will be checked when the program runs, because the loop at total.dorothy:4:5 changes 's'
 ```
+
+**配列の要素**
+
+`int[]` のような動的な配列で、要素が整数、`string`、`class`、配列のときは、読み書きした値を追う。
+
+```dorothy
+// requires a.length > 0; ensures result == 5;
+func put(a: int[]) -> int { a[0] = 5; return a[0]; }                  // 成り立つ
+
+// requires a.length > 1 && b.length > 1; ensures result == 5;
+func two(a: int[]) -> int { a[0] = 5; a[1] = 6; return a[0]; }        // 成り立つ: 添字が違う
+func both(a: int[], b: int[]) -> int { a[0] = 5; b[0] = 6; return a[0]; } // 警告: a と b は同じ配列かもしれない
+```
+
+- 同じ要素か違う要素かは、添字と参照について分かっていること（`if (i != j)`、`if (a != b)` など）から判定する。どちらか分からなければ、両方の場合を調べる。`a[i] = x; return a[j];` では、`i != j || result == x` は成り立ち、`result == x` は警告になる。
+- 引数の配列の要素は、初めは分からない値である。`requires a[0] > 0` と書くか、`if` で確かめれば、その値について分かったことを使う。書き込みがなければ、`a[i]` を何度読んでも同じ値とみなす。
+- 分からない要素の値に依存する条項は、反例があってもエラーにせず、警告にして実行時に検査する。
+
+| 操作 | その後に分かること |
+|---|---|
+| `a[i] = x` | `a[i]` は `x`。同じ要素かもしれない要素は、どちらの場合もありうる。ほかの要素は変わらない |
+| `[x, y]` | 初めの12個の要素の値。今ある配列とは別の配列である |
+| `a.push(x)` | 最後の要素は `x`。ほかの要素は変わらない |
+| `a.remove(x)` | `a` と、`a` と同じ配列かもしれない配列の要素は、すべて分からない。見つかった位置によって、後ろの要素がずれるためである |
+| 要素を変えうる関数やメソッドの呼び出し | `ensures` に書かれたこと以外、すべての配列の要素が分からない。呼ぶ先の関数も含めて、配列の要素への書き込み（長さを決めて宣言した配列も含む）、`push`、`remove`、ポインタ経由の書き込み、C 関数の呼び出しがなければ、変わらない |
+| C 関数の呼び出し | すべての配列の要素が分からない。受け取った配列を覚えていて、後で書き換えることもあるためである |
+| ポインタ経由の書き込み（`*p = x`、`p[i] = x`） | すべての配列の要素が分からない |
+| 要素を変えうるループ | ループの中と後では、ループの前の要素の値は分からない。1回の繰り返しの中では追う |
+
+次のものは追わない。
+
+- 長さを決めて宣言した配列（`var a: int[10];`）、浮動小数点数と `struct` の要素
+- 同じ配列を `int[]` と `long[]` のように違う幅で使うときの要素
+- 1つの経路で読み書きした要素のうち、最近の24個より前のもの
 
 分からない値でも、`if` で確かめた後は分かったことを使う。`let n: int = atoi(s); if (n > 0) a.withdraw(n);` は、コンパイル時に成り立つと分かる。
 
@@ -523,7 +557,7 @@ main.dorothy:2:44: warning[division.zero]: 'a / b' in div divides by zero when b
 
 次のものは判定できない。
 
-- 配列の要素を添字にした場合と、配列の配列の内側の長さ
+- 値の分からない配列の要素を添字にした場合と、配列の配列の内側の長さ
 - 長さが同じはずの別の配列の添字。`this.keys` の範囲で確かめた `i` を `this.values[i]` に使う場合などである。長さが等しいことを `requires` か `invariant` に書く
 - 比較の結果を `*` でつないだ条件。`&&` を使う
 - 4.6 で判定できないものに依存する場合
@@ -653,7 +687,7 @@ main.dorothy:2:36: warning[overflow.range]: 'n + 1' in inc does not fit in int w
 
 次のものは、桁あふれしなくても証明できない。
 
-- C 関数の結果、配列の要素、契約に範囲を書いていない関数の結果を使う計算。`if` で範囲を確かめれば証明できる
+- C 関数の結果、値の分からない配列の要素、契約に範囲を書いていない関数の結果を使う計算。`if` で範囲を確かめれば証明できる
 - 4つを超える値の積や、展開すると項が多すぎる積。結果は、型の範囲の分からない値とみなす
 - 変数の関係を推論できないループ（4.6）の中の計算
 - `long` の限界に近い値どうしの、複雑な条件
@@ -688,7 +722,7 @@ main.dorothy:2:36: warning[overflow.range]: 'n + 1' in inc does not fit in int w
 **例外**: 自分の設定を持つライブラリのように、モードの対象にならないファイルでは、警告のままにする。検査するファイルがモードの対象なら、例外があることを必ず示す。警告に例外の理由を加え、`verify.rules` で `"off"` にした桁あふれも警告として表示する。
 
 ```text
-lib/l.spec.dorothy:1:55: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the elements of arrays are not followed; not an error, because lib/.dorothy/settings.json does not set 'verify.strict'
+lib/l.spec.dorothy:1:55: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known; not an error, because lib/.dorothy/settings.json does not set 'verify.strict'
 ```
 
 型や関数ごとに例外を認める構文はない。
