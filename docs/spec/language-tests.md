@@ -1,6 +1,6 @@
 # 言語の動作のテスト
 
-- 対象: プログラムと期待する結果をファイルに書き、コンパイラのコマンドを通して確かめるテスト（#327）
+- 対象: プログラムと期待する結果をファイルに書き、コンパイラのコマンドを通して確かめるテスト（#327、#328）
 - 場所: `tests/language/*.txt` と、それを動かす `tests/language_test.sh`
 - 目的: 同じテストを、C++ 版と Dorothy 版（#293）の両方で使う。方針は [セルフホストの調査と方針](selfhost.md) の 6.5
 
@@ -21,9 +21,11 @@ sh tests/language_test.sh --stage syntax dist/dorothy-selfhost          # 工程
 | `syntax` | 構文解析まで。`--- syntax error` のプログラムはそのエラーになり、ほかは読み込める | `--emit-ast` |
 | `errors` | 検査と IR の生成まで。すべてのエラーと、`--- ir` の行 | `--no-spec --no-verify --no-contracts --emit-llvm` |
 | `run` | `errors` と同じことと、ビルドして動かした結果。clang が要る | 同上。`--- vm` があれば、`--emit-llvm` を外してもう一度 |
+| `verify` | `--- verify` のテストだけを、`run` と同じように確かめる。検証の警告と、実行時の検査も比べる。clang が要る | `--no-spec --emit-llvm` |
 | `commands` | `--- command` のテスト | テストに書いたもの |
 
-- `--stage` は何度も書ける。省くと `syntax`、`run`、`commands` を続けて動かす。
+- `--stage` は何度も書ける。省くと `syntax`、`run`、`verify`、`commands` を続けて動かす。
+- Z3 は使わない（`DOROTHY_Z3=off` にする）。Z3 の有無で結果が変わらないようにするためである。
 - `--jobs` は同時に動かすプロセスの数で、省くと 2。
 - `--keep <フォルダー>` は、プログラムとすべての出力を残す。失敗の原因を調べるときに使う。フォルダーの中の番号は `plan` にある。
 - 終了コードは、すべて成功なら 0、失敗があれば 1、呼び出しやファイルの誤りなら 2、失敗はないが未対応があれば 3。
@@ -87,8 +89,18 @@ func main() -> int {
 | `--- vm` | VM でも同じ結果になる（VM を廃止する #330 で消す） |
 | `--- memory` | 確保したメモリをすべて解放し、解放した後で使わない。AddressSanitizer があれば使う |
 | `--- not run` | コンパイルできることだけを確かめる |
-| `--- file lib.dorothy` | このテストだけが使う、別のファイル |
+| `--- file lib.dorothy` | このテストだけが使う、別のファイル。`lib/a.dorothy` のように、フォルダーの中にも置ける |
 | `--- command check --json` | プログラムを動かす代わりに、このオプションでコンパイラを動かし、終了コードと出力を比べる |
+
+`spec` と契約のテストには、次の行も使う（3 章）。
+
+| 行 | 意味 |
+|---|---|
+| `--- verify` | テスト全体を、検証して確かめる。結果より前に書く |
+| `--- contracts` | テスト全体で、検証を省き、すべての契約を実行時に検査する（`--no-verify`）。結果より前に書く |
+| `--- warning` | コンパイルで出る警告の全文。省くと、何も報告されない |
+| `--- accepted` | 何も報告されない。`--- @` の組を終えるために書き、最後の組では省く |
+| `--- design` | `spec` だけのプログラムの `dorothy check` が報告するもの。`unimplemented` の行と、最後のまとめは除く |
 
 出力と終了コードは、`-O0` と `-O2` の両方で確かめる。`--- ir` は、出力では分からないことだけに使う。Dorothy 版でも同じ形にする約束（[比べ方](selfhost-compare.md)）があるが、変えたときに直す場所が増えるためである。
 
@@ -116,6 +128,7 @@ func main() -> int { return 0; }
 - `--- @T char int long` のように名前を付けると、`@T` が空白で区切った単語の 1 つずつに変わる。名前は大文字だけにする。いくつもあれば、すべての組み合わせを作る。
 - 書き直さなかった名前の値は、次の組に引き継ぐ。
 - `@3` は、`@T` が `float` か `double` なら `3.0`、ほかは `3` になる。
+- `--- @SPEC: requires n > 0;` のように `:` を付けると、行の残り全体が 1 つの値になる。空でもよい。続けて書いた違う名前の行は、1 つのプログラムの値になり、同じ名前をもう一度書くと、次のプログラムになる。
 - 結果の中の `@T` も変わる。`--- ir` の中だけは変わらない（IR では `@` が名前の始まりのため）。
 
 ## 3. 書くとき
@@ -127,11 +140,41 @@ func main() -> int { return 0; }
 - Windows でも動くように書く。POSIX だけの C ヘッダーは使わない。実数は、どの環境でも同じ桁で出る書式を使う。
 - Z3 の有無で結果が変わらないようにする。`--- command` の検証の結果は、C++ 版の中の証明器だけで決まるものにする。
 
-### `spec` と検証のテスト（#328）
+### `spec` と検証のテスト
 
-`spec` は `--- file main.spec.dorothy` に書き、プログラムで `import "main.spec.dorothy";` する。診断は `--- command check --json` か `--- command lint --json` で比べる。`tests/language/names.txt` の最後に例がある。
+`spec` は `--- file main.spec.dorothy` に書き、プログラムで `import "main.spec.dorothy";` する。確かめたいことで、形を選ぶ。
 
-実行時に契約を検査するプログラムは、`run` の工程では確かめられない（`--no-contracts` を渡すため）。#328 で必要になったら、`--- contracts` のような行を加え、そのテストだけ `--no-verify --emit-llvm` でコンパイルする。
+| 確かめること | 書く行 |
+|---|---|
+| 契約を証明できるか、エラーか、実行時に検査するか | `--- verify` |
+| 実行時の検査そのもの。証明できるかどうかは関係がない | `--- contracts` |
+| `spec` だけで分かる設計の誤り | `--- design` |
+| `dorothy check` のまとめ、example、JSON、`--strict`、設定 | `--- command check …` |
+| `dorothy lint`、`dorothy graph` | `--- command lint …`、`--- command graph …` |
+
+```
+=== a caller must keep the contract
+import "main.spec.dorothy";
+import "stdlib.h";
+func half(n: int) -> int { return n / 2; }
+func main() -> int { return half(@); }
+--- file main.spec.dorothy
+spec func half(n: int) -> int { requires n > 0; }
+--- verify
+--- @ 8
+--- exit 4
+--- @ 0
+--- error
+4:29: error[contract.requires]: 'n > 0' of half does not hold when n = 0
+--- @ atoi("8")
+--- exit 4
+--- warning
+4:29: warning[contract.unproved]: 'n > 0' of half will be checked when the program runs, because it depends on the C function 'atoi'
+```
+
+- `--- verify` のプログラムは、`--- exit` か `--- output` を書いたときだけ動かす。終了コード 0 を確かめるときも `--- exit 0` を書く。検証の結果だけを確かめるときは書かないので、速い。
+- 「実行時に検査する」という警告があれば、IR に検査があり、警告がなければ検査はない。これはすべてのテストで自動的に確かめる。使われないメソッドは IR に含まれないので、そのテストには `--- not in ir` で `' does not hold` と書く。
+- 設定のファイルは、`--- file .dorothy/settings.json` に書く。
 
 ## 4. 仕組みと時間
 
@@ -139,9 +182,18 @@ clang を 1 件ごとに動かすと 1 件に約 0.1 秒かかる。そこで、
 
 `--- memory` のプログラムは、`malloc`、`realloc`、`free` を、ブロックを数える関数に置き換えてビルドする。終わったときに残っていれば、標準エラーに書くので、出力の違いとして失敗する。
 
+並列数 2 で測った時間（2027 年 1 月、同じコンピューター）:
+
+- Linux のコンテナ、全部の工程: 言語の動作（2,026 個）が 63 秒、`spec` と検証（777 個とコマンド 429 件）が 23 秒。
+- Windows: `run` が 293 秒、`verify` が 106 秒、`commands` が 55 秒。プログラムの起動が遅いので、数にほぼ比例する。
+
 ## 5. GoogleTest に残したもの
 
-#327 では、13 のファイルの 418 件と `gtest_codegen_regressions.cpp` の 20 件、合わせて 438 件を調べ、426 件を移した。次の 12 件と、移したうちの 5 件の一部は、CLI からは確かめられないので C++ に残した。
+次のものは、CLI からは確かめられないので C++ に残した。
+
+### 言語の動作（#327）
+
+13 のファイルの 418 件と `gtest_codegen_regressions.cpp` の 20 件、合わせて 438 件を調べ、426 件を移した。残したのは 12 件と、移したうちの 5 件の一部である。
 
 | 残したもの | 件数 | 理由 |
 |---|---|---|
@@ -151,4 +203,17 @@ clang を 1 件ごとに動かすと 1 件に約 0.1 秒かかる。そこで、
 | VM だけの動作（`gtest_vm.cpp`） | 4 | スタックの深さなど。Dorothy 版に VM はない。#330 で VM と一緒に消す |
 | 移したテストのうち、VM の部分（`gtest_vm.cpp`） | （5） | 同上。VM と LLVM で結果が違うものと、数の型のすべての組み合わせ |
 
-部品の API を試すファイル（`gtest_typechecker.cpp` など）は移していない。
+### `spec` と検証（#328）
+
+`gtest_contract`、`gtest_spec`、`gtest_flow`、`gtest_relation`、`gtest_cases`、`gtest_lint`、`gtest_graph` の 283 件を調べ、275 件を移した。残したのは 8 件と、移したうちの 3 件の一部である。
+
+| 残したもの | 件数 | 理由 |
+|---|---|---|
+| 乱数で作ったプログラムを、実行した結果と比べる（`AgreesWithRunningIt`、`AgreesWithRunningThem`） | 2 | プログラムが 850 個あり、期待する結果を計算で求める |
+| `example/` と `frameworks/` の `spec` と構文（`gtest_spec.cpp`、`gtest_lint.cpp`） | 5 | リポジトリのファイルを調べる |
+| 改行が CRLF のファイルの `lint:ignore`（`gtest_lint.cpp`） | 1 | `language_test.sh` は `\r` を取り除く |
+| 移したテストのうち、検証の計算の量（`ManyCases`） | （1） | 検証器の中の数を調べる |
+| 同じく、`dorothy check` の時間切れ（`Timeouts`） | （1） | CLI の制限は 10 秒で、変えられない |
+| 同じく、いろいろなフォルダーから始めたときの設定（`TheCurrentFolderDoesNotMatter`） | （1） | スクリプトは、いつもプログラムのフォルダーで動かす |
+
+部品の API を試すファイル（`gtest_typechecker`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover` など）は移していない。Z3 を使ったときの検証は、`gtest_z3_prover` と、残した乱数のテストが確かめる。

@@ -171,7 +171,7 @@ jobs:
 
       # Starting a process is slow on Windows, so this leaves out the stage 'syntax'.
       - name: Test the language
-        run: sh tests/language_test.sh --stage run --stage commands --jobs 4 dist/dorothy.exe
+        run: sh tests/language_test.sh --stage run --stage verify --stage commands --jobs 4 dist/dorothy.exe
 
       - name: Test the comparison of two compilers
         run: sh tests/compare_test.sh dist/dorothy.exe

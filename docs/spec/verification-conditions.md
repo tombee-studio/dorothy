@@ -213,7 +213,7 @@ flowchart LR
 - 整数は、入れる先の型に直接丸める。`float` に入れるとき、途中で `double` にはしない。
 - `-x` は `0 - x` である。したがって `-(0.0)` は -0.0 ではなく 0.0 になる。
 
-`tests/gtest_contract.cpp` の `RealTest.BothBackendsRoundAlike` が、両方のバックエンドでこれを確かめる。どちらかの計算を変えるときは、両方で成り立つ条件だけを証明するように、この節と `verify.cpp` を直す。
+`tests/language/contract_real.txt` の「rounds like a float」が、両方のバックエンドでこれを確かめる。どちらかの計算を変えるときは、両方で成り立つ条件だけを証明するように、この節と `verify.cpp` を直す。
 
 **比較**: `RealFact` は「`a == b`、`a < b`、`a <= b` のどれかが成り立つ（`holds`）」か「成り立たない」を表す。NaN があると `!(a < b)` は `b <= a` ではないので、否定を別の比較に直さない。`a != b` は `a == b` の否定、`a > b` は `b < a` である。
 
