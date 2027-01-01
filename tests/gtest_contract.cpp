@@ -50,16 +50,18 @@ void left_to_run_time(const string &spec, const string &code, const string &why)
     EXPECT_NE(result.find(why), string::npos) << why << "\n  got: " << result;
 }
 
-int run(const string &spec, const string &code, bool contracts = true) {
+int run(const string &spec, const string &code, bool contracts = true, bool verify = true) {
     Project project(spec, code);
     SnippetParser parser;
+    parser.setVerify(verify);
     parser.setEmitRuntimeChecks(contracts);
     return run_program(parser.parse_file(project.main()));
 }
 
-int run_bytecode(const string &spec, const string &code) {
+int run_bytecode(const string &spec, const string &code, bool verify = true) {
     Project project(spec, code);
     SnippetParser parser;
+    parser.setVerify(verify);
     auto program = parser.parse_file(project.main());
     map<string, int> functions;
     vector<Code> codes;
@@ -554,6 +556,22 @@ TEST(ContractTest, DividesVariablesBehindPointers) {
     proved("spec func f(n: int) -> int { ensures result == 0; }", start + "let y: int = x; return y / 8 - y / 8; }");
 }
 
+// `--no-verify`
+TEST(ContractTest, ChecksEverythingAtRunTimeWithoutProofs) {
+    const string spec = "spec func half(n: int) -> int { requires n >= 0; ensures result * 2 == n; }";
+    const string code = "func half(n: int) -> int { return n / 2; }\n";
+    const string good = code + "func main() -> int { return half(8); }", wrong = code + "func main() -> int { return half(7); }",
+                 negative = code + "func main() -> int { return half(-8); }";
+    found(spec, negative, "error[contract.requires]"); // an error when it is proved
+    for (auto &program : {good, wrong, negative}) {
+        const int expected = program == good ? 4 : 1;
+        EXPECT_EQ(run(spec, program, true, false), expected) << program;
+        EXPECT_EQ(run_bytecode(spec, program, false), expected) << program;
+    }
+    EXPECT_EQ(run(spec, wrong, false, false), 3);
+    EXPECT_EQ(run(kAccount, kWithdraw + "func main() -> int { var a: Account = Account(100); a.withdraw(30); return a.balance; }", true, false), 70);
+}
+
 TEST(ContractTest, ChecksWritesThroughPointersAtRunTime) {
     const string spec = "spec func f(n: int) -> int { ensures result == 1; }";
     const string code = "func f(n: int) -> int { var x: int = 0; let p: pointer = &x; x = 1; *p = n; return x; }";
@@ -804,7 +822,8 @@ TEST(QuantifierTest, IsCheckedWhenTheProgramRuns) {
                         "func far3(n: long) -> long { return far4(n); } func far4(n: long) -> long { return far5(n); } func far5(n: long) -> long { return n; } ";
     auto call = [&](const string &n, const string &k) { return code + "func main() -> int { let r: long = f(far(" + n + "), far(" + k + ")); return 7; }"; };
     left_to_run_time(spec, call("5", "9"), "in f will be checked");
-    for (auto start : {run_bytecode, +[](const string &spec, const string &code) { return run(spec, code); }}) {
+    for (auto start : {+[](const string &spec, const string &code) { return run_bytecode(spec, code); },
+                       +[](const string &spec, const string &code) { return run(spec, code); }}) {
         EXPECT_EQ(start(spec, call("4", "9")), 7);
         EXPECT_EQ(start(spec, call("3", "9")), 1); // 3 is not in the range
         EXPECT_EQ(start(spec, call("4", "6")), 1); // 3 + 3

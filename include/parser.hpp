@@ -87,7 +87,7 @@ class Parser {
   };
   ClauseScope *_clause = nullptr;
   int _old_count = 0, _quantifier_count = 0;
-  bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false;
+  bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false, _verify = true;
   string _main_file;
   map<string, std::set<string>> _units; // type or function -> the functions in it
   map<string, Proof> _proofs;
@@ -122,6 +122,8 @@ public:
   // The `example` blocks. They are not part of the program.
   const vector<Function *> &getExamples() const { return _examples; }
   void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
+  // `--no-verify`: proves nothing, so that every clause is checked at run time.
+  void setVerify(bool on) { _verify = on; }
   const ContractSummary &getContractSummary() const { return _summary; }
   proof::Z3Usage &getZ3Usage() { return _z3; }
   // `dorothy check --strict`, see StrictContracts.

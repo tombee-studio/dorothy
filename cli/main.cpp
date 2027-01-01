@@ -395,6 +395,9 @@ Options:
   --emit-llvm            Print LLVM IR instead of running the program
   -t, --target <target>  Build an executable for win, linux or macos
   --no-contracts         Leave out the contract checks made at run time
+  --no-verify            Prove nothing at compile time, for a faster build: every
+                         contract is checked at run time, and array indices,
+                         division, termination and overflow are not reported
 
 Options for check and lint:
   --json                 Print one JSON object per line
@@ -528,7 +531,7 @@ int main(int argc, char **argv) {
     bool emit_llvm = false;
     Target target = Target::NONE;
     const char *input_file = nullptr;
-    bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true;
+    bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true, verify = true;
     CheckOptions options;
 
     for (int i = check ? 2 : 1; i < argc; i++) {
@@ -549,6 +552,8 @@ int main(int argc, char **argv) {
             }
         } else if (arg == "--no-contracts") {
             emit_runtime_checks = false;
+        } else if (arg == "--no-verify") {
+            verify = false;
         } else if (arg == "--emit-llvm") {
             emit_llvm = true;
         } else if (arg == "--target" || arg == "-t") {
@@ -577,6 +582,7 @@ int main(int argc, char **argv) {
 
     Parser parser;
     parser.setEmitRuntimeChecks(emit_runtime_checks);
+    parser.setVerify(verify);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);

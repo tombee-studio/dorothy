@@ -766,6 +766,8 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+Proving can take most of the time of a build. While you work on a large program, `--no-verify` builds or runs it without proving anything: every clause is checked when the program runs, even one that never holds, and the indices, divisions, loops and overflows described below are not reported. Errors in types, null safety and the other rules of a `spec` are still found. `dorothy check` always proves, so run it before you share the code.
+
 `forall` and `exists` say something about every number of a range, or about one of them. The end of the range is not part of it. They can be used in `requires` and `ensures`:
 
 ```dorothy
