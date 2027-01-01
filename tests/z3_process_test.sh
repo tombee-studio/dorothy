@@ -123,22 +123,31 @@ for DOROTHY_FAKE_VERSION in 'Z3 version 4.8.12 - 64 bit' 'Z3 version 5.5.0' 'Z3 
                             'Z3 version 6.0.0' 'usage: z3' ''; do
     answers "the version '$DOROTHY_FAKE_VERSION'" "$tmp/one.txt"
 done
-DOROTHY_FAKE_VERSION='Z3 version 4.8.11' answers 'an old version' "$tmp/one.txt"
+# The variables are not set in the line of the call, because the sh of macOS keeps them after the
+# call of a function.
+DOROTHY_FAKE_VERSION='Z3 version 4.8.11'
+answers 'an old version' "$tmp/one.txt"
 shows 'version 4.8.11 is not supported'
 DOROTHY_FAKE_VERSION='Z3 version 4.99.9'
-DOROTHY_FAKE_Z3='version fails' answers 'a version with an exit code' "$tmp/one.txt"
+DOROTHY_FAKE_Z3='version fails'
+answers 'a version with an exit code' "$tmp/one.txt"
 shows 'it did not tell its version'
-DOROTHY_Z3=off answers 'off' "$tmp/one.txt"
+DOROTHY_FAKE_Z3=unsat
+DOROTHY_Z3=off
+answers 'off' "$tmp/one.txt"
 shows '"state":"off"'
 for wanted in "$folder/nothing$exe" "$folder" "$tmp/one.txt"; do
-    DOROTHY_Z3=$wanted answers "$wanted" "$tmp/one.txt"
+    DOROTHY_Z3=$wanted
+    answers "$wanted" "$tmp/one.txt"
     shows 'it is not a program'
 done
 if (cd "$tmp/a folder 日本" && failed=0 && DOROTHY_Z3=./z3$exe answers 'a relative path' "$tmp/one.txt" &&
     shows 'Z3 4.99.9' && [ "$failed" -eq 0 ]); then pass; else fail 'a relative path'; fi
 DOROTHY_Z3=
-PATH="$tmp/nothing:$tmp/a folder 日本:$path" answers 'PATH' "$tmp/one.txt"
+PATH="$tmp/nothing:$tmp/a folder 日本:$path"
+answers 'PATH' "$tmp/one.txt"
 shows 'Z3 4.99.9 ('
+PATH=$path
 # A project must not be able to bring its own Z3.
 for start in . ./ ''; do
     if (cd "$tmp/a folder 日本" && failed=0 && PATH="$start:$path" answers "the folder '$start' in PATH" "$tmp/one.txt" &&
