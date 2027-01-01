@@ -201,7 +201,8 @@ class example/trait_demo.dorothy:5:7 Square
 | `name 位置 名前` | |
 | `state 位置 flow名.状態名` | |
 | `assign -` | 左辺、右辺 |
-| `add`、`sub`、`mul`、`div`、`mod` と演算子の位置 | 左、右。`-x` は `0 - x` なので、`sub` になる |
+| `add`、`sub`、`mul`、`div`、`mod` と演算子の位置 | 左、右 |
+| `neg 位置` | 単項の `-`。`0 - x` と同じ木で持つので、子は `int - 0` と式になる。整数では `0 - x` と同じだが、実数では符号を変える |
 | `eq -`、`ne -`、`lt -`、`le -`、`gt -`、`ge -`、`and -`、`or -` | 左、右 |
 | `not -` | 式 |
 | `implies -` | `a ==> b` は `!a \|\| b` として持つので、`not -` と `b` |

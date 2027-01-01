@@ -1620,6 +1620,7 @@ Expression *Parser::parse_unary(vector<Token> &tokens) {
     const int start = _pos;
     if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
         auto negated = new SubExp(new IntExp(0), require_operand(parse_unary(tokens), "-", op));
+        negated->negates = true;
         negated->location = op.location();
         negated->text = tokens_text(tokens, start, _pos);
         return negated;

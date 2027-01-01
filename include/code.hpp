@@ -41,6 +41,7 @@ struct Code {
         FMUL,
         FDIV,
         FMOD,
+        FNEG,
         FEQ,
         FNE,
         FLT,

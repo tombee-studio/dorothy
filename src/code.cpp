@@ -76,6 +76,8 @@ std::string get_mnemonic(Code code) {
             return "FDIV";
         case Code::FMOD:
             return "FMOD";
+        case Code::FNEG:
+            return "FNEG";
         case Code::FEQ:
             return "FEQ";
         case Code::FNE:
@@ -136,6 +138,7 @@ Code::Mnemonic Code::getCodeFromName(std::string name) {
     if (name == "FMUL") return Code::FMUL;
     if (name == "FDIV") return Code::FDIV;
     if (name == "FMOD") return Code::FMOD;
+    if (name == "FNEG") return Code::FNEG;
     if (name == "FEQ") return Code::FEQ;
     if (name == "FNE") return Code::FNE;
     if (name == "FLT") return Code::FLT;

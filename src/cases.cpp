@@ -242,6 +242,8 @@ class CaseChecker {
             op = x->getOp() == LogicalExp::AND ? "&&" : "||";
         }
         if (op.empty() || parts.size() != 2) throw TooComplex();
+        // Not the same as `0 - x` if x is 0.0.
+        if (auto x = dynamic_cast<const SubExp *>(e)) if (x->negates) return "-" + inner(x->getRight());
         return inner(parts[0]) + " " + op + " " + inner(parts[1]);
     }
 

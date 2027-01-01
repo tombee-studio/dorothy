@@ -581,6 +581,8 @@ public:
   vector<Expression *> children() const override { return {_left, _right}; }
   PointerArithmetic pointers;
   string location, text; // see DivExp
+  // `-x`, where the left side is 0. For a real number this changes the sign, also that of 0.0.
+  bool negates = false;
   SubExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;

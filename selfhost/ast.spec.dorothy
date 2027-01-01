@@ -32,8 +32,10 @@ spec class Binary {
     var start: int;
     var center: int;
     var end: int;
+    var negates: int;
 
     func setRange(start: int, center: int, end: int);
+    func setNegates();
 }
 spec class Unary {
     var operator: int;

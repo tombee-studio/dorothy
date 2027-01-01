@@ -512,7 +512,9 @@ class Verifier {
     }
     // The result of arithmetic where at least one operand is a floating-point number.
     Value calculated(const Expression *e, const Value &x, const Value &y) {
-        const int a = real_of(x), b = real_of(y);
+        // -x is -0.0 - x, which changes the sign of every number. 0.0 - 0.0 would not.
+        auto difference = dynamic_cast<const SubExp *>(e);
+        const int a = difference && difference->negates ? real_constant(-0.0) : real_of(x), b = real_of(y);
         Real r;
         r.kind = dynamic_cast<const AddExp *>(e) ? Real::ADD : dynamic_cast<const SubExp *>(e) ? Real::SUB :
                  dynamic_cast<const MulExp *>(e) ? Real::MUL : dynamic_cast<const DivExp *>(e) ? Real::DIV : Real::ANY;

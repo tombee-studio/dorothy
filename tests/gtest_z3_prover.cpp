@@ -466,6 +466,8 @@ const vector<RealCase> kRealTrue = {
     {real_spec("requires x == 1.0; ensures result == 0.5;"), real_code("return x / 2.0;")},
     {real_spec("requires x != x; ensures result != result;"), real_code("return x + y;")},
     {real_spec("requires x > 1.0; ensures result == 0.0;"), real_code("if (x + 1.0 < x) return 1.0; return 0.0;")},
+    {real_spec("requires x == x; ensures -result == x && result == 0 - x;"), real_code("return -x;")},
+    {real_spec("requires x >= 0.0; ensures result <= 0.0;"), real_code("return -x;")},
 };
 // These are not, though all but the last would be for real numbers.
 const vector<RealCase> kRealFalse = {
@@ -477,6 +479,8 @@ const vector<RealCase> kRealFalse = {
     {real_spec("requires x > 0.0 && y > 0.0; ensures result < 1.0 / 0.0;"), real_code("return x + y;")}, // overflow
     {real_spec("requires x == 0.1; ensures result == x * 3.0;", "float"), real_code("return x * 3.0;", "float")},
     {real_spec("requires x == x && y == y; ensures result == x;"), real_code("return x + y - y;")},
+    {real_spec("requires x == 0.0 && 1.0 / x > 0.0; ensures 1.0 / result > 0.0;"), real_code("return -x;")},
+    {real_spec("requires x == 0.0 && 1.0 / x > 0.0; ensures 1.0 / result < 0.0;"), real_code("return 0 - x;")},
 };
 bool left_open(const Checked &c) {
     return c.code == 0 && contains(c.out, "warning[contract.unproved]") && contains(c.out, "because it uses floating-point numbers");

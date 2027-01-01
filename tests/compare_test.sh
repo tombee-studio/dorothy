@@ -466,7 +466,7 @@ func a.dorothy:6:6 main int
       string - "\00 \22\E3\81\82\5C"
     let 8:5 box Box
       new-class 8:15 Box
-        sub 8:19
+        neg 8:19
           int - 0
           int - 3
     var 9:5 list int[2]
@@ -530,7 +530,7 @@ handler set_typedef(int a, handler b);
 function *set_function(int a, function b);
 void (* _Nullable set_nullable(int a, void (* _Nullable b)(int)))(int);
 void (* _Nonnull const set_const(const char * _Nonnull a, int (* const b)(const void *, const void *)))(int);
-void (*set_last(double a) __attribute__((noreturn)))(int);
+__attribute__((noreturn)) void (*set_last(double a))(int);
 unsigned long long (*get_unsigned(void))(void);
 unsigned int (*get_old())(unsigned int);
 int (*get_variadic(const char *a, ...))(const char *, ...);

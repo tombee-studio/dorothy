@@ -106,16 +106,19 @@ class Binary {
     var center: int;
     var end: int;
     var type: Type?;
+    // `-x`, where the left side is 0. For a real number this changes the sign, also that of 0.0.
+    var negates: int;
 
     constructor(operator: int, at: Token, left: any Expression, right: any Expression) {
         this.operator = operator; this.at = at; this.left = left; this.right = right; this.type = null;
-        this.start = 0; this.center = 0; this.end = 0;
+        this.start = 0; this.center = 0; this.end = 0; this.negates = 0;
     }
 }
 impl Binary {
     func setRange(start: int, center: int, end: int) {
         this.start = start; this.center = center; this.end = end;
     }
+    func setNegates() { this.negates = 1; }
 }
 impl Expression for Binary {
     func parts() -> Array<any Expression> { return [this.left, this.right]; }

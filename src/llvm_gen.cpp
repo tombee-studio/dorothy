@@ -3681,6 +3681,14 @@ string AddExp::llvm_rval(LLVMGenCtx& ctx) {
 
 string SubExp::llvm_rval(LLVMGenCtx& ctx) {
     if (pointers.kind != PointerArithmetic::NONE) return emit_pointer_arithmetic(ctx, pointers, _left, _right, "sub");
+    const VarType type = _right->llvm_etype(ctx);
+    if (negates && promote_canonical(VarType::LONG, type) == VarType::DOUBLE) {
+        string value = _right->llvm_rval(ctx);
+        if (type != VarType::DOUBLE) value = llvm_promote_to_double(ctx, value, type);
+        string reg = ctx.fresh();
+        ctx.out << "  " << reg << " = fneg double " << value << "\n";
+        return reg;
+    }
     return emitBinOp(ctx, _left, _right, "sub", "fsub");
 }
 
