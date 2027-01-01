@@ -1,0 +1,279 @@
+### Generated code that was wrong once, and functions of C headers.
+### docs/spec/language-tests.md describes this form.
+
+### #115
+=== free functions return double
+func half() -> double { var s: double = 1.5; return s; }
+func lit() -> double { return 2.5; }
+func twice(x: double) -> double { return x * 2.0; }
+func main() -> int {
+    var a: double = half() + lit(); // 4.0
+    var b: double = twice(half()); // 3.0
+    var r: int = (a + b) * 10.0;
+    return r;
+}
+--- exit 70
+--- ir
+define double @half(
+call double @half(
+
+### #115: integer free functions keep the i64 ABI.
+=== free functions with an integer result return i64
+func three() -> int { return 3; }
+func main() -> int { return three() + 1; }
+--- exit 4
+
+### #116
+=== methods can return arrays
+class Box {
+    constructor() {}
+}
+impl Box {
+    func names() -> Array<string> {
+        var out: Array<string> = [];
+        out.push("a");
+        out.push("b");
+        return out;
+    }
+    func nums() -> int[] {
+        var out: Array<int> = [];
+        out.push(7);
+        out.push(9);
+        out.push(11);
+        return out;
+    }
+}
+func main() -> int {
+    let b: Box = Box();
+    let xs: Array<string> = b.names();
+    let ys: Array<int> = b.nums();
+    return xs.length * 10 + ys[2];
+}
+--- exit 31
+
+### #117
+=== array element types do not leak between functions
+class Point {
+    var x: double;
+    var y: double;
+    constructor() { this.x = 1.0; this.y = 2.0; }
+}
+impl Point {
+    func sum() -> int {
+        var p: Array<double> = [this.x, this.y];
+        var s: double = p[0] + p[1];
+        var r: int = s;
+        return r;
+    }
+}
+func first_char(p: string) -> int {
+    var c: int = p[0];
+    return c;
+}
+func main() -> int {
+    let pt: Point = Point();
+    return first_char("A") + pt.sum();
+}
+--- exit 68
+
+### #117: a later declaration of the same name in one function replaces the array type.
+=== redeclared name drops array element type
+func pick(flag: int) -> int {
+    if (flag == 1) {
+        var p: Array<double> = [1.5, 2.5];
+        var d: int = p[1];
+        return d;
+    }
+    var p: string = "B";
+    var c: int = p[0];
+    return c;
+}
+func main() -> int { return pick(0) + pick(1); }
+--- exit 68
+
+### #118
+=== loop locals are allocated in entry block
+func main() -> int {
+    var i: int = 0;
+    var total: int = 0;
+    while (i < 5000000) {
+        var a: int = i;
+        var b: int = a + 1;
+        total = total + (b % 7);
+        i = i + 1;
+    }
+    return total % 256;
+}
+--- exit 192
+
+### #118: allocas in methods and constructors are hoisted too, and declarations
+### inside the loop are still re-initialized on every iteration.
+=== method loop locals are hoisted and reinitialized
+class Acc {
+    var n: int;
+    constructor(k: int) {
+        var j: int = 0;
+        while (j < k) {
+            var step: int = 2;
+            this.n = this.n + step;
+            j = j + 1;
+        }
+    }
+}
+impl Acc {
+    func run(k: int) -> int {
+        var j: int = 0;
+        var sum: int = 0;
+        while (j < k) {
+            var fresh: int;
+            sum = sum + fresh;
+            fresh = 100;
+            j = j + 1;
+        }
+        return sum + this.n;
+    }
+}
+func main() -> int {
+    let a: Acc = Acc(3000000);
+    return a.run(4000000) - 5999958;
+}
+--- exit 42
+
+### `+ -` and `* / %` are left-associative.
+=== arithmetic is left associative
+// Exits with the 1-based number of the first wrong case.
+func main() -> int {
+    if ((10 - 3 - 2) != 5) { return 1; }
+    if ((10 - 3 + 2) != 9) { return 2; }
+    if ((20 - 1 - 2 - 3 + 4) != 18) { return 3; }
+    if ((10 - (3 - 2)) != 9) { return 4; }
+    if ((100 / 10 / 5) != 2) { return 5; }
+    if ((20 / 2 * 5) != 50) { return 6; }
+    if ((7 * 3 / 2) != 10) { return 7; }
+    if ((100 % 7 * 3) != 6) { return 8; }
+    if ((100 / (10 / 5)) != 50) { return 9; }
+    if ((50 - 20 / 2 / 5 - 3 * 4) != 36) { return 10; }
+    if ((10 - 3 - 2 == 5) != 1) { return 11; }
+    if ((-2 - 3 + 10) != 5) { return 12; }
+    if ((10 - -3 - 2) != 11) { return 13; }
+    if ((-20 / 2 * -3) != 30) { return 14; }
+    if ((10.0 - 2.5 - 1.5 == 6.0) != 1) { return 15; }
+    if ((12.0 / 4.0 / 2.0 == 1.5) != 1) { return 16; }
+    return 0;
+}
+
+### Every intermediate string of a chain is released once, and an operand stays
+### alive while a later one replaces the variable it came from.
+=== chained concatenation releases each temporary
+import "string.h";
+class Box {
+    var name: string;
+    constructor() { this.name = "o" + "ld"; }
+}
+impl Box {
+    func rename() -> string { this.name = "n" + "ew"; return this.name; }
+}
+func chain(b: Box) -> string {
+    return b.name + "-" + b.rename() + "-" + b.name;
+}
+func main() -> int {
+    let b: Box = Box();
+    if (strcmp(chain(b), "old-new-new") != 0) { return 1; }
+    if (strcmp(chain(b), "new-new-new") != 0) { return 2; }
+    return 0;
+}
+--- memory
+
+### #230: the code of all classes comes with the first function, before the header.
+=== headers are known to every method (1)
+func one() -> int { return 1; }
+import "math.h";
+class B { var n: int; constructor() { this.n = ldexp(1.0, 1); } }
+impl B { func g(x: double) -> int { if (ldexp(x, 1) == 32.0) { return 39 + this.n; } return 0; } }
+func main() -> int { let b: B = B(); return b.g(16.0) + one(); }
+--- exit 42
+
+=== headers are known to every method (2)
+import "math.h";
+class B { var n: int; constructor() { this.n = ldexp(1.0, 1); } }
+impl B { func g(x: double) -> int { if (ldexp(x, 1) == 32.0) { return 39 + this.n; } return 0; } }
+func one() -> int { return 1; }
+func main() -> int { let b: B = B(); return b.g(16.0) + one(); }
+--- exit 42
+
+=== headers are known to every method (3)
+import ldexp;
+func one() -> int { return 1; }
+import "math.h";
+class B { var n: int; constructor() { this.n = ldexp(1.0, 1); } }
+impl B { func g(x: double) -> int { if (ldexp(x, 1) == 32.0) { return 39 + this.n; } return 0; } }
+func main() -> int { let b: B = B(); return b.g(16.0) + one(); }
+--- exit 42
+
+### #230: one declaration for each function, with the types of the header or the runtime.
+=== imports by name do not repeat a declaration
+@
+func main() -> int { puts("a"); return abs(-42); }
+--- @ import puts; import abs;
+--- @ import puts; import abs; import puts; import abs;
+--- exit 42
+--- output
+a
+--- ir
+declare i32 @puts(ptr)
+--- not in ir
+declare i32 @abs(i32)
+--- @ import puts; import abs; import "stdio.h"; import "stdlib.h";
+--- @ import "stdio.h"; import "stdlib.h"; import puts; import abs;
+--- @ import "stdio.h"; import "stdlib.h"; import "stdio.h"; import "stdlib.h";
+--- exit 42
+--- output
+a
+--- ir
+declare i32 @puts(ptr)
+declare i32 @abs(i32)
+
+### #276: a function of the program comes before the C function with its name.
+=== the program can define a function of a header (1)
+import "stdlib.h";
+import "math.h";
+@
+--- @ func abs(n: int) -> int { return n + 45; } func main() -> int { return abs(-3); }
+--- @ func main() -> int { return abs(-3); } func abs(n: int) -> int { return n + 45; }
+--- exit 42
+
+=== the program can define a function of a header (2)
+func abs(n: int) -> int { return n + 45; }
+func main() -> int { return abs(-3); }
+import "stdlib.h";
+import "math.h";
+--- exit 42
+
+=== the program can define a function of a header (3)
+func abs(n: int) -> int { return n + 45; }
+func main() -> int { return abs(-3); }
+--- exit 42
+
+=== the program can define a function of a header (4)
+import "stdlib.h";
+import "math.h";
+@
+--- @ func sqrt(x: int) -> int { return x; } func main() -> int { var a = sqrt(85); sqrt(1); return a / 2; }
+--- @ func abs(x: double) -> double { return x * 2.0; } func main() -> int { return abs(1.5) * 14; }
+--- @ func getenv(s: string) -> string { return s + "b"; } func main() -> int { if (getenv("a") == "ab") { return 42; } return 1; }
+--- @ struct P { var x: int; } func div(n: int) -> P { return P(x=n); } func main() -> int { var p: P = div(42); return p.x; }
+--- exit 42
+
+### #276: the runtime uses these C functions itself.
+=== the program can define a function of the runtime
+@
+func main() -> int {
+    var a: string[] = ["a"];
+    a.push(a[0] + "b");
+    if (a[1] == "ab" && @F(1) == 2) { return 40 + @F(1); }
+    return 1;
+}
+--- @F malloc realloc free strlen strcpy strcat strcmp puts printf exit write snprintf
+--- @ func @F(n: int) -> int { return n + 1; }
+--- @ import "stdlib.h"; import "string.h"; import "stdio.h"; func @F(n: int) -> int { return n + 1; }
+--- exit 42

@@ -1,0 +1,473 @@
+### Operators, variables, control flow and functions.
+### docs/spec/language-tests.md describes this form.
+
+### 算術演算
+=== return constant
+func main() { return 42; }
+--- exit 42
+--- vm
+
+=== addition
+func main() { return 1 + 2; }
+--- exit 3
+--- vm
+
+=== subtraction
+func main() { return 10 - 3; }
+--- exit 7
+--- vm
+
+=== multiplication
+func main() { return 3 * 4; }
+--- exit 12
+--- vm
+
+=== division
+func main() { return 10 / 2; }
+--- exit 5
+--- vm
+
+=== modulo
+func main() { return 10 % 3; }
+--- exit 1
+--- vm
+
+### 比較演算
+=== equal
+func main() { return 3 == 3; }
+--- exit 1
+--- vm
+
+=== compare EQ false
+func main() { return 3 == 4; }
+--- vm
+
+=== not equal
+func main() { return 3 != 4; }
+--- exit 1
+--- vm
+
+=== less than
+func main() { return 2 < 3; }
+--- exit 1
+--- vm
+
+=== less than or equal
+func main() { return 3 <= 3; }
+--- exit 1
+--- vm
+
+=== greater than
+func main() { return 4 > 3; }
+--- exit 1
+--- vm
+
+=== greater than or equal, with a smaller number
+func main() { return 3 >= 4; }
+--- vm
+
+### 変数
+=== variable assignment
+func main() {
+    var a: int = 5;
+    return a;
+}
+--- exit 5
+--- vm
+
+=== multiple variables
+func main() {
+    var a: int = 3;
+    var b: int = 4;
+    return a + b;
+}
+--- exit 7
+--- vm
+
+### 制御フロー
+=== if true branch
+func main() {
+    if(1 == 1) { return 1; } else { return 0; }
+}
+--- exit 1
+--- vm
+
+=== if false branch
+func main() {
+    if(1 != 1) { return 1; } else { return 0; }
+}
+--- vm
+
+=== while loop
+func main() {
+    var i: int = 0;
+    while(i < 5) { i = i + 1; }
+    return i;
+}
+--- exit 5
+--- vm
+
+=== for loop
+func main() {
+    var array: int[5];
+    var i: int;
+    for(i = 0; i < 5; i = i + 1) { array[i] = i; }
+    return array[3];
+}
+--- exit 3
+--- vm
+
+### 関数呼び出し
+=== function call
+func add(a: int, b: int) { return a + b; }
+func main() { return add(3, 4); }
+--- exit 7
+--- vm
+
+=== function call pass by value
+func dbl(a: int) { return a + a; }
+func main() { return dbl(6); }
+--- exit 12
+--- vm
+
+=== recursion
+func fibonacci(a: int) {
+    if(a > 1) { return a + fibonacci(a - 1); } else { return 1; }
+}
+func main() { return fibonacci(10); }
+--- exit 55
+--- vm
+
+### #129: example/fibonacci.dorothy の fib は 0 以下でも再帰が終わる
+=== fibonacci stops at zero and negative
+func fib(n: int): int {
+    if (n <= 2) { return 1; }
+    return fib(n - 1) + fib(n - 2);
+}
+func main() { @ }
+--- @ return fib(0) * 100 + fib(0 - 5) * 10 + fib(1);
+--- exit 111
+--- vm
+--- @ return fib(10);
+--- exit 55
+--- vm
+
+### 配列
+=== array read write
+func main() {
+    var a: int[3];
+    a[0] = 10;
+    a[1] = 20;
+    a[2] = 30;
+    return a[1];
+}
+--- exit 20
+--- vm
+
+### 変数型
+=== char variable assignment
+func main() {
+    var c: char = 65;
+    return c;
+}
+--- exit 65
+--- vm
+
+=== long variable assignment
+func main() {
+    var l: long = 999;
+    return l - 900;
+}
+--- exit 99
+--- vm
+
+=== float zero value
+func main() {
+    var x: float = 0.0;
+    return x;
+}
+--- vm
+
+=== float addition
+func main() {
+    var x: float = 1.0;
+    var y: float = 1.0;
+    return x + y;
+}
+--- exit 2
+--- vm
+
+=== float subtraction
+func main() {
+    var x: float = 5.0;
+    var y: float = 2.0;
+    return x - y;
+}
+--- exit 3
+--- vm
+
+=== float multiplication
+func main() {
+    var x: float = 2.0;
+    var y: float = 3.0;
+    return x * y;
+}
+--- exit 6
+--- vm
+
+=== float division
+func main() {
+    var x: float = 9.0;
+    var y: float = 3.0;
+    return x / y;
+}
+--- exit 3
+--- vm
+
+=== char function arg
+func identity(c: char) { return c; }
+func main() { return identity(65); }
+--- exit 65
+--- vm
+
+=== long function arg
+func identity(l: long) { return l; }
+func main() { return identity(999) - 900; }
+--- exit 99
+--- vm
+
+=== var declaration with init
+func main() {
+    var x: int = 21;
+    return x + x;
+}
+--- exit 42
+--- vm
+
+=== var declaration no init
+func main() {
+    var x: int;
+    return x;
+}
+--- vm
+
+=== let declaration
+func main() {
+    let n: int = 7;
+    return n * 6;
+}
+--- exit 42
+--- vm
+
+=== let const assign throws
+func main() {
+    let x: int = 1;
+    x = 2;
+    return x;
+}
+--- error
+3:5: error[constant.assign]: cannot assign to constant 'x'; declare it with 'var' to change it
+
+=== var float with init
+func main() {
+    var f: float = 2.0;
+    return f * f;
+}
+--- exit 4
+--- vm
+
+=== multiple typed variables
+func main() {
+    var a: char = 1;
+    var b: int = 2;
+    var c: long = 3;
+    return a + b + c;
+}
+--- exit 6
+--- vm
+
+### 演算子の結合
+=== additive operators are left associative
+func main() { @ }
+--- @ return 10 - 3 - 2;
+--- exit 5
+--- vm
+--- @ return 10 - 3 + 2;
+--- exit 9
+--- vm
+--- @ return 20 - 1 - 2 - 3 + 4;
+--- exit 18
+--- vm
+--- @ return 10 - (3 - 2);
+--- exit 9
+--- vm
+
+=== multiplicative operators are left associative
+func main() { @ }
+--- @ return 100 / 10 / 5;
+--- exit 2
+--- vm
+--- @ return 20 / 2 * 5;
+--- exit 50
+--- vm
+--- @ return 7 * 3 / 2;
+--- exit 10
+--- vm
+--- @ return 100 % 7 * 3;
+--- exit 6
+--- vm
+--- @ return 100 / (10 / 5);
+--- exit 50
+--- vm
+
+=== associativity keeps precedence
+func main() { @ }
+--- @ return 50 - 20 / 2 / 5 - 3 * 4;
+--- exit 36
+--- vm
+--- @ return 10 - 3 - 2 == 5;
+--- exit 1
+--- vm
+--- @ return -2 - 3 + 10;
+--- exit 5
+--- vm
+--- @ return 10 - -3 - 2;
+--- exit 11
+--- vm
+--- @ return -20 / 2 * -3;
+--- exit 30
+--- vm
+
+### #223: 代入を式の値として使う
+=== issue examples
+func main() -> int {
+    var n: int = 3;
+    @
+}
+--- @ if ((n = 4)) { } return n;
+--- exit 4
+--- vm
+--- @ if ((n = 0)) { return 9; } return n;
+--- vm
+--- @ var m: int = 0; m = (n = 4); return m * 10 + n;
+--- exit 44
+--- vm
+--- @ return (n = 4);
+--- exit 4
+--- vm
+
+=== other variables keep their values (1)
+func main() -> int {
+    var n: int = 3;
+    var a: int = 1;
+    var b: int = 2;
+    @
+    return a * 100 + b * 10 + n;
+}
+--- @ if ((n = 4)) { }
+--- exit 124
+--- vm
+--- @ a = b = n = 1;
+--- exit 111
+--- vm
+--- @ b = 1 + (n = 4);
+--- @ if (a && (n = 4)) { b = 5; }
+--- exit 154
+--- vm
+--- @ if (a && (n = 0)) { b = 5; }
+--- exit 120
+--- vm
+--- @ if (0 || (n = 4)) { b = 5; }
+--- exit 154
+--- vm
+--- @ if (a || (n = 4)) { b = 5; }
+--- exit 153
+--- vm
+--- @ while ((n = n - 1)) { b = b + 1; }
+--- exit 140
+--- vm
+
+=== other variables keep their values (2)
+func sub(x: int, y: int) -> int { return x - y; }
+func main() -> int {
+    var n: int = 3;
+    var a: int = 1;
+    var b: int = 2;
+    b = sub((n = 7), (a = 1));
+    return a * 100 + b * 10 + n;
+}
+--- exit 167
+--- vm
+
+=== fields and elements (1)
+struct P { var x: int; var y: int; constructor() { this.x = 1; this.y = 2; } }
+func main() -> int {
+    var p = P();
+    var n: int = 0;
+    n = (p.x = 4);
+    if ((p.y = 5)) { n = n + 1; }
+    return n * 10 + p.x + p.y;
+}
+--- exit 59
+--- vm
+
+=== fields and elements (2)
+func main() -> int {
+    var xs: int[3];
+    var n: int = 0;
+    n = (xs[1] = 4);
+    xs[0] = (xs[2] = 2);
+    return n * 10 + xs[0] + xs[1] + xs[2];
+}
+--- exit 48
+--- vm
+
+=== floating point value
+func main() -> int {
+    var a: double = 0.0;
+    var b: double = 0.0;
+    b = (a = 1.5) + 1.0;
+    if (b == 2.5) { return 7; }
+    return 1;
+}
+--- exit 7
+--- vm
+
+### 後で宣言した関数 (#226)
+=== calls a function declared later (1)
+func main() -> int { return g(); }
+func g() -> int { return 3; }
+--- exit 3
+--- vm
+
+=== calls a function declared later (2)
+func main() -> int { g(1); return g(2) + g(g(3)) + h(4); }
+func g(n: int) -> int { return n + h(n); } func h(n: int) -> int { return n * 2; }
+--- exit 41
+--- vm
+
+=== calls a function declared later (3)
+func main() -> int { return even(7) * 10 + odd(7); }
+func even(n: int) -> int { if (n == 0) return 1; return odd(n - 1); }
+func odd(n: int) -> int { if (n == 0) return 0; return even(n - 1); }
+--- exit 1
+--- vm
+
+### The types of the parameters and of the result are known before the declaration.
+=== converts the values of a function declared later (1)
+func main() -> int { let x: int = half(5) * 10.0; return x + whole(2.9); }
+func half(x: double) -> double { return x / 2.0; } func whole(n: int) -> int { return n; }
+--- exit 27
+--- vm
+
+=== converts the values of a function declared later (2)
+struct P { var x: int; } impl P { func next() -> int { return add(this.x, 1); } }
+func main() -> int { let p: P = P(x=4); return p.next(); }
+func add(a: int, b: int) -> int { return a + b; }
+--- exit 5
+--- vm
+
+=== a function without a declaration is still an error
+func main() -> int { return g(); }
+--- error
+1:29: error[undefined.function]: undefined function 'g'

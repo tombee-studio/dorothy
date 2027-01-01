@@ -1577,3 +1577,54 @@ TEST(GlindaLibraryTest, CloseHandlerDecidesWhetherToEnd) {
   // The handler is not asked about Esc.
   EXPECT_EQ(run_app("app.setCloseHandler(Answer(driver, 0, 0));", kSdlKeyDown, kEsc), 3);
 }
+
+// Removing an Entity that has components from a Scene frees both: a component
+// is given its entity when it is called, and does not keep it.
+TEST(GlindaLibraryTest, EntityWithComponentsIsFreedWhenRemoved) {
+  EXPECT_EQ(run_dorothy(R"(
+import "frameworks/glinda/glinda.dorothy";
+class Probe { }
+impl Component for Probe {
+    func getName() -> string { return "Probe"; }
+}
+class Watcher {
+    weak var entity: Entity?;
+    weak var component: Probe?;
+    constructor() {
+        this.entity = null;
+        this.component = null;
+    }
+}
+func spawn(scene: Scene, w: Watcher) {
+    var e: Entity = Entity();
+    var c: Probe = Probe();
+    e.addComponent(c);
+    scene.addEntity(e);
+    scene.addEntity(Entity());
+    w.entity = e;
+    w.component = c;
+    return 0;
+}
+func despawn(scene: Scene, w: Watcher) {
+    var e: Entity? = w.entity;
+    if (e != null) {
+        scene.removeEntity(e);
+    }
+    return 0;
+}
+func main() -> int {
+    var ok: int = 0;
+    var scene: Scene = Scene();
+    var w: Watcher = Watcher();
+    spawn(scene, w);
+    scene.update();
+    if (w.entity != null) { ok = ok + 1; }
+    if (w.component != null) { ok = ok + 2; }
+    despawn(scene, w);
+    if (w.entity == null) { ok = ok + 4; }
+    if (w.component == null) { ok = ok + 8; }
+    if (scene.firstEntity != null) { ok = ok + 16; }
+    return ok;
+}
+)"), 31);
+}

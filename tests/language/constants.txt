@@ -1,0 +1,157 @@
+### Constants (`let`).
+### docs/spec/language-tests.md describes this form.
+
+### 1. Lexer: Token::KW_LET
+=== the keyword let
+let x = 10;
+--- command --emit-tokens
+--- output
+1:1 let
+1:5 ID x
+1:7 =
+1:9 INT 10
+1:11 ;
+2:1 EOF
+
+### 2. Parser: Explicit type let
+=== let with a type
+func main() { let a: int = 10; }
+--- command --emit-ast
+--- output
+func main.dorothy:1:6 main -
+  block -
+    let 1:15 a int
+      int - 10
+
+### 3. Parser: Inferred type let
+=== let without a type
+func main() {
+    let a = 10;
+    let s = "dorothy";
+}
+--- command --emit-ast
+--- output
+func main.dorothy:1:6 main -
+  block -
+    let 2:5 a auto
+      int - 10
+    let 3:5 s string
+      string - "dorothy"
+
+### 4. Parser: Uninitialized let throws ParseError
+=== uninitialized let throws
+func main() { @ }
+--- @ let a: int;
+--- syntax error
+1:25: 'let' declaration requires an initializer
+--- @ let a: int[5];
+--- syntax error
+1:28: 'let' array requires an initializer
+
+### 5. TypeChecker: Valid let usage passes
+=== typechecker valid let
+func main() {
+    let a: int = 10;
+    var b: int = a + 5;
+}
+
+### 6. Reassigning let is found before any code is generated
+=== reassign let throws
+func main() {
+    let a: int = 10;
+    a = 20;
+}
+--- error
+3:5: error[constant.assign]: cannot assign to constant 'a'; declare it with 'var' to change it
+
+### 7. Reassigning inferred let
+=== reassign inferred let throws
+func main() {
+    let a = 10;
+    a = 2;
+}
+--- error
+3:5: error[constant.assign]: cannot assign to constant 'a'; declare it with 'var' to change it
+
+### 8. Reassigning const parameter
+=== reassign const param throws
+func foo(let x: int) { x = 10; }
+func main() -> int { return 0; }
+--- error
+1:24: error[constant.assign]: cannot assign to constant 'x'; declare it with 'var' to change it
+
+### 9. LLVM: Read and compute with let constants
+=== const basic execution
+func main(): int {
+    let a: int = 15;
+    let b: int = 25;
+    let c: int = a + b;
+    return c;
+}
+--- exit 40
+
+### 10. LLVM: Inferred type let constant
+=== const inferred execution
+func main(): int {
+    let a = 100;
+    let b = 20;
+    let c = 7;
+    return a + b + c;
+}
+--- exit 127
+
+### 11. LLVM: String let constant
+=== const string execution
+import "stdio.h";
+func main() {
+    let s: string = "hello world";
+    printf("%s\n", s);
+}
+--- output
+hello world
+
+### 12. LLVM: Reassigning let constant in LLVM code generation throws CompileError
+=== const reassignment throws compile error
+func main() {
+    let a: int = 10;
+    a = 2;
+}
+--- error
+3:5: error[constant.assign]: cannot assign to constant 'a'; declare it with 'var' to change it
+
+### 13. LLVM: Reassigning inferred let constant throws CompileError
+=== inferred const reassignment throws compile error
+func main() {
+    let a = 10;
+    a = 2;
+}
+--- error
+3:5: error[constant.assign]: cannot assign to constant 'a'; declare it with 'var' to change it
+
+### 14. LLVM: Class and Struct with let constant
+=== const class and struct
+import "stdio.h";
+struct Point {
+    var x: int;
+    var y: int;
+}
+class Greeter {
+    var prefix: string;
+    constructor(p: string) {
+        this.prefix = p;
+    }
+}
+impl Greeter {
+    func greet(name: string) {
+        printf("%s %s\n", this.prefix, name);
+    }
+}
+func main() {
+    let pt: Point = Point(x=10, y=20);
+    let g: Greeter = Greeter("Hello");
+    g.greet("Dorothy");
+    printf("%d %d\n", pt.x, pt.y);
+}
+--- output
+Hello Dorothy
+10 20

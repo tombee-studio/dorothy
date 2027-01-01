@@ -1,0 +1,1391 @@
+### Pointers.
+### docs/spec/language-tests.md describes this form.
+
+=== default and explicit null are identical
+func main() -> int {
+    var p: pointer;
+    var q: pointer = pointer.null;
+    if(p != null) { return 1; }
+    if(q != null) { return 2; }
+    if(pointer.null != null) { return 3; }
+    if(null != pointer.null) { return 4; }
+    if(p != q) { return 5; }
+    p = null;
+    q = pointer.null;
+    return 42;
+}
+--- exit 42
+--- vm
+
+=== typed null supports inference
+func main() -> int {
+    var p = pointer.null;
+    if(p == null) { return 42; }
+    return 0;
+}
+--- exit 42
+--- vm
+
+=== address read write and reset
+func main() -> int {
+    var value: long = 41;
+    var p: pointer = &value;
+    if(p == null) { return 1; }
+    *p = *p + 1;
+    if(value != 42) { return 2; }
+    p = pointer.null;
+    if(p == null) { return 42; }
+    return 3;
+}
+--- exit 42
+--- vm
+
+=== function arguments and returns
+func identity(p: pointer) -> pointer { return p; }
+func main() -> int {
+    var value: long = 41;
+    var p = identity(&value);
+    if(p == null) { return 0; }
+    *p = 42;
+    identity(pointer.null);
+    return value;
+}
+--- exit 42
+--- vm
+
+=== struct fields and method returns
+struct Holder { var address: pointer; }
+impl Holder {
+    func set(p: pointer) { this.address = p; }
+    func get() -> pointer { return this.address; }
+}
+func main() -> int {
+    var h = Holder();
+    if(h.address != null) { return 1; }
+    var value: long = 41;
+    h.set(&value);
+    var p = h.get();
+    if(p == null) { return 2; }
+    *p = 42;
+    return value;
+}
+--- exit 42
+--- vm
+
+=== class fields and pointer methods behind any
+trait Source { func get() -> pointer; }
+class Base { var address: pointer; constructor(p: pointer) { this.address = p; } }
+impl Source for Base { func get() -> pointer { return this.address; } }
+class Child { var base: any Source; constructor(p: pointer) { this.base = Base(p); } }
+impl Source for Child { func get() -> pointer { return this.base.get(); } }
+func main() -> int {
+    var value: long = 41;
+    var h = Child(&value);
+    var p = h.get();
+    if(p == null) { return 1; }
+    *p = 42;
+    return value;
+}
+--- exit 42
+
+=== pointer null is also the nullable class null
+class Node { var x: int; }
+func main() -> int {
+    var node: Node? = pointer.null;
+    if(node != null) { return 1; }
+    node = null;
+    if(node == pointer.null) { return 42; }
+    return 2;
+}
+--- exit 42
+
+=== pointer array elements
+func main() -> int {
+    var value: long = 41;
+    @
+    var p = addresses[1];
+    if(p == null) { return 1; }
+    *p = 42;
+    return value;
+}
+--- @ var addresses: Array<pointer> = [pointer.null, &value];
+--- @ var addresses: pointer[] = [pointer.null, &value];
+--- exit 42
+
+=== c pointer return and arguments
+import "stdlib.h";
+func main() -> int {
+    free(null);
+    free(pointer.null);
+    var p: pointer = malloc(8);
+    if(p == pointer.null) { return 1; }
+    *p = 42;
+    var value: long = *p;
+    free(p);
+    return value;
+}
+--- exit 42
+
+=== null dereference and wrong types are rejected
+func main() -> int { @ }
+--- @ var p: pointer; return *p;
+--- error
+1:38: null safety in main: possibly null operand; check against null first
+--- @ var p: pointer = pointer.null; *p = 42; return 0;
+--- error
+1:53: null safety in main: possibly null operand; check against null first
+--- @ var p: pointer = 42; return 0;
+--- @ var p: pointer = 2.5; return 0;
+--- error
+1:22: null safety in main: non-reference value cannot be used as variable 'p'; use null for nullable references
+--- @ var p: pointer = "hello"; return 0;
+--- error
+1:22: null safety in main: reference types differ in variable 'p'
+
+=== null constant cannot be assigned or use unknown member
+func main() -> int {
+    @
+    return 0;
+}
+--- @ pointer.null = null;
+--- error
+2:5: error[assign.target]: only a variable, a field, an element or '*p' can be assigned; use '==' to compare (in main)
+--- @ var p: pointer = pointer.unknown;
+--- syntax error
+2:30: expected pointer.null
+
+=== a pointer is a ptr in the IR
+func identity(p: pointer) -> pointer { return p; }
+func main() -> int {
+    var p: pointer;
+    p = identity(pointer.null);
+    if(p == null) { return 0; }
+    return 1;
+}
+--- ir
+define ptr @identity(ptr
+alloca ptr
+store ptr null
+
+=== pointer fields and missing returns default to null
+class Handle { var address: pointer; }
+impl Handle {
+    func empty() -> pointer { }
+    func get() -> pointer { return this.address; }
+}
+func empty() -> pointer { }
+func main() -> int {
+    var h = Handle();
+    if(h.get() != null) { return 1; }
+    if(h.empty() != pointer.null) { return 2; }
+    if(empty() == null) { return 42; }
+    return 3;
+}
+--- exit 42
+
+=== pointer abi cannot be changed by impl or main (1)
+trait Base { func get() -> pointer; } class Child { } impl Base for Child { func get() -> long { return 0; } }
+func main() -> int { return 0; }
+--- syntax error
+1:77: error[impl.signature]: 'func get() -> long' differs from 'func get() -> pointer' at main.dorothy:1:14
+
+=== pointer abi cannot be changed by impl or main (2)
+func main() -> pointer { return pointer.null; }
+--- syntax error
+1:6: main must return an integer, not pointer
+
+### #214: `*p` has the width and the kind of the type `p` points to
+=== reads the pointee
+func main() -> int {
+    var b: @T = @5;
+    var a: @T = @3;
+    var c: @T = @6;
+    var p: pointer<@T> = &a;
+    if (*p != @3) { return 1; }
+    a = -@7;
+    if (*p != -@7) { return 2; }
+    p = &b;
+    if (*p != @5) { return 3; }
+    p = &c;
+    if (*p != @6) { return 4; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== writes only the pointee
+func main() -> int {
+    var a: @T = @3;
+    var b: @T = @5;
+    var c: @T = @6;
+    var p: pointer<@T> = &b;
+    *p = @9;
+    if (a != @3) { return 1; }
+    if (c != @6) { return 2; }
+    if (b != @9) { return 3; }
+    p = &a;
+    *p = -@8;
+    if (a != -@8) { return 4; }
+    if (b != @9) { return 5; }
+    if (c != @6) { return 6; }
+    p = &c;
+    *p = @7;
+    if (a != -@8) { return 7; }
+    if (b != @9) { return 8; }
+    if (c != @7) { return 9; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== is an operand of every operator
+func main() -> int {
+    var a: @T = @8;
+    var b: @T = @2;
+    var p: pointer<@T> = &a;
+    var q: pointer<@T> = &b;
+    if (*p + *q != @8 + @2) { return 1; }
+    if (*p - *q != @6) { return 2; }
+    if (*p * *q != @8 * @2) { return 3; }
+    if (*p / *q != @4) { return 4; }
+    if (-*p != -@8) { return 5; }
+    if (*p < *q) { return 6; }
+    if (*p <= *q) { return 7; }
+    if (*q > *p) { return 8; }
+    if (*q >= *p) { return 9; }
+    if (*p == *q) { return 10; }
+    if (*p != *q && *p == @8) { *p = *p + *q; }
+    if (a != @8 + @2) { return 11; }
+    if (b != @2) { return 12; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== is an argument and a return value
+func get(p: pointer<@T>) -> @T {
+    if (p == null) { return @1; }
+    return *p;
+}
+func same(x: @T) -> @T { return x; }
+func set(p: pointer<@T>, x: @T) -> int {
+    if (p == null) { return 1; }
+    *p = x;
+    return 0;
+}
+func id(p: pointer<@T>) -> pointer<@T> { return p; }
+func main() -> int {
+    var a: @T = @3;
+    var b: @T = @5;
+    var c: @T = @6;
+    if (get(&b) != @5) { return 1; }
+    var p: pointer<@T> = &b;
+    if (same(*p) != @5) { return 2; }
+    set(p, @9);
+    if (a != @3) { return 3; }
+    if (b != @9) { return 4; }
+    if (c != @6) { return 5; }
+    var q = id(&c);
+    if (q == null) { return 6; }
+    *q = @7;
+    if (*q != @7) { return 7; }
+    if (b != @9) { return 8; }
+    if (c != @7) { return 9; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== an inferred pointer knows its pointee
+func main() -> int {
+    var a: @T = @3;
+    var b: @T = @5;
+    var c: @T = @6;
+    var p = &b;
+    if (*p != @5) { return 1; }
+    *p = @9;
+    *&c = @7;
+    if (a != @3) { return 2; }
+    if (b != @9) { return 3; }
+    if (c != @7) { return 4; }
+    var x = *p;
+    var q = &x;
+    *q = @4;
+    if (x != @4) { return 5; }
+    if (b != @9) { return 6; }
+    var y = -*p + @1;
+    var r = &y;
+    if (*r != -@8) { return 7; }
+    *r = @2;
+    if (y != @2) { return 8; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== fields keep the pointee type
+struct Pair { var a: @T; var b: @T; var p: pointer<@T>; }
+impl Pair { func get() -> pointer<@T> { return this.p; } }
+func main() -> int {
+    var s = Pair();
+    var c: @T = @6;
+    s.a = @3;
+    s.b = @5;
+    s.p = &s.b;
+    var p = s.get();
+    if (p == null) { return 1; }
+    if (*p != @5) { return 2; }
+    *p = @9;
+    if (s.a != @3) { return 3; }
+    if (s.b != @9) { return 4; }
+    if (c != @6) { return 5; }
+    if (s.p != null) { *s.p = @7; }
+    if (s.a != @3) { return 6; }
+    if (s.b != @7) { return 7; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== fixed arrays use their element type
+func main() -> int {
+    var xs: @T[3];
+    xs[0] = @1;
+    xs[1] = @2;
+    xs[2] = @3;
+    if (*xs != @1) { return 1; }
+    *xs = @7;
+    if (*&xs[0] != @7) { return 2; }
+    if (*&xs[1] != @2) { return 3; }
+    var p = &xs[1];
+    if (*p != @2) { return 4; }
+    *p = @8;
+    if (*&xs[0] != @7) { return 5; }
+    if (*&xs[1] != @8) { return 6; }
+    if (*&xs[2] != @3) { return 7; }
+    if (p[0] != @8) { return 8; }
+    p[1] = @9;
+    if (p[1] != @9) { return 9; }
+    if (*&xs[1] != @8) { return 10; }
+    if (*&xs[2] != @9) { return 11; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== pointers to pointers
+func main() -> int {
+    var a: @T = @3;
+    var b: @T = @5;
+    var c: @T = @6;
+    var p: pointer<@T> = &a;
+    var pp: pointer<pointer<@T> > = &p;
+    if (**pp != @3) { return 1; }
+    *pp = &b;
+    **pp = @9;
+    if (*p != @9) { return 2; }
+    if (a != @3) { return 3; }
+    if (b != @9) { return 4; }
+    if (c != @6) { return 5; }
+    var q = *pp;
+    *q = @7;
+    if (b != @7) { return 6; }
+    *pp = pointer.null;
+    if (p != null) { return 7; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== untyped pointers use a long (1)
+func main() -> int {
+    var big: long = 1000000000;
+    big = big * 5;
+    var a: long = big;
+    var p: pointer = &a;
+    if (*p != big) { return 1; }
+    *p = *p + 1;
+    if (a != big + 1) { return 2; }
+    return 42;
+}
+--- exit 42
+--- ir
+load i64, ptr %ptr.
+
+=== untyped pointers use a long (2)
+func main() -> int {
+    var a: int;
+    var p: pointer = &a;
+    return *p;
+}
+
+=== reads and writes foreign memory
+import "stdlib.h";
+func main() -> int {
+    var p: pointer<int> = calloc(2, 4);
+    if (p == null) { return 1; }
+    p[1] = 7;
+    *p = -1;
+    if (p[0] != -1) { return 2; }
+    if (p[1] != 7) { return 3; }
+    if (*(p + 1) != 7) { return 4; }
+    free(p);
+    return 42;
+}
+--- exit 42
+
+=== pointers to classes keep reference counts
+import "stdio.h";
+class Node { var x: int; constructor(x: int) { this.x = x; } }
+func swap(p: pointer<Node>) -> int {
+    if (p == null) { return 1; }
+    var i: int = 0;
+    while (i < 100) { *p = Node(i); i = i + 1; }
+    return 0;
+}
+func get(p: pointer<Node>) -> Node {
+    if (p == null) { return Node(0); }
+    return *p;
+}
+func main() -> int {
+    var n: Node = Node(1);
+    var keep: Node = n;
+    var p: pointer<Node> = &n;
+    if ((*p).x != 1) { return 1; }
+    swap(p);
+    if (n.x != 99) { return 2; }
+    if (keep.x != 1) { return 3; }
+    var m: Node = *p;
+    *p = keep;
+    if (m.x != 99) { return 4; }
+    if (n.x != 1) { return 5; }
+    var g: Node = get(p);
+    if (g.x != 1) { return 6; }
+    *p = *p;
+    if (n.x != 1) { return 7; }
+    return 42;
+}
+--- exit 42
+
+=== pointers to strings and arrays keep reference counts
+func main() -> int {
+    var s: string = "a";
+    var keep: string = s + "b";
+    s = keep;
+    var p: pointer<string> = &s;
+    if (*p != "ab") { return 1; }
+    *p = *p + "c";
+    if (s != "abc") { return 2; }
+    if (keep != "ab") { return 3; }
+    var t: string = *p;
+    *p = "z";
+    if (t != "abc") { return 4; }
+    if (s + *p != "zz") { return 5; }
+    var xs: Array<int> = [1, 2];
+    var q: pointer<Array<int> > = &xs;
+    *q = [4, 5, 6];
+    if (xs.length != 3) { return 6; }
+    if ((*q)[1] != 5) { return 7; }
+    return 42;
+}
+--- exit 42
+
+=== reads the bytes of a string
+func main() -> int {
+    var s: string = "abc";
+    var p = &s[1];
+    if (*p != 98) { return 1; }
+    return 42;
+}
+--- exit 42
+
+=== structs cannot be dereferenced
+struct P { var x: int; }
+func f(p: pointer<P>) -> int {
+    if (p == null) { return 0; }
+    @
+    return 1;
+}
+func main() -> int { return 0; }
+--- @ var x = *p;
+--- @ *p = P();
+--- @ var x = p[0];
+--- error
+4:5: null safety in f: a pointer to struct P cannot be dereferenced; point to one of its fields
+
+=== values are checked against the pointee
+func main() -> int {
+    @
+    return 0;
+}
+--- @ var a: int; var p: pointer<int> = &a; *p = null;
+--- error
+2:43: null safety in main: null cannot be used as assignment target
+--- @ var s: string = "a"; var p: pointer<string> = &s; *p = 1;
+--- error
+2:55: null safety in main: non-reference value cannot be used as assignment target; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+
+### #349: a value that is not stored somewhere
+=== only places are assigned and have an address
+struct P { var x: int; }
+func num() -> int { return 1; }
+func main() -> int {
+    var n: int = 2;
+    var s: string = "b";
+    var xs: int[] = [1];
+    var p: pointer = &n;
+    @
+    return 0;
+}
+--- @ 1 = n;
+--- @ n + 1 = 2;
+--- @ num() = 1;
+--- @ "a" = s;
+--- @ &n = 1;
+--- @ null = 1;
+--- @ (n == 1) = 2;
+--- @ -n = 1;
+--- @ !n = 1;
+--- @ let t = ("a") = s;
+--- @ (n = 1) = 2;
+--- @ xs.size() = 2;
+--- error
+8:5: error[assign.target]: only a variable, a field, an element or '*p' can be assigned; use '==' to compare (in main)
+--- @ xs.length = 3;
+--- error
+8:5: error[assign.target]: the length of an array cannot be assigned, and has no address; 'push' and 'remove' change it (in main)
+--- @ if (1 = n) { }
+--- @ while (1 = n) { }
+--- @ for (1 = n; n < 3; n = n + 1) { }
+--- error
+8:5: error[assign.target]: only a variable, a field, an element or '*p' can be assigned; use '==' to compare (in main)
+--- @ p = &1;
+--- @ p = &(n + 1);
+--- @ p = &num();
+--- error
+8:5: error[address.target]: '&' needs a variable, a field, an element or '*p'; this value is not stored (in main)
+--- @ var v = P(x = 1); n = v.x = xs[0] = *(&n + 0) = 5; (n) = 1; if ((n = 2) == 2) { p = &v.x; } return n * 100 + v.x * 10 + xs[0];
+--- exit 255
+
+### #339: comparisons that would only compare addresses
+=== values of different kinds are not compared
+import "stdlib.h";
+trait T { }
+class K { var x: int; }
+class L { var x: int; }
+impl T for K { }
+func main() -> int {
+    var n: int = 2;
+    let p = &n;
+    var h: long = 1;
+    let k = K();
+    let a = [1];
+    let t: any T = k;
+    let z: K? = null;
+    let r = @;
+    return 0;
+}
+--- @ a < a
+--- @ a >= [1]
+--- error
+14:5: error[operand.type]: a dynamic array has no order; only '==' and '!=' can compare it. Compare its length or its elements instead (in main)
+--- @ k > k
+--- @ k <= 1
+--- error
+14:5: error[operand.type]: an instance of class 'K' has no order; only '==' and '!=' can compare it. Compare its fields instead (in main)
+--- @ 1 < a
+--- error
+14:5: error[operand.type]: a dynamic array has no order; only '==' and '!=' can compare it. Compare its length or its elements instead (in main)
+--- @ t < t
+--- error
+14:5: error[operand.type]: 'any T' has no order; only '==' and '!=' can compare it. Compare the results of its methods instead (in main)
+--- @ z < k
+--- error
+14:5: error[operand.type]: an instance of class 'K' has no order; only '==' and '!=' can compare it. Compare its fields instead (in main)
+--- @ a == 1
+--- @ n != a
+--- error
+14:5: error[operand.type]: a dynamic array cannot be compared with an integer (in main)
+--- @ a == h
+--- error
+14:5: error[operand.type]: a dynamic array cannot be compared with an integer; use its length or an element. If it is an address from C, declare it as 'pointer' (in main)
+--- @ k == n
+--- @ 1 + 1 == k
+--- error
+14:5: error[operand.type]: an instance of class 'K' cannot be compared with an integer (in main)
+--- @ t == 1
+--- error
+14:5: error[operand.type]: 'any T' cannot be compared with an integer (in main)
+--- @ k == abs(1)
+--- error
+14:5: error[operand.type]: an instance of class 'K' cannot be compared with an integer (in main)
+--- @ a == 1.5
+--- error
+14:5: error[operand.type]: a dynamic array cannot be compared with a real number (in main)
+--- @ k != 1.5
+--- error
+14:5: error[operand.type]: an instance of class 'K' cannot be compared with a real number (in main)
+--- @ p < 1.5
+--- @ 1.5 == p
+--- @ p >= atof("1")
+--- error
+14:5: error[operand.type]: a pointer cannot be compared with a real number (in main)
+--- @ a == p
+--- error
+14:5: error[operand.type]: a dynamic array cannot be compared with a pointer to something else (in main)
+--- @ p != k
+--- error
+14:5: error[operand.type]: an instance of class 'K' cannot be compared with a pointer to something else (in main)
+--- @ a == k
+--- error
+14:5: error[operand.type]: a dynamic array cannot be compared with an instance of class 'K' (in main)
+--- @ k == L()
+--- error
+14:5: error[operand.type]: an instance of class 'K' cannot be compared with an instance of class 'L' (in main)
+--- @ a == ["a"]
+--- @ a == [1.5]
+--- @ [a] == a
+--- @ [k] == [L()]
+--- error
+14:5: error[operand.type]: two arrays with different types of elements cannot be compared; they are never the same array (in main)
+
+=== values of the same kind are compared
+import "stdlib.h";
+trait T { }
+class K { var x: int; }
+class L { var x: int; }
+impl T for K { }
+func main() -> int {
+    var n: int = 2;
+    let p = &n;
+    var h: long = 1;
+    let k = K();
+    let a = [1];
+    let t: any T = k;
+    let z: K? = null;
+    h = k;
+    return @;
+}
+--- @ a == a
+--- @ a != [1]
+--- @ t == k
+--- @ z != k
+--- @ h == k
+--- @ a != null
+--- @ p != h
+--- @ z == pointer.null
+--- exit 1
+--- @ [a] == [a]
+--- @ k == K()
+--- @ k == null
+--- @ k == malloc(1)
+--- @ a == malloc(1)
+--- @ p == null
+--- @ p < &n
+--- @ p == 0
+--- exit 0
+
+### #219: the elements of a dynamic array have no address
+=== address of an element: is rejected for every element type
+class Node { var x: int; }
+func main() -> int {
+    @
+    var p = &xs[0];
+    return 0;
+}
+--- @ var xs: Array<char> = [1];
+--- @ var xs: char[] = [1];
+--- @ var xs: Array<int> = [1];
+--- @ var xs: int[] = [1];
+--- @ var xs: Array<long> = [1];
+--- @ var xs: long[] = [1];
+--- @ var xs: Array<float> = [1.5];
+--- @ var xs: float[] = [1.5];
+--- @ var xs: Array<double> = [1.5];
+--- @ var xs: double[] = [1.5];
+--- @ var xs: Array<string> = ["a"];
+--- @ var xs: string[] = ["a"];
+--- @ var xs: Array<pointer> = [null];
+--- @ var xs: pointer[] = [null];
+--- @ var xs: Array<Node> = [Node()];
+--- @ var xs: Node[] = [Node()];
+--- error
+4:5: error[array.address]: the address of an element of a dynamic array cannot be taken, because the elements move when the array grows; copy the element to a variable, or use a fixed-size array (in main)
+
+=== address of an element: is rejected for every index and use
+func take(p: pointer<int>) -> int { return 0; }
+func main() -> int {
+    var xs: Array<int> = [1, 2, 3];
+    @
+    return 0;
+}
+--- @ var p: pointer<int> = &xs[1];
+--- @ var p: pointer = &xs[1];
+--- @ var p = &xs[3];
+--- @ var p = &xs[-1];
+--- @ *&xs[0] = 9;
+--- @ var x = *&xs[0];
+--- @ take(&xs[0]);
+--- @ var p = &(xs[0]);
+--- @ var ps: pointer[] = [&xs[0]];
+--- error
+4:5: error[array.address]: the address of an element of a dynamic array cannot be taken, because the elements move when the array grows; copy the element to a variable, or use a fixed-size array (in main)
+
+=== address of an element: is rejected for every array expression
+class Box { var xs: int[]; constructor() { this.xs = [1]; } }
+struct S { var xs: int[]; constructor() { this.xs = [1]; } }
+func make() -> int[] { return [1]; }
+func main() -> int {
+    var xs: int[] = [1];
+    var inferred = [1];
+    var b = Box();
+    var s = S();
+    var nested: Array<Array<int> > = [[1]];
+    @
+    return 0;
+}
+--- @ var p = &inferred[0];
+--- @ var p = &b.xs[0];
+--- @ var p = &s.xs[0];
+--- @ var p = &make()[0];
+--- @ var p = &nested[0][0];
+--- error
+10:5: error[array.address]: the address of an element of a dynamic array cannot be taken, because the elements move when the array grows; copy the element to a variable, or use a fixed-size array (in main)
+--- @ var q = &xs; var p = &(*q)[0];
+--- error
+10:18: error[array.address]: the address of an element of a dynamic array cannot be taken, because the elements move when the array grows; copy the element to a variable, or use a fixed-size array (in main)
+
+=== address of an element: other addresses still work
+class Node { var x: int; constructor(x: int) { this.x = x; } }
+struct P { var x: int; var y: int; }
+func main() -> int {
+    var xs: int[] = [1, 2, 3];
+    var x = xs[1];
+    var p = &x;
+    *p = 9;
+    xs[1] = x;
+    if (xs[1] != 9) { return 1; }
+    if (xs.length != 3) { return 2; }
+    var q = &xs;
+    if ((*q)[2] != 3) { return 3; }
+    var ns: Node[] = [Node(4)];
+    var r = &ns[0].x;
+    *r = 5;
+    if (ns[0].x != 5) { return 4; }
+    var ss: pointer[] = [&x];
+    var t = ss[0];
+    if (t != &x) { return 5; }
+    return 42;
+}
+--- exit 42
+
+### #247: the value of an array, a string or an object is not an address
+=== cannot be dereferenced
+class Node { var x: int; var xs: int[]; constructor() { this.x = 1; this.xs = [1]; } }
+func node() -> Node { return Node(); }
+func list() -> int[] { return [1]; }
+func take(n: long) -> int { return 0; }
+func main() -> int {
+    var xs: int[] = [1, 2, 3];
+    var s: string = "abc";
+    var a = Node();
+    var d: double = 1.0;
+    var n: long = 0;
+    @
+    return 0;
+}
+--- @ n = *xs;
+--- @ *xs = 5;
+--- @ return *xs;
+--- @ if (*xs) { }
+--- @ n = *list();
+--- @ n = *[1, 2];
+--- @ n = *a.xs;
+--- @ *a.xs = 1;
+--- error
+11:5: error[pointer.dereference]: a dynamic array cannot be dereferenced with '*'; use an index, such as 'a[0]' (in main)
+--- @ var ys: int[][] = [[1]]; n = *ys[0];
+--- error
+11:30: error[pointer.dereference]: a dynamic array cannot be dereferenced with '*'; use an index, such as 'a[0]' (in main)
+--- @ var p: pointer<int[]> = &xs; n = **p;
+--- error
+11:34: error[pointer.dereference]: a dynamic array cannot be dereferenced with '*'; use an index, such as 'a[0]' (in main)
+--- @ var q = &*xs;
+--- error
+11:5: error[pointer.dereference]: a dynamic array cannot be dereferenced with '*'; use an index, such as 'a[0]' (in main)
+--- @ let ys: int[] = [1]; n = *ys;
+--- error
+11:26: error[pointer.dereference]: a dynamic array cannot be dereferenced with '*'; use an index, such as 'a[0]' (in main)
+--- @ n = *s;
+--- @ *s = 1;
+--- @ n = *"abc";
+--- @ n = *(s + "d");
+--- error
+11:5: error[pointer.dereference]: a string cannot be dereferenced with '*'; use an index, such as 'a[0]' (in main)
+--- @ n = *a;
+--- @ *a = 1;
+--- @ n = *node();
+--- error
+11:5: error[pointer.dereference]: an instance of class 'Node' cannot be dereferenced with '*'; use its fields (in main)
+--- @ n = *d;
+--- @ n = *1.5;
+--- error
+11:5: error[pointer.dereference]: a real number cannot be dereferenced with '*' (in main)
+
+=== cannot become a number
+class Node { var x: int; var xs: int[]; constructor() { this.x = 1; this.xs = [1]; } }
+func node() -> Node { return Node(); }
+func list() -> int[] { return [1]; }
+func take(n: long) -> int { return 0; }
+func main() -> int {
+    var xs: int[] = [1, 2, 3];
+    var s: string = "abc";
+    var a = Node();
+    var d: double = 1.0;
+    var n: long = 0;
+    @
+    return 0;
+}
+--- @ n = *(xs + 1);
+--- @ n = *(1 + xs);
+--- @ var m = xs - 8;
+--- @ n = xs * 1;
+--- error
+11:5: error[operand.type]: a dynamic array cannot be used in arithmetic (in main)
+--- @ n = *(a + 16);
+--- error
+11:5: error[operand.type]: an instance of class 'Node' cannot be used in arithmetic (in main)
+--- @ n = xs;
+--- error
+11:5: error[array.type]: a dynamic array cannot be used as assignment target, which is a number (in main)
+--- @ var m: long = xs;
+--- error
+11:5: error[array.type]: a dynamic array cannot be used as variable 'm', which is a number (in main)
+--- @ take(xs);
+--- error
+11:5: error[array.type]: a dynamic array cannot be used as argument 'n' to take, which is a number (in main)
+--- @ return xs;
+--- error
+11:5: error[array.type]: a dynamic array cannot be used as return value, which is a number (in main)
+--- @ a.x = xs;
+--- error
+11:5: error[array.type]: a dynamic array cannot be used as assignment target, which is a number (in main)
+--- @ var m: long[1] = {xs};
+--- error
+11:5: error[array.type]: a dynamic array cannot be used as fixed array element, which is a number (in main)
+--- @ n = a[0];
+--- @ a[0] = 1;
+--- error
+11:5: error[array.receiver]: an instance of class 'Node' has no elements to use with '[ ]' (in main)
+--- @ n = d[0];
+--- error
+11:5: error[array.receiver]: a real number has no elements to use with '[ ]' (in main)
+
+### #280: an array of `int` would receive numbers that do not fit.
+=== arrays of the same integers
+struct Q { var ys: Array<@T>?; }
+class Box { var ys: @T[]; constructor(ys: @T[]) { this.ys = ys; } }
+func take(ys: @T[]) -> int { return ys.length; }
+func give() -> @T[] { return [1]; }
+func convert(xs: @T[], yss: @T[][], b: Box) -> @T[] {
+    @
+    return [1];
+}
+func main() -> int { return 0; }
+--- @T char int long
+--- @ var ys: @T[] = xs;
+--- @ yss[0] = xs;
+--- @ yss.push(xs);
+--- @ b.ys = xs;
+--- @ take(xs);
+--- @ take(give());
+--- @ var c = Box(xs);
+--- @ var q = Q(ys=xs);
+--- @ yss = [xs];
+--- @ var zs: Array<Array<@T>> = [xs]; yss = zs;
+--- @ return xs;
+--- exit 0
+
+=== arrays of different integers are different
+struct Q { var ys: Array<@T>?; }
+class Box { var ys: @T[]; constructor(ys: @T[]) { this.ys = ys; } }
+func take(ys: @T[]) -> int { return ys.length; }
+func give() -> @F[] { return [1]; }
+func convert(xs: @F[], yss: @T[][], b: Box) -> @T[] {
+    @
+    return [1];
+}
+func main() -> int { return 0; }
+--- @T char
+--- @F int long
+--- @ var ys: @T[] = xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in variable 'ys'; declare both with the same type of elements (in convert)
+--- @ yss[0] = xs;
+--- @ yss.push(xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in array element; declare both with the same type of elements (in convert)
+--- @ b.ys = xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in assignment target; declare both with the same type of elements (in convert)
+--- @ take(xs);
+--- @ take(give());
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in argument 'ys' to take; declare both with the same type of elements (in convert)
+--- @ var c = Box(xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in argument 'ys' to Box; declare both with the same type of elements (in convert)
+--- @ var q = Q(ys=xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in field 'ys' of Q; declare both with the same type of elements (in convert)
+--- @ yss = [xs];
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in array literal element; declare both with the same type of elements (in convert)
+--- @ return xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of char in return value; declare both with the same type of elements (in convert)
+--- @F int
+--- @ var zs: Array<Array<@F>> = [xs]; yss = zs;
+--- error
+6:39: error[array.type]: an array of int cannot be converted to an array of char in assignment target array element; declare both with the same type of elements (in convert)
+--- @F long
+--- @ var zs: Array<Array<@F>> = [xs]; yss = zs;
+--- error
+6:40: error[array.type]: an array of long cannot be converted to an array of char in assignment target array element; declare both with the same type of elements (in convert)
+--- @T int
+--- @F char long
+--- @ var ys: @T[] = xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in variable 'ys'; declare both with the same type of elements (in convert)
+--- @ yss[0] = xs;
+--- @ yss.push(xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in array element; declare both with the same type of elements (in convert)
+--- @ b.ys = xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in assignment target; declare both with the same type of elements (in convert)
+--- @ take(xs);
+--- @ take(give());
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in argument 'ys' to take; declare both with the same type of elements (in convert)
+--- @ var c = Box(xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in argument 'ys' to Box; declare both with the same type of elements (in convert)
+--- @ var q = Q(ys=xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in field 'ys' of Q; declare both with the same type of elements (in convert)
+--- @ yss = [xs];
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in array literal element; declare both with the same type of elements (in convert)
+--- @ return xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of int in return value; declare both with the same type of elements (in convert)
+--- @F char
+--- @ var zs: Array<Array<@F>> = [xs]; yss = zs;
+--- error
+6:40: error[array.type]: an array of char cannot be converted to an array of int in assignment target array element; declare both with the same type of elements (in convert)
+--- @F long
+--- @ var zs: Array<Array<@F>> = [xs]; yss = zs;
+--- error
+6:40: error[array.type]: an array of long cannot be converted to an array of int in assignment target array element; declare both with the same type of elements (in convert)
+--- @T long
+--- @F char int
+--- @ var ys: @T[] = xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in variable 'ys'; declare both with the same type of elements (in convert)
+--- @ yss[0] = xs;
+--- @ yss.push(xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in array element; declare both with the same type of elements (in convert)
+--- @ b.ys = xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in assignment target; declare both with the same type of elements (in convert)
+--- @ take(xs);
+--- @ take(give());
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in argument 'ys' to take; declare both with the same type of elements (in convert)
+--- @ var c = Box(xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in argument 'ys' to Box; declare both with the same type of elements (in convert)
+--- @ var q = Q(ys=xs);
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in field 'ys' of Q; declare both with the same type of elements (in convert)
+--- @ yss = [xs];
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in array literal element; declare both with the same type of elements (in convert)
+--- @ return xs;
+--- error
+6:5: error[array.type]: an array of @F cannot be converted to an array of long in return value; declare both with the same type of elements (in convert)
+--- @F char
+--- @ var zs: Array<Array<@F>> = [xs]; yss = zs;
+--- error
+6:40: error[array.type]: an array of char cannot be converted to an array of long in assignment target array element; declare both with the same type of elements (in convert)
+--- @F int
+--- @ var zs: Array<Array<@F>> = [xs]; yss = zs;
+--- error
+6:39: error[array.type]: an array of int cannot be converted to an array of long in assignment target array element; declare both with the same type of elements (in convert)
+
+### A literal takes the type that is declared. Variables keep their own in one without a type.
+=== arrays of integers keep their types
+func take(xs: char[], ys: long[][]) -> int { return 0; }
+func main() -> int {
+    var xs: int[] = [1];
+    var ys: int[] = [];
+    var both = [xs, ys];
+    var zs: int[][] = [xs, [2], []];
+    zs = both;
+    var ws: long[] = [xs[0]];
+    return take([1], [[1], ws]);
+}
+--- exit 0
+
+### #283: an array literal without a declared type is an `int[]` if all its elements fit.
+=== literals without a type are as wide as their elements
+class Box { var i: int; var l: long; constructor() { this.i = 1; this.l = 2; } }
+func count() -> int { return 5; }
+func total() -> long { return 5; }
+func half() -> double { return 0.5; }
+func take(xs: @T@D) -> int { return 0; }
+func main() -> int {
+    var i: int = 3;
+    var l: long = 4;
+    var c: char = 65;
+    var n = 3;
+    var b = Box();
+    var xs: int[] = [1];
+    var ls: long[] = [1];
+    let a = @;
+    return take(a);
+}
+--- @T int
+--- @D []
+--- @ [1, 2]
+--- @ [-1, 0]
+--- @ [2147483647, -2147483648]
+--- @ [i, 1]
+--- @ [c]
+--- @ ['a', 'b']
+--- @ [c, i]
+--- @ [count()]
+--- @ [b.i]
+--- @ [xs[0]]
+--- @ [60 * 60, 7 / 2, 7 % 2]
+--- @ [3000000000 - 2999999999]
+--- @ [i == 1, i < l, !i, i && l]
+--- exit 0
+--- @T char long
+--- error
+15:5: error[array.type]: an array of int cannot be converted to an array of @T in argument 'xs' to take; declare the type of the variable, as in 'let a: @T[] = ...' (in main)
+--- @T double
+--- error
+15:5: error[array.type]: an array of integers and an array of real numbers cannot be converted into each other in argument 'xs' to take (in main)
+--- @T char int long double
+--- @D [][]
+--- error
+15:5: null safety in main: array reference element types differ in argument 'xs' to take
+--- @T long
+--- @D []
+--- @ [2147483648]
+--- @ [1, -2147483649]
+--- @ [65536 * 65536]
+--- @ [l]
+--- @ [1, l]
+--- @ [l, 1]
+--- @ [n]
+--- @ [i + 1]
+--- @ [-i]
+--- @ [total()]
+--- @ [b.l, 1]
+--- @ [xs.length]
+--- @ [xs.size()]
+--- @ []
+--- exit 0
+--- @T char int
+--- error
+15:5: error[array.type]: an array of long cannot be converted to an array of @T in argument 'xs' to take; declare the type of the variable, as in 'let a: @T[] = ...' (in main)
+--- @T double
+--- error
+15:5: error[array.type]: an array of integers and an array of real numbers cannot be converted into each other in argument 'xs' to take (in main)
+--- @T char int long double
+--- @D [][]
+--- error
+15:5: null safety in main: array reference element types differ in argument 'xs' to take
+--- @T double
+--- @D []
+--- @ [1, 2.5]
+--- @ [2.5, l]
+--- @ [half(), 1]
+--- @ [i * 1.5]
+--- exit 0
+--- @T char int long
+--- error
+15:5: error[array.type]: an array of integers and an array of real numbers cannot be converted into each other in argument 'xs' to take (in main)
+--- @T char int long double
+--- @D [][]
+--- error
+15:5: null safety in main: array reference element types differ in argument 'xs' to take
+--- @T int
+--- @D [][]
+--- @ [[1, 2], [3]]
+--- @ [[], [1]]
+--- @ [[1], []]
+--- @ [xs, [1]]
+--- @ [[1], xs]
+--- exit 0
+--- @T char long
+--- error
+15:5: error[array.type]: an array of int cannot be converted to an array of @T in argument 'xs' to take array element; declare the type of the variable, as in 'let a: @T[][] = ...' (in main)
+--- @T double
+--- error
+15:5: error[array.type]: an array of integers and an array of real numbers cannot be converted into each other in argument 'xs' to take array element (in main)
+--- @T char int long double
+--- @D []
+--- error
+15:5: null safety in main: array reference element types differ in argument 'xs' to take
+--- @T long
+--- @D [][]
+--- @ [[1], [l]]
+--- @ [[l], [1]]
+--- @ [[1], [3000000000]]
+--- @ [[]]
+--- @ [ls, [1]]
+--- @ [[1], ls]
+--- exit 0
+--- @T char int
+--- error
+15:5: error[array.type]: an array of long cannot be converted to an array of @T in argument 'xs' to take array element; declare the type of the variable, as in 'let a: @T[][] = ...' (in main)
+--- @T double
+--- error
+15:5: error[array.type]: an array of integers and an array of real numbers cannot be converted into each other in argument 'xs' to take array element (in main)
+--- @T char int long double
+--- @D []
+--- error
+15:5: null safety in main: array reference element types differ in argument 'xs' to take
+--- @T double
+--- @D [][]
+--- @ [[1], [2.5]]
+--- exit 0
+--- @T char int long
+--- error
+15:5: error[array.type]: an array of integers and an array of real numbers cannot be converted into each other in argument 'xs' to take array element (in main)
+--- @T char int long double
+--- @D []
+--- error
+15:5: null safety in main: array reference element types differ in argument 'xs' to take
+
+=== literals without a type keep their numbers (1)
+func sum(a: int[]) -> int {
+    var s: int = 0;
+    var i: int = 0;
+    while (i < a.length) { s = s + a[i]; i = i + 1; }
+    return s;
+}
+func wide(a: long[]) -> long { return a[0] - 3000000000; }
+func main() -> int {
+    let n = [1, -2];
+    let m = [3000000005, 1];
+    let k = [[1, 2], [3]];
+    var x: long = 3000000006;
+    let q = [[1], [x]];
+    if (n[1] != -2 || m[0] != 3000000005 || q[1][0] != x || q[0][0] != 1) { return 1; }
+    return (sum(n) + 6) * 10 + wide(m) + wide(q[1]) - sum(k[1]) - sum(k[0]) - sum([2]) ;
+}
+--- exit 53
+
+=== literals without a type keep their numbers (2)
+struct S { var x: Array<long>?; }
+class B { var x: long[]; constructor() { this.x = [3000000000]; } }
+func f(a: long[]) -> long { return a[0] + 3000000000; }
+func g() -> long[] { return [1, 2]; }
+func main() -> int {
+    var a: long[] = [1, 2];
+    a.push(3000000000);
+    let s = S(x=[1]);
+    var b = B();
+    b.x = [1];
+    var r: long[][] = [[1]];
+    r.push([2]);
+    r[0] = [5];
+    a[0] = 3000000000;
+    if (a[2] != 3000000000 || a[0] != a[2] || f([1, 2]) != 3000000001 || f(g()) != 3000000001 || f(r[0]) != 3000000005 || f(b.x) != 3000000001) {
+        return 1;
+    }
+    return 42;
+}
+--- exit 42
+
+=== literals without a type keep their numbers (3)
+func main() -> int {
+    @
+    var x: long = 4294967337;
+    a.push(x);
+    a[0] = x;
+    if (a[0] != 41 || a[2] != 41) { return 1; }
+    return 42;
+}
+--- @ var a = [1, 2];
+--- @ var a: int[] = [1, 2];
+--- exit 42
+
+=== errors say how to declare a literal (1)
+func f(a: long[]) -> int { return 0; }
+func main() -> int { let n = [1, 2]; return f(n); }
+--- error
+2:38: error[array.type]: an array of int cannot be converted to an array of long in argument 'a' to f; declare the type of the variable, as in 'let n: long[] = ...' (in main)
+
+=== errors say how to declare a literal (2)
+func f(a: int[]) -> int { return 0; }
+func main() -> int { var n = []; return f(n); }
+--- error
+2:34: error[array.type]: an array of long cannot be converted to an array of int in argument 'a' to f; declare the type of the variable, as in 'var n: int[] = ...' (in main)
+
+=== errors say how to declare a literal (3)
+func f(a: long[][]) -> int { return 0; }
+func main() -> int { let n = [[1], [2]]; return f(n); }
+--- error
+2:42: error[array.type]: an array of int cannot be converted to an array of long in argument 'a' to f array element; declare the type of the variable, as in 'let n: long[][] = ...' (in main)
+
+=== errors say how to declare a literal (4)
+func f(a: long[]) -> int { return 0; }
+func main() -> int {
+    let n: int[] = [1];
+    @
+}
+--- @ return f(n);
+--- error
+4:5: error[array.type]: an array of int cannot be converted to an array of long in argument 'a' to f; declare both with the same type of elements (in main)
+--- @ let m = n; return f(m);
+--- error
+4:16: error[array.type]: an array of int cannot be converted to an array of long in argument 'a' to f; declare both with the same type of elements (in main)
+
+=== addresses still work
+func main() -> int { @ }
+--- @ var xs: int[2] = {4, 5}; *xs = *xs + 2; return *xs * 10 + xs[1];
+--- exit 65
+--- vm
+--- @ var xs: int[] = [1, 2]; var p: pointer<int[]> = &xs; (*p)[1] = 6; var ys: int[] = *p; if (ys[1] != 6) { return 1; } *p = [42]; return xs[0];
+--- @ var s: string = "abc"; var p: pointer<string> = &s; *p = *p + "d"; if (s[3] != 100) { return 1; } return 42;
+--- @ var n: long = 42; var p: long = &n; return *p;
+--- exit 42
+
+### #258: `+` and `-` count the elements an address points to, as in C.
+=== counts elements of every type
+func second(p: pointer<@T>) -> @T {
+    if (p == null) { return @1; }
+    return *(p + 1);
+}
+func main() -> int {
+    var xs: @T[4] = {@4, @5, @6, @7};
+    var n: int = 2;
+    if (*(xs + 1) != @5) { return 1; }
+    if (*(n + xs) != @6) { return 2; }
+    var p: pointer<@T> = &xs[0];
+    var q: pointer<@T> = p + 1;
+    if (*q != @5) { return 3; }
+    q = q + n;
+    if (*q != @7) { return 4; }
+    if (*(q - 1) != @6) { return 5; }
+    if (q - p != 3) { return 6; }
+    if (p - q != -3) { return 7; }
+    *(p + 2) = @9;
+    if (xs[2] != @9 || xs[1] != @5 || xs[3] != @7) { return 8; }
+    if ((xs + 1)[1] != @9) { return 9; }
+    if (second(xs + 2) != @7) { return 10; }
+    var r = xs + 1;
+    if (*r != @5) { return 11; }
+    if (q - xs != 3 || xs - q != -3) { return 12; }
+    if (!(p < q) || p + 3 != q) { return 13; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== a fixed array is the address of its first element
+func second(p: pointer<@T>) -> @T {
+    if (p == null) { return @1; }
+    return p[1];
+}
+func main() -> int {
+    var xs: @T[3] = {@4, @5, @6};
+    var p = xs;
+    if (*(p + 1) != @5) { return 1; }
+    var q: pointer<@T> = xs;
+    q = xs + 1;
+    if (q[1] != @6) { return 2; }
+    if (second(xs) != @5) { return 3; }
+    var sum: @T = @0;
+    var i: int = 0;
+    while (i < 3) {
+        sum = sum + *p;
+        p = p + 1;
+        i = i + 1;
+    }
+    if (sum != @5 * @3) { return 4; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== pointers to pointers, again
+func main() -> int {
+    var xs: int[3] = {4, 5, 6};
+    var p = xs + 1;
+    var pp = &p;
+    if (*(*pp + 1) != 6) { return 1; }
+    *pp = *pp - 1;
+    if (*p != 4) { return 2; }
+    return 42;
+}
+--- exit 42
+--- vm
+
+=== a plain pointer counts bytes
+func main() -> int {
+    var xs: int[3] = {4, 5, 6};
+    var p: pointer = xs;
+    var q: pointer = p + 8;
+    var r: pointer<int> = q;
+    if (r == null) { return 1; }
+    if (*r != 6) { return 2; }
+    if (q - p != 8) { return 3; }
+    return 42;
+}
+--- exit 42
+
+=== other operations are errors
+func main() -> int {
+    var xs: int[2] = {1, 2};
+    var ds: double[2] = {1.0, 2.0};
+    var d: double = 1.0;
+    var p: pointer<int> = xs;
+    var plain: pointer = xs;
+    @
+    return 0;
+}
+--- @ var x = p + p;
+--- @ var x = xs + xs;
+--- @ var x = 1 - p;
+--- @ var x = -p;
+--- @ var x = p * 2;
+--- @ var x = xs / 2;
+--- @ var x = p % 2;
+--- @ var x = p + 1.5;
+--- @ var x = xs + 1.5;
+--- @ var x = p - d;
+--- @ var x = 1.0 + p;
+--- error
+7:5: error[pointer.arithmetic]: only an integer can be added to or subtracted from a pointer, and a pointer can be subtracted from a pointer (in main)
+--- @ var x = ds - p;
+--- @ var x = plain - p;
+--- error
+7:5: error[pointer.arithmetic]: pointers to different types cannot be subtracted (in main)

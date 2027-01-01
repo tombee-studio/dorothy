@@ -1,0 +1,376 @@
+### Names of variables and functions, and assignments to constants.
+### docs/spec/language-tests.md describes this form.
+
+=== reports undefined variables
+func main() -> int {
+    @
+    return 0;
+}
+--- @ var a: int = 3; a = b;
+--- error
+2:25: error[undefined.variable]: undefined variable 'b'
+--- @ b = 3;
+--- @ b;
+--- error
+2:5: error[undefined.variable]: undefined variable 'b'
+--- @ return b;
+--- error
+2:12: error[undefined.variable]: undefined variable 'b'
+--- @ return 0; b;
+--- error
+2:15: error[undefined.variable]: undefined variable 'b'
+--- @ var a: int = a;
+--- error
+2:18: error[undefined.variable]: undefined variable 'a'
+--- @ var a: int[2] = {1, b};
+--- error
+2:25: error[undefined.variable]: undefined variable 'b'
+--- @ var a = [1, b];
+--- error
+2:17: error[undefined.variable]: undefined variable 'b'
+--- @ var p: pointer = &b;
+--- error
+2:23: error[undefined.variable]: undefined variable 'b'
+
+=== reports every use
+func main() -> int {
+if (!b && 1) c = d[e];
+for (i = 0; i < 1; i = i + 1) {}
+return 0; }
+--- error
+2:6: error[undefined.variable]: undefined variable 'b'
+2:14: error[undefined.variable]: undefined variable 'c'
+2:18: error[undefined.variable]: undefined variable 'd'
+2:20: error[undefined.variable]: undefined variable 'e'
+3:6: error[undefined.variable]: undefined variable 'i'
+3:13: error[undefined.variable]: undefined variable 'i'
+3:20: error[undefined.variable]: undefined variable 'i'
+3:24: error[undefined.variable]: undefined variable 'i'
+
+### Both backends accept a variable anywhere after its declaration.
+=== variables stay declared after their block (1)
+func main() -> int {
+    @
+    return 0;
+}
+--- @ if (1) { var a: int = 1; } a = 3;
+--- @ while (0) var a: int = 1; a = 3;
+--- exit 0
+--- @ a = 3; var a: int = 1;
+--- error
+2:5: error[undefined.variable]: undefined variable 'a'
+
+=== variables stay declared after their block (2)
+func f() -> int { var a: int = 1; return a; }
+func main() -> int { return a; }
+--- error
+2:29: error[undefined.variable]: undefined variable 'a'
+
+=== the runtime declares some functions
+func main() -> int {
+    @
+    return 0;
+}
+--- @ puts("a"); printf("b");
+--- output
+a
+b
+--- @ abs(1);
+--- error
+2:5: error[undefined.function]: undefined function 'abs'
+
+=== reports undefined functions (1)
+func main() -> int {
+    @
+    return 0;
+}
+--- @ f();
+--- error
+2:5: error[undefined.function]: undefined function 'f'
+--- @ return f(g(1), b);
+--- error
+2:12: error[undefined.function]: undefined function 'f'
+2:14: error[undefined.function]: undefined function 'g'
+2:20: error[undefined.variable]: undefined variable 'b'
+
+=== reports undefined functions (2)
+func main() -> int {
+f();
+return 0; }
+func f() -> int { return 1; }
+
+=== reports undefined functions (3)
+import put;
+func main() -> int {
+put(65);
+return 0; }
+--- not run
+
+=== reports undefined functions (4)
+class A {}
+func main() -> int {
+var a: A = A();
+return 0; }
+
+=== a header may declare functions but not variables
+import "stdio.h";
+func main() -> int {
+    @
+    return 0;
+}
+--- @ puts("a"); f();
+--- not run
+--- @ return EOF;
+--- error
+3:12: error[undefined.variable]: undefined variable 'EOF'
+
+### #276
+=== a function imported by name cannot be defined
+@
+func main() -> int { return f(); }
+--- @ import f; func f() -> int { return 1; }
+--- error
+1:8: error[function.duplicate]: 'import f;' declares a C function, but the program defines a function 'f'
+--- @ func f() -> int { return 1; } import f;
+--- error
+1:38: error[function.duplicate]: 'import f;' declares a C function, but the program defines a function 'f'
+--- @ import f; import f;
+--- not run
+
+=== reports break and continue
+func main() -> int {
+    @
+    return 0;
+}
+--- @ while (1) { break; }
+--- error
+2:17: error[unsupported.statement]: 'break' is not supported
+--- @ while (1) continue;
+--- error
+2:15: error[unsupported.statement]: 'continue' is not supported
+--- @ var break: int = 1; while (1) { break; }
+--- error
+2:37: error[unsupported.statement]: 'break' is not supported
+
+### #255: an assignment to a constant.
+=== reports assignments to constants (1)
+func main() -> int {
+    @
+    return 0;
+}
+--- @ let n: int = 1; n = 2;
+--- error
+2:21: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+--- @ let n = 1; var m: int = 1; m = n = 2;
+--- error
+2:36: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+--- @ let n = 1; for (n = 0; n < 3; n = n + 1) { }
+--- error
+2:21: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+2:35: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+--- @ let xs: int[] = [1]; xs.push(2); xs[0] = 3;
+--- error
+2:38: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ let p: pointer<int> = null; p[0] = 3; *p = 3;
+--- error
+2:33: error[constant.assign]: cannot assign to a part of constant 'p'; declare it with 'var' to change it
+--- @ let xs: int[2] = {1, 2}; xs[0] = xs[1]; { var xs: int[1] = {1}; xs[0] = 2; } (xs)[1] = 3;
+--- error
+2:30: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+2:83: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ let text: char[3] = "ab"; text[0] = 99; text = null;
+--- error
+2:31: error[constant.assign]: cannot assign to a part of constant 'text'; declare it with 'var' to change it
+2:45: error[constant.assign]: cannot assign to constant 'text'; declare it with 'var' to change it
+--- @ let xs: int[2] = {1, 2}; let p: pointer<int> = xs; *p = xs[1];
+--- exit 0
+
+=== reports assignments to constants (2)
+func f(let n: int, m: int) { m = 1; n = 2; }
+func main() -> int {
+
+return 0; }
+--- error
+1:37: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+
+=== reports assignments to constants (3)
+struct P { var x: int; }
+class K {
+    var p: P;
+    constructor() {
+        let q = 1;
+        q = 2;
+        this.p.x = 1;
+    }
+}
+func main() -> int {
+    let k = K();
+    k.p.x = 2;
+    let p = P(x=1);
+    p.x = 2;
+    k.p = p;
+    let ps = [p];
+    ps[0].x = 2;
+    return 0;
+}
+--- error
+6:9: error[constant.assign]: cannot assign to constant 'q'; declare it with 'var' to change it
+12:5: error[constant.assign]: cannot assign to a part of constant 'k'; declare it with 'var' to change it
+14:5: error[constant.assign]: cannot assign to a part of constant 'p'; declare it with 'var' to change it
+15:5: error[constant.assign]: cannot assign to a part of constant 'k'; declare it with 'var' to change it
+17:5: error[constant.assign]: cannot assign to a part of constant 'ps'; declare it with 'var' to change it
+
+=== reports assignments to constants (4)
+func main() -> int { return 0; }
+example "e" {
+    let a = 1;
+    a = 2;
+    expect a == 2;
+}
+--- error
+4:5: error[constant.assign]: cannot assign to constant 'a'; declare it with 'var' to change it
+
+### #349: through an address of the constant, but not through a pointer that is stored
+=== assignments through an address of a constant
+func main() -> int {
+    let xs: int[2] = {1, 2};
+    let n: int = 1;
+    @
+    return 0;
+}
+--- @ *xs = 3;
+--- error
+4:6: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ *(xs + 1) = 3;
+--- error
+4:7: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ *(1 + xs) = 3;
+--- error
+4:11: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ *(xs + n - 1) = 3;
+--- error
+4:7: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ (xs + 1)[0] = 3;
+--- error
+4:6: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ *&xs[1] = 3;
+--- error
+4:7: error[constant.assign]: cannot assign to a part of constant 'xs'; declare it with 'var' to change it
+--- @ *&n = 3;
+--- @ (&n)[0] = 3;
+--- error
+4:7: error[constant.assign]: cannot assign to a part of constant 'n'; declare it with 'var' to change it
+
+=== assignments through a stored pointer
+func main() -> int {
+    let xs: int[2] = {1, 2};
+    var ys: int[2] = {1, 2};
+    let p: pointer<int> = ys;
+    let q: pointer<pointer<int>> = &p;
+    @
+    return 0;
+}
+--- @ *p = 3;
+--- @ *(p + 1) = 3;
+--- @ (p + 1)[0] = 3;
+--- @ *(p + (xs - p)) = 3;
+--- @ *ys = 3;
+--- @ *(ys + xs[0]) = 3;
+--- @ **q = 3;
+--- @ *q[0] = 3;
+--- exit 0
+
+### The same rules as in the generated code: a block hides the outer variable
+### until it ends, and another variable stays visible after it.
+=== constants follow the blocks
+func main() -> int {
+    @
+    return 0;
+}
+--- @ let n = 1; if (n) { var n = 5; n = 7; }
+--- exit 0
+--- @ let n = 1; if (n) { var n = 5; n = 7; } n = 2;
+--- error
+2:45: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+--- @ var n = 1; if (n) { let n = 5; } n = 2;
+--- @ var n = 1; if (n) let n = 5; else let n = 6; while (0) let n = 5; n = 2;
+--- exit 0
+--- @ if (1) { let n = 5; } n = 2;
+--- error
+2:27: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+--- @ let n = 1; var n = 2; n = 3;
+--- @ if (1) { if (1) { let n = 1; } var n = 2; } n = 3;
+--- exit 0
+
+=== checks methods and constructors
+@
+func main() -> int { return 0; }
+--- @ class A { var n: int; constructor(n: int) { this.n = n + b; } } impl A { func get(m: int) -> int { return this.n + m + c; } }
+--- error
+1:58: error[undefined.variable]: undefined variable 'b'
+1:120: error[undefined.variable]: undefined variable 'c'
+--- @ struct S { var n: int; constructor(n: int) { this.n = n + b; } } impl S { func get(m: int) -> int { return this.n + m + c; } }
+--- error
+1:59: error[undefined.variable]: undefined variable 'b'
+1:121: error[undefined.variable]: undefined variable 'c'
+
+=== accepts field names in a struct value
+struct P { var x: int; }
+func main() -> int {
+    @
+    return 0;
+}
+--- @ let p: P = P(x=1);
+--- exit 0
+--- @ let p: P = P(x=b);
+--- error
+3:20: error[undefined.variable]: undefined variable 'b'
+--- @ let p: P = P(z=1);
+--- error
+3:18: error[undefined.variable]: undefined variable 'z'
+
+=== reports a default method once
+trait T {
+func go() -> int { return b; } }
+class A {} class B {}
+impl T for A {} impl T for B {}
+func main() -> int {
+
+return 0; }
+--- error
+2:27: error[undefined.variable]: undefined variable 'b'
+
+=== checks examples
+func main() -> int {
+
+return 0; }
+example "e" { let a = 1; expect a == b; }
+--- error
+4:38: error[undefined.variable]: undefined variable 'b'
+
+### The code made for contracts uses variables that the user did not declare.
+=== checks files with specs
+import "a.spec.dorothy";
+func half(n: int) -> int { return n / 2; }
+func main() -> int { return half(4); }
+--- file a.spec.dorothy
+spec func half(n: int) -> int { requires n > 0; ensures result <= old(n); }
+--- command check
+
+=== checks the files that a program imports
+import "lib.dorothy";
+func main() -> int {
+    none();
+    return 0;
+}
+--- file lib.dorothy
+import "lib.spec.dorothy";
+func lib() -> int { return missing; }
+--- file lib.spec.dorothy
+spec func lib() -> int;
+--- command check --json
+--- exit 1
+--- output
+{"code":"undefined.variable","severity":"error","target":"lib","message":"undefined variable 'missing'","location":"lib.dorothy:2:28"}
+{"code":"undefined.function","severity":"error","target":"main","message":"undefined function 'none'","location":"main.dorothy:3:5"}
+2 errors, 0 of 0 examples passed
