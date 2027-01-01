@@ -615,13 +615,10 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    map<string, int> vars;
     map<string, int> functions;
     std::vector<Code> codes;
     try {
-        for (auto function : program) {
-            function->compile(codes, vars, functions, 4);
-        }
+        compile_program(program, codes, functions, 4);
     } catch (const std::exception &e) {
         return compile_error(e);
     }

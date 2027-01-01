@@ -50,6 +50,11 @@ echo 'func main() -> int { return missing(); }' >"$tmp/function.dorothy"
 echo 'func main() -> int { while (1) { break; } return 0; }' >"$tmp/break.dorothy"
 echo 'import "stdio.h"; func main() -> int { return missing(); }' >"$tmp/header.dorothy"
 echo 'func main() -> int { let n: int = 1; n = 2; return n; }' >"$tmp/constant.dorothy"
+mkdir "$tmp/later"
+echo 'spec func first() -> int;' >"$tmp/later/first.spec.dorothy"
+echo 'import "first.spec.dorothy"; func first() -> int { return second() + 1; }' >"$tmp/later/first.dorothy"
+echo 'spec func second() -> int;' >"$tmp/later/main.spec.dorothy"
+echo 'import "first.dorothy"; import "main.spec.dorothy"; func main() -> int { return first(); } func second() -> int { return 4; }' >"$tmp/later/main.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -126,6 +131,9 @@ for call in '' --emit-llvm; do
     expect 1 '' "constant.dorothy:1:38: error[constant.assign]: cannot assign to constant 'n'" $call "$tmp/constant.dorothy"
 done
 expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
+
+# The VM calls a function that is declared later, also in the file that imports the caller
+expect 5 '' '' "$tmp/later/main.dorothy"
 
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"

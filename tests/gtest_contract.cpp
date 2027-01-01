@@ -57,9 +57,9 @@ int run_bytecode(const string &spec, const string &code) {
     Project project(spec, code);
     SnippetParser parser;
     auto program = parser.parse_file(project.main());
-    map<string, int> vars, functions;
+    map<string, int> functions;
     vector<Code> codes;
-    for (auto function : program) function->compile(codes, vars, functions, 4);
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), {Code::makeCode(Code::CALL, functions.at("main"), 0), Code::makeCode(Code::PUSHR, 2, 0),
                                  Code::makeCode(Code::POP, 2, 0), Code::makeCode(Code::EXIT, 0, 0)});
     CPU cpu;

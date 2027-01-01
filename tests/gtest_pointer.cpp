@@ -25,8 +25,8 @@ static string pointer_ir(const string &source) {
 }
 static int pointer_vm(const string &source) {
     auto program = pointer_parse(source);
-    map<string, int> vars, functions; vector<Code> codes;
-    for (auto f : program) f->compile(codes, vars, functions, 4);
+    map<string, int> functions; vector<Code> codes;
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions.at("main"), 0));
     codes.insert(codes.begin()+1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin()+2, Code::makeCode(Code::POP, 2, 0));
@@ -150,9 +150,9 @@ TEST(PointerTest, VmMemoryIsNotOnTheStack) {
 TEST(PointerTest, PointerDemoRunsOnTheVm) {
     Parser parser;
     auto program = parser.parse_file("example/pointer_demo.dorothy");
-    map<string, int> vars, functions;
+    map<string, int> functions;
     vector<Code> codes;
-    for (auto f : program) f->compile(codes, vars, functions, 4);
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions.at("main"), 0));
     codes.insert(codes.begin() + 1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin() + 2, Code::makeCode(Code::POP, 2, 0));
