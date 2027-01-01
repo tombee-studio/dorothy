@@ -241,6 +241,17 @@
     ],
     "description": "Define rules shared by several specs (.spec.dorothy)"
   },
+  "Stereotype for One Kind of Type": {
+    "prefix": "stereotype-for",
+    "body": [
+      "stereotype ${1:RoleName} for ${2|class,struct|} {",
+      "\tvar ${3:property}: ${4:int};",
+      "\tfunc ${5:methodName}(${6:params}) -> ${7:int};",
+      "\tused only by ${0:RoleName};",
+      "}"
+    ],
+    "description": "Define a role: the kind of type, what each type must have, and who may use it (.spec.dorothy)"
+  },
   "Requires": {
     "prefix": "requires",
     "body": [
@@ -268,6 +279,20 @@
       "uses only ${1:none};"
     ],
     "description": "The only types and functions that may be used"
+  },
+  "Used Only By": {
+    "prefix": "used",
+    "body": [
+      "used only by ${1:RoleName};"
+    ],
+    "description": "The only types and functions that may use the types of a stereotype"
+  },
+  "No Properties": {
+    "prefix": "var-none",
+    "body": [
+      "var none;"
+    ],
+    "description": "The types of a stereotype have no properties that other code can refer to"
   },
   "Writes": {
     "prefix": "writes",
