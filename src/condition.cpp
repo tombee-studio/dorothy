@@ -92,6 +92,7 @@ Accesses relevant_accesses(const Condition &c, std::set<int> &ids) {
     for (int id : atoms_about(c)) add(used, id);
     for (int id : c.shown) add(used, id);
     for (auto list : {&c.known.le, &c.known.ne}) for (auto &l : *list) for (auto &term : l.terms) add(used, term.first);
+    for (int id : ids) used.insert(id); // such as an integer that became a floating-point number
     vector<bool> active(all.size());
     size_t end = 0; // after the last one that is active
     auto use = [&](const ElementAccess &access) {

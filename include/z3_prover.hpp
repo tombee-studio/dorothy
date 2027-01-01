@@ -15,11 +15,13 @@ struct Z3Usage {
   // Together with z3::Limits, these limit the time. They are numbers of
   // questions, so that the result does not depend on how fast the computer is.
   int most_asked = 1000, most_unknown = 20;
+  int most_reals_unknown = 5; // instead, for conditions on floating-point numbers
 
   std::optional<z3::Solver> solver; // null until it is needed
   int open = 0;     // conditions that came to Z3Prover
   int proved = 0, violated = 0, unknown = 0; // the answers of Z3
-  int inconclusive = 0; // of the unknown ones, where there is an example but a 'forall' may rule it out; these are quick
+  int inconclusive = 0; // of the unknown ones, where there is an example that may not be real, because of a 'forall' or a floating-point number; these are quick
+  int reals_unknown = 0; // of the unknown ones, where there is no answer about floating-point numbers
   int skipped = 0;  // not asked because of the limits, or because Z3 failed
   bool failed = false; // Z3 itself did not work
 

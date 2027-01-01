@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "./linear.hpp"
+#include "./real.hpp"
 
 namespace proof {
 
@@ -27,6 +28,7 @@ typedef __int128 Wide; // for sums of any numbers
 const long long kNoLow = LLONG_MIN / 4, kNoHigh = LLONG_MAX / 4; // an atom without a limit
 
 // An integer that is not known: a number, or the id of an object, where null is 0.
+// Or a floating-point number, see real.hpp.
 struct Atom {
     string tag; // why this analysis does not know it, or "" if it can really be anything
     long long low, high;
@@ -36,6 +38,9 @@ struct Atom {
     // such as {2, 2, 5}. A product is an integer without a limit, so none of
     // the limits here are used for it. See limits_of().
     vector<int> factors = {};
+    // If this is a floating-point number. It is never part of a `Lin` in the
+    // facts, and the limits are not used.
+    Real real = {};
     Wide lowest() const { return low > kNoLow ? low : least; }
     Wide highest() const { return high < kNoHigh ? high : greatest; }
 };
@@ -90,6 +95,7 @@ struct Assumption {
 // Facts that hold together. The atoms are indices of Condition::atoms.
 struct Facts {
     vector<Lin> le, ne; // each <= 0, and each != 0
+    vector<RealFact> reals; // only in `known`; their atoms are in `subject` if the question is about them
     // In the order of the program, for all arrays together. Null if there are
     // none. Shared, as states are copied much more often than this changes.
     std::shared_ptr<const Accesses> elements;

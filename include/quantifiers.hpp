@@ -21,6 +21,7 @@ struct Grounded {
     vector<Atom> atoms;   // only those that matter, with other numbers
     vector<int> original; // what they are in the condition, or -1
     vector<Lin> rows, different; // as from relevant()
+    vector<RealFact> reals;      // as from relevant_facts()
     Accesses elements;
     vector<Facts> never;  // the facts of one of these never hold together
     vector<Lin> empty;    // <= 0 if the ranges of all universal facts are empty

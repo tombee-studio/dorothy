@@ -1,5 +1,6 @@
 /* Copyright 2027(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/quantifiers.hpp"
+#include "../include/real_prover.hpp"
 
 #include <algorithm>
 
@@ -18,7 +19,7 @@ vector<size_t> reached_universals(const Condition &c, std::set<int> &ids, std::s
     vector<Lin> unused;
     for (bool grown = true; grown;) {
         const size_t before = ids.size() + memories.size();
-        relevant(c, ids, unused, unused);
+        relevant_facts(c, ids, unused, unused);
         if (c.known.elements) for (auto &access : *c.known.elements) {
             bool touches = memories.count(access.memory) > 0;
             for (auto l : parts_of(access)) for (auto &term : l->terms) touches = touches || ids.count(term.first);
@@ -251,7 +252,7 @@ public:
             }
         }
 
-        relevant(c, ids, out.rows, out.different);
+        out.reals = relevant_facts(c, ids, out.rows, out.different);
         for (int i = 0; i < (int)added.size(); ++i) {
             ids.insert(kNew + i);
             auto &a = added[i];
@@ -264,8 +265,13 @@ public:
             out.atoms.push_back(atom_at(id));
             out.original.push_back(id < kNew ? id : -1);
             for (int &factor : out.atoms.back().factors) factor = numbers.at(factor);
+            Real &real = out.atoms.back().real; // what it is made of comes before it as well
+            if (real.a >= 0) real.a = numbers.at(real.a);
+            if (real.b >= 0) real.b = numbers.at(real.b);
+            real.integer = renumbered(real.integer);
         }
         renumber(out.rows); renumber(out.different); renumber(out.empty);
+        for (auto &fact : out.reals) { fact.a = numbers.at(fact.a); fact.b = numbers.at(fact.b); }
         for (auto &facts : out.never) { renumber(facts.le); renumber(facts.ne); }
         if (c.range) { out.range = c.range; out.range->e = renumbered(c.range->e); }
         auto put = [&](ElementAccess access) {

@@ -1,6 +1,7 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/linear_prover.hpp"
 #include "../include/quantifiers.hpp"
+#include "../include/real_prover.hpp"
 
 #include <algorithm>
 
@@ -349,7 +350,7 @@ static Answer exceeds(const Condition &c, bool below, std::set<int> &ids, Model 
     return UNSURE;
 }
 
-static Verdict without_universals(const Condition &c) {
+static Verdict prove_integers(const Condition &c) {
     if (c.range) {
         Verdict found;
         found.kind = Verdict::PROVED;
@@ -440,6 +441,8 @@ static Verdict with_universals(const Condition &c, const Verdict &plain) {
     if (plain.kind == Verdict::VIOLATED) v.reason = "it depends on a 'forall' or 'exists' that the compiler cannot decide";
     const auto rows = g.rows;
     bool proved = use_certain(g);
+    // What is known about all numbers of a range may be about an integer that became a floating-point number.
+    if (proved && !g.reals.empty() && impossible(g.atoms, g.reals, g.rows, g.different)) proved = false; // the facts are impossible
     if (proved) {
         for (auto &question : questions) {
             auto more = g.rows;
@@ -473,6 +476,24 @@ static Verdict with_universals(const Condition &c, const Verdict &plain) {
         return v;
     }
     return v;
+}
+
+// Without the universal facts.
+static Verdict without_universals(const Condition &c) {
+    if (!about_reals(c)) return prove_integers(c);
+    auto ids = atoms_about(c);
+    vector<Lin> rows, different;
+    const auto reals = relevant_reals(c, ids, rows, different);
+    Verdict found;
+    found.kind = Verdict::PROVED;
+    if (impossible(c.atoms, reals, rows, different)) return found;
+    found = prove_integers(c);
+    if (found.kind != Verdict::VIOLATED) return found;
+    // The example says nothing about the floating-point numbers.
+    found.kind = Verdict::UNPROVED;
+    found.example.clear();
+    found.reason = "it uses floating-point numbers";
+    return found;
 }
 
 Verdict LinearProver::prove(const Condition &c) const {

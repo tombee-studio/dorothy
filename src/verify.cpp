@@ -10,11 +10,15 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <numeric>
 #include <tuple>
 
 #include "../include/condition.hpp"
 #include "../include/linear_prover.hpp"
+#include "../include/real_prover.hpp"
 
 using namespace linear;
 using namespace proof;
@@ -149,6 +153,8 @@ const size_t kMostWork = 60000; // for one method; well under a second
 const size_t kMostInference = 30000; // the same, for relations between variables
 const size_t kMostRelated = 12; // variables of one loop
 const char *const kUnclear = "it depends on a contract with several cases";
+const char *const kFloating = "it uses floating-point numbers";
+const int kMostCalculations = 16; // in one floating-point number; Z3 could not tell anything about more
 const int kExactRounds = 3; // see follow_exactly()
 const size_t kMostAccesses = 24; // elements of arrays that a state remembers
 const size_t kMostCompared = 6;  // of those, how many one access is compared with by asking the prover
@@ -160,7 +166,7 @@ const long long kLiteral = 1LL << 50;   // ids of the contents of strings
 
 struct Value {
     Lin e;                         // the number, or the id of what is referred to; null is 0
-    VarType base = VarType::LONG;
+    VarType base = VarType::LONG;  // INFERRED: a number that may be an integer or not, such as the result of a C function
     string type;                   // class, trait or struct
     string prefix;                 // STRUCT: the path inside object `e`, such as "pos."
     string holder;                 // STRUCT: the class of object `e`, or ""
@@ -236,6 +242,7 @@ class Verifier {
     mutable vector<Atom> atoms;
     mutable vector<Role> roles; // of the atoms
     mutable map<vector<int>, int> products; // the atoms that are products, by factors
+    map<std::tuple<int, bool, uint64_t, int, int, Lin>, int> reals; // floating-point atoms, by what they are made of
     map<string, long long> literals;
     long long objects = kNewObject;
     map<string, const Function *> functions;
@@ -253,7 +260,7 @@ class Verifier {
     vector<Site> sites;
     mutable int relied = 0; // State::overflow where a clause was proved or a path was left out
     string statement;      // the location of the one that is executed
-    map<string, VarType> narrow; // the units that return an int or char
+    map<string, VarType> narrow; // the units that return an int, a char or a floating-point number
     bool relating = false, simple = false; // what loop_invariants() looks for in inner loops
     bool loops = false;    // the unit has a loop
     std::set<string> following; // the methods being followed
@@ -366,7 +373,8 @@ class Verifier {
             high = tag.empty() && base != VarType::STRING ? kNewObject - 1 : kNoHigh;
         }
         if (base == VarType::STRUCT) v.e = number(objects++);
-        else v.e = atom(new_atom(is_float_value(v) ? "it uses floating-point numbers" : tag, low, high));
+        else v.e = atom(new_atom(is_float_value(v) ? kFloating : tag, low, high));
+        if (is_float_value(v)) atoms.back().real.kind = Real::ANY;
         return v;
     }
     Value unknown(const TypeInfo &t, const string &tag) {
@@ -380,6 +388,107 @@ class Verifier {
         return t;
     }
     static Value integer(const Lin &e) { Value v; v.e = e; return v; }
+
+    // ----- Floating-point numbers -----
+    //
+    // The value of one is always a single atom, whose Atom::real tells how it is
+    // made. The same calculation with the same operands is the same atom.
+
+    int real_atom(const Real &r) {
+        uint64_t bits;
+        std::memcpy(&bits, &r.value, sizeof(bits));
+        auto known = reals.insert({{(int)r.kind, r.single, bits, r.a, r.b, r.integer}, 0});
+        if (!known.second) return known.first->second;
+        const int id = known.first->second = new_atom(kFloating, kNoLow, kNoHigh);
+        atoms[id].real = r;
+        return id;
+    }
+    int real_constant(double value) {
+        Real r;
+        r.kind = Real::CONSTANT; r.value = value;
+        return real_atom(r);
+    }
+    static Value real_value(int id, VarType type = VarType::DOUBLE, int overflow = 0) {
+        Value v;
+        v.base = type; v.e = atom(id); v.overflow = overflow;
+        return v;
+    }
+    // One that is certainly rounded to `float` if its type is that. Memory that a
+    // pointer may refer to can hold any `double` in the VM.
+    Value rounded_unknown(Value v) {
+        if (v.base == VarType::FLOAT) atoms[v.e.terms.begin()->first].real.single = true;
+        return v;
+    }
+    int rounded(int id) { // to `float`
+        const Real &from = atoms[id].real;
+        if (from.kind == Real::CONSTANT) return real_constant((double)(float)from.value);
+        if (from.kind == Real::ROUNDED || from.single) return id;
+        Real r;
+        r.kind = Real::ROUNDED; r.a = id; r.size = from.size;
+        return real_atom(r);
+    }
+    // The atom for a number, which is converted if it is an integer. Returns -1
+    // for something that is no number.
+    int real_of(const Value &v, bool single = false) {
+        if (is_float_value(v)) { const int id = v.e.terms.begin()->first; return single ? rounded(id) : id; }
+        if (is_reference(v.base) || v.base == VarType::STRUCT) return -1;
+        if (v.base == VarType::INFERRED) return real_of(unknown(VarType::DOUBLE, "", false, ""), single);
+        if (v.e.is_constant()) return real_constant(single ? (double)(float)v.e.constant : (double)v.e.constant);
+        Real r;
+        r.kind = Real::INTEGER; r.single = single; r.integer = v.e;
+        return real_atom(r);
+    }
+    // The result of arithmetic where at least one operand is a floating-point number.
+    Value calculated(const Expression *e, const Value &x, const Value &y) {
+        const int a = real_of(x), b = real_of(y);
+        Real r;
+        r.kind = dynamic_cast<const AddExp *>(e) ? Real::ADD : dynamic_cast<const SubExp *>(e) ? Real::SUB :
+                 dynamic_cast<const MulExp *>(e) ? Real::MUL : dynamic_cast<const DivExp *>(e) ? Real::DIV : Real::ANY;
+        const int size = a < 0 || b < 0 ? 0 : atoms[a].real.size + atoms[b].real.size + 1;
+        if (a < 0 || b < 0 || r.kind == Real::ANY || size > kMostCalculations) return unknown(VarType::DOUBLE, "", false, "");
+        const int overflow = x.overflow ? x.overflow : y.overflow;
+        if (atoms[a].real.kind == Real::CONSTANT && atoms[b].real.kind == Real::CONSTANT) {
+            const double m = atoms[a].real.value, n = atoms[b].real.value;
+            return real_value(real_constant(r.kind == Real::ADD ? m + n : r.kind == Real::SUB ? m - n : r.kind == Real::MUL ? m * n : m / n),
+                              VarType::DOUBLE, overflow);
+        }
+        r.a = a; r.b = b; r.size = size;
+        return real_value(real_atom(r), VarType::DOUBLE, overflow);
+    }
+    // A floating-point number that is stored as an integer, or the opposite, or `double` as `float`.
+    Value converted_real(const Value &v, const TypeInfo &t) {
+        if (!is_float_type(t.base_type)) { // what does not fit has no defined value
+            Value n = unknown(t, kFloating);
+            if (n.base == VarType::LONG) n.base = VarType::INFERRED;
+            return n;
+        }
+        const int id = real_of(v, t.base_type == VarType::FLOAT);
+        return id < 0 ? unknown(t, kFloating) : real_value(id, t.base_type, v.overflow);
+    }
+    // The value of an assignment to memory that is not followed.
+    Value stored(const Value &v, TypeInfo t) {
+        if (!is_float_value(v) && !is_float_type(t.base_type)) return v;
+        if (is_float_type(t.base_type)) t.base_type = VarType::DOUBLE; // any value of a `float` is one
+        return converted_real(unknown(VarType::DOUBLE, "", false, ""), t);
+    }
+    // Follows a comparison with a floating-point number. `op` is as in split().
+    void split_real(const State &s, const Value &a, const Value &b, int op, States &yes, States &no) {
+        const int x = real_of(a), y = real_of(b);
+        for (bool holds : {true, false}) {
+            State state = s;
+            blur(state, kFloating); // what is found here is never certain
+            rely(state, a); rely(state, b);
+            const auto kind = op == 3 ? RealFact::LT : op == 4 ? RealFact::LE : RealFact::EQ;
+            if (x >= 0 && y >= 0 && !assume_real(state, {kind, x, y, holds != (op == 2)})) continue;
+            (holds ? yes : no).push_back(state);
+        }
+    }
+    bool assume_real(State &s, const RealFact &fact) const {
+        if (std::find(s.reals.begin(), s.reals.end(), fact) != s.reals.end()) return true;
+        s.reals.push_back(fact);
+        return possible(s, combine(atom(fact.a), atom(fact.b), 1)) || left_out(s);
+    }
+
     // What the variable `name` of the unit holds. Writes through pointers are
     // not followed, so one whose address is taken anywhere in the unit has
     // another unknown value each time it is read.
@@ -580,8 +689,7 @@ class Verifier {
     }
     // A value stored in a variable or field of a type, or returned as one.
     Value converted(State &s, Value v, const TypeInfo &t, const Expression *from = nullptr) {
-        if (is_float_value(v) != (t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE))
-            return unknown(t, "it uses floating-point numbers");
+        if (is_float_value(v) || is_float_type(t.base_type)) return converted_real(v, t);
         if (t.base_type == VarType::INT || t.base_type == VarType::CHAR) {
             string tag;
             for (auto &term : v.e.terms) if (tag.empty() && !s.replaced_.count(term.first)) tag = atoms[term.first].tag;
@@ -1015,13 +1123,8 @@ class Verifier {
     }
     // `op` is one of the operators of branch().
     void split(const State &s, const Value &a, const Value &b, int op, States &yes, States &no) {
+        if (is_float_value(a) || is_float_value(b)) return split_real(s, a, b, op, yes, no);
         State t = s, f = s;
-        if (is_float_value(a) || is_float_value(b)) {
-            blur(t, "it uses floating-point numbers");
-            blur(f, "it uses floating-point numbers");
-            yes.push_back(t); no.push_back(f);
-            return;
-        }
         rely(t, a); rely(t, b);
         f.overflow = t.overflow;
         Lin d = combine(a.e, b.e, -1);
@@ -1063,7 +1166,7 @@ class Verifier {
             rely(state, lows[i]); rely(state, highs[i].second);
             // `all`: the body has the same result for all numbers. `some`: it does not for one of them.
             States all, some;
-            if (!expanded(q, state, lows[i].e, highs[i].second.e, all, some)) general(q, state, lows[i].e, highs[i].second.e, all, some);
+            if (!expanded(q, state, lows[i].e, highs[i].second.e, all, some) && !constant(q, state, lows[i].e, highs[i].second.e, all, some)) general(q, state, lows[i].e, highs[i].second.e, all, some);
             for (auto &end : all) { end.vars.erase(q->id); (q->all ? yes : no).push_back(end); }
             for (auto &end : some) (q->all ? no : yes).push_back(end); // with the number, for the message
         }
@@ -1091,6 +1194,16 @@ class Verifier {
             return false;
         }
         all = now; some = decided;
+        return true;
+    }
+    // The body is the same for all numbers, so it only matters whether there is one.
+    bool constant(const QuantifierExp *q, const State &s, const Lin &low, const Lin &high, States &all, States &some) {
+        if (uses_bound(q->getBody())) return false;
+        State none = s, any = s;
+        if (assume_le(none, combine(high, low, -1))) all.push_back(none);
+        if (!assume_le(any, combine(combine(low, high, -1), number(1), 1))) return true;
+        any.vars[q->id] = integer(low);
+        branch(q->getBody(), any, q->all ? all : some, q->all ? some : all);
         return true;
     }
     void general(const QuantifierExp *q, State s, const Lin &low, const Lin &high, States &all, States &some) {
@@ -1121,10 +1234,18 @@ class Verifier {
         s.universals.push_back(known);
         all.push_back(s);
     }
+    // Whether the value may be another one for each number of a quantifier. children()
+    // does not have the parts of all expressions, so the others may.
     static bool uses_bound(const Expression *e) {
+        if (!e) return false;
         if (auto x = dynamic_cast<const Variable *>(e)) return QuantifierExp::binds(x->getVarName());
-        for (auto child : e->children()) if (child && uses_bound(child)) return true;
-        return false;
+        if (auto x = dynamic_cast<const ArrayIndex *>(e)) return uses_bound(x->getPointer()) || uses_bound(x->getIndex());
+        if (auto x = dynamic_cast<const MemberAccess *>(e)) return uses_bound(x->getObject());
+        if (dynamic_cast<const IntExp *>(e) || dynamic_cast<const FloatExp *>(e) || dynamic_cast<const StringExp *>(e) ||
+            dynamic_cast<const NullExp *>(e) || dynamic_cast<const ThisExpr *>(e)) return false;
+        const auto children = e->children();
+        for (auto child : children) if (uses_bound(child)) return true;
+        return children.empty();
     }
     // Fields and lengths in the body that are the same for all numbers get their
     // values here, so that the body only has to do with values that are there.
@@ -1193,7 +1314,8 @@ class Verifier {
     // The facts of `state` that `s` does not have. Returns false if they may hold
     // although the body does not have the other result.
     bool written_down(const State &s, const State &state, const Universal &fact, Universal::Case &out) const {
-        if (!state.vague.empty() || !state.universals.empty() || state.le.size() < s.le.size() || state.ne.size() < s.ne.size()) return false;
+        // Nothing is written down about floating-point numbers, as they may be others for each number.
+        if (!state.vague.empty() || state.reals.size() != s.reals.size() || !state.universals.empty() || state.le.size() < s.le.size() || state.ne.size() < s.ne.size()) return false;
         // substitute() keeps the order. The other facts are still true.
         out.le.assign(state.le.begin() + s.le.size(), state.le.end());
         out.ne.assign(state.ne.begin() + s.ne.size(), state.ne.end());
@@ -1242,6 +1364,7 @@ class Verifier {
         for (auto &y : yes) certain = certain && y.doubt == s.doubt;
         auto add_universals = [&](const State &y, std::set<int> &ids) {
             for (size_t i = s.universals.size(); i < y.universals.size(); ++i) ids.insert(y.universals[i].fact->outer.begin(), y.universals[i].fact->outer.end());
+            for (size_t i = s.reals.size(); i < y.reals.size(); ++i) { add_parts(atoms, y.reals[i].a, ids); add_parts(atoms, y.reals[i].b, ids); }
         };
         if (yes.size() == 1) yes[0].doubt = s.doubt; // it is a fact, not a choice
         else if (exact && !certain) {
@@ -1357,7 +1480,7 @@ class Verifier {
             v.base = VarType::STRING;
             return {{s, v}};
         }
-        if (dynamic_cast<const FloatExp *>(e)) return {{s, unknown(VarType::DOUBLE, "", false, "")}};
+        if (auto x = dynamic_cast<const FloatExp *>(e)) return {{s, real_value(real_constant(x->getValue()))}};
         if (dynamic_cast<const ThisExpr *>(e)) return {{s, s.vars.at("this")}};
         if (auto x = dynamic_cast<const Variable *>(e)) {
             auto it = s.vars.find(x->getVarName());
@@ -1371,7 +1494,7 @@ class Verifier {
                 return {{s, v}};
             }
             keep_function(x->getVarName());
-            return {{s, unknown(VarType::LONG, "", true, "'" + x->getVarName() + "' is not known")}};
+            return {{s, unknown(VarType::INFERRED, "", true, "'" + x->getVarName() + "' is not known")}};
         }
         if (auto x = dynamic_cast<const Address *>(e)) {
             auto target = x->children()[0];
@@ -1487,14 +1610,19 @@ class Verifier {
         const bool divides = dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e);
         const bool alone = divides && read_once(children[0], s);
         for (size_t i = 0; i < rights.size(); ++i) {
+            const size_t before = out.size();
+            const bool inferred = lefts[i].base == VarType::INFERRED || rights[i].second.base == VarType::INFERRED;
             if (alone && !is_float_value(lefts[i]) && !is_reference(lefts[i].base)) {
                 Lin divisor = settled(rights[i].first, rights[i].second.e);
                 if (divisor.is_constant() && divisor.constant > 0) {
                     out.push_back({rights[i].first, quotient(dynamic_cast<const ModExp *>(e), lefts[i].e, divisor.constant)});
+                    if (inferred) out.back().second.base = VarType::INFERRED;
                     continue;
                 }
             }
             operate(e, rights[i].first, lefts[i], rights[i].second, out);
+            for (size_t j = before; inferred && j < out.size(); ++j)
+                if (out[j].second.base == VarType::LONG) out[j].second.base = VarType::INFERRED;
         }
         return out;
     }
@@ -1537,7 +1665,7 @@ class Verifier {
         return id;
     }
     void operate(const Expression *e, State s, const Value &a, const Value &b, Results &out) {
-        if (is_float_value(a) || is_float_value(b)) return out.push_back({s, unknown(VarType::DOUBLE, "", false, "")});
+        if (is_float_value(a) || is_float_value(b)) return out.push_back({s, calculated(e, a, b)});
         if (is_reference(a.base) || is_reference(b.base)) {
             bool text = a.base == VarType::STRING || b.base == VarType::STRING;
             return out.push_back({s, unknown(text ? VarType::STRING : VarType::POINTER, "", !text,
@@ -1635,13 +1763,17 @@ class Verifier {
                         write_element(r.first, array, r.second[1], r.second[2], array.info.get_element_type(), x->getExpr());
                     else if (!r.first.heap.count(size_of(array))) // a pointer, maybe to an element
                         forget_elements(r.first, "it depends on a pointer");
-                    out.push_back({r.first, r.second[2]});
+                    TypeInfo t;
+                    if (array.base == VarType::ARRAY) t = array.info.get_element_type();
+                    else if (index->getPointee()) t = *index->getPointee();
+                    out.push_back({r.first, stored(r.second[2], t)});
                 }
             return out;
         }
         vector<Value> unused;
         out = eval_both(target, x->getExpr(), s, unused); // a pointer
-        if (dynamic_cast<const Access *>(target)) for (auto &r : out) blur(r.first, "it depends on a pointer");
+        if (auto access = dynamic_cast<const Access *>(target))
+            for (auto &r : out) { blur(r.first, "it depends on a pointer"); r.second = stored(r.second, access->getPointee()); }
         for (auto &r : out) forget_elements(r.first, "it depends on a pointer");
         return out;
     }
@@ -1747,7 +1879,7 @@ class Verifier {
                 for (auto &u : units) w.add(written(u));
                 string text = "'" + name + "'";
                 forget(before, w, self, text + " may change a value and its contract does not say how");
-                Value result = unknown(type, "the contract of " + text + " does not say enough about its result");
+                Value result = rounded_unknown(unknown(type, "the contract of " + text + " does not say enough about its result"));
                 before.vars["result$"] = result;
                 States after{before};
                 auto inside = [&](const vector<ContractSt *> &clauses) {
@@ -1787,7 +1919,7 @@ class Verifier {
             if (it == functions.end() || it->second->isImport()) {
                 const string tag = "it depends on the C function '" + x->getId() + "'";
                 forget_elements(r.first, tag); // it may have a pointer to one
-                out.push_back({r.first, unknown(VarType::LONG, "", true, tag)});
+                out.push_back({r.first, unknown(VarType::INFERRED, "", true, tag)});
                 continue;
             }
             auto f = it->second;
@@ -1906,7 +2038,7 @@ class Verifier {
         for (auto &f : *fields_of(object.type)) {
             if (f.type == VarType::STRUCT) { clear_fields(s, read_field(s, object, f.name)); continue; }
             auto t = field_type(f);
-            Value v = t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE ? unknown(t, "") : integer(number(0));
+            Value v = is_float_type(t.base_type) ? real_value(real_constant(0)) : integer(number(0));
             v.base = t.base_type; v.type = t.type_name; v.info = t;
             s.heap[slot_of(object, f.name)] = v;
         }
@@ -1946,6 +2078,7 @@ class Verifier {
     static void add_path(Condition &c, const State &s) {
         auto add = [&](const Lin &l) { for (auto &term : l.terms) c.subject.insert(term.first); };
         for (auto list : {&s.le, &s.ne}) for (auto &l : *list) add(l);
+        for (auto &fact : s.reals) { c.subject.insert(fact.a); c.subject.insert(fact.b); }
         if (s.elements) for (auto &access : *s.elements) for (auto l : {&access.array, &access.index, &access.value}) add(*l);
         for (auto &known : s.universals) c.subject.insert(known.fact->outer.begin(), known.fact->outer.end());
     }
@@ -1966,6 +2099,13 @@ class Verifier {
         }
         if (!doubt.empty()) c.doubt = doubt;
         return conclude(c, v);
+    }
+    // Whether calculations with floating-point numbers make the path impossible.
+    bool never_taken(const State &s) const {
+        if (s.reals.empty()) return false;
+        Condition path = condition(s);
+        add_path(path, s);
+        return prover.prove(path).kind == Verdict::PROVED;
     }
     static Diagnostic diagnostic(const Origin &origin) {
         Diagnostic d;
@@ -2018,7 +2158,7 @@ class Verifier {
             try { r = eval(v.exp, failing); } catch (const TooComplex &) {}
             quiet--;
             if (r.size() != 1) continue;
-            collect(r[0].second.e, c.shown);
+            if (!is_float_value(r[0].second)) collect(r[0].second.e, c.shown);
             values.push_back({v.text, r[0].second});
         }
         std::set<Lin> known(before.le.begin(), before.le.end());
@@ -2029,6 +2169,8 @@ class Verifier {
             }
         for (size_t i = before.universals.size(); i < failing.universals.size(); ++i)
             c.subject.insert(failing.universals[i].fact->outer.begin(), failing.universals[i].fact->outer.end());
+        for (auto &fact : failing.reals)
+            if (std::find(before.reals.begin(), before.reals.end(), fact) == before.reals.end()) { c.subject.insert(fact.a); c.subject.insert(fact.b); }
         describe(c, before);
         c.vague = failing.vague;
         // What the clause itself assumed about an unknown value is no knowledge, so `replaced` is of `before`.
@@ -2038,7 +2180,7 @@ class Verifier {
         const string related = caller ? clause->location : clause->related;
         if (!related.empty()) c.origin.related.push_back(related);
         const auto verdict = concluded(c, failing, prover.prove(c), &doubted);
-        if (verdict.kind == Verdict::PROVED) return;
+        if (verdict.kind == Verdict::PROVED || never_taken(failing)) return;
         keep(clause);
         if (strict) return blame(c, clause, verdict.involved);
 
@@ -2240,7 +2382,7 @@ class Verifier {
             if (!initialized) {
                 Value v = integer(number(0));
                 if (dynamic_cast<const DeclArrayVar *>(d)) v = unknown(VarType::POINTER, "", false, "the elements of arrays are not followed");
-                else if (t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE) v = unknown(t, "");
+                else if (is_float_type(t.base_type)) v = real_value(real_constant(0));
                 v.base = dynamic_cast<const DeclArrayVar *>(d) ? VarType::POINTER : t.base_type;
                 auto array = dynamic_cast<const DeclArrayVar *>(d);
                 s.vars[d->getId()] = array ? v : local(d->getId(), v); // no pointer changes where an array is
@@ -2254,6 +2396,7 @@ class Verifier {
                 if (t.base_type != VarType::INFERRED) v = converted(r.first, v, t, initialized->getInit());
                 else if (v.base == VarType::STRUCT) v = copied(r.first, v);
                 else if (v.base == VarType::INT || v.base == VarType::CHAR) v.base = VarType::LONG;
+                else if (v.base == VarType::FLOAT) v.base = VarType::DOUBLE;
                 r.first.vars[d->getId()] = local(d->getId(), v);
                 out.push_back(r.first);
             }
@@ -2277,6 +2420,8 @@ class Verifier {
                     TypeInfo t;
                     t.base_type = type->second;
                     r.second = converted(r.first, r.second, t, x->getExpr());
+                } else if (is_float_value(r.second)) { // it becomes an integer
+                    r.second = unknown(VarType::INFERRED, "", false, kFloating);
                 }
                 r.first.result = r.second.base == VarType::STRUCT ? copied(r.first, r.second) : r.second;
                 r.first.returned = true;
@@ -2908,7 +3053,7 @@ class Verifier {
                 s.vars["this"] = s.entry["this"] = self;
             }
             for (auto p : body.second) {
-                Value v = unknown(declared(p), "");
+                Value v = rounded_unknown(unknown(declared(p), ""));
                 s.vars[p->getId()] = s.entry[p->getId()] = v;
             }
             States states{s};
@@ -3392,7 +3537,7 @@ public:
             if (f->isImport() || f->generated) continue;
             const string name = f->label.empty() ? source_name(f->getName()) : f->getName();
             bodies[name] = {f->getBody(), f->getArgs()};
-            if (f->getRetType() == VarType::INT || f->getRetType() == VarType::CHAR) narrow[name] = f->getRetType();
+            if (f->getRetType() == VarType::INT || f->getRetType() == VarType::CHAR || is_float_type(f->getRetType())) narrow[name] = f->getRetType();
             if (!f->label.empty()) labels[f->getName()] = "example \"" + f->label + "\"";
         }
         for (auto &entry : g_class_defs) {
@@ -3402,7 +3547,7 @@ public:
                 if (m.second->class_name == c.name && !m.second->generated && m.second->body) {
                     const string name = c.name + "." + source_name(m.first);
                     bodies[name] = {m.second->body, m.second->params};
-                    if (m.second->ret_type == VarType::INT || m.second->ret_type == VarType::CHAR) narrow[name] = m.second->ret_type;
+                    if (m.second->ret_type == VarType::INT || m.second->ret_type == VarType::CHAR || is_float_type(m.second->ret_type)) narrow[name] = m.second->ret_type;
                 }
         }
         for (auto &fact : in.record.code)
