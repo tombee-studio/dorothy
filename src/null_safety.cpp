@@ -11,7 +11,7 @@ vector<Expression *> parts_of(const Expression *e) {
         return parts;
     }
     if (auto init = dynamic_cast<const ClassInit *>(e)) return init->getArgs();
-    if (auto init = dynamic_cast<const StructInit *>(e)) return init->getArgs();
+    if (auto init = dynamic_cast<const StructInit *>(e)) return init->getValues();
     if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) return literal->getElements();
     if (auto index = dynamic_cast<const ArrayIndex *>(e)) return {index->getPointer(), index->getIndex()};
     return e->children();
@@ -170,21 +170,28 @@ class NullChecker {
         if (auto a = dynamic_cast<const Assign *>(e)) return in_element(a->getLeftSide());
         return dynamic_cast<const ArrayIndex *>(e);
     }
-    // A struct in an array has no value of its own: it is copied, or one of its fields is used.
-    void not_struct_element(const Expression *e, const Value &v, const string &where) const {
-        if (v.type.base_type == VarType::STRUCT && in_element(e))
+    // A struct is copied, or one of its fields is used. It cannot be the operand of anything else.
+    void not_struct(const Expression *e, const Value &v, const string &where) const {
+        if (v.type.base_type != VarType::STRUCT) return;
+        if (in_element(e))
             type_error("struct.element", "struct " + v.type.type_name + " in an array cannot be used as " + where +
                        "; copy it to a variable, or use its fields");
+        type_error("struct.type", "struct " + v.type.type_name + " cannot be used as " + where);
     }
     void copied(const Expression *e, const Value &v, const string &where) const {
-        if (dynamic_cast<const Assign *>(e)) not_struct_element(e, v, where);
+        if (dynamic_cast<const Assign *>(e)) not_struct(e, v, where);
+    }
+    // The fields and methods of a struct belong to a variable, a field or an array element.
+    void stored_struct(const Expression *e, const Value &v) const {
+        if (v.type.base_type == VarType::STRUCT &&
+            (dynamic_cast<const CallFuncExp *>(e) || dynamic_cast<const CallMethodExp *>(e) ||
+             dynamic_cast<const StructInit *>(e) || dynamic_cast<const Assign *>(e)))
+            type_error("struct.type", "this value of struct " + v.type.type_name +
+                       " is not stored; copy it to a variable to use its fields and methods");
     }
     void stored(const Expression *e, const Value &v, const TypeInfo &element, const string &where) const {
         compatible(v, element, where);
-        if (element.base_type != VarType::STRUCT) return;
-        if (v.type.base_type != VarType::STRUCT)
-            type_error("struct.type", "expected struct " + element.type_name + " as " + where);
-        if (dynamic_cast<const Assign *>(e) || dynamic_cast<const CallMethodExp *>(e))
+        if (element.base_type == VarType::STRUCT && dynamic_cast<const Assign *>(e))
             type_error("struct.element", "this struct value cannot be stored in an array; copy it to a variable first");
     }
     void compatible(const Value &v, const TypeInfo &target, const string &where) const {
@@ -195,6 +202,8 @@ class NullChecker {
                        (target.base_type == VarType::STRUCT ? ", which is struct " + target.type_name : ""));
         if (!reference(target.base_type)) {
             if (v.null_literal) error("null cannot be used as " + where);
+            if (target.base_type == VarType::STRUCT && v.type.base_type != VarType::STRUCT)
+                type_error("struct.type", "expected struct " + target.type_name + " as " + where);
             if (reference(v.type.base_type)) demand(v, where);
             return;
         }
@@ -233,6 +242,7 @@ class NullChecker {
         else if (auto parent = dynamic_cast<MemberAccess *>(m->getObject())) obj = member(parent, f, false);
         else obj = expr(m->getObject(), f);
         demand(obj, "receiver of ." + m->getMember());
+        stored_struct(m->getObject(), obj);
         if (obj.type.base_type == VarType::ARRAY && m->getMember() == "length") return {type(VarType::LONG)};
         auto info = field(obj.type, m->getMember());
         if (!info) {
@@ -250,7 +260,7 @@ class NullChecker {
         return {t, !t.is_nullable || (!key.empty() && f.fields.count(key))};
     }
     void arguments(const vector<Expression *> &args, const vector<DeclVar *> &params,
-                   Flow &f, const string &callee, bool copies_structs = false) {
+                   Flow &f, const string &callee) {
         if (args.size() != params.size()) error("incorrect argument count for " + callee);
         for (size_t i = 0; i < args.size(); ++i) {
             if (i < params.size()) {
@@ -258,8 +268,7 @@ class NullChecker {
                 auto v = expr(args[i], f, &t);
                 string where = "argument '" + params[i]->getId() + "' to " + callee;
                 compatible(v, t, where);
-                if (copies_structs) copied(args[i], v, where);
-                else not_struct_element(args[i], v, where);
+                copied(args[i], v, where);
             } else expr(args[i], f);
         }
     }
@@ -267,6 +276,28 @@ class NullChecker {
                         Flow &f, const string &callee) {
         if (ctor) arguments(args, ctor->param_decls, f, callee);
         else for (auto arg : args) expr(arg, f);
+    }
+    // `P(x=1)` sets fields of a struct without a constructor. The others are 0 or null.
+    void field_arguments(const StructInit *init, Flow &f) {
+        const string &name = init->getStructName();
+        std::set<string> given;
+        for (auto &arg : init->getFieldArgs()) {
+            // Only the code of the type may set what an invariant uses.
+            if (g_struct_defs.at(name).constructor)
+                type_error("struct.field", "struct " + name + " has an invariant; give it a constructor to set its fields");
+            if (arg.first.empty())
+                type_error("struct.field", "struct " + name + " has no constructor; write its values as 'field=value'");
+            auto info = field(type(VarType::STRUCT, name), arg.first);
+            if (!info) type_error("struct.field", "struct " + name + " has no field '" + arg.first + "'");
+            if (!given.insert(arg.first).second)
+                type_error("struct.field", "field '" + arg.first + "' of struct " + name + " is given twice");
+            record(CodeFact::ACCESS_FIELD, name, arg.first);
+            auto t = field_type(*info);
+            auto v = expr(arg.second, f, &t);
+            string where = "field '" + arg.first + "' of " + name;
+            compatible(v, t, where);
+            copied(arg.second, v, where);
+        }
     }
     static const Binding *binding(const Expression *e, const Flow &f) {
         auto variable = dynamic_cast<const Variable *>(e);
@@ -292,7 +323,13 @@ class NullChecker {
             return variable->fixed_array ? type(VarType::LONG) : variable->type;
         if (dynamic_cast<const Variable *>(target)) return type(VarType::LONG);
         auto value = expr(target, f);
-        not_struct_element(target, value, "the operand of '&'");
+        not_struct(target, value, "the operand of '&'");
+        if (auto index = dynamic_cast<const ArrayIndex *>(target)) {
+            Flow copy = f;
+            if (expr(index->getPointer(), copy).type.base_type == VarType::ARRAY)
+                type_error("array.address", "the address of an element of a dynamic array cannot be taken, because the "
+                           "elements move when the array grows; copy the element to a variable, or use a fixed-size array");
+        }
         return value.type;
     }
     // A value read through a pointer. Memory is not tracked, so a pointer found
@@ -362,7 +399,7 @@ class NullChecker {
             if (auto m = dynamic_cast<MemberAccess *>(lhs)) target = member(m, f, true).type;
             else if (auto index = dynamic_cast<ArrayIndex *>(lhs)) {
                 auto arr = expr(index->getPointer(), f);
-                demand(arr, "array receiver"); not_struct_element(index->getIndex(), expr(index->getIndex(), f), "an index");
+                demand(arr, "array receiver"); not_struct(index->getIndex(), expr(index->getIndex(), f), "an index");
                 target = arr.type.get_element_type();
                 if (arr.type.base_type == VarType::POINTER) {
                     target = pointee(index->getPointer(), arr, f);
@@ -381,9 +418,7 @@ class NullChecker {
             if (dynamic_cast<ArrayIndex *>(lhs)) stored(a->getExpr(), value, target, "array element");
             else {
                 compatible(value, target, "assignment target");
-                if (target.base_type == VarType::STRUCT && (in_element(lhs) || in_element(a->getExpr())))
-                    type_error("struct.element", "a struct in an array cannot be assigned to or from a variable or field as a "
-                               "whole; declare a new variable, or assign each field");
+                copied(a->getExpr(), value, "the value of another assignment");
             }
             invalidate(f); // includes aliases of mutable field paths
             if (auto var = dynamic_cast<Variable *>(lhs)) {
@@ -417,7 +452,9 @@ class NullChecker {
             use(type(VarType::STRUCT, c->getStructName()));
             record(CodeFact::IMPURE, "", "creates an object");
             auto it = g_struct_defs.find(c->getStructName());
-            ctor_arguments(c->getArgs(), it == g_struct_defs.end() ? nullptr : it->second.constructor, f, c->getStructName());
+            auto constructor = it == g_struct_defs.end() ? nullptr : it->second.constructor;
+            if (constructor && !constructor->implicit) ctor_arguments(c->getArgs(), constructor, f, c->getStructName());
+            else field_arguments(c, f);
             invalidate(f);
             return {type(VarType::STRUCT, c->getStructName())};
         }
@@ -425,7 +462,7 @@ class NullChecker {
             record(CodeFact::USE_FUNCTION, "", c->getId());
             auto it = functions.find(c->getId());
             if (it != functions.end() && !it->second->isImport()) {
-                arguments(c->getArgs(), it->second->getArgs(), f, c->getId(), true);
+                arguments(c->getArgs(), it->second->getArgs(), f, c->getId());
                 invalidate(f);
                 auto fn = it->second;
                 TypeInfo t = fn->getReturnTypeInfo();
@@ -434,7 +471,7 @@ class NullChecker {
             }
             for (auto arg : c->getArgs()) {
                 auto v = expr(arg, f);
-                not_struct_element(arg, v, "argument to external function " + c->getId());
+                not_struct(arg, v, "argument to external function " + c->getId());
                 if (is_any(v.type))
                     type_error("any.c_argument", "'" + text(v.type) + "' cannot be passed to external function " + c->getId());
                 if (!v.null_literal && reference(v.type.base_type) && v.type.base_type != VarType::POINTER)
@@ -448,6 +485,7 @@ class NullChecker {
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);
             demand(obj, "receiver of method " + c->getMethodName());
+            stored_struct(c->getObject(), obj);
             if (obj.type.base_type != VarType::ARRAY)
                 record(CodeFact::CALL_METHOD, obj.type.type_name, c->getMethodName(), is_this(c->getObject()));
             if (obj.type.base_type == VarType::STRUCT)
@@ -465,7 +503,7 @@ class NullChecker {
                 for (auto arg : c->getArgs()) {
                     auto v = expr(arg, f, c->getMethodName() == "push" ? &element : nullptr);
                     if (c->getMethodName() == "push") stored(arg, v, element, "array element");
-                    else not_struct_element(arg, v, "argument to " + c->getMethodName());
+                    else not_struct(arg, v, "argument to " + c->getMethodName());
                 }
                 invalidate(f);
                 return {type(VarType::LONG)};
@@ -515,7 +553,7 @@ class NullChecker {
         }
         if (auto a = dynamic_cast<const ArrayIndex *>(e)) {
             auto array = expr(a->getPointer(), f);
-            demand(array, "array receiver"); not_struct_element(a->getIndex(), expr(a->getIndex(), f), "an index");
+            demand(array, "array receiver"); not_struct(a->getIndex(), expr(a->getIndex(), f), "an index");
             if (array.type.base_type == VarType::POINTER) {
                 auto t = pointee(a->getPointer(), array, f);
                 const_cast<ArrayIndex *>(a)->setPointee(t);
@@ -547,7 +585,7 @@ class NullChecker {
         bool real = false;
         for (size_t i = 0; i < children.size(); ++i) {
             auto value = expr(children[i], f);
-            not_struct_element(children[i], value, "an operand");
+            not_struct(children[i], value, "an operand");
             if (comparison && i && is_any(value.type)) check_any(left, value.type, "comparison");
             else if (comparison && i && is_any(left.type)) check_any(value, left.type, "comparison");
             if (!comparison && reference(value.type.base_type)) demand(value, "operand");
@@ -694,7 +732,7 @@ class NullChecker {
         Flow head = entry;
         for (;;) {
             Flow iteration = head;
-            not_struct_element(cond, expr(cond, iteration), "a condition");
+            not_struct(cond, expr(cond, iteration), "a condition");
             Flow exit = iteration;
             refine(cond, false, exit);
             refine(cond, true, iteration);
@@ -779,7 +817,7 @@ class NullChecker {
                 if (it->substr(0, it->find('.')) == decl->getId()) it = f.fields.erase(it); else ++it;
             f.vars[decl->getId()] = {t, nonnull, dynamic_cast<DeclArrayVar *>(decl) != nullptr};
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
-            not_struct_element(i->getCond(), expr(i->getCond(), f), "a condition");
+            not_struct(i->getCond(), expr(i->getCond(), f), "a condition");
             auto yes = f, no = f;
             refine(i->getCond(), true, yes); refine(i->getCond(), false, no);
             f = join(stmt(i->getTrueSt(), yes), stmt(i->getFalseSt(), no));
@@ -793,17 +831,18 @@ class NullChecker {
             if (constructor) initialized(f);
             else {
                 compatible(v, result, "return value");
-                if (owner.empty() || struct_constructor) copied(r->getExpr(), v, "a return value");
-                else not_struct_element(r->getExpr(), v, "the return value of a class method");
+                copied(r->getExpr(), v, "a return value");
             }
             f.live = false;
         } else if (auto e = dynamic_cast<const ExpressionSt *>(s)) {
             auto v = expr(e->getExpr(), f);
-            if (!dynamic_cast<const Assign *>(e->getExpr())) not_struct_element(e->getExpr(), v, "a statement");
+            if (!dynamic_cast<const Assign *>(e->getExpr()) && !dynamic_cast<const StructInit *>(e->getExpr()) &&
+                !dynamic_cast<const CallMethodExp *>(e->getExpr())) not_struct(e->getExpr(), v, "a statement");
         }
         else if (auto c = dynamic_cast<const CallMethodSt *>(s)) expr(c->getCall(), f);
         else if (auto c = dynamic_cast<const CallFuncSt *>(s)) {
-            CallFuncExp call(c->getId(), c->getArgs()); expr(&call, f);
+            CallFuncExp call(c->getId(), c->getArgs());
+            not_struct(&call, expr(&call, f), "a statement; store the result in a variable");
         }
         return f;
     }

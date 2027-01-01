@@ -548,3 +548,52 @@ TEST(CheckTest, StaticErrors) {
     EXPECT_TRUE(contains(check("", "example \"a\" { expect 1; } example \"a\" { expect 1; }").out, "error[example.duplicate]"));
     EXPECT_TRUE(contains(check("", "example \"a\" { return 1; }").out, "error[example.no_expect]"));
 }
+
+// ===== Structs as values =====
+
+TEST(StructValueTest, FieldArgumentsAreFollowed) {
+    const string types = "struct P { var x: int; var y: int; } struct R { var p: P; var n: int; }\n";
+    const string specs = "spec struct P { var x: int; var y: int; } spec struct R { var p: P; var n: int; }\n";
+    proved(specs + "spec func f(a: int) -> int { requires a > 0 && a < 9; ensures result == a + 3; }",
+           types + "func f(a: int) -> int { var x: int = 1; let p = P(y=a, x=x); let r = R(p=p, n=2); return r.p.x + r.p.y + r.n + p.x - x; }");
+    found(specs + "spec func f() -> int { ensures result == 1; }",
+          types + "func f() -> int { let p = P(y=2); return p.x; }", "error[contract.ensures]");
+    // The values of a loop are not written to a variable with the name of a field.
+    proved(specs + "spec func f() -> int { ensures result == 7; }",
+           types + "func f() -> int { var x: int = 7; var i: int = 0; while (i < 3) { let p = P(x=i); i = i + 1; } return x; }");
+    found("spec struct P { var x: int; } ", "struct P { var x: int; var y: int; } func main() -> int { let p = P(y=1); return p.x; }", "error[property.access]: main refers to P.y");
+}
+
+// Only the code of a type may set the fields that its invariant uses.
+TEST(StructValueTest, FieldArgumentsNeedAConstructorForAnInvariant) {
+    const string spec = "spec struct P { var x: int; invariant this.x >= 0; }", type = "struct P { var x: int; }\n";
+    proved(spec, type + "func main() -> int { let p = P(); return p.x; }");
+    found(spec, type + "func main() -> int { let p = P(x=0-1); return p.x; }", "main.dorothy:3:22: error[struct.field]");
+}
+
+TEST(StructValueTest, MethodsOfClasses) {
+    const string spec = "spec struct P { var x: int; constructor(x: int) { ensures this.x == x; } }\n"
+                        "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; ensures result.x == p.x + n; } }\n";
+    const string code = "struct P { var x: int; constructor(x: int) { this.x = x; } } class K { constructor() {} }\n";
+    const string good = "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n); return q; } }\n";
+    left_to_run_time(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "result.x == p.x + n");
+    proved(spec, code + good + "func main() -> int { let k = K(); let q = k.up(P(4), 1); return q.x; }");
+    const string use = "import \"stdlib.h\"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi(\"";
+    EXPECT_EQ(run(spec, code + good + use + "3\")); return q.x * 10 + p.x; }"), 74);
+    EXPECT_NE(run(spec, code + good + use + "0\")); return 0; }"), 0);
+}
+
+TEST(StructValueTest, AssignmentCopiesTheFields) {
+    const string spec = "spec struct P { var x: int; } spec class K { var p: P; }\n";
+    const string types = "struct P { var x: int; } class K { var p: P; }\n";
+    proved(spec + "spec func f(a: int) -> int { requires a > 0 && a < 9; writes {\n K.p\n P.x\n} ensures result == a + 1; }",
+           types + "func f(a: int) -> int { var p = P(x=a); var q = P(x=1); var k = K(); k.p = p; p = q; q.x = 5; return k.p.x + p.x; }");
+    found(spec + "spec func f() -> int { ensures result == 1; }",
+          types + "func f() -> int { var p = P(x=1); let q = P(x=2); p = q; return p.x; }", "error[contract.ensures]");
+    // A loop may have changed it.
+    found(spec + "spec func f() -> int { ensures result == 1; }",
+          types + "func f() -> int { var p = P(x=1); var i: int = 0; while (i < 3) { p = P(x=i); i = i + 1; } return p.x; }", "contract.");
+    // Only the type itself may replace a struct that its invariant uses.
+    found("spec struct P { var x: int; } spec class K { var p: P; invariant this.p.x >= 0; }",
+          types + "func main() -> int { var k = K(); k.p = P(x=0-1); return 0; }", "error[invariant.write]");
+}

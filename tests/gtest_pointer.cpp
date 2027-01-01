@@ -165,7 +165,7 @@ TEST(PointerTest, PointerDemoRunsOnTheVm) {
 
 // Runs `source` once for each primitive type, with @T replaced by the type and
 // @3, @5, ... by a literal of that type.
-static void pointer_each_type(const string &source, void (*run)(const string &, int) = pointer_both) {
+static void pointer_each_type(const string &source) {
     for (const string type : {"char", "int", "long", "float", "double"}) {
         SCOPED_TRACE(type);
         bool real = type == "float" || type == "double";
@@ -175,7 +175,7 @@ static void pointer_each_type(const string &source, void (*run)(const string &, 
             char c = source[++i];
             text += c == 'T' ? type : string(1, c) + (real ? ".0" : "");
         }
-        run(text, 42);
+        pointer_both(text, 42);
     }
 }
 
@@ -274,10 +274,44 @@ TEST(PointerDerefTest, ValuesAreCheckedAgainstThePointee) {
     EXPECT_THROW(pointer_parse("func main() -> int { var s: string = \"a\"; var p: pointer<string> = &s; *p = 1; return 0; }"), CompileError);
 }
 
-// ===== #220: the elements of a fixed array have the width and the kind of its element type =====
+// ===== #219: the elements of a dynamic array have no address =====
 
-// For programs that use a real element in a way the VM does not support yet.
-static void native_only(const string &source, int expected) { EXPECT_EQ(pointer_native(source), expected); }
+static string pointer_error(const string &source) {
+    try { pointer_ir(source); } catch (const CompileError &e) { return e.what(); }
+    return "";
+}
+static void expect_no_element_address(const string &before, const string &statement) {
+    string message = pointer_error(before + "\nfunc main() -> int {\n" + statement + "\nreturn 0; }");
+    EXPECT_EQ(message.compare(0, 2, "3:"), 0) << statement << "\n" << message;
+    EXPECT_NE(message.find("error[array.address]"), string::npos) << statement << "\n" << message;
+}
+TEST(DynamicArrayAddressTest, IsRejectedForEveryElementType) {
+    for (const string item : {"char 1", "int 1", "long 1", "float 1.5", "double 1.5", "string \"a\"", "pointer null", "Node Node()"}) {
+        string type = item.substr(0, item.find(' ')), value = item.substr(item.find(' ') + 1);
+        for (const string array : {"Array<" + type + ">", type + "[]"})
+            expect_no_element_address("class Node { var x: int; }", "var xs: " + array + " = [" + value + "]; var p = &xs[0];");
+    }
+}
+TEST(DynamicArrayAddressTest, IsRejectedForEveryIndexAndUse) {
+    for (const string use : {"var p: pointer<int> = &xs[1];", "var p: pointer = &xs[1];", "var p = &xs[3];", "var p = &xs[-1];",
+                             "*&xs[0] = 9;", "var x = *&xs[0];", "take(&xs[0]);", "var p = &(xs[0]);", "var ps: pointer[] = [&xs[0]];"})
+        expect_no_element_address("func take(p: pointer<int>) -> int { return 0; }", "var xs: Array<int> = [1, 2, 3]; " + use);
+}
+TEST(DynamicArrayAddressTest, IsRejectedForEveryArrayExpression) {
+    for (const string use : {"var p = &inferred[0];", "var p = &b.xs[0];", "var p = &s.xs[0];", "var p = &make()[0];",
+                             "var p = &nested[0][0];", "var q = &xs; var p = &(*q)[0];"})
+        expect_no_element_address("class Box { var xs: int[]; constructor() { this.xs = [1]; } } struct S { var xs: int[]; constructor() { this.xs = [1]; } } func make() -> int[] { return [1]; }",
+            "var xs: int[] = [1]; var inferred = [1]; var b = Box(); var s = S(); var nested: Array<Array<int> > = [[1]]; " + use);
+}
+TEST(DynamicArrayAddressTest, OtherAddressesStillWork) {
+    EXPECT_EQ(pointer_native("class Node { var x: int; constructor(x: int) { this.x = x; } } struct P { var x: int; var y: int; } "
+        "func main() -> int { var xs: int[] = [1, 2, 3]; var x = xs[1]; var p = &x; *p = 9; xs[1] = x; "
+        "if (xs[1] != 9) { return 1; } if (xs.length != 3) { return 2; } "
+        "var q = &xs; if ((*q)[2] != 3) { return 3; } var ns: Node[] = [Node(4)]; var r = &ns[0].x; *r = 5; "
+        "if (ns[0].x != 5) { return 4; } var ss: pointer[] = [&x]; var t = ss[0]; if (t != &x) { return 5; } return 42; }"), 42);
+}
+
+// ===== #220: the elements of a fixed array have the width and the kind of its element type =====
 
 TEST(FixedArrayTest, InitialValues) {
     pointer_each_type("func main() -> int { var xs: @T[3] = {@1, @2, @3}; var b: @T = @8; "
@@ -292,7 +326,7 @@ TEST(FixedArrayTest, InitialValuesAreExpressions) {
 TEST(FixedArrayTest, IntegerInitialValuesOfRealElements) {
     for (const string type : {"float", "double"}) {
         SCOPED_TRACE(type);
-        native_only("func main() -> int { var n: int = 2; var xs: " + type + "[3] = {1, n, 2.5}; "
+        pointer_both("func main() -> int { var n: int = 2; var xs: " + type + "[3] = {1, n, 2.5}; "
             "if (xs[0] != 1.0) { return 1; } if (xs[1] != 2.0) { return 2; } if (xs[2] != 2.5) { return 3; } "
             "if (xs[0] / 2.0 != 0.5) { return 4; } if (xs[1] / 4.0 != 0.5) { return 5; } return 42; }", 42);
     }
@@ -304,11 +338,149 @@ TEST(FixedArrayTest, AnElementIsAnOperandOfEveryOperator) {
         "if (xs[1] < xs[2]) { return 6; } if (xs[1] <= xs[2]) { return 7; } if (xs[2] > xs[1]) { return 8; } "
         "if (xs[2] >= xs[1]) { return 9; } if (xs[1] == xs[2]) { return 10; } if (xs[1] != @8 || xs[2] != 2) { return 11; } "
         "xs[0] = xs[1] + xs[2]; if (xs[0] != @8 + @2) { return 12; } var x = xs[1]; if (x != @8) { return 13; } "
-        "var y: @T = xs[2]; if (y != @2) { return 14; } return 42; }", native_only);
+        "var y: @T = xs[2]; if (y != @2) { return 14; } return 42; }");
 }
 TEST(FixedArrayTest, AnElementIsAnArgumentAndAReturnValue) {
     pointer_each_type("func same(x: @T) -> @T { return x; } func second() -> @T { var xs: @T[2] = {@3, @5}; return xs[1]; } "
         "func main() -> int { var xs: @T[3] = {@1, @6, @7}; if (same(xs[1]) != @6) { return 1; } "
         "if (second() != @5) { return 2; } xs[0] = same(xs[2]); if (xs[0] != @7) { return 3; } "
         "if (xs[1] != @6) { return 4; } return 42; }");
+}
+
+// ===== #240: a negative `char` in a fixed array stays negative =====
+
+TEST(FixedArrayTest, NegativeCharElements) {
+    for (const string body : {
+             "var xs: char[2]; xs[0] = -4; if (xs[0] != -4) { return 1; } return 42;",
+             "var xs: char[2] = {-4, 1}; if (xs[0] != -4) { return 1; } return 42;",
+             "var xs: char[2]; xs[0] = -4; if (*&xs[0] != -4) { return 1; } return 42;",
+             "var x: char = -4; if (x != -4) { return 1; } return 42;",
+             "var xs: char[2]; xs[0] = -4; if (xs[0] != *&xs[0]) { return 1; } return 42;",
+             "var xs: char[2]; xs[0] = -128; xs[1] = 127; if (xs[0] != -128) { return 1; } if (xs[1] != 127) { return 2; } "
+             "if (xs[0] + xs[1] != -1) { return 3; } if (xs[0] > 0) { return 4; } return 42;",
+             "var xs: char[2]; xs[0] = -4; var x = xs[0]; xs[1] = xs[0]; if (x != -4) { return 1; } if (xs[1] != -4) { return 2; } return 42;"}) {
+        SCOPED_TRACE(body);
+        pointer_both("func main() -> int { " + body + " }", 42);
+    }
+}
+TEST(FixedArrayTest, NegativeElementsOfEveryType) {
+    pointer_each_type("func main() -> int { var xs: @T[2]; xs[1] = -@4; if (xs[1] != -@4) { return 1; } return 42; }");
+}
+// The bytes of a string are 0 to 255, also after a fixed array of the same name.
+TEST(FixedArrayTest, StringBytesStayUnsigned) {
+    EXPECT_EQ(pointer_native("func first(xs: string) -> int { return xs[0]; } "
+        "func main() -> int { if (1) { var xs: char[2] = {-4, 1}; if (xs[0] != -4) { return 1; } } "
+        "var s: string = \"\xE3\x81\x82\"; if (s[0] != 227) { return 2; } if (s[1] != 129) { return 3; } if (s[2] != 130) { return 4; } "
+        "if (s[3] != 0) { return 5; } var xs: string = s; if (xs[0] != 227) { return 6; } if (first(s) != 227) { return 7; } return 42; }"), 42);
+}
+
+// #233: an initialized array can be declared anywhere in a function.
+TEST(FixedArrayTest, InitialValuesAfterOtherVariables) {
+    pointer_both("func main() -> int { var n: int = 3; var xs: int[3] = {4, 5, 6}; return n * 10 + xs[1]; }", 35);
+    pointer_both("func main() -> int { var xs: int[3] = {4, 5, 6}; var n: int = 3; return n * 10 + xs[1]; }", 35);
+    pointer_each_type("func main() -> int { var a: @T = @7; var xs: @T[2] = {@1, @2}; var b: @T = @8; var ys: @T[3] = {@3, xs[1], a}; "
+        "var c: @T = @9; if (a != @7) { return 1; } if (b != @8) { return 2; } if (c != @9) { return 3; } "
+        "if (xs[0] != @1) { return 4; } if (xs[1] != @2) { return 5; } if (ys[0] != @3) { return 6; } "
+        "if (ys[1] != @2) { return 7; } if (ys[2] != @7) { return 8; } return 42; }");
+}
+TEST(FixedArrayTest, InitialValuesInAFunctionWithParameters) {
+    pointer_each_type("func pick(a: @T, i: int, b: @T) -> @T { var xs: @T[3] = {a, @5, b}; if (a != @3) { return @1; } "
+        "if (b != @7) { return @2; } if (i < 3) { return xs[i]; } return @9; } "
+        "func main() -> int { var n: @T = @6; if (pick(@3, 0, @7) != @3) { return 1; } if (pick(@3, 1, @7) != @5) { return 2; } "
+        "if (pick(@3, 2, @7) != @7) { return 3; } if (pick(@3, 3, @7) != @9) { return 4; } if (n != @6) { return 5; } return 42; }");
+}
+TEST(FixedArrayTest, InitialValuesInALoop) {
+    pointer_both("func main() -> int { var sum: int = 0; var i: int = 0; while (i < 3) { var xs: int[2] = {i, i * 10}; "
+        "sum = sum + xs[0] + xs[1]; i = i + 1; } return sum + i; }", 36);
+}
+
+// #238: the VM also computes with the type of the elements.
+TEST(FixedArrayTest, ArithmeticOnRealElements) {
+    for (const string type : {"float", "double"}) {
+        SCOPED_TRACE(type);
+        pointer_both("func main() -> int { var n: int = 1; var xs: " + type + "[2]; xs[0] = 8.0; xs[1] = 2.5; "
+            "if (xs[0] + xs[n] != 10.5) { return 1; } if (xs[0] - xs[n] != 5.5) { return 2; } if (xs[0] * xs[n] != 20.0) { return 3; } "
+            "if (xs[n] / xs[0] != 0.3125) { return 4; } if (-xs[0] != -8.0) { return 5; } if (-xs[0] + -xs[1] != -10.5) { return 6; } "
+            "xs[0] = xs[0] + xs[1] * xs[1]; if (xs[0] != 14.25) { return 7; } return 42; }", 42);
+    }
+}
+TEST(FixedArrayTest, ComparesNegativeRealElements) {
+    for (const string type : {"float", "double"}) {
+        SCOPED_TRACE(type);
+        pointer_both("func main() -> int { var xs: " + type + "[3]; xs[0] = -8.0; xs[1] = -2.0; xs[2] = 0.0; "
+            "if (xs[0] >= xs[1]) { return 1; } if (xs[0] > xs[1]) { return 2; } if (xs[1] <= xs[0]) { return 3; } "
+            "if (xs[1] < xs[0]) { return 4; } if (xs[1] >= xs[2]) { return 5; } "
+            // -0.0 and 0.0 are equal.
+            "if (xs[2] * xs[0] != xs[2]) { return 6; } if (xs[2] * xs[0] == xs[2] && xs[0] == xs[1] * 4.0) { return 42; } return 7; }", 42);
+    }
+}
+TEST(FixedArrayTest, TheAddressOfAnArrayIsNotReal) {
+    pointer_each_type("func second(p: pointer<@T>) -> @T { if (p == null) { return @1; } return p[1]; } "
+        "func main() -> int { var xs: @T[2] = {@3, @5}; var p: pointer<@T>; p = &xs[0]; if (*xs != @3) { return 1; } "
+        "if (second(&xs[0]) != @5) { return 2; } if (p[1] != @5) { return 3; } *xs = @7; if (xs[0] != @7) { return 4; } return 42; }");
+}
+
+// ===== #239: integers and real numbers are converted into each other =====
+
+// Runs `source` with @T replaced by each real type.
+static void pointer_each_real(const string &source) {
+    for (const string type : {"float", "double"}) {
+        SCOPED_TRACE(type);
+        string text = source;
+        for (size_t at; (at = text.find("@T")) != string::npos;) text.replace(at, 2, type);
+        pointer_both(text, 42);
+    }
+}
+
+TEST(ConversionTest, IntegersBecomeReal) {
+    for (const string body : {
+        "var x: @T = 1; if (x != 1.0) { return 1; }",
+        "var x: @T; x = 1; if (x != 1.0) { return 1; }",
+        "var x: @T = 8.0; if (x + 1 != 9.0) { return 1; }",
+        "var x: @T = 8.0; if (x != 8) { return 1; }",
+        "var xs: @T[2] = {1, 2}; if (xs[0] != 1.0) { return 1; } if (xs[1] != 2.0) { return 2; }",
+        "var xs: @T[2]; xs[0] = 1; if (xs[0] != 1.0) { return 1; }",
+        "var n: int = -3; var x: @T = n; if (x != -3.0) { return 1; } x = n * 2; if (x != -6.0) { return 2; }",
+        "var x: @T = 1.5; var p: pointer<@T> = &x; *p = 3; if (x != 3.0) { return 1; } if (*p + 1 != 4.0) { return 2; }"}) {
+        SCOPED_TRACE(body);
+        pointer_each_real("func main() -> int { " + body + " return 42; }");
+    }
+}
+TEST(ConversionTest, RealNumbersLoseTheirFractionInIntegers) {
+    for (const string type : {"char", "int", "long"}) {
+        SCOPED_TRACE(type);
+        pointer_each_real("func main() -> int { var x: @T = 2.75; var n: " + type + " = x; if (n != 2) { return 1; } n = 7.5; if (n != 7) { return 2; } "
+            "var xs: " + type + "[2] = {x, 5.9}; if (xs[0] != 2) { return 3; } if (xs[1] != 5) { return 4; } xs[0] = x + 1; "
+            "if (xs[0] != 3) { return 5; } return 42; }");
+    }
+    pointer_both("func main() -> int { var n: int = -2.75; if (n != -2) { return 1; } return 42; }", 42);
+}
+TEST(ConversionTest, MixedOperators) {
+    pointer_each_real("func main() -> int { var x: @T = 7.5; var n: int = 3; if (x + n != 10.5) { return 1; } if (n + x != 10.5) { return 2; } "
+        "if (x - n != 4.5) { return 3; } if (n - x != -4.5) { return 4; } if (x * n != 22.5) { return 5; } if (n * x != 22.5) { return 6; } "
+        "if (x / n != 2.5) { return 7; } if (n / (x + 4 + 0.5) != 0.25) { return 8; } if (n / 2 + x != 8.5) { return 9; } "
+        "if (x < n) { return 10; } if (x <= n) { return 11; } if (n > x) { return 12; } if (n >= x) { return 13; } if (x == 7) { return 14; } "
+        "if (-x > -n) { return 15; } if (-n <= -x) { return 16; } if (n != 3.0) { return 17; } "
+        "if (n < x && x > n && n <= 3.0 && 3.0 >= n && n == 3.0) { return 42; } return 18; }");
+}
+TEST(ConversionTest, AnInferredVariableKeepsTheTypeOfItsValue) {
+    pointer_each_real("func main() -> int { var x: @T = 1.5; var y = x; var z = y + 1; var i = 2; y = 4; if (z != 2.5) { return 1; } "
+        "if (y != 4.0) { return 2; } i = z; if (i != 2) { return 3; } return 42; }");
+}
+TEST(ConversionTest, Fields) {
+    pointer_each_real("struct In { var v: @T; var n: int; } struct Out { var a: int; var i: In; } "
+        "struct P { var v: @T; constructor(x: @T, n: int) { this.v = x + n; } } "
+        "func main() -> int { var o = Out(); o.a = 3.5; o.i.v = 2; o.i.n = o.i.v + 0.5; if (o.a != 3) { return 1; } if (o.i.v != 2.0) { return 2; } "
+        "if (o.i.v + 1 != 3.0) { return 3; } if (o.i.n != 2) { return 4; } var p = P(2, 3.5); if (p.v != 5.0) { return 5; } return 42; }");
+}
+TEST(ConversionTest, ArgumentsAndReturnValues) {
+    pointer_each_real("func real(x: @T) -> @T { return x; } func whole(a: int, x: @T, b: int) -> int { if (x != 2.0) { return 0; } return a * 10 + b; } "
+        "func one() -> @T { return 1; } func cut() { return 1.5; } func down(x: @T) -> @T { if (x < 1) { return x; } return down(x - 1); } "
+        "func main() -> int { if (real(1) != 1.0) { return 1; } if (whole(3.7, 2, 4.9) != 34) { return 2; } if (one() != 1.0) { return 3; } "
+        "var x: @T = real(2.5); if (x != 2.5) { return 4; } var y = real(x) + 1; if (y != 3.5) { return 5; } x = cut(); if (x != 1.0) { return 6; } "
+        "if (down(3) != 0.0) { return 7; } if (down(2.5) != 0.5) { return 8; } var xs: @T[1] = {42.5}; return xs[0]; }");
+}
+TEST(ConversionTest, AConstructorSeesTheTypesOfFunctions) {
+    pointer_each_real("func half() -> @T { return 0.5; } struct P { var v: @T; constructor() { this.v = half() + 1; } } "
+        "func main() -> int { var p = P(); if (p.v != 1.5) { return 1; } return 42; }");
 }

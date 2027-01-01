@@ -44,6 +44,7 @@ struct ConstructorInfo {
   vector<pair<string, VarType>> params;
   Statement *body;
   vector<DeclVar *> param_decls;
+  bool implicit = false; // made for the checks of a type without a constructor
 };
 
 struct StructDefInfo {
@@ -926,6 +927,7 @@ public:
   string llvm_lval(LLVMGenCtx &) override;
   VarType llvm_declared_type(LLVMGenCtx &ctx) const override;
   VarType llvm_etype(LLVMGenCtx &ctx) const override;
+  VarType compile_type(map<string, int> &) const override;
   void collect_strings(LLVMGenCtx &ctx) override;
   Expression *getPointer() const { return _pointer; }
   Expression *getIndex() const { return _index; }
@@ -1040,6 +1042,7 @@ public:
   string llvm_rval(LLVMGenCtx &) override;
   VarType llvm_declared_type(LLVMGenCtx &) const override;
   VarType llvm_etype(LLVMGenCtx &) const override;
+  VarType compile_type(map<string, int> &) const override;
   VarType
   static_type(const map<string, VarType> &,
               const map<string, VarType> &func_ret_types) const override {
@@ -1053,7 +1056,9 @@ public:
 
 class StructInit : public Expression {
   string _struct_name;
-  vector<Expression *> _args; // positional args matching constructor params
+  // positional args matching constructor params, or `field=value` without a
+  // constructor
+  vector<Expression *> _args;
 
 public:
   string location; // "file:line:column", or ""
@@ -1062,6 +1067,11 @@ public:
 
   const string &getStructName() const { return _struct_name; }
   const vector<Expression *> &getArgs() const { return _args; }
+  // The field and the value of each argument when the struct has no
+  // constructor. The name is "" for an argument without one.
+  vector<pair<string, Expression *>> getFieldArgs() const;
+  // The expressions that are evaluated: the arguments without field names.
+  vector<Expression *> getValues() const;
 
   virtual void print(ostream &, int tab);
   // StructInit cannot be used as a standalone expression; only via

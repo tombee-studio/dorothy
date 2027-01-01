@@ -52,6 +52,13 @@ void CPU::contract(Code code) {
     }
 }
 
+// The value of a register that holds a real number.
+static float real(int bits) {
+    float value;
+    memcpy(&value, &bits, sizeof(float));
+    return value;
+}
+
 void CPU::run(Code code) {
     switch (code.mnemonic) {
         case Code::PUSHI:
@@ -187,6 +194,32 @@ void CPU::run(Code code) {
             memcpy(&reg[2], &r, sizeof(float));
             break;
         }
+        case Code::FEQ:
+            reg[2] = real(reg[2]) == real(reg[3]);
+            break;
+        case Code::FNE:
+            reg[2] = real(reg[2]) != real(reg[3]);
+            break;
+        case Code::FLT:
+            reg[2] = real(reg[2]) < real(reg[3]);
+            break;
+        case Code::FLE:
+            reg[2] = real(reg[2]) <= real(reg[3]);
+            break;
+        case Code::FGT:
+            reg[2] = real(reg[2]) > real(reg[3]);
+            break;
+        case Code::FGE:
+            reg[2] = real(reg[2]) >= real(reg[3]);
+            break;
+        case Code::ITOF: {
+            float r = (float)reg[code.op1];
+            memcpy(&reg[code.op1], &r, sizeof(float));
+            break;
+        }
+        case Code::FTOI:
+            reg[code.op1] = (int)real(reg[code.op1]);
+            break;
     }
     pc++;
 }

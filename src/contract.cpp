@@ -418,7 +418,7 @@ void Parser::weave_constructor(const string &type, const SpecDef &spec) {
     if (spec.invariants.empty() && spec.constructor.requires_.empty() && spec.constructor.ensures.empty()) return;
     auto &constructor = g_struct_defs.count(type) ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
     auto previous = constructor;
-    constructor = previous ? new ConstructorInfo(*previous) : new ConstructorInfo{{}, new Block({}), {}};
+    constructor = previous ? new ConstructorInfo(*previous) : new ConstructorInfo{{}, new Block({}), {}, true};
     _unweave.push_back([&constructor, previous]() { constructor = previous; });
 
     Checked checked;
