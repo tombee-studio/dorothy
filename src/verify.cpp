@@ -159,6 +159,7 @@ const int kExactRounds = 3; // see follow_exactly()
 const size_t kMostAccesses = 24; // elements of arrays that a state remembers
 const size_t kMostCompared = 6;  // of those, how many one access is compared with by asking the prover
 const size_t kMostQuantified = 400; // questions of one method that may use what is known about all numbers of a range
+const size_t kMostNumbers = 50000000; // that the solver goes through for one pass over a method, for each of two kinds of questions
 const size_t kMostFilling = 30000;  // like kMostInference, for what loops do to the elements of arrays
 const size_t kMostFillings = 32;    // facts about elements that are tried for one loop
 const long long kMostExpanded = 8; // numbers of a quantifier that are followed one by one
@@ -277,8 +278,9 @@ class Verifier {
     size_t most_work = kMostWork;
     size_t inference = 0; // the work spent on relations
     size_t filling = 0;   // the work spent on the elements of arrays in loops
-    bool filled_in = false; // what loops do to them is known, which may leave a violation uncertain
+    bool filled_in = false; // what loops do to them was looked for, and may leave a violation uncertain
     mutable size_t quantified = 0; // questions with universal facts
+    mutable size_t path_numbers = 0, report_numbers = 0; // numbers that the solver used, see answer()
     bool thorough = false; // whether to look for relations between loop variables
     bool strict = false;   // a number that may wrap around is not known
     bool exact = false;    // follow only what certainly can happen; see confirm()
@@ -570,7 +572,17 @@ class Verifier {
     Verdict ask(Condition c) const {
         count_question(c);
         if (!c.known.universals.empty() && ++quantified > kMostQuantified) c.ignores_universals = true;
-        return quick.prove(c);
+        return answer(quick, c, path_numbers);
+    }
+    // For those whose answers are reported.
+    Verdict report(Condition c) const { return answer(prover, c, report_numbers); }
+    // The two do not use up the numbers of each other.
+    Verdict answer(const Prover &prover, Condition &c, size_t &used) const {
+        const size_t before = linear::numbers_used();
+        c.brief = used > kMostNumbers;
+        const auto verdict = prover.prove(c);
+        used += linear::numbers_used() - before;
+        return verdict;
     }
     // Following recursive functions can take more questions than other work, and those with products are slow.
     void count_question(const Condition &c) const {
@@ -724,7 +736,7 @@ class Verifier {
     // calculation as an index of `sites` + 1.
     int may_wrap(State &s, const Lin &e, VarType type, const Expression *from) {
         auto c = fits(s, e, type);
-        auto verdict = relating || simple ? ask(c) : (unaided ? quick : prover).prove(c);
+        auto verdict = relating || simple ? ask(c) : answer(unaided ? quick : prover, c, report_numbers);
         if (verdict.kind == Verdict::PROVED) {
             helped = helped || verdict.second;
             return 0;
@@ -2207,7 +2219,7 @@ class Verifier {
         if (conclude(c, v).kind == Verdict::VIOLATED) {
             Condition path = c;
             add_path(path, s);
-            const auto taken = prover.prove(path);
+            const auto taken = report(path);
             if (taken.kind == Verdict::PROVED) return taken;
             if (taken.kind == Verdict::UNPROVED) c.doubt = taken.reason;
             else if (doubted && !doubt.empty()) *doubted = true;
@@ -2221,7 +2233,7 @@ class Verifier {
         if (s.reals.empty()) return false;
         Condition path = condition(s);
         add_path(path, s);
-        return prover.prove(path).kind == Verdict::PROVED;
+        return report(path).kind == Verdict::PROVED;
     }
     static Diagnostic diagnostic(const Origin &origin) {
         Diagnostic d;
@@ -2305,7 +2317,7 @@ class Verifier {
         c.origin = {caller ? site : clause->location, clause->target, clause->clause};
         const string related = caller ? clause->location : clause->related;
         if (!related.empty()) c.origin.related.push_back(related);
-        const auto verdict = concluded(c, failing, prover.prove(c), &doubted);
+        const auto verdict = concluded(c, failing, report(c), &doubted);
         if (verdict.kind == Verdict::PROVED || never_taken(failing)) return true;
         keep(clause);
         if (strict) {
@@ -2391,7 +2403,7 @@ class Verifier {
             c.against = failure;
             c.origin = risk.origin;
             describe(c, s);
-            const auto verdict = concluded(c, s, prover.prove(c), without_invariants() ? &doubted : nullptr);
+            const auto verdict = concluded(c, s, report(c), without_invariants() ? &doubted : nullptr);
             if (verdict.kind == Verdict::PROVED || (way == INDUCTION && by_induction({s}, failure))) continue;
             any = true;
             const bool certain = verdict.kind == Verdict::VIOLATED;
@@ -2817,7 +2829,7 @@ class Verifier {
         if (!s.vague.empty() || !s.doubt.empty() || without_invariants()) return false;
         auto c = condition(s);
         add_path(c, s);
-        const auto verdict = quick.prove(c);
+        const auto verdict = answer(quick, c, report_numbers);
         if (model) *model = verdict.example;
         return verdict.kind == Verdict::VIOLATED;
     }
@@ -3156,7 +3168,6 @@ class Verifier {
             c.wants_example = false;
             if (ask(c).kind != Verdict::PROVED) return;
         }
-        if (!quiet) filled_in = true;
         leave(found[0]);
         found[0].doubt = s.doubt; // it is a fact, not a choice
         s = found[0];
@@ -3186,6 +3197,7 @@ class Verifier {
     void find_fillings(const Loop &l, const State &start, Invariants &known) {
         auto fillings = possible_fillings(l, start);
         if (fillings.empty() || filling >= kMostFilling) return;
+        filled_in = true;
         const size_t spent = work, asked = quantified;
         const int nested = quiet;
         work = quantified = 0;
@@ -3922,7 +3934,7 @@ class Verifier {
         add_path(c, s);
         c.wants_example = false;
         count_question(c);
-        return (unaided ? quick : prover).prove(c).kind == Verdict::PROVED;
+        return answer(unaided ? quick : prover, c, report_numbers).kind == Verdict::PROVED;
     }
     // Whether none of the states is possible, where the facts in `against` also
     // hold. Sets `relied` if that is only so as long as no integer wraps around.
@@ -4034,7 +4046,7 @@ class Verifier {
         auto &body = bodies.at(name);
         unit = root = name; unit_type = type;
         ending = Ending();
-        work = inference = filling = quantified = unfolded = inductions = 0;
+        work = inference = filling = quantified = path_numbers = report_numbers = unfolded = inductions = 0;
         filled_in = false;
         location.clear();
         auto contract = in.contracts.find(name);

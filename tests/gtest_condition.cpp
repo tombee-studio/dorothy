@@ -97,6 +97,49 @@ TEST(ConditionTest, DoesNotTrustACounterexampleThatMayBeImpossible) {
     EXPECT_EQ(ask(proved).kind, Verdict::PROVED);
 }
 
+TEST(ConditionTest, AddsTheLimitsOfLong) {
+    // 0 <= x < y and y <= INT_MAX, so x + 1 fits. The sum of the limits does not fit in `long`.
+    Facts known;
+    known.le = {scaled(var(X), -1), plus(minus(var(X), var(Y)), 1), minus(var(X), var(Y))};
+    EXPECT_EQ(ask(in_range(known, plus(var(X), 1), LLONG_MIN, LLONG_MAX)).kind, Verdict::PROVED);
+    EXPECT_EQ(ask(at_most_zero(known, plus(var(X), 1LL - INT_MAX))).kind, Verdict::PROVED);
+}
+
+// With rows that are equalities, and others that say less than one with the same factors.
+TEST(ConditionTest, SolvesLikeTryingAllNumbers) {
+    std::mt19937 random(290);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (high - low + 1)); };
+    const int most = 3;
+    int answers[3] = {};
+    for (int round = 0; round < 3000; ++round) {
+        vector<Lin> rows, different;
+        for (int id = 0; id < 3; ++id) for (int sign : {1, -1}) rows.push_back(plus(scaled(var(id), sign), -most));
+        for (int i = pick(1, 5); i > 0; --i) {
+            Lin l = number(pick(-4, 4));
+            for (int id = 0; id < 3; ++id) l = combine(l, var(id), pick(-2, 2));
+            const int kind = pick(0, 3);
+            (kind == 3 ? different : rows).push_back(l);
+            if (kind == 0) rows.push_back(scaled(l, -1));
+            if (kind == 1) rows.push_back(plus(l, pick(-2, 2)));
+        }
+        bool possible = false;
+        linear::Model m;
+        auto fits = [&] {
+            for (auto &l : rows) if (value_in(l, m) > 0) return false;
+            for (auto &l : different) if (value_in(l, m) == 0) return false;
+            return true;
+        };
+        for (m[0] = -most; m[0] <= most; ++m[0]) for (m[1] = -most; m[1] <= most; ++m[1]) for (m[2] = -most; m[2] <= most; ++m[2]) possible = possible || fits();
+        const auto answer = linear::solve(rows, different, m);
+        answers[answer]++;
+        if (answer == linear::IMPOSSIBLE) EXPECT_FALSE(possible) << round;
+        if (answer == linear::POSSIBLE) EXPECT_TRUE(fits()) << round;
+    }
+    EXPECT_GT(answers[linear::IMPOSSIBLE], 500);
+    EXPECT_GT(answers[linear::POSSIBLE], 500);
+    EXPECT_LT(answers[linear::UNSURE], 200);
+}
+
 TEST(ConditionTest, GivesUpInsteadOfThrowing) {
     Facts known; // the numbers become too large
     known.le.push_back(plus(combine(combine(Lin(), var(X), LLONG_MAX), var(Y), LLONG_MAX - 1), 1));

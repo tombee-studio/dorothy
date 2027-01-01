@@ -173,6 +173,7 @@ static Answer solve_products(const Condition &c, const vector<int> &products, co
 // How much is solved for one question because elements may be the same. With
 // products, each time takes longer and counts as kProductCases.
 static const int kMostCases = 48, kProductCases = 4;
+static int most_cases(const Condition &c) { return c.brief ? kProductCases : kMostCases; }
 
 // The first read whose value in the example is not the one of the element, and
 // the access that gives the element its value. Returns false if all are right.
@@ -304,7 +305,7 @@ static Answer exceeds(const Condition &c, bool below, std::set<int> &ids, Model 
             auto rewritten = accesses;
             for (auto &access : rewritten)
                 for (auto l : {&access.array, &access.index, &access.value}) *l = written(*l, l->constant);
-            int cases = kMostCases;
+            int cases = most_cases(c);
             const Answer answer = solve_with(c, products, rewritten, rows, different, model, cases);
             if (answer != POSSIBLE) return answer;
             for (int id : all) {
@@ -373,7 +374,7 @@ static Verdict prove_integers(const Condition &c) {
     auto ask = [&](std::set<int> &all, const Accesses &accesses) {
         vector<Lin> rows, different;
         relevant(c, all, rows, different);
-        int cases = kMostCases;
+        int cases = most_cases(c);
         return solve_with(c, products_in(c, all), accesses, rows, different, model, cases);
     };
     try {
@@ -448,7 +449,7 @@ static Verdict with_universals(const Condition &c, const Verdict &plain) {
             auto more = g.rows;
             more.insert(more.end(), question.begin(), question.end());
             Model unused;
-            int cases = kMostCases / 2; // these have more facts
+            int cases = most_cases(c) / 2; // these have more facts
             if (solve_with(compact, products, g.elements, more, g.different, unused, cases, g.never) != IMPOSSIBLE) { proved = false; break; }
         }
     } else {
@@ -466,7 +467,7 @@ static Verdict with_universals(const Condition &c, const Verdict &plain) {
         more.insert(more.end(), question.begin(), question.end());
         more.insert(more.end(), g.empty.begin(), g.empty.end());
         Model model;
-        int cases = kMostCases;
+        int cases = most_cases(c);
         if (solve_with(compact, products, g.elements, more, g.different, model, cases) != POSSIBLE) continue;
         v = Verdict();
         v.kind = Verdict::VIOLATED;

@@ -706,6 +706,27 @@ TEST(QuantifierTest, LoopsThatMayWrapAround) {
     proved(quantified("requires n < 1000; " + larger), code);
 }
 
+// What is known about the variables of a loop does not hide a violation without any iteration.
+TEST(QuantifierTest, LoopsThatMayNotRun) {
+    found("spec func f(a: long[], b: long[], k: long) -> long { requires a.length == b.length; ensures exists i in 1..a.length : b[i] >= 0; }",
+          "func f(a: long[], b: long[], k: long) -> long { var i: long = 1; while (i < b.length) { if (i == k) { return 0; } if (b[i] < 0) { b[i] = 0; } i = i + 1; } return 0; }",
+          "error[contract.ensures]: 'exists i in 1..a.length : b[i] >= 0' in f does not hold when a.length = 0");
+}
+
+// Most questions about these elements have very many cases. There is a limit for
+// all of them together, and what does not need many cases is still proved.
+TEST(ElementTest, ManyCases) {
+    const string product = "(a[k + 1] == n + x ==> x + x <= a[0]) && (k * n >= a[k] || n / 2 != k + x)";
+    const string header = "func f(a: long[], b: long[], x: long, n: long, k: long) -> long { ";
+    const string spec = "spec " + header + "requires 0 <= k && k < a.length; requires (b[2] == 3 || a[k] != 1 + n) ==> (a[k - 1] > x && a[k] > x && a[k + 1] > x); requires " + product +
+                                   "; ensures " + product + "; ensures k >= 0; }";
+    const size_t before = linear::numbers_used();
+    const string result = verify(spec, header + "a[k] = a[k / 2]; a[k + 1] = 0; return n - 1; }");
+    EXPECT_LT(linear::numbers_used() - before, 500000000u); // about two seconds
+    EXPECT_TRUE(contains(result, "warning[contract.unproved]")) << result;
+    EXPECT_FALSE(contains(result, "'k >= 0'")) << result;
+}
+
 // The elements of `double[]` are not followed, and NaN is not equal to itself.
 TEST(QuantifierTest, LoopsWithFloatingPointNumbers) {
     auto spec = [](const string &clause) { return "spec func f(a: double[], b: long[], x: double, n: long) -> long { ensures " + clause + "; }"; };
@@ -721,6 +742,19 @@ TEST(QuantifierTest, LoopsWithFloatingPointNumbers) {
     not_proved(spec("result != 0 ==> forall i in 0..n : b[i] >= x"), code(inside + "if (b[i] < x) { return 0; }", "1"), "result != 0 ==> forall i in 0..n : b[i] >= x");
     // They do not get in the way of integers.
     proved(spec("result != 0 ==> forall i in 0..n : i >= b.length || b[i] == 0"), code(inside + "b[i] = 0; a[i] = m; m = m * x;", "1"));
+}
+
+// Nothing checks the calls in a clause, so they only help if the contract of the function is proved.
+TEST(QuantifierTest, LoopsWithCallsInTheClause) {
+    const string contract = "spec func g(n: long) -> long { ensures result >= 0; } ";
+    auto spec = [&](const string &clause) { return contract + "spec func f(a: long[], n: long) -> long { ensures " + clause + "; }"; };
+    auto code = [](const string &result) {
+        return "func g(n: long) -> long { var i: long = 0; while (i < n) { i = i + 1; } return " + result + "; } "
+               "func f(a: long[], n: long) -> long { var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0; }";
+    };
+    proved(spec("forall i in 0..a.length : g(a[i]) >= 0"), code("i"));
+    for (auto &clause : {"forall i in 0..a.length : g(a[i]) >= 0", "forall i in 0..a.length : a[i] <= g(n)", "!(exists i in 0..a.length : g(i) < a[i])"})
+        not_proved(spec(clause), code("i - 1"), clause);
 }
 
 // The elements of an object that may not be there say nothing about whether it is.

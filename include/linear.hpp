@@ -38,5 +38,8 @@ long long value_in(const Lin &, const Model &); // an atom that is not in the mo
 // Whether integers exist that make every expression of `rows` <= 0 and every
 // one of `different` != 0. When it is POSSIBLE, `model` is an example.
 Answer solve(vector<Lin> rows, const vector<Lin> &different, Model &model, int depth = 0);
+// How many numbers solve() has gone through so far. Unlike the time, it is the same on
+// every computer, so it can limit the work.
+size_t numbers_used();
 
 } // namespace linear
