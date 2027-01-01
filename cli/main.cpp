@@ -11,6 +11,7 @@
 #include "../include/cpu.hpp"
 #include "../include/graph.hpp"
 #include "../include/lexer.hpp"
+#include "../include/lint.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
 
@@ -214,6 +215,7 @@ static const char kUsage[] =
     R"(Usage:
   dorothy [options] <file>                  Run <file> on the built-in VM
   dorothy check [--json] <file>             Report problems and run each example
+  dorothy lint [--json] <file>              Report code that breaks the style rules
   dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart
 
 Options:
@@ -223,7 +225,7 @@ Options:
   -t, --target <target>  Build an executable for win, linux or macos
   --no-contracts         Leave out the contract checks made at run time
 
-Options for check:
+Options for check and lint:
   --json                 Print one JSON object per line
 
 Options for graph:
@@ -289,7 +291,27 @@ static int graph_command(int argc, char **argv) {
     return run_graph(input_file, options, cout, cerr);
 }
 
+static int lint_command(int argc, char **argv) {
+    LintOptions options;
+    const char *input_file = nullptr;
+    for (int i = 2; i < argc; i++) {
+        string arg(argv[i]);
+        if (is_help(arg)) {
+            return show_help();
+        } else if (is_version(arg)) {
+            return show_version();
+        } else if (arg == "--json") {
+            options.json = true;
+        } else if (!take_input_file(argv[i], "lint", input_file)) {
+            return 1;
+        }
+    }
+    if (input_file == nullptr) return usage_error("lint requires a file");
+    return run_lint(input_file, options, cout, cerr);
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && string(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
     bool emit_llvm = false;
     Target target = Target::NONE;

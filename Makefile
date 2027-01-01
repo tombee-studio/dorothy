@@ -35,6 +35,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/verify.cpp -o obj/verify.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/check.cpp -o obj/check.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/graph.cpp -o obj/graph.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/lint.cpp -o obj/lint.o
 		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
@@ -44,7 +45,7 @@ test: | obj dist
 			tests/gtest_struct.cpp \
 			tests/gtest_recursive_methods.cpp \
 			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
-			tests/gtest_contract.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp \
+			tests/gtest_contract.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \
@@ -79,6 +80,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/verify.cpp -o obj/verify.o
 		g++ -c --std=c++17 src/check.cpp -o obj/check.o
 		g++ -c --std=c++17 src/graph.cpp -o obj/graph.o
+		g++ -c --std=c++17 src/lint.cpp -o obj/lint.o
 		ar -rcs Lib/libdorothy.a obj/*.o
 obj dist Lib:
 		mkdir -p $@

@@ -34,22 +34,28 @@ has() {
 
 echo 'func main() { return 7; }' >"$tmp/a.dorothy"
 echo 'func main() { return 0; }' >"$tmp/b.dorothy"
+echo 'func main() { let a_b = 1; return a_b; }' >"$tmp/style.dorothy"
+mkdir -p "$tmp/strict/.dorothy"
+cp "$tmp/style.dorothy" "$tmp/strict/"
+echo '{"lint": {"rules": {"naming": "error"}}}' >"$tmp/strict/.dorothy/settings.json"
 echo 'example "one" { expect 1; }' >"$tmp/example.dorothy"
 echo 'spec struct S { var n: int; } spec struct T { var n: int; }' >"$tmp/s.spec.dorothy"
 echo 'import "s.spec.dorothy"; func main() { return 0; }' >"$tmp/s.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
+style=$tmp/style.dorothy
 s=$tmp/s.dorothy
 
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' 'dorothy graph' '--focus'; do
+                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
     expect 0 'Usage:' '' check $option
     expect 0 'Usage:' '' graph $option
+    expect 0 'Usage:' '' lint $option
 done
 
 # Version
@@ -58,6 +64,7 @@ for option in --version -v; do
     expect 0 "dorothy $version" '' "$a" $option
     expect 0 "dorothy $version" '' check $option
     expect 0 "dorothy $version" '' graph $option
+    expect 0 "dorothy $version" '' lint $option
 done
 
 # Unknown options
@@ -70,6 +77,7 @@ expect 1 '' "unknown option '-t' for check" check -t linux "$a"
 expect 1 '' "unknown option '--no-contracts' for check" check --no-contracts "$a"
 expect 1 '' "unknown option '-x' for graph" graph -x "$s"
 expect 1 '' "unknown option '--json' for graph" graph --json "$s"
+expect 1 '' "unknown option '-x' for lint" lint -x "$a"
 
 # No input file
 expect 1 '' 'no input file'
@@ -78,6 +86,8 @@ expect 1 '' 'no input file' -t linux
 expect 1 '' 'check requires a file' check
 expect 1 '' 'check requires a file' check --json
 expect 1 '' 'graph requires a file' graph
+expect 1 '' 'lint requires a file' lint
+expect 1 '' 'lint requires a file' lint --json
 expect 1 '' 'graph requires a file' graph --focus S
 
 # More than one input file
@@ -85,6 +95,7 @@ expect 1 '' 'more than one input file' "$a" "$b"
 expect 1 '' 'more than one input file' "$a" --emit-llvm "$b"
 expect 1 '' 'more than one input file' check "$a" "$b"
 expect 1 '' 'more than one input file' graph "$s" "$b"
+expect 1 '' 'more than one input file' lint "$a" "$b"
 
 # Options without a valid value
 expect 1 '' '--target requires an argument' "$a" --target
@@ -99,6 +110,13 @@ expect 0 'define' '' --emit-llvm "$a"
 expect 0 'define' '' "$a" --emit-llvm --no-contracts
 expect 0 'flowchart' '' graph "$s"
 expect 0 'flowchart' '' graph --focus S "$s" --focus T
+
+expect 0 '' '0 errors, 0 warnings' lint "$a"
+expect 0 'style.dorothy:1:19: warning[lint.naming]:' '0 errors, 1 warning' lint "$style"
+expect 0 '{"code":"lint.naming","severity":"warning",' '' lint --json "$style"
+expect 1 'style.dorothy:1:19: error[lint.naming]:' '1 error, 0 warnings' lint "$tmp/strict/style.dorothy"
+expect 1 '{"code":"lint.naming","severity":"error",' '1 error' lint --json "$tmp/strict/style.dorothy"
+expect 1 'error[compile]: file not found' '1 error' lint "$tmp/missing.dorothy"
 
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then
