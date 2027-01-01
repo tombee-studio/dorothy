@@ -907,6 +907,8 @@ public:
 class ArrayIndex : public Expression {
   Expression *_pointer;
   Expression *_index;
+  TypeInfo _pointee;
+  bool _has_pointee = false;
 
 public:
   ArrayIndex(Expression *pointer, Expression *index)
@@ -924,6 +926,10 @@ public:
   void collect_strings(LLVMGenCtx &ctx) override;
   Expression *getPointer() const { return _pointer; }
   Expression *getIndex() const { return _index; }
+  // For an indexed `pointer`, the type of what it points to. Set by
+  // check_null_safety.
+  void setPointee(const TypeInfo &type) { _pointee = type; _has_pointee = true; }
+  const TypeInfo *getPointee() const { return _has_pointee ? &_pointee : nullptr; }
   const string &getVarName() const override {
     return _pointer ? _pointer->getVarName() : Expression::getVarName();
   }
@@ -964,10 +970,20 @@ public:
 
 class Access : public Expression {
   Expression *_rightside;
+  TypeInfo _pointee; // `long` unless the pointer says what it points to
 
 public:
   vector<Expression *> children() const override { return {_rightside}; }
   explicit Access(Expression *rightside) : _rightside(rightside) {}
+  // The type of the value the address points to. Set by check_null_safety.
+  void setPointee(const TypeInfo &type) { _pointee = type; }
+  const TypeInfo &getPointee() const { return _pointee; }
+  VarType llvm_declared_type(LLVMGenCtx &) const override { return _pointee.base_type; }
+  VarType llvm_etype(LLVMGenCtx &) const override { return canonical_type(_pointee.base_type); }
+  VarType compile_type(map<string, int> &) const override { return canonical_type(_pointee.base_type); }
+  VarType static_type(const map<string, VarType> &, const map<string, VarType> &) const override {
+    return _pointee.base_type;
+  }
 
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,

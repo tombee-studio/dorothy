@@ -767,7 +767,7 @@ class Verifier {
         }
         if (auto x = dynamic_cast<const Access *>(e)) {
             Results out = eval(x->children()[0], s);
-            for (auto &r : out) r.second = unknown(VarType::LONG, "", true, "it depends on a pointer");
+            for (auto &r : out) r.second = unknown(x->getPointee(), "it depends on a pointer");
             return out;
         }
         if (auto x = dynamic_cast<const MemberAccess *>(e)) {
@@ -798,6 +798,7 @@ class Verifier {
             for (size_t i = 0; i < out.size(); ++i) {
                 TypeInfo t;
                 if (arrays[i].base == VarType::ARRAY) t = arrays[i].info.get_element_type();
+                else if (x->getPointee()) t = *x->getPointee();
                 out[i].second = unknown(t, "the elements of arrays are not followed");
             }
             return out;
