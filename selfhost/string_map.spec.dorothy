@@ -1,0 +1,60 @@
+// The design of the hash table. See #301.
+
+spec class StringMap {
+    var hashes: Array<long>;
+    invariant this.hashes.length > 0;
+
+    uses only none;
+    exposes only {
+        size
+        has
+        get
+        set
+        remove
+        sorted
+    }
+
+    func size() -> int { writes none; }
+    func has(name: string) -> int {
+        writes none;
+        ensures result == 0 || result == 1;
+    }
+    func get(name: string, missing: long) -> long { writes none; }
+    func set(name: string, value: long);
+    func remove(name: string) -> int { ensures result == 0 || result == 1; }
+    func sorted() -> Array<string> { writes none; }
+
+    func place(name: string, hash: long) -> int { writes none; }
+    func sink(list: Array<string>, at: int, size: int) {
+        requires 0 <= at && at < size && size <= list.length;
+        writes none;
+    }
+
+    example "a name has the number stored last" {
+        let map: StringMap = StringMap();
+        map.set("a", 1);
+        map.set("a", 2);
+        expect map.size() == 1;
+        expect map.get("a", -1) == 2;
+        expect map.get("b", -1) == -1;
+    }
+    example "a removed name is gone" {
+        let map: StringMap = StringMap();
+        map.set("a", 1);
+        expect map.remove("a") == 1;
+        expect map.remove("a") == 0;
+        expect map.has("a") == 0;
+        expect map.size() == 0;
+    }
+    example "names are sorted by their bytes" {
+        let map: StringMap = StringMap();
+        map.set("b", 1);
+        map.set("", 2);
+        map.set("B", 3);
+        let names: Array<string> = map.sorted();
+        expect names.length == 3;
+        expect names[0] == "";
+        expect names[1] == "B";
+        expect names[2] == "b";
+    }
+}
