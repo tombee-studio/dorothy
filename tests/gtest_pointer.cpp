@@ -394,6 +394,35 @@ TEST(FixedArrayTest, InitialValuesInALoop) {
         "sum = sum + xs[0] + xs[1]; i = i + 1; } return sum + i; }", 36);
 }
 
+// ===== #247: the value of an array, a string or an object is not an address =====
+
+static void expect_error_at_line_3(const string &code, const string &statement) {
+    string message = pointer_error("class Node { var x: int; var xs: int[]; constructor() { this.x = 1; this.xs = [1]; } } func node() -> Node { return Node(); } "
+                                   "func list() -> int[] { return [1]; } func take(n: long) -> int { return 0; }\n"
+                                   "func main() -> int { var xs: int[] = [1, 2, 3]; var s: string = \"abc\"; var a = Node(); var d: double = 1.0; var n: long = 0;\n" +
+                                   statement + "\nreturn 0; }");
+    EXPECT_EQ(message.compare(0, 2, "3:"), 0) << statement << "\n" << message;
+    EXPECT_NE(message.find("error[" + code + "]"), string::npos) << statement << "\n" << message;
+}
+TEST(ManagedValueTest, CannotBeDereferenced) {
+    for (const string use : {"n = *xs;", "*xs = 5;", "return *xs;", "if (*xs) { }", "n = *list();", "n = *[1, 2];", "n = *a.xs;", "*a.xs = 1;",
+                             "var ys: int[][] = [[1]]; n = *ys[0];", "var p: pointer<int[]> = &xs; n = **p;", "var q = &*xs;", "let ys: int[] = [1]; n = *ys;",
+                             "n = *s;", "*s = 1;", "n = *\"abc\";", "n = *(s + \"d\");", "n = *a;", "*a = 1;", "n = *node();", "n = *d;", "n = *1.5;"})
+        expect_error_at_line_3("pointer.dereference", use);
+}
+TEST(ManagedValueTest, CannotBecomeANumber) {
+    for (const string use : {"n = *(xs + 1);", "n = *(1 + xs);", "var m = xs - 8;", "n = xs * 1;", "n = *(a + 16);"}) expect_error_at_line_3("operand.type", use);
+    for (const string use : {"n = xs;", "var m: long = xs;", "take(xs);", "return xs;", "a.x = xs;", "var m: long[1] = {xs};"}) expect_error_at_line_3("array.type", use);
+    for (const string use : {"n = a[0];", "a[0] = 1;", "n = d[0];"}) expect_error_at_line_3("array.receiver", use);
+}
+TEST(ManagedValueTest, AddressesStillWork) {
+    pointer_both("func main() -> int { var xs: int[2] = {4, 5}; *xs = *xs + 2; return *xs * 10 + xs[1]; }", 65);
+    for (const string body : {"var xs: int[] = [1, 2]; var p: pointer<int[]> = &xs; (*p)[1] = 6; var ys: int[] = *p; if (ys[1] != 6) { return 1; } *p = [42]; return xs[0];",
+                              "var s: string = \"abc\"; var p: pointer<string> = &s; *p = *p + \"d\"; if (s[3] != 100) { return 1; } return 42;",
+                              "var n: long = 42; var p: long = &n; return *p;"})
+        EXPECT_EQ(pointer_native("func main() -> int { " + body + " }"), 42) << body;
+}
+
 // #253: elements without an initial value are 0, and there cannot be too many values.
 TEST(FixedArrayTest, MissingInitialValuesAreZero) {
     // `dirty` leaves other values on the stack.

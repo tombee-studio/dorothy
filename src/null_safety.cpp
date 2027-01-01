@@ -201,6 +201,8 @@ class NullChecker {
             type_error("struct.type", "struct " + v.type.type_name + " cannot be used as " + where +
                        (target.base_type == VarType::STRUCT ? ", which is struct " + target.type_name : ""));
         if (!reference(target.base_type)) {
+            if (v.type.base_type == VarType::ARRAY && !v.null_literal)
+                type_error("array.type", "a dynamic array cannot be used as " + where + ", which is a number");
             if (v.null_literal) error("null cannot be used as " + where);
             if (target.base_type == VarType::STRUCT && v.type.base_type != VarType::STRUCT)
                 type_error("struct.type", "expected struct " + target.type_name + " as " + where);
@@ -304,14 +306,39 @@ class NullChecker {
         auto it = variable ? f.vars.find(variable->getVarName()) : f.vars.end();
         return it == f.vars.end() ? nullptr : &it->second;
     }
+    static string description(const TypeInfo &t) {
+        switch (t.base_type) {
+            case VarType::ARRAY: return "a dynamic array";
+            case VarType::STRING: return "a string";
+            case VarType::CLASS: return (is_any(t) ? "'" : "an instance of class '") + text(t) + "'";
+            default: return "a real number";
+        }
+    }
+    // The value of a dynamic array, a string or an object is the address of data
+    // of the runtime, such as the header of the array. It must not become an
+    // address for the program.
+    static bool managed(const TypeInfo &t) {
+        return t.base_type == VarType::ARRAY || t.base_type == VarType::STRING || t.base_type == VarType::CLASS;
+    }
+    // `[ ]` needs an array, a string or an address.
+    void indexed(const Expression *e, const Value &v, const Flow &f) const {
+        auto variable = binding(e, f);
+        if (variable && variable->fixed_array) return;
+        if (v.type.base_type == VarType::CLASS || is_float(v.type.base_type))
+            type_error("array.receiver", description(v.type) + " has no elements to use with '[ ]'");
+    }
     // What the address `e`, whose value is `v`, points to. An address that does
     // not say so (`pointer`, a C result, a number) is used as one of a `long`.
     TypeInfo pointee(const Expression *e, const Value &v, const Flow &f) const {
         auto result = type(VarType::LONG);
         if (v.type.base_type == VarType::POINTER) result = v.type.get_element_type();
         else if (auto variable = binding(e, f)) {
-            if (variable->fixed_array) result = variable->element();
+            if (variable->fixed_array) return variable->element();
         }
+        if (managed(v.type) || is_float(v.type.base_type))
+            type_error("pointer.dereference", description(v.type) + " cannot be dereferenced with '*'" +
+                       (v.type.base_type == VarType::ARRAY || v.type.base_type == VarType::STRING ? "; use an index, such as 'a[0]'" :
+                        v.type.base_type == VarType::CLASS ? "; use its fields" : ""));
         if (result.base_type == VarType::STRUCT)
             error("a pointer to struct " + result.type_name + " cannot be dereferenced; point to one of its fields");
         return result;
@@ -399,6 +426,7 @@ class NullChecker {
             if (auto m = dynamic_cast<MemberAccess *>(lhs)) target = member(m, f, true).type;
             else if (auto index = dynamic_cast<ArrayIndex *>(lhs)) {
                 auto arr = expr(index->getPointer(), f);
+                indexed(index->getPointer(), arr, f);
                 demand(arr, "array receiver"); not_struct(index->getIndex(), expr(index->getIndex(), f), "an index");
                 target = arr.type.get_element_type();
                 if (arr.type.base_type == VarType::POINTER) {
@@ -553,6 +581,7 @@ class NullChecker {
         }
         if (auto a = dynamic_cast<const ArrayIndex *>(e)) {
             auto array = expr(a->getPointer(), f);
+            indexed(a->getPointer(), array, f);
             demand(array, "array receiver"); not_struct(a->getIndex(), expr(a->getIndex(), f), "an index");
             if (array.type.base_type == VarType::POINTER) {
                 auto t = pointee(a->getPointer(), array, f);
@@ -589,6 +618,8 @@ class NullChecker {
             if (comparison && i && is_any(value.type)) check_any(left, value.type, "comparison");
             else if (comparison && i && is_any(left.type)) check_any(value, left.type, "comparison");
             if (!comparison && reference(value.type.base_type)) demand(value, "operand");
+            if (arithmetic(e) && (value.type.base_type == VarType::ARRAY || value.type.base_type == VarType::CLASS))
+                type_error("operand.type", description(value.type) + " cannot be used in arithmetic");
             if (!comparison && value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
             real = real || is_float(value.type.base_type);
             if (!i) left = value;

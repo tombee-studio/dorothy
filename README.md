@@ -222,6 +222,12 @@ opaque handle: writing through a plain `pointer` to a smaller variable changes t
 memory next to it. Dorothy does not check that an address fits the `T` of the pointer
 it is stored in.
 
+The value of a dynamic array, a `string` or an object is not an address for the program:
+`*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
+an array or an object (`operand.type`) and storing an array in a number (`array.type`).
+Use `xs[i]`, `s[i]` or a field, or a pointer to the variable (`&xs`). For a fixed-size
+array, `*xs` is the first element.
+
 Writing a class, string, or array through a `pointer<T>` releases the old value, as
 an assignment to the variable does, so memory from C must be zeroed first. A pointer
 to a struct cannot be dereferenced; point to one of its fields.
