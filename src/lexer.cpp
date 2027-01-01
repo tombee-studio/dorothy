@@ -1,6 +1,9 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/lexer.hpp"
 
+#include <cmath>
+#include <cstdlib>
+
 vector<Token> Lexer::lex(const string &p, const string &file) {
     int pos = 0;
     int line = 1, line_start = 0, scanned = 0;
@@ -196,13 +199,17 @@ bool Lexer::tokenize_float(const string &p, int* ppos) {
     while (p[i] >= '0' && p[i] <= '9') i++;
     string str = p.substr(start, i - start);
     *ppos = i;
-    tokens.push_back(Token::make_float(stod(str)));
+    // Not stod(), which also rejects the numbers next to 0 that a double can still hold.
+    double value = strtod(str.c_str(), nullptr);
+    if (std::isinf(value) || (value == 0 && str.find_first_of("123456789") != string::npos))
+        throw LexerError(("real number literal does not fit in a double: " + str).c_str());
+    tokens.push_back(Token::make_float(value));
     return true;
 }
 
 bool Lexer::tokenize_id(const string &p, int* ppos) {
     int start = *ppos;
-    if (p[start] < 'A' || p[start] > 'z' || p[start] == '_') return false;
+    if (!((p[start] >= 'A' && p[start] <= 'Z') || (p[start] >= 'a' && p[start] <= 'z'))) return false;
     while ((p[*ppos] >= 'A' && p[*ppos] <= 'Z') ||
            (p[*ppos] >= 'a' && p[*ppos] <= 'z') ||
            (p[*ppos] >= '0' && p[*ppos] <= '9') || p[*ppos] == '_')

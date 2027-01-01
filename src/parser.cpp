@@ -88,6 +88,7 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
     string saved_base_dir = _base_dir;
     _pos = 0;
     _base_dir = base_dir;
+    tokens.push_back(tokens.back()); // the parser looks one token ahead, also at the end of the file
 
     // Pre-scan for forward references of struct and class names
     for (int i = 0; i < (int)tokens.size(); i++) {
@@ -426,6 +427,7 @@ void Parser::parse_struct_def(vector<Token> &tokens) {
             for (auto *d : params_decl)
                 params.push_back({d->getId(), d->getType()});
             auto body = parse_block(tokens);
+            if (!body) throw ParseError("expected constructor body", tokens[_pos]);
             auto ci = new ConstructorInfo{params, body, params_decl};
             sdef.constructor = ci;
         } else if (tokens[_pos].type == Token::KW_FUNC) {
@@ -1074,6 +1076,7 @@ Function *Parser::parse_function(vector<Token> &tokens) {
     auto block = parse_block(tokens);
     if (id_token.id == "main" && ret_type == VarType::POINTER)
         throw ParseError("main must return an integer, not pointer", id_token);
+    if (!block) throw ParseError("expected function body", tokens[_pos]);
     auto function = new Function(id_token.id, declargs, block, ret_type, ret_struct_name,
                                  has_explicit_ret_type, is_ret_nullable);
     function->setReturnTypeInfo(return_ti);
@@ -1433,7 +1436,7 @@ Statement *Parser::parse_ifst(vector<Token> &tokens) {
     Statement *else_statement = NULL;
     if (consume(tokens, Token::KW_IF).type == Token::NONE) return NULL;
     if (consume(tokens, (Token::Type)'(').type == Token::NONE)
-        throw ParseError(format("expected '(' at %c", _pos), tokens[_pos]);
+        throw ParseError(format("expected '(' at %d", _pos), tokens[_pos]);
     auto exp = parse_expression(tokens);
     if (!exp)
         throw ParseError(format("exprected 'expression' at %d", _pos),
@@ -1446,6 +1449,7 @@ Statement *Parser::parse_ifst(vector<Token> &tokens) {
                          tokens[_pos]);
     if (consume(tokens, Token::KW_ELSE).type != Token::NONE) {
         else_statement = parse_statement(tokens);
+        if (!else_statement) throw ParseError("expected a statement", tokens[_pos]);
     }
     return new IfSt(exp, true_statement, else_statement);
 }
@@ -1453,7 +1457,7 @@ Statement *Parser::parse_ifst(vector<Token> &tokens) {
 Statement *Parser::parse_forst(vector<Token> &tokens) {
     if (consume(tokens, Token::KW_FOR).type == Token::NONE) return NULL;
     if (consume(tokens, (Token::Type)'(').type == Token::NONE)
-        throw ParseError(format("expected '(' at %c", _pos), tokens[_pos]);
+        throw ParseError(format("expected '(' at %d", _pos), tokens[_pos]);
     auto init = parse_expression(tokens);
     if (consume(tokens, (Token::Type)';').type == Token::NONE)
         throw ParseError(format("expected ';' at %d", _pos), tokens[_pos]);
@@ -1474,7 +1478,7 @@ Statement *Parser::parse_forst(vector<Token> &tokens) {
 Statement *Parser::parse_whilest(vector<Token> &tokens) {
     if (consume(tokens, Token::KW_WHILE).type == Token::NONE) return NULL;
     if (consume(tokens, (Token::Type)'(').type == Token::NONE)
-        throw ParseError(format("expected '(' at %c", _pos), tokens[_pos]);
+        throw ParseError(format("expected '(' at %d", _pos), tokens[_pos]);
     auto exp = parse_expression(tokens);
     if (!exp)
         throw ParseError(format("exprected 'expression' at %d", _pos),
