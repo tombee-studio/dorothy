@@ -1,6 +1,7 @@
 // Other programs on Linux and macOS. See processes.dorothy.
 //
 // The numbers of the C macros here are the same on both systems.
+import "dirent.h";
 import "fcntl.h";
 import "poll.h";
 import "signal.h";
@@ -23,7 +24,7 @@ impl Processes for PosixProcesses {
         let deadline: double = clockSeconds() + seconds;
         // Writing to a program that has ended must not end this one. In the C structure sigaction,
         // the handler comes first, and 1 is SIG_IGN. 13 is SIGPIPE. The structure is smaller than
-        // this, and signal() cannot be used because of #369.
+        // this.
         var ignore: pointer<long> = calloc(32, 8);
         let before: pointer = calloc(32, 8);
         if (ignore == null || before == null) { outOfMemory(); return result; }
@@ -42,8 +43,13 @@ impl Processes for PosixProcesses {
         return "" + value;
     }
     func isProgram(path: string) -> int {
-        // 1 is X_OK, which a folder can have too, and 0 is F_OK.
-        return access(path, 1) == 0 && access(path + "/.", 0) != 0;
+        // 1 is X_OK, which a folder can have too. access() finds "file/." on macOS, even when the
+        // file is not a folder.
+        if (access(path, 1) != 0) { return 0; }
+        let folder: pointer = opendir(path);
+        if (folder == null) { return 1; }
+        closedir(folder);
+        return 0;
     }
     func isAbsolute(path: string) -> int { return path[0] == '/'; }
     func absolute(path: string) -> string {

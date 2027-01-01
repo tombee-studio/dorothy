@@ -1,0 +1,952 @@
+### Relations between types (`spec relation`).
+### docs/spec/language-tests.md describes this form.
+
+### ===== The relations =====
+=== accepts a design that follows the relations (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec relation R { Customer 1 -> 0..* Order; Order 1 -> 1..* Item; } spec class Customer { } spec struct Item { var n: int; } spec class Order { var customer: Customer; var items: Item[]; invariant this.items.length >= 1; }
+### The declarations can be in any order.
+--- @ spec class Customer { } spec struct Item { var n: int; } spec class Order { var customer: Customer; var items: Item[]; invariant this.items.length >= 1; } spec relation R { Customer 1 -> 0..* Order; Order 1 -> 1..* Item; }
+--- design
+
+### The words are not reserved.
+=== accepts a design that follows the relations (2)
+func main() {
+    let relation: int = 1;
+    let unique: int = 2;
+    let by: int = 3;
+    return relation + unique + by;
+}
+--- verify
+
+=== the syntax (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class A { }
+spec class B { }
+--- @ A 1 -> B;
+--- design
+main.spec.dorothy:1:26: error[compile]: expected a multiplicity such as '1', '0..1' or '0..*'
+--- @ A -> 1 B;
+--- @ A 0.1 -> 1 B;
+--- design
+main.spec.dorothy:1:21: error[compile]: expected a multiplicity such as '1', '0..1' or '0..*'
+--- @ A 0.. -> 1 B;
+--- design
+main.spec.dorothy:1:25: error[compile]: expected a number or '*' after '..'
+--- @ A * -> 1 B;
+--- design
+main.spec.dorothy:1:21: error[compile]: expected a multiplicity such as '1', '0..1' or '0..*'
+
+=== the syntax (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec relation R { A 1 -> 1 B } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:30: error[compile]: expected ';'
+--- @ spec relation R { A 1 -> 1 B by C.x; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:33: error[compile]: expected a property of A or B
+--- @ spec relation R { A 1 -> 1 B by A.x, A.y; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:38: error[compile]: expected at most one property for each end of the relation
+--- @ spec relation R { A 1 -> 1 B by A; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:34: error[compile]: expected '.' and the name of a property
+--- @ spec relation R { invariant A.x; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:29: error[compile]: expected 'unique'; a relation has no other invariant
+--- @ spec relation R { invariant unique A; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:37: error[compile]: expected '.' and the name of a property
+--- @ spec relation R { } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:15: error[compile]: 'R' has no relation
+--- @ spec relation R { A 1 -> 1 A by B.x; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:33: error[compile]: expected a property of A
+--- @ spec relation R { A 1 -> 0..* B; } spec relation R { A 1 -> 0..* B; } spec class A { } spec class B { }
+--- design
+main.spec.dorothy:1:36: error[spec.duplicate]: 'R' already has a spec at main.spec.dorothy:1:1
+--- @ spec relation A { A 1 -> 0..* B; } spec class A { } spec class B { var a: A; }
+--- design
+main.spec.dorothy:1:1: error[spec.duplicate]: 'A' already has a spec at main.spec.dorothy:1:36
+
+=== the syntax (3)
+spec relation R { A 1 -> 0..* B; }
+--- verify
+--- syntax error
+1:1: error[spec.location]: 'spec' can only be written in a .spec.dorothy file
+
+=== finds types that are not defined (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { A 1 -> 0..* Missing; }
+spec class A { }
+spec class B { }
+--- design
+main.spec.dorothy:1:31: error[relation.unknown]: 'Missing' is not a class or struct
+
+=== finds types that are not defined (2)
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+spec relation R { @SPEC }
+spec class A { }
+spec class B { }
+--- verify
+--- @SPEC: A 1 -> 0..* T;
+--- @ trait T { func f(); }
+--- error
+main.spec.dorothy:1:31: error[relation.unknown]: 'T' is not a class or struct
+main.spec.dorothy:2:1: unimplemented: class A
+main.spec.dorothy:3:1: unimplemented: class B
+--- @SPEC: A 1 -> 0..* C;
+--- @ class C { var a: A; constructor(a: A) { this.a = a; } }
+--- error
+main.spec.dorothy:1:31: error[relation.unknown]: 'C' has no spec; write 'spec class C'
+main.spec.dorothy:2:1: unimplemented: class A
+main.spec.dorothy:3:1: unimplemented: class B
+
+=== finds types that are not defined (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { invariant unique Missing.id; }
+--- design
+main.spec.dorothy:1:36: error[relation.unknown]: 'Missing' is not a class or struct
+
+=== finds bounds that are upside down (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class A { var b: B; }
+spec class B { }
+--- @ A 1 -> 3..2 B;
+--- design
+main.spec.dorothy:1:19: error[relation.bounds]: '3..2' of B has a lower bound above its upper bound
+--- @ A 0 -> 1 B;
+--- design
+main.spec.dorothy:1:19: error[relation.bounds]: '0..0' of A allows no object
+
+=== finds bounds that are upside down (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { A 1..1 -> 2..2 B; }
+spec class A { var b: V[]; invariant this.b.length == 2; }
+spec struct V { var n: int; }
+spec class B { var a: A; }
+--- design
+main.spec.dorothy:4:16: warning[relation.unproved]: cannot decide whether each A has 2 B from B.a alone: several B can refer to the same A, and some A may have no B ('A 1 -> 2 B' of R at main.spec.dorothy:1:19)
+
+=== finds relations that contradict each other (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { A 1 -> 0..* B by B.a; @ }
+spec class A { }
+spec class B { var a: A; var other: A; }
+--- @ A 0..1 -> 0..* B;
+--- design
+main.spec.dorothy:1:41: error[relation.conflict]: 'A 0..1 -> 0..* B' contradicts 'A 1 -> 0..* B' at main.spec.dorothy:1:19; if they are different relations, write 'by Type.property' for both
+### It is the same relation in the other direction, and in another block.
+--- @ B 0..1 -> 1 A;
+--- design
+main.spec.dorothy:1:41: error[relation.conflict]: 'B 0..1 -> 1 A' contradicts 'A 1 -> 0..* B' at main.spec.dorothy:1:19; if they are different relations, write 'by Type.property' for both
+
+=== finds relations that contradict each other (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { A 1 -> 0..* B by B.a; }
+spec relation S { A 0..1 -> 0..* B by B.a; }
+spec class A { }
+spec class B { var a: A; var other: A; }
+--- design
+main.spec.dorothy:2:19: error[relation.conflict]: 'A 0..1 -> 0..* B' contradicts 'A 1 -> 0..* B' at main.spec.dorothy:1:19; if they are different relations, write 'by Type.property' for both
+
+=== finds relations that contradict each other (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { A 1 -> 0..* B by B.a; @ }
+spec class A { }
+spec class B { var a: A; var other: A; }
+--- @ B 0..* -> 1 A;
+--- design
+main.spec.dorothy:1:41: error[spec.duplicate]: 'B 0..* -> 1 A' is already written at main.spec.dorothy:1:19; if they are different relations, write 'by Type.property' for both
+### Two relations between the same types.
+--- @ A 1 -> 0..* B by B.other;
+--- design
+
+### ===== Finding the properties =====
+=== finds the property of a relation (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { @ }
+--- @ var n: int;
+--- design
+main.spec.dorothy:1:19: error[relation.missing]: no property of Customer or Order holds the references for 'Customer 1 -> 0..* Order' of R
+--- @ var buyer: Customer; var receiver: Customer;
+--- design
+main.spec.dorothy:1:19: error[relation.ambiguous]: several properties can be 'Customer 1 -> 0..* Order' of R: Order.buyer, Order.receiver; write 'by Order.buyer'
+
+=== finds the property of a relation (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Customer { }
+spec class Order { var buyer: Customer; var id: int; }
+--- @ Customer 1 -> 0..* Order by Order.buyer;
+--- design
+--- @ Customer 1 -> 0..* Order by Order.receiver;
+--- design
+main.spec.dorothy:1:47: error[relation.missing]: Order has no property 'receiver' in its spec for 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+--- @ Customer 1 -> 0..* Order by Order.id;
+--- design
+main.spec.dorothy:3:41: error[relation.type]: Order.id is 'int', which does not refer to Customer for 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+### A stereotype also gives a type its properties.
+=== finds the property of a relation (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+stereotype Bought { var buyer: Customer; }
+spec class Order as Bought { }
+--- design
+
+=== a type can be related to itself (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Staff { var boss: Staff?; }
+--- @ Staff 0..1 -> 0..* Staff;
+--- design
+--- @ Staff 1 -> 0..* Staff;
+--- design
+main.spec.dorothy:2:20: error[relation.null]: Staff.boss can be null, but each Staff has 1 Staff in 'Staff 1 -> 0..* Staff' of R at main.spec.dorothy:1:19
+
+=== a type can be related to itself (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Staff 0..1 -> 0..* Staff; }
+spec class Staff { var boss: Staff?; @ }
+--- @ var team: Staff[];
+--- design
+main.spec.dorothy:2:38: warning[relation.unproved]: cannot decide whether Staff.team and Staff.boss always agree ('Staff 0..1 -> 0..* Staff' of R at main.spec.dorothy:1:19)
+--- @ var mentor: Staff?;
+--- design
+main.spec.dorothy:1:19: error[relation.ambiguous]: several properties can be 'Staff 0..1 -> 0..* Staff' of R: Staff.boss, Staff.mentor; write 'by Staff.boss'
+
+=== a type can be related to itself (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Staff 0..1 -> 0..* Staff by Staff.boss; }
+spec class Staff { var boss: Staff?; var mentor: Staff?; }
+--- design
+
+### ===== The properties =====
+=== compares null with the lower bound (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { var customer: Customer; }
+--- design
+
+=== compares null with the lower bound (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Customer { }
+spec class Order { var customer: Customer?; }
+--- @ Customer 0..1 -> 0..* Order;
+--- design
+--- @ Customer 1 -> 0..* Order;
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.customer can be null, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== compares null with the lower bound (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 0..1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { var customer: Customer; }
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.customer cannot be null, but each Order has 0..1 Customer in 'Customer 0..1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== compares null with the lower bound (4)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Customer { }
+spec class Order { var customer: Customer?; invariant this.customer != null; }
+### An invariant can take the place of the type.
+--- @ Customer 1 -> 0..* Order;
+--- design
+--- @ Customer 0..1 -> 0..* Order;
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.customer cannot hold 0 Customer because of the invariants of Order, but each Order has 0..1 Customer in 'Customer 0..1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== compares null with the lower bound (5)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order {
+    var customer: Customer?;
+    var open: int;
+    invariant this.open == 1 || this.customer != null;
+}
+--- design
+main.spec.dorothy:4:5: warning[relation.unproved]: the invariants of Order do not decide whether Order.customer can be null, but each Order has 1 Customer ('Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19)
+
+=== compares one object with an array (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Customer { }
+spec class Order { var customer: Customer[]; }
+--- @ Customer 1 -> 0..* Order;
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.customer is an array, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+--- @ Customer 0..1 -> 0..* Order;
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.customer is an array, but each Order has 0..1 Customer in 'Customer 0..1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== compares one object with an array (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..* Item; }
+spec struct Item { var n: int; }
+spec class Order { @ }
+--- @ var item: Item?;
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.item holds at most one object, but each Order has 0..* Item in 'Order 1 -> 0..* Item' of R at main.spec.dorothy:1:19
+--- @ var items: Item[];
+--- design
+--- @ var items: Array<Item>?;
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.items can be null instead of an empty array, but each Order has 0..* Item in 'Order 1 -> 0..* Item' of R at main.spec.dorothy:1:19
+
+=== compares one object with an array (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 0..* -> 0..* Customer; }
+spec class Customer { }
+spec class Order { var all: Customer?[]; }
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.all can contain null instead of an object, but each Order has 0..* Customer in 'Order 0..* -> 0..* Customer' of R at main.spec.dorothy:1:19
+
+=== compares the length with the invariants (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; @ }
+--- @ invariant this.items.length >= 1;
+--- @ invariant this.items.length > 0;
+--- @ invariant !(this.items.length == 0);
+--- design
+
+=== compares the length with the invariants (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; }
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 1..* Item; write 'invariant this.items.length >= 1;' in the spec of Order ('Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19)
+
+=== compares the length with the invariants (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 2..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; @ }
+--- @ invariant this.items.length >= 1;
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 2..* Item; write 'invariant this.items.length >= 2;' in the spec of Order ('Order 1 -> 2..* Item' of R at main.spec.dorothy:1:19)
+--- @ invariant this.items.length >= 2;
+--- design
+
+### Both bounds, exactly.
+=== compares the length with the invariants (4)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..3 Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length >= 1;
+    invariant this.items.length <= 3;
+}
+--- design
+
+=== compares the length with the invariants (5)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..3 Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; }
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 1..3 Item; write 'invariant this.items.length >= 1;' and 'invariant this.items.length <= 3;' in the spec of Order ('Order 1 -> 1..3 Item' of R at main.spec.dorothy:1:19)
+
+=== compares the length with the invariants (6)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..3 Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; invariant this.items.length >= 1; @ }
+--- @ invariant this.items.length <= 4;
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 1..3 Item; write 'invariant this.items.length <= 3;' in the spec of Order ('Order 1 -> 1..3 Item' of R at main.spec.dorothy:1:19)
+--- @ invariant this.items.length <= 2;
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.items cannot hold 3 Item because of the invariants of Order, but each Order has 1..3 Item in 'Order 1 -> 1..3 Item' of R at main.spec.dorothy:1:19
+
+=== compares the length with the invariants (7)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; invariant this.items.length >= 1; }
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.items cannot hold 0 Item because of the invariants of Order, but each Order has 0..* Item in 'Order 1 -> 0..* Item' of R at main.spec.dorothy:1:19
+
+=== compares the length with the invariants (8)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; @ }
+--- @ invariant this.items.length == 0;
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.items never holds the right number because of the invariants of Order, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+### It depends on something else.
+--- @ var open: int; invariant this.open == 1 || this.items.length >= 1;
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 1..* Item; write 'invariant this.items.length >= 1;' in the spec of Order ('Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19)
+
+### ===== The other end =====
+=== one reference does not prove that it is not shared (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Payment { }
+spec class Order { var payment: Payment?; }
+--- @ Order 1 -> 0..1 Payment;
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether each Payment has 1 Order from Order.payment alone: several Order can refer to the same Payment, and some Payment may have no Order ('Order 1 -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+--- @ Order 0..* -> 0..1 Payment;
+--- design
+--- @ Order 1..* -> 0..1 Payment;
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether each Payment has 1..* Order from Order.payment alone: some Payment may have no Order ('Order 1..* -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+
+=== one reference does not prove that it is not shared (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..1 Payment; }
+spec class Payment { var order: Order; }
+spec class Order { var payment: Payment?; }
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.payment and Payment.order always agree ('Order 1 -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+
+=== one reference does not prove that it is not shared (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; }
+### A value is a part of one object.
+--- @ Order 1 -> 0..* Item;
+--- design
+--- @ Order 2 -> 0..* Item;
+--- design
+main.spec.dorothy:3:20: error[relation.count]: Order.items holds a value, which belongs to exactly one Order, but each Item has 2 Order in 'Order 2 -> 0..* Item' of R at main.spec.dorothy:1:19
+
+### ===== Operations =====
+=== finds an operation that leaves too few (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; @ }
+--- @ invariant this.items.length >= 1; func clear() { ensures this.items.length == 0; }
+--- design
+main.spec.dorothy:3:73: error[relation.count]: the contract of Order.clear lets this.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+### Without the invariant too.
+--- @ func clear() { ensures this.items.length == 0; }
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 1..* Item; write 'invariant this.items.length >= 1;' in the spec of Order ('Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19)
+main.spec.dorothy:3:39: error[relation.count]: the contract of Order.clear lets this.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+--- @ invariant this.items.length >= 1; func remove() { ensures this.items.length == old(this.items.length) - 1; }
+--- design
+main.spec.dorothy:3:73: error[relation.count]: the contract of Order.remove lets this.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+--- @ invariant this.items.length >= 1; func remove() { requires this.items.length > 1; ensures this.items.length == old(this.items.length) - 1; }
+--- design
+
+=== finds an operation that leaves too few (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 2..* Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length >= 2;
+    func remove() {
+        requires this.items.length > 1;
+        ensures this.items.length == old(this.items.length) - 1;
+    }
+}
+--- design
+main.spec.dorothy:6:5: error[relation.count]: the contract of Order.remove lets this.items have 1 Item when it had 2, but each Order has 2..* Item in 'Order 1 -> 2..* Item' of R at main.spec.dorothy:1:19
+
+=== finds an operation that leaves too few (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..3 Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length <= 3;
+    func add() { ensures this.items.length == old(this.items.length) + 1; }
+}
+--- design
+main.spec.dorothy:6:5: error[relation.count]: the contract of Order.add lets this.items have 4 Item when it had 3, but each Order has 0..3 Item in 'Order 1 -> 0..3 Item' of R at main.spec.dorothy:1:19
+
+=== finds an operation that leaves too few (4)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length >= 1;
+    constructor() { ensures this.items.length == 0; }
+}
+--- design
+main.spec.dorothy:6:5: error[relation.count]: the contract of Order.constructor lets this.items have 0 Item, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+
+=== finds an operation that leaves too few (5)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; invariant this.items.length >= 1; }
+spec func reset(order: Order) { writes Order.items; ensures order.items.length == 0; }
+--- design
+main.spec.dorothy:4:6: error[relation.count]: the contract of reset lets order.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+
+=== finds an operation that leaves too few (6)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; func clear() { ensures this.items.length == 0; } }
+--- design
+
+=== an outcome that the invariant rules out is allowed
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order { var items: Item[]; @ }
+--- @ invariant this.items.length >= 1; func remove() -> int { ensures (result == 1 && this.items.length == old(this.items.length) - 1) || (result == 0 && this.items.length == old(this.items.length)); }
+--- design
+--- @ func remove() -> int { ensures (result == 1 && this.items.length == old(this.items.length) - 1) || (result == 0 && this.items.length == old(this.items.length)); }
+--- design
+main.spec.dorothy:3:20: warning[relation.unproved]: cannot decide whether Order.items always has 1..* Item; write 'invariant this.items.length >= 1;' in the spec of Order ('Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19)
+main.spec.dorothy:3:39: error[relation.count]: the contract of Order.remove lets this.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+--- @ invariant this.items.length >= 1; func trim() { ensures this.items.length <= 10; }
+### These cannot happen together.
+--- @ invariant this.items.length >= 1; func trim(all: int) { requires all == 0; ensures all != 1 || this.items.length == 0; }
+--- design
+
+=== a condition on something else is not a violation
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length >= 1;
+    var size: int;
+    func remove(n: int) { @ ensures this.items.length == old(this.items.length) - 1; }
+}
+--- @ requires this.size > 1;
+--- design
+main.spec.dorothy:7:5: warning[relation.unproved]: cannot decide whether the contract of Order.remove lets this.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+--- @ requires n > 1;
+--- design
+main.spec.dorothy:7:5: error[relation.count]: the contract of Order.remove lets this.items have 0 Item when it had 1, but each Order has 1..* Item in 'Order 1 -> 1..* Item' of R at main.spec.dorothy:1:19
+
+=== finds an operation that removes a required reference (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order {
+    var customer: Customer?;
+    invariant this.customer != null;
+    func leave() { ensures this.customer == null; }
+}
+--- design
+main.spec.dorothy:6:5: error[relation.count]: the contract of Order.leave lets this.customer be null, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== finds an operation that removes a required reference (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 0..1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { var customer: Customer?; func leave() { ensures this.customer == null; } }
+--- design
+
+=== finds an operation that removes a required reference (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order {
+    var customer: Customer?;
+    invariant this.customer != null;
+    func move(to: Customer) { ensures this.customer == to; }
+}
+--- design
+
+=== finds an operation that shares an object (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..1 Payment; }
+spec class Order { }
+spec class Payment { var order: Order; }
+spec func pay(order: Order, a: Payment, b: Payment) {
+    writes Payment.order;
+    requires a != b;
+    @
+}
+--- @ ensures a.order == order; ensures b.order == order;
+--- @ ensures a.order == b.order;
+--- design
+main.spec.dorothy:3:22: warning[relation.unproved]: cannot decide whether each Order has 0..1 Payment from Payment.order alone: several Payment can refer to the same Order ('Order 1 -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+main.spec.dorothy:4:6: error[relation.unique]: the contract of pay lets a.order and b.order refer to the same Order, but it has 0..1 Payment in 'Order 1 -> 0..1 Payment' of R at main.spec.dorothy:1:19
+
+=== finds an operation that shares an object (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..* Payment; }
+spec class Order { }
+spec class Payment { var order: Order; }
+spec func pay(order: Order, a: Payment, b: Payment) {
+    writes Payment.order;
+    requires a != b;
+    ensures a.order == order;
+    ensures b.order == order;
+}
+--- design
+
+=== finds an operation that shares an object (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 0..1 Payment; }
+spec class Order { }
+spec class Payment { var order: Order; }
+spec func pay(order: Order, a: Payment, b: Payment) { writes Payment.order; @ }
+### They may be one payment, so this is only not proved.
+--- @ ensures a.order == order; ensures b.order == order;
+--- @ requires a != b; ensures a.order == order; ensures b.order != order;
+--- design
+main.spec.dorothy:3:22: warning[relation.unproved]: cannot decide whether each Order has 0..1 Payment from Payment.order alone: several Payment can refer to the same Order ('Order 1 -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+
+=== finds an operation that shares an object (4)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Order 0..1 -> 0..1 Payment; }
+spec class Payment { }
+spec class Order {
+    var payment: Payment?;
+    func copy(other: Order, payment: Payment) { requires this != other; @ }
+}
+--- @ ensures this.payment == payment && other.payment == payment;
+--- design
+main.spec.dorothy:4:5: warning[relation.unproved]: cannot decide whether each Payment has 0..1 Order from Order.payment alone: several Order can refer to the same Payment ('Order 0..1 -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+main.spec.dorothy:5:5: error[relation.unique]: the contract of Order.copy lets this.payment and other.payment refer to the same Payment, but it has 0..1 Order in 'Order 0..1 -> 0..1 Payment' of R at main.spec.dorothy:1:19
+### Both can be null.
+--- @ ensures this.payment == other.payment;
+--- @ ensures this.payment == null && other.payment == null;
+--- design
+main.spec.dorothy:4:5: warning[relation.unproved]: cannot decide whether each Payment has 0..1 Order from Order.payment alone: several Order can refer to the same Payment ('Order 0..1 -> 0..1 Payment' of R at main.spec.dorothy:1:19)
+
+### ===== Unique =====
+=== a unique property needs a set (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { invariant unique Customer.email; }
+spec class Customer { var email: string; }
+--- design
+main.spec.dorothy:1:19: warning[relation.unproved]: cannot decide whether Customer.email is unique: no property is an array of Customer, so the set is not known; write 'in Type.property'
+
+=== a unique property needs a set (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { invariant unique Customer.email; }
+spec class Customer { var email: string; }
+spec class Shop { var all: Customer[]; }
+--- design
+main.spec.dorothy:1:19: warning[relation.unproved]: cannot decide whether Customer.email is unique in Shop.all: the contracts do not tell which objects are in Shop.all after an update
+
+=== a unique property needs a set (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Customer { var email: string; }
+spec class Shop { var all: Customer[]; var vip: Customer[]; }
+--- @ invariant unique Customer.email;
+--- design
+main.spec.dorothy:1:19: warning[relation.unproved]: cannot decide whether Customer.email is unique: it can be in Shop.all, Shop.vip, so the set is not known; write 'in Type.property'
+--- @ invariant unique Customer.email in Shop.vip;
+--- design
+main.spec.dorothy:1:19: warning[relation.unproved]: cannot decide whether Customer.email is unique in Shop.vip: the contracts do not tell which objects are in Shop.vip after an update
+
+=== a unique property needs a set (4)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { invariant unique Customer.email; }
+spec class Customer { var email: string; }
+spec class Shop { var all: Customer[]; @ }
+### One object is unique.
+--- @ invariant this.all.length <= 1;
+--- design
+--- @ invariant this.all.length <= 2;
+--- design
+main.spec.dorothy:1:19: warning[relation.unproved]: cannot decide whether Customer.email is unique in Shop.all: the contracts do not tell which objects are in Shop.all after an update
+
+=== finds mistakes in a unique property
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Customer { var email: string; var score: double; var tags: int[]; var at: Point; }
+spec struct Point { var x: int; }
+spec class Shop { var all: Customer[]; var first: Customer; }
+--- @ invariant unique Customer.name;
+--- design
+main.spec.dorothy:1:36: error[relation.missing]: Customer has no property 'name' in its spec
+--- @ invariant unique Customer.score;
+--- design
+main.spec.dorothy:2:42: error[relation.key]: Customer.score is 'double', which cannot be a unique key; use an integer, a string or a reference to an object
+--- @ invariant unique Customer.tags;
+--- design
+main.spec.dorothy:2:61: error[relation.key]: Customer.tags is 'Array<int>', which cannot be a unique key; use an integer, a string or a reference to an object
+--- @ invariant unique Customer.at;
+--- design
+main.spec.dorothy:2:78: error[relation.key]: Customer.at is 'Point', which cannot be a unique key; use an integer, a string or a reference to an object
+--- @ invariant unique Customer.email in Shop.first;
+--- design
+main.spec.dorothy:4:40: error[relation.type]: Shop.first is 'Customer', but 'invariant unique Customer.email' needs an array of Customer
+--- @ invariant unique Customer.email in Shop.none;
+--- design
+main.spec.dorothy:1:54: error[relation.missing]: Shop has no property 'none' in its spec
+--- @ invariant unique Customer.email in Store.all;
+--- design
+main.spec.dorothy:1:54: error[relation.unknown]: 'Store' is not a class or struct
+--- @ invariant unique Customer.email; invariant unique Customer.email;
+--- design
+main.spec.dorothy:1:19: warning[relation.unproved]: cannot decide whether Customer.email is unique in Shop.all: the contracts do not tell which objects are in Shop.all after an update
+main.spec.dorothy:1:52: error[spec.duplicate]: 'invariant unique Customer.email' is already written at main.spec.dorothy:1:19
+
+=== a unique reference limits the other end
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { @ }
+spec class Order { }
+spec class Payment { var order: Order; }
+spec class Shop { var payments: Payment[]; }
+### The missing proof is reported once.
+--- @ Order 1 -> 0..1 Payment; invariant unique Payment.order in Shop.payments;
+--- design
+main.spec.dorothy:1:44: warning[relation.unproved]: cannot decide whether Payment.order is unique in Shop.payments: the contracts do not tell which objects are in Shop.payments after an update
+--- @ Order 1 -> 1 Payment; invariant unique Payment.order;
+--- design
+main.spec.dorothy:1:41: warning[relation.unproved]: cannot decide whether Payment.order is unique in Shop.payments: the contracts do not tell which objects are in Shop.payments after an update
+main.spec.dorothy:3:22: warning[relation.unproved]: cannot decide whether each Order has 1 Payment from Payment.order alone: several Payment can refer to the same Order, and some Order may have no Payment ('Order 1 -> 1 Payment' of R at main.spec.dorothy:1:19)
+
+### ===== Removing and changing what is referred to =====
+=== a reference outlives the removal from a set
+import "main.spec.dorothy";
+class Product { var price: int; constructor(price: int) { this.price = price; } }
+impl Product { func change(price: int) { this.price = price; } }
+struct Item {
+    var product: Product;
+    var price: int;
+    constructor(product: Product, price: int) { this.product = product; this.price = price; }
+}
+class Shop { var products: Product[]; constructor() { this.products = []; } }
+impl Shop {
+    func sell(product: Product) { this.products.push(product); }
+    func discontinue(product: Product) { this.products.remove(product); }
+}
+--- file main.spec.dorothy
+spec relation R { Product 1 -> 0..* Item; }
+spec class Product {
+    var price: int;
+    constructor(price: int) { ensures this.price == price; }
+    func change(price: int) { ensures this.price == price; }
+}
+spec struct Item { var product: Product; var price: int; }
+spec class Shop {
+    var products: Product[];
+    constructor() { }
+    func sell(product: Product);
+    func discontinue(product: Product);
+}
+example "an item keeps its product" {
+    let shop: Shop = Shop();
+    let product: Product = Product(100);
+    shop.sell(product);
+    let item: Item = Item(product, product.price);
+    shop.discontinue(product);
+    product.change(200);
+    expect shop.products.length == 0;
+    expect item.product.price == 200;
+    expect item.price == 100;
+}
+--- command check
+--- output
+contracts: 2 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 4 of 6 functions without a contract
+0 errors, 1 of 1 example passed
+
+=== a weak reference is not a required one (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { weak var customer: Customer?; }
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.customer is weak and becomes null when the object is destroyed, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== a weak reference is not a required one (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { weak var customer: Customer?; invariant this.customer != null; }
+--- design
+main.spec.dorothy:3:20: error[relation.null]: Order.customer is weak and becomes null when the object is destroyed, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:1:19
+
+=== a weak reference is not a required one (3)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R { Customer 0..1 -> 0..* Order; }
+spec class Customer { }
+spec class Order { weak var customer: Customer?; }
+--- design
+
+### ===== Commands =====
+=== check tells the kinds of findings apart (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R {
+    Customer 1 -> 0..* Order;
+    Order 1 -> 0..1 Payment;
+    Order 1 -> 1..* Item;
+}
+spec class Customer { }
+spec class Payment { }
+spec struct Item { var n: int; }
+spec class Order { var customer: Customer?; var items: Item[]; }
+--- design
+main.spec.dorothy:9:45: warning[relation.unproved]: cannot decide whether Order.items always has 1..* Item; write 'invariant this.items.length >= 1;' in the spec of Order ('Order 1 -> 1..* Item' of R at main.spec.dorothy:4:5)
+main.spec.dorothy:9:20: error[relation.null]: Order.customer can be null, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:2:5
+main.spec.dorothy:3:5: error[relation.missing]: no property of Order or Payment holds the references for 'Order 1 -> 0..1 Payment' of R
+
+=== check tells the kinds of findings apart (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec relation R {
+    Customer 1 -> 0..* Order;
+    Order 1 -> 0..1 Payment;
+    Order 1 -> 1..* Item;
+}
+spec class Customer { }
+spec class Payment { }
+spec struct Item { var n: int; }
+spec class Order { var customer: Customer?; var items: Item[]; }
+--- command check --json
+--- exit 1
+--- output
+{"code":"relation.unproved","severity":"warning","target":"R","message":"cannot decide whether Order.items always has 1..* Item; write 'invariant this.items.length >= 1;' in the spec of Order ('Order 1 -> 1..* Item' of R at main.spec.dorothy:4:5)","location":"main.spec.dorothy:9:45","related":["main.spec.dorothy:4:5"]}
+{"code":"relation.null","severity":"error","target":"R","message":"Order.customer can be null, but each Order has 1 Customer in 'Customer 1 -> 0..* Order' of R at main.spec.dorothy:2:5","location":"main.spec.dorothy:9:20","related":["main.spec.dorothy:2:5"]}
+{"code":"relation.missing","severity":"error","target":"R","message":"no property of Order or Payment holds the references for 'Order 1 -> 0..1 Payment' of R","location":"main.spec.dorothy:3:5","related":["main.spec.dorothy:9:1"]}
+{"code":"unimplemented","severity":"unimplemented","target":"Customer","message":"class Customer","location":"main.spec.dorothy:6:1"}
+{"code":"unimplemented","severity":"unimplemented","target":"Payment","message":"class Payment","location":"main.spec.dorothy:7:1"}
+{"code":"unimplemented","severity":"unimplemented","target":"Item","message":"struct Item","location":"main.spec.dorothy:8:1"}
+{"code":"unimplemented","severity":"unimplemented","target":"Order","message":"class Order","location":"main.spec.dorothy:9:1"}
+6 errors, 0 of 0 examples passed
+
+=== the implementation is compared with the invariants (1)
+import "main.spec.dorothy";
+struct Item { var n: int; constructor(n: int) { this.n = n; } }
+class Order {
+    var items: Item[];
+    constructor(item: Item) { this.items = []; this.items.push(item); }
+}
+impl Order { func clear() { } }
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length >= 1;
+    constructor(item: Item) { }
+    func clear();
+}
+--- verify
+
+=== the implementation is compared with the invariants (2)
+import "main.spec.dorothy";
+struct Item { var n: int; constructor(n: int) { this.n = n; } }
+class Order {
+    var items: Item[];
+    constructor(item: Item) { this.items = []; this.items.push(item); }
+}
+impl Order { func clear() { this.items = []; } }
+--- file main.spec.dorothy
+spec relation R { Order 1 -> 1..* Item; }
+spec struct Item { var n: int; }
+spec class Order {
+    var items: Item[];
+    invariant this.items.length >= 1;
+    constructor(item: Item) { }
+    func clear();
+}
+--- verify
+--- error
+main.spec.dorothy:5:5: error[contract.invariant]: 'this.items.length >= 1' in Order.clear does not hold when this.items.length = 0 (implemented at main.dorothy:7:14)
+
+=== draws an entity relationship diagram
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec relation R { A 1 -> 0..* B; A 0..1 -> 1..* end by A.ends; A 2..5 -> 0..1 B by A.b; invariant unique A.id; invariant unique end.a; } spec class A { var id: int; } spec class end { var a: A?; }
+--- command graph --relation R
+--- output
+erDiagram
+    n_A["A"] {
+        int id UK
+    }
+    n_B["B"]
+    n_end["end"] {
+        A a UK
+    }
+    n_A ||--o{ n_B : "1 -> 0..*"
+    n_A |o--|{ n_end : "0..1 -> 1..* by A.ends"
+    n_A }|--o| n_B : "2..5 -> 0..1 by A.b"
+--- @ spec class A { } spec class B { }
+--- command graph --relation R
+--- exit 1
+--- output
+error: 'R' is not a relation

@@ -1,0 +1,877 @@
+### Contracts: `requires`, `ensures` and `invariant`.
+### docs/spec/language-tests.md describes this form.
+
+=== file account.spec.dorothy
+class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
+spec class Account {
+    var balance: int;
+    invariant this.balance >= 0;
+    constructor(initial: int) { requires initial >= 0; ensures this.balance == initial; }
+    func withdraw(amount: int) -> int {
+        requires amount > 0;
+        ensures result == 0 || this.balance == old(this.balance) - amount;
+    }
+}
+
+=== file account.dorothy
+import "account.spec.dorothy";
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (amount > this.balance) return 0;
+        this.balance = this.balance - amount;
+        return 1;
+    }
+}
+
+### ===== Compile time =====
+=== proves contracts without leaving checks
+import "account.dorothy";
+@
+--- verify
+--- @ func main() { let a: Account = Account(100); a.withdraw(30); return a.balance; }
+--- @ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; }
+
+=== finds a method that breaks its contract (1)
+import "account.spec.dorothy";
+impl Account {
+    func withdraw(amount: int) -> int { @ return 1; }
+}
+--- verify
+--- @ this.balance = this.balance - amount;
+--- error
+account.spec.dorothy:4:5: error[contract.invariant]: 'this.balance >= 0' in Account.withdraw does not hold when this.balance = -1 (implemented at main.dorothy:3:5)
+--- @ if (amount > this.balance) return 0;
+--- error
+account.spec.dorothy:8:9: error[contract.ensures]: 'result == 0 || this.balance == old(this.balance) - amount' in Account.withdraw does not hold when result = 1, this.balance = 1, old(this.balance) = 1, amount = 1 (implemented at main.dorothy:3:5)
+
+=== finds a method that breaks its contract (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class A { var n: int; constructor() { this.n = 0 - 1; } }
+spec class A { invariant this.n >= 0; }
+--- design
+main.spec.dorothy:2:16: error[contract.invariant]: 'this.n >= 0' in A.constructor does not hold when this.n = -1 (implemented at main.spec.dorothy:1:7)
+  implemented at: main.spec.dorothy:1:7
+
+=== finds a call that breaks a contract (1)
+import "account.dorothy";
+@
+--- verify
+--- @ func main() { let a: Account = Account(100); return a.withdraw(0 - 5); }
+--- error
+2:55: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = -5
+--- @ func pay(a: Account, n: int) { return a.withdraw(n); }
+--- error
+2:41: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0
+--- @ func main() { let a: Account = Account(0 - 1); return 0; }
+--- error
+2:32: error[contract.requires]: 'initial >= 0' of Account.constructor does not hold when initial = -1
+
+### The caller's own contract is enough.
+=== finds a call that breaks a contract (2)
+import "account.dorothy";
+import "main.spec.dorothy";
+func pay(a: Account, n: int) { return a.withdraw(n); }
+--- file main.spec.dorothy
+spec func pay(a: Account, n: int) { requires n > 3; }
+--- verify
+
+=== functions
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func half(n: int) -> int { requires n >= 0; ensures result * 2 <= n && result * 2 + 1 >= n; }
+--- @ func half(n: int) -> int { return n / 2; }
+--- accepted
+--- @ func half(n: int) -> int { return n / 3; }
+--- error
+main.spec.dorothy:1:50: error[contract.ensures]: 'result * 2 <= n && result * 2 + 1 >= n' in half does not hold when result = 0, n = 2 (implemented at main.dorothy:2:6)
+### `n` in `ensures` is the value that the caller passed.
+--- @SPEC: spec func f(n: int) -> int { ensures result == n; }
+--- @ func f(n: int) -> int { let first: int = n; n = 0; return first; }
+### A function with effects is described by its contract alone, and one without is followed.
+--- @SPEC: spec func g(n: int) -> int { requires n > 1; }
+--- @ func g(n: int) -> int { return n; } func two(n: int) -> int { return n + 2; } func main() { return g(two(1)); }
+
+### What is read from an array element is unknown, and not a counterexample.
+=== structs in arrays (1)
+import "main.spec.dorothy";
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+func f(a: P[]) -> int {
+    a[0].x = 1;
+    var p: P = a[0];
+    p.x = 2;
+    return p.x + a[0].x - 1;
+}
+func main() -> int {
+    var ps: P[] = [P(5)];
+    return f(ps);
+}
+--- file main.spec.dorothy
+spec func f(a: P[]) -> int { writes P.x; ensures result == 2; }
+spec func main() -> int { writes P.x; }
+--- verify
+--- exit 2
+--- warning
+main.spec.dorothy:1:42: warning[contract.unproved]: 'result == 2' in f will be checked when the program runs, because the elements of arrays are not followed
+4:6: warning[array.bounds]: 'a[0]' in f is out of bounds when a.length = 0
+
+### A copy is followed like any other variable.
+=== structs in arrays (2)
+import "main.spec.dorothy";
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+func f(a: P[]) -> int {
+    let p: P = a[0];
+    if (p.x < 0) { return 0; }
+    return p.x;
+}
+func main() -> int {
+    var ps: P[] = [P(5)];
+    return f(ps);
+}
+--- file main.spec.dorothy
+spec func f(a: P[]) -> int { requires a.length > 0; ensures result >= 0; }
+--- verify
+
+=== missing operands are errors
+import "main.spec.dorothy";
+func z(a: int) -> int { return 0; }
+--- file main.spec.dorothy
+spec func z(a: int) -> int { @ }
+--- verify
+--- @ ensures a > 0 ==> ;
+--- error
+main.spec.dorothy:1:44: expected an expression on both sides of '==>'
+--- @ ensures result == ;
+--- error
+main.spec.dorothy:1:45: expected an expression on both sides of '=='
+
+=== traits
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+trait Shape { func area(k: int) -> int; }
+class Square { var side: int; constructor(s: int) { this.side = s; } }
+spec trait Shape {
+    func area(k: int) -> int { requires k > 0; requires k < 100; ensures result >= k; }
+}
+spec func use(s: any Shape) -> int { ensures result >= 3; }
+--- verify
+--- @ func use(s: any Shape) -> int { return s.area(3); } impl Shape for Square { func area(n: int) -> int { return n + 1; } }
+--- accepted
+--- @ func use(s: any Shape) -> int { return s.area(3); } impl Shape for Square { func area(n: int) -> int { return this.side; } }
+--- error
+main.spec.dorothy:4:66: error[contract.ensures]: 'result >= k' in Square.area does not hold when result = 0, k = 1 (implemented at main.dorothy:2:77)
+--- @ impl Shape for Square { func area(n: int) -> int { return n; } } func use(s: any Shape) -> int { s.area(0); return 3; }
+--- error
+2:100: error[contract.requires]: 'k > 0' of Shape.area does not hold when k = 0
+
+=== references
+import "main.spec.dorothy";
+func get(b: Box?) -> int { if (b == null) return 0; return b.n; }
+func set(a: Box, b: Box) -> int { @ }
+--- file main.spec.dorothy
+class Box { var n: int; constructor(n: int) { this.n = n; } }
+spec func set(a: Box, b: Box) -> int { ensures a.n == 1; writes Box.n; }
+spec func get(b: Box?) -> int { requires b != null; ensures result == b.n; }
+--- verify
+--- @ b.n = 2; a.n = 1; return 0;
+--- accepted
+### `a` and `b` may be the same object.
+--- @ a.n = 1; b.n = 2; return 0;
+--- error
+main.spec.dorothy:2:40: error[contract.ensures]: 'a.n == 1' in set does not hold when a.n = 2 (implemented at main.dorothy:3:6)
+--- @ a.n = 1; if (a != b) b.n = 2; return 0;
+--- accepted
+--- @ a.n = 1; return get(null);
+--- error
+3:51: error[contract.requires]: 'b != null' of get does not hold when b = null
+
+=== struct values (1)
+import "main.spec.dorothy";
+impl Body {
+    func move(n: int) { @ return 0; }
+}
+--- file main.spec.dorothy
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+class Body { var pos: P; constructor() { this.pos = P(1); } }
+spec class Body {
+    invariant this.pos.x > 0;
+    func move(n: int) {
+        requires n >= 0;
+        requires n < 100 && this.pos.x < 100;
+        ensures this.pos.x == old(this.pos.x) + n;
+    }
+    writes P.x;
+}
+--- verify
+--- @ this.pos.x = this.pos.x + n;
+--- accepted
+### A copy does not change the original.
+--- @ var p: P = this.pos; p.x = p.x + n;
+--- error
+main.spec.dorothy:8:9: error[contract.ensures]: 'this.pos.x == old(this.pos.x) + n' in Body.move does not hold when this.pos.x = 1, old(this.pos.x) = 1, n = 1 (implemented at main.dorothy:3:5)
+
+=== struct values (2)
+import "main.spec.dorothy";
+impl Body {
+    func move(n: int) { this.pos.x = this.pos.x + n; return 0; }
+}
+func f(b: Body) { b.pos.x = 5; return 0; }
+--- file main.spec.dorothy
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+class Body { var pos: P; constructor() { this.pos = P(1); } }
+spec class Body {
+    invariant this.pos.x > 0;
+    func move(n: int) {
+        requires n >= 0;
+        requires n < 100 && this.pos.x < 100;
+        ensures this.pos.x == old(this.pos.x) + n;
+    }
+    writes P.x;
+}
+--- verify
+--- error
+5:19: error[invariant.write]: f changes Body.pos, which an invariant uses; only Body can change it, through 'this'
+5:19: error[writes.violation]: f writes Body.pos without 'writes Body.pos'
+5:19: error[property.access]: f refers to Body.pos, which is not in the spec of Body at main.spec.dorothy:3:1
+
+=== leaves the unknown to run time (1)
+import "account.spec.dorothy";
+import "stdlib.h";
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (amount > this.balance) return 0;
+        this.balance = this.balance - amount;
+        return 1;
+    }
+}
+func main() {
+    let a: Account = Account(100);
+    @
+}
+--- verify
+--- @ return a.withdraw(atoi("-4"));
+--- warning
+12:14: warning[contract.unproved]: 'amount > 0' of Account.withdraw will be checked when the program runs, because it depends on the C function 'atoi'
+### It is known again once the code has tested it.
+--- @ let n: int = atoi("4"); if (n > 0) a.withdraw(n); return 0;
+
+=== leaves the unknown to run time (2)
+import "main.spec.dorothy";
+func f(x: float) -> float { return x + 1.0; }
+--- file main.spec.dorothy
+spec func f(x: float) -> float { ensures result >= x; }
+--- verify
+--- warning
+main.spec.dorothy:1:34: warning[contract.unproved]: 'result >= x' in f will be checked when the program runs, because it uses floating-point numbers
+
+=== calls on this do not rely on a broken invariant
+import "main.spec.dorothy";
+impl R {
+    func a() -> int { this.n = 0; @ }
+    func b() -> int { return this.n; }
+}
+--- file main.spec.dorothy
+class R { var n: int; constructor() { this.n = 1; } }
+spec class R { invariant this.n > 0; func a() -> int; func b() -> int { ensures result > 0; } }
+--- verify
+--- @ this.n = 5; return this.b();
+--- accepted
+--- @ let r: int = this.b(); this.n = 1; return r;
+--- warning
+main.spec.dorothy:2:73: warning[contract.unproved]: 'result > 0' in R.b will be checked when the program runs, because an invariant of R may not hold when 'R.b' is called
+### Nothing uses the method, so the program does not contain it.
+--- not in ir
+' does not hold
+
+=== mistakes in clauses (1)
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: int) -> int { requires m > 0; }
+--- @ import "main.spec.dorothy"; func f(n: int) -> int { return n; }
+--- error
+main.spec.dorothy:1:39: error[contract.name]: 'm' is not a parameter
+--- @SPEC: spec func f(n: int) -> int { requires result > 0; }
+--- error
+main.spec.dorothy:1:39: error[contract.name]: 'result' cannot be used here
+--- @SPEC: spec func f(n: int) -> int { requires old(n) > 0; }
+--- error
+main.spec.dorothy:1:39: error[contract.name]: 'old' cannot be used here
+--- @SPEC: spec func f(n: int) -> int { ensures old(old(n)) == n; }
+--- error
+main.spec.dorothy:1:42: error[contract.name]: 'old' cannot be used here
+--- @SPEC: spec func f(n: int) -> int { ensures n = 1; }
+--- error
+main.spec.dorothy:1:40: error[contract.impure]: a contract cannot assign; use '==' to compare
+--- @SPEC: spec func f(n: int) -> int { requires 1.5; }
+--- error
+main.spec.dorothy:1:30: error[contract.type]: a condition must be an integer, where 0 means that it does not hold (in f)
+--- @SPEC: import "stdlib.h"; spec func f(n: int) -> int { requires abs(n) > 0; }
+--- error
+main.spec.dorothy:1:49: error[contract.impure]: a contract cannot have effects: 'abs' is a C function
+--- @SPEC: spec func f(a: Account) -> int { requires a.withdraw(1) == 1; }
+--- @ import "account.dorothy"; import "main.spec.dorothy"; func f(a: Account) -> int { return 1; }
+--- error
+main.spec.dorothy:1:34: error[contract.impure]: a contract cannot have effects: 'Account.withdraw' changes a field or an array (account.dorothy:5:9)
+
+=== mistakes in clauses (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class A { var o: A?; constructor() { } }
+spec class A { invariant this.o.o == null; }
+--- design
+main.spec.dorothy:2:16: error[invariant.expression]: an invariant cannot use the fields of another object
+
+=== mistakes in clauses (3)
+import "account.dorothy";
+func f(a: Account) { a.balance = 1; return 0; }
+--- verify
+--- error
+2:22: error[invariant.write]: f changes Account.balance, which an invariant uses; only Account can change it, through 'this'
+2:22: error[writes.violation]: f writes Account.balance without 'writes Account.balance'
+
+=== mistakes in clauses (4)
+import "main.spec.dorothy";
+impl T for A { func m() -> int { return 1; } }
+--- file main.spec.dorothy
+trait T { func m() -> int; }
+class A { var n: int; }
+spec trait T { func m() -> int { ensures this.n > 0; } }
+--- verify
+--- error
+main.spec.dorothy:3:42: error[contract.trait_field]: the contract of a trait can only use 'this' to call its methods
+
+=== using an object is not making one
+import "main.spec.dorothy";
+impl A {
+    func touch() { this.m = this.m + 1; }
+    func run() { this.n = 1; this.touch(); }
+}
+--- file main.spec.dorothy
+class A { var n: int; var m: int; constructor() { this.n = 0; this.m = 0; } }
+spec class A { func run() { ensures this.n == 1; } }
+--- verify
+
+### Methods that would take too long are given up on, but recursion alone is no reason to.
+=== limits the work (1)
+import "main.spec.dorothy";
+func busy(a: Array<int>) -> int {
+    var n: int = 0;
+    if (a[0] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[1] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[2] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[3] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[4] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[5] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[6] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[7] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[8] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[9] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[10] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[11] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[12] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[13] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[14] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[15] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[16] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[17] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[18] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[19] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[20] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[21] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[22] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[23] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[24] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[25] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[26] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[27] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[28] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[29] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[30] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[31] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[32] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[33] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[34] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[35] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[36] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[37] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[38] > 0) { n = n * 3; } else { n = n + 1; }
+    if (a[39] > 0) { n = n * 3; } else { n = n + 1; }
+    return n;
+}
+--- file main.spec.dorothy
+spec func busy(a: Array<int>) -> int { ensures result != 5; }
+--- verify
+--- warning
+2:6: warning[contract.unproved]: 'busy' is too complex to follow, so the contracts it uses will be checked when the program runs
+4:10: warning[array.bounds]: 'a[0]' in busy is out of bounds when a.length = 0
+5:10: warning[array.unproved]: 'a[1]' in busy may be out of bounds, because the value of 'a[0]' is not known
+6:10: warning[array.unproved]: 'a[2]' in busy may be out of bounds, because the value of 'a[0]' is not known
+7:10: warning[array.unproved]: 'a[3]' in busy may be out of bounds, because the value of 'a[0]' is not known
+8:10: warning[array.unproved]: 'a[4]' in busy may be out of bounds, because the value of 'a[0]' is not known
+9:10: warning[array.unproved]: 'a[5]' in busy may be out of bounds, because the value of 'a[0]' is not known
+10:10: warning[array.unproved]: 'a[6]' in busy may be out of bounds, because the value of 'a[0]' is not known
+11:10: warning[array.unproved]: 'a[7]' in busy may be out of bounds, because the value of 'a[0]' is not known
+12:10: warning[array.unproved]: 'a[8]' in busy may be out of bounds, because the value of 'a[0]' is not known
+2:6: warning[array.unproved]: 'busy' is too complex to follow, so its array indices are not checked at compile time
+
+=== limits the work (2)
+import "main.spec.dorothy";
+func down(n: int) -> int { if (n <= 0) { return 0; } return down(n - 1); }
+--- file main.spec.dorothy
+spec func down(n: int) -> int { ensures result == 0; }
+--- verify
+
+=== may never be taken
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: int) -> int { ensures result == 0; }
+--- @ import "stdlib.h"; func f(n: int) -> int { var i: int = 0; while (i < 10) { if (i == 5) return 0; i = i + 1; } return 1; }
+--- warning
+main.spec.dorothy:1:30: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because the loop at main.dorothy:2:60 may end before that
+--- @ import "stdlib.h"; func f(n: int) -> int { if (atoi("1") < 0) return 1; return 0; }
+--- warning
+main.spec.dorothy:1:30: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'atoi'
+--- @SPEC: spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }
+--- @ func f(a: int[]) -> int { if (a[0] == 2) return 1; return 0; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+--- @SPEC: spec func g(n: int) { requires n > 0; } spec func f(n: int) -> int { ensures result == 0; }
+--- @ func g(n: int) { return 0; } func f(n: int) -> int { var i: int = 0; while (i < 10) { if (i == 7) { g(0); } i = i + 1; } return 0; }
+--- warning
+2:101: warning[contract.unproved]: 'n > 0' of g will be checked when the program runs, because the loop at main.dorothy:2:70 may end before that
+### The contract allows a result that the code never gives.
+--- @SPEC: class C { var n: int; constructor() { this.n = 0; } } spec class C { func g() -> int { writes this.n; ensures result == 0 || result == 1; } } spec func f(n: int) -> int { ensures result == 0; }
+--- @ impl C { func g() -> int { this.n = 5; return 0; } } func f(n: int) -> int { let c: C = C(); return c.g(); }
+--- warning
+main.spec.dorothy:1:172: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because the contract of 'C.g' does not say enough about its result
+
+### What goes wrong in the first iterations, or without any, is certain.
+=== is taken for sure (1)
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+spec func f(n: int) -> int { ensures result == 0; }
+--- verify
+--- @ import "stdlib.h"; func f(n: int) -> int { if (n > 5) return 1; return 0; }
+--- @ import "stdlib.h"; func f(n: int) -> int { var i: int = 0; while (i < n) { if (i == 2) return 1; i = i + 1; } return 0; }
+--- @ import "stdlib.h"; func f(n: int) -> int { var i: int = 0; while (i < n) { if (i == 5) return 0; i = i + 1; } return 1; }
+--- @ import "stdlib.h"; func f(n: int) -> int { var i: int = 0; while (i < 3) { n = n + 1; i = i + 1; } return 1; }
+--- error
+main.spec.dorothy:1:30: error[contract.ensures]: 'result == 0' in f does not hold when result = 1 (implemented at main.dorothy:2:25)
+--- @ func f(n: int) -> int { var i: int = 0; while (i < 2) { var j: int = 0; while (j < 2) { if (j == 1 && i == 1) return 1; j = j + 1; } i = i + 1; } return 0; }
+--- error
+main.spec.dorothy:1:30: error[contract.ensures]: 'result == 0' in f does not hold when result = 1 (implemented at main.dorothy:2:6)
+
+=== is taken for sure (2)
+import "account.dorothy";
+func main() {
+    let a: Account = Account(100);
+    @
+    return 0;
+}
+--- verify
+--- @ a.withdraw(30); a.withdraw(0);
+--- error
+4:23: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0
+--- @ var i: int = 0; while (i < 3) { a.withdraw(0); i = i + 1; }
+--- error
+4:39: error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0
+
+=== does not change other methods
+import "main.spec.dorothy";
+impl Lamp {
+    func set(on: int) { this.on = on; }
+    func again() { @ }
+    func busy(a: int[]) -> int {
+        var n: int = 0;
+        if (a[0] > 0) { n = n + a[0]; }
+        if (a[1] > 0) { n = n + a[1]; }
+        if (a[2] > 0) { n = n + a[2]; }
+        if (a[3] > 0) { n = n + a[3]; }
+        if (a[4] > 0) { n = n + a[4]; }
+        if (a[5] > 0) { n = n + a[5]; }
+        if (a[6] > 0) { n = n + a[6]; }
+        if (a[7] > 0) { n = n + a[7]; }
+        if (a[8] > 0) { n = n + a[8]; }
+        return n;
+    }
+}
+--- file main.spec.dorothy
+class Lamp { var on: int; constructor() { this.on = 0; } }
+spec class Lamp {
+    var on: int;
+    invariant this.on == 0 || this.on == 1;
+    constructor() { ensures this.on == 0; }
+    func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; }
+    func again();
+    func busy(a: int[]) -> int;
+}
+--- verify
+--- @ this.set(this.on);
+--- warning
+warning[contract.unproved]: 'Lamp.busy' is too complex to follow, so the contracts it uses will be checked when the program runs
+7:14: warning[array.bounds]: 'a[0]' in Lamp.busy is out of bounds when a.length = 0
+8:14: warning[array.unproved]: 'a[1]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+9:14: warning[array.unproved]: 'a[2]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+10:14: warning[array.unproved]: 'a[3]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+11:14: warning[array.unproved]: 'a[4]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+12:14: warning[array.unproved]: 'a[5]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+13:14: warning[array.unproved]: 'a[6]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+14:14: warning[array.unproved]: 'a[7]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+15:14: warning[array.unproved]: 'a[8]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+5:5: warning[array.unproved]: 'Lamp.busy' is too complex to follow, so its array indices are not checked at compile time
+### Nothing uses the method, so the program does not contain it.
+--- not in ir
+' does not hold
+--- @ this.set(5);
+--- error
+4:25: error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5
+--- @ this.set(this.on + 1);
+--- error
+4:25: error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2
+
+### An invariant may not hold where it calls a method.
+=== the methods that it calls do not assume the invariants (1)
+import "main.spec.dorothy";
+impl Lamp {
+    func set(on: int) { this.on = on; }
+    func again() { @ }
+    func busy(a: int[]) -> int {
+        var n: int = 0;
+        if (a[0] > 0) { n = n + a[0]; }
+        if (a[1] > 0) { n = n + a[1]; }
+        if (a[2] > 0) { n = n + a[2]; }
+        if (a[3] > 0) { n = n + a[3]; }
+        if (a[4] > 0) { n = n + a[4]; }
+        if (a[5] > 0) { n = n + a[5]; }
+        if (a[6] > 0) { n = n + a[6]; }
+        if (a[7] > 0) { n = n + a[7]; }
+        if (a[8] > 0) { n = n + a[8]; }
+        this.on = 7;
+        this.again();
+        this.on = 0;
+        return n;
+    }
+}
+--- file main.spec.dorothy
+class Lamp { var on: int; constructor() { this.on = 0; } }
+spec class Lamp {
+    var on: int;
+    invariant this.on == 0 || this.on == 1;
+    constructor() { ensures this.on == 0; }
+    func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; }
+    func again();
+    func busy(a: int[]) -> int;
+}
+--- verify
+--- @ this.set(this.on);
+--- warning
+4:25: warning[contract.unproved]: 'on == 0 || on == 1' of Lamp.set will be checked when the program runs, because an invariant of Lamp may not hold when 'Lamp.again' is called
+warning[contract.unproved]: 'Lamp.busy' is too complex to follow, so the contracts it uses will be checked when the program runs
+7:14: warning[array.bounds]: 'a[0]' in Lamp.busy is out of bounds when a.length = 0
+8:14: warning[array.unproved]: 'a[1]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+9:14: warning[array.unproved]: 'a[2]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+10:14: warning[array.unproved]: 'a[3]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+11:14: warning[array.unproved]: 'a[4]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+12:14: warning[array.unproved]: 'a[5]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+13:14: warning[array.unproved]: 'a[6]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+14:14: warning[array.unproved]: 'a[7]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+15:14: warning[array.unproved]: 'a[8]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+5:5: warning[array.unproved]: 'Lamp.busy' is too complex to follow, so its array indices are not checked at compile time
+### Nothing uses the method, so the program does not contain it.
+--- not in ir
+' does not hold
+--- @ this.set(5);
+--- error
+4:25: error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5
+--- @ this.set(this.on + 1);
+--- error
+4:25: error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2
+
+### Through another method, and on another object, where the invariants do hold.
+=== the methods that it calls do not assume the invariants (2)
+import "main.spec.dorothy";
+impl Lamp {
+    func set(on: int) { this.on = on; }
+    func again() { this.more(); }
+    func busy(a: int[]) -> int {
+        var n: int = 0;
+        if (a[0] > 0) { n = n + a[0]; }
+        if (a[1] > 0) { n = n + a[1]; }
+        if (a[2] > 0) { n = n + a[2]; }
+        if (a[3] > 0) { n = n + a[3]; }
+        if (a[4] > 0) { n = n + a[4]; }
+        if (a[5] > 0) { n = n + a[5]; }
+        if (a[6] > 0) { n = n + a[6]; }
+        if (a[7] > 0) { n = n + a[7]; }
+        if (a[8] > 0) { n = n + a[8]; }
+        this.on = 7;
+        this.again();
+        this.on = 0;
+        return n;
+    }
+}
+impl Lamp { func more() { this.set(this.on); } }
+--- file main.spec.dorothy
+class Lamp { var on: int; constructor() { this.on = 0; } }
+spec class Lamp {
+    var on: int;
+    invariant this.on == 0 || this.on == 1;
+    constructor() { ensures this.on == 0; }
+    func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; }
+    func more();
+    func again();
+    func busy(a: int[]) -> int;
+}
+--- verify
+--- warning
+main.spec.dorothy:4:5: warning[contract.unproved]: 'this.on == 0 || this.on == 1' in Lamp.again will be checked when the program runs, because 'Lamp.more' may change a value and its contract does not say how
+warning[contract.unproved]: 'Lamp.busy' is too complex to follow, so the contracts it uses will be checked when the program runs
+22:32: warning[contract.unproved]: 'on == 0 || on == 1' of Lamp.set will be checked when the program runs, because an invariant of Lamp may not hold when 'Lamp.more' is called
+7:14: warning[array.bounds]: 'a[0]' in Lamp.busy is out of bounds when a.length = 0
+8:14: warning[array.unproved]: 'a[1]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+9:14: warning[array.unproved]: 'a[2]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+10:14: warning[array.unproved]: 'a[3]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+11:14: warning[array.unproved]: 'a[4]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+12:14: warning[array.unproved]: 'a[5]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+13:14: warning[array.unproved]: 'a[6]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+14:14: warning[array.unproved]: 'a[7]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+15:14: warning[array.unproved]: 'a[8]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+5:5: warning[array.unproved]: 'Lamp.busy' is too complex to follow, so its array indices are not checked at compile time
+### Nothing uses the method, so the program does not contain it.
+--- not in ir
+' does not hold
+
+=== the methods that it calls do not assume the invariants (3)
+import "main.spec.dorothy";
+impl Lamp {
+    func set(on: int) { this.on = on; }
+    func again() { this.set(this.on); }
+    func busy(a: int[]) -> int {
+        var n: int = 0;
+        if (a[0] > 0) { n = n + a[0]; }
+        if (a[1] > 0) { n = n + a[1]; }
+        if (a[2] > 0) { n = n + a[2]; }
+        if (a[3] > 0) { n = n + a[3]; }
+        if (a[4] > 0) { n = n + a[4]; }
+        if (a[5] > 0) { n = n + a[5]; }
+        if (a[6] > 0) { n = n + a[6]; }
+        if (a[7] > 0) { n = n + a[7]; }
+        if (a[8] > 0) { n = n + a[8]; }
+        let l: Lamp = Lamp();
+        l.again();
+        return n;
+    }
+}
+--- file main.spec.dorothy
+class Lamp { var on: int; constructor() { this.on = 0; } }
+spec class Lamp {
+    var on: int;
+    invariant this.on == 0 || this.on == 1;
+    constructor() { ensures this.on == 0; }
+    func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; }
+    func again();
+    func busy(a: int[]) -> int;
+}
+--- verify
+--- warning
+warning[contract.unproved]: 'Lamp.busy' is too complex to follow, so the contracts it uses will be checked when the program runs
+7:14: warning[array.bounds]: 'a[0]' in Lamp.busy is out of bounds when a.length = 0
+8:14: warning[array.unproved]: 'a[1]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+9:14: warning[array.unproved]: 'a[2]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+10:14: warning[array.unproved]: 'a[3]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+11:14: warning[array.unproved]: 'a[4]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+12:14: warning[array.unproved]: 'a[5]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+13:14: warning[array.unproved]: 'a[6]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+14:14: warning[array.unproved]: 'a[7]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+15:14: warning[array.unproved]: 'a[8]' in Lamp.busy may be out of bounds, because the value of 'a[0]' is not known
+5:5: warning[array.unproved]: 'Lamp.busy' is too complex to follow, so its array indices are not checked at compile time
+### Nothing uses the method, so the program does not contain it.
+--- not in ir
+' does not hold
+
+### ===== Structs as values =====
+=== field arguments are followed (1)
+import "main.spec.dorothy";
+struct P { var x: int; var y: int; }
+struct R { var p: P; var n: int; }
+@
+--- file main.spec.dorothy
+spec struct P { var x: int; var y: int; }
+spec struct R { var p: P; var n: int; }
+@SPEC
+--- verify
+--- @SPEC: spec func f(a: int) -> int { requires a > 0 && a < 9; ensures result == a + 3; }
+--- @ func f(a: int) -> int { var x: int = 1; let p = P(y=a, x=x); let r = R(p=p, n=2); return r.p.x + r.p.y + r.n + p.x - x; }
+--- accepted
+--- @SPEC: spec func f() -> int { ensures result == 1; }
+--- @ func f() -> int { let p = P(y=2); return p.x; }
+--- error
+main.spec.dorothy:3:24: error[contract.ensures]: 'result == 1' in f does not hold when result = 0 (implemented at main.dorothy:4:6)
+### The values of a loop are not written to a variable with the name of a field.
+--- @SPEC: spec func f() -> int { ensures result == 7; }
+--- @ func f() -> int { var x: int = 7; var i: int = 0; while (i < 3) { let p = P(x=i); i = i + 1; } return x; }
+
+=== field arguments are followed (2)
+import "main.spec.dorothy";
+struct P { var x: int; var y: int; }
+func main() -> int {
+    let p = P(y=1);
+    return p.x;
+}
+--- file main.spec.dorothy
+spec struct P { var x: int; }
+--- verify
+--- error
+4:5: error[property.access]: main refers to P.y, which is not in the spec of P at main.spec.dorothy:1:1
+
+### Only the code of a type may set the fields that its invariant uses.
+=== field arguments need a constructor for an invariant
+import "main.spec.dorothy";
+struct P { var x: int; }
+func main() -> int {
+    @
+    return p.x;
+}
+--- file main.spec.dorothy
+spec struct P { var x: int; invariant this.x >= 0; }
+--- verify
+--- @ let p = P();
+--- accepted
+--- @ let p = P(x=0-1);
+--- error
+4:5: error[struct.field]: struct P has an invariant; give it a constructor to set its fields (in main)
+
+=== methods of classes (1)
+import "main.spec.dorothy";
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+class K { constructor() { } }
+impl K {
+    func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; }
+}
+--- file main.spec.dorothy
+spec struct P { var x: int; constructor(x: int) { ensures this.x == x; } }
+spec class K {
+    constructor() { }
+    func up(p: P, n: int) -> P {
+        requires n > 0;
+        requires n < 100;
+        requires p.x < 100;
+        ensures result.x == p.x + n;
+    }
+}
+--- verify
+--- error
+main.spec.dorothy:8:9: error[contract.ensures]: 'result.x == p.x + n' in K.up does not hold when result.x = 4, p.x = 0, n = 2 (implemented at main.dorothy:5:5)
+
+=== methods of classes (2)
+import "main.spec.dorothy";
+struct P { var x: int; constructor(x: int) { this.x = x; } }
+class K { constructor() { } }
+impl K {
+    func up(p: P, n: int) -> P { let q = P(p.x + n); return q; }
+}
+@
+--- file main.spec.dorothy
+spec struct P { var x: int; constructor(x: int) { ensures this.x == x; } }
+spec class K {
+    constructor() { }
+    func up(p: P, n: int) -> P {
+        requires n > 0;
+        requires n < 100;
+        requires p.x < 100;
+        ensures result.x == p.x + n;
+    }
+}
+--- verify
+--- @ func main() -> int { let k = K(); let q = k.up(P(4), 1); return q.x; }
+--- accepted
+--- @ import "stdlib.h"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi("3")); return q.x * 10 + p.x; }
+--- exit 74
+--- warning
+7:78: warning[contract.unproved]: 'n > 0' of K.up will be checked when the program runs, because it depends on the C function 'atoi'
+7:78: warning[contract.unproved]: 'n < 100' of K.up will be checked when the program runs, because it depends on the C function 'atoi'
+--- @ import "stdlib.h"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi("0")); return 0; }
+--- exit 1
+--- output
+main.spec.dorothy:5:9: error[contract.requires]: K.up: 'n > 0' does not hold
+  called from: main.dorothy:7:78
+  n = 0
+--- warning
+7:78: warning[contract.unproved]: 'n > 0' of K.up will be checked when the program runs, because it depends on the C function 'atoi'
+7:78: warning[contract.unproved]: 'n < 100' of K.up will be checked when the program runs, because it depends on the C function 'atoi'
+
+=== assignment copies the fields (1)
+import "main.spec.dorothy";
+struct P { var x: int; }
+class K { var p: P; }
+func f(a: int) -> int {
+    var p = P(x=a);
+    var q = P(x=1);
+    var k = K();
+    k.p = p;
+    p = q;
+    q.x = 5;
+    return k.p.x + p.x;
+}
+--- file main.spec.dorothy
+spec struct P { var x: int; }
+spec class K { var p: P; }
+spec func f(a: int) -> int {
+    requires a > 0 && a < 9;
+    writes {
+        K.p
+        P.x
+    }
+    ensures result == a + 1;
+}
+--- verify
+
+=== assignment copies the fields (2)
+import "main.spec.dorothy";
+struct P { var x: int; }
+class K { var p: P; }
+func f() -> int {
+    var p = P(x=1);
+    @
+    return p.x;
+}
+--- file main.spec.dorothy
+spec struct P { var x: int; }
+spec class K { var p: P; }
+spec func f() -> int { ensures result == 1; }
+--- verify
+--- @ let q = P(x=2); p = q;
+--- error
+main.spec.dorothy:3:24: error[contract.ensures]: 'result == 1' in f does not hold when result = 2 (implemented at main.dorothy:4:6)
+### A loop may have changed it.
+--- @ var i: int = 0; while (i < 3) { p = P(x=i); i = i + 1; }
+--- error
+main.spec.dorothy:3:24: error[contract.ensures]: 'result == 1' in f does not hold when result = 0 (implemented at main.dorothy:4:6)
+
+### Only the type itself may replace a struct that its invariant uses.
+=== assignment copies the fields (3)
+import "main.spec.dorothy";
+struct P { var x: int; }
+class K { var p: P; }
+func main() -> int {
+    var k = K();
+    k.p = P(x=0-1);
+    return 0;
+}
+--- file main.spec.dorothy
+spec struct P { var x: int; }
+spec class K { var p: P; invariant this.p.x >= 0; }
+--- verify
+--- error
+6:5: error[invariant.write]: main changes K.p, which an invariant uses; only K can change it, through 'this'
+6:5: error[writes.violation]: main writes K.p without 'writes K.p'

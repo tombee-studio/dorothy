@@ -56,7 +56,7 @@ test: | obj dist
 			tests/gtest_typechecker.cpp \
 			tests/gtest_vm.cpp \
 			tests/gtest_spec.cpp \
-			tests/gtest_contract.cpp tests/gtest_condition.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp tests/gtest_flow.cpp tests/gtest_relation.cpp tests/gtest_cases.cpp \
+			tests/gtest_contract.cpp tests/gtest_condition.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \

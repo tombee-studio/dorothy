@@ -1,0 +1,459 @@
+### Contracts: real numbers, and the results of C functions.
+### docs/spec/language-tests.md describes this form.
+
+=== compares without calculating (1)
+import "main.spec.dorothy";
+func need(x: double) -> int { return 0; }
+@
+--- file main.spec.dorothy
+spec func need(x: double) -> int { requires x >= 0.0; }
+--- verify
+--- @ func g(x: double) -> int { if (x >= 0.0) { return need(x); } return 0; }
+--- @ func g(x: double) -> int { var y: double = x; if (y < 0.5 || y != y) return 0; var z = y; return need(z); }
+--- @ func g() -> int { return need(0.0) + need(-0.0) + need(2) + need(1.0 / 0.0); }
+--- accepted
+--- @ func g() -> int { return need(-1.5); }
+--- warning
+3:26: warning[contract.unproved]: 'x >= 0' of need will be checked when the program runs, because it uses floating-point numbers
+
+=== compares without calculating (2)
+import "main.spec.dorothy";
+func f(x: double) -> double { @ }
+--- file main.spec.dorothy
+spec func f(x: double) -> double { @SPEC }
+--- verify
+--- @SPEC: ensures result >= -1.5 && result <= 1.0;
+--- @ if (x > 1.0) return 1; if (x >= -1.5) return x; return -1.5;
+--- @SPEC: requires x > 0.0; ensures result == x && result != 0.0;
+--- @ return x;
+
+=== nan is not ordered (1)
+import "main.spec.dorothy";
+func need(x: double) -> int { return 0; }
+func g(x: double) -> int { @ }
+--- file main.spec.dorothy
+spec func need(x: double) -> int { requires x >= 0.0; }
+--- verify
+--- @ if (!(x < 0.0)) { return need(x); } return 0;
+--- warning
+3:53: warning[contract.unproved]: 'x >= 0' of need will be checked when the program runs, because it uses floating-point numbers
+--- @ if (x < 0.0) { return 0; } return need(x);
+--- warning
+3:62: warning[contract.unproved]: 'x >= 0' of need will be checked when the program runs, because it uses floating-point numbers
+
+=== nan is not ordered (2)
+import "main.spec.dorothy";
+func f(x: double) -> double { @ }
+--- file main.spec.dorothy
+spec func f(x: double) -> double { @SPEC }
+--- verify
+--- @SPEC: ensures result == x;
+--- @ return x;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result == x' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: requires x == x; ensures result == x;
+--- @SPEC: ensures result != result;
+--- @ return 0.0 / 0.0;
+--- accepted
+--- @SPEC: ensures result <= 1.0 || result > 1.0;
+--- @ return x;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result <= 1 || result > 1' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures !(result <= 1.0) || result <= 1.0;
+
+=== zeros are equal but not the same
+import "main.spec.dorothy";
+func f(x: double) -> double { return x; }
+--- file main.spec.dorothy
+spec func f(x: double) -> double { requires x == 0.0; @ }
+--- verify
+--- @ ensures result == -0.0 && result >= 0.0;
+--- accepted
+--- @ ensures 1.0 / result > 0.0;
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: '1 / result > 0' in f will be checked when the program runs, because it uses floating-point numbers
+
+=== storing as float rounds
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(x: float) -> float { requires x == x; ensures result == x; }
+--- @ func f(x: float) -> float { var y: float = x; return y; }
+--- accepted
+--- @SPEC: spec func f(x: double) -> float { requires x == x; ensures result == x; }
+--- @ func f(x: double) -> float { return x; }
+--- warning
+main.spec.dorothy:1:52: warning[contract.unproved]: 'result == x' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: spec func f(x: double) -> float { ensures result == 0.1; }
+--- @ func f(x: double) -> float { return 0.1; }
+--- warning
+main.spec.dorothy:1:35: warning[contract.unproved]: 'result == 0.1' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: spec func f(x: float) -> int { ensures x != 0.1; }
+--- @ func f(x: float) -> int { return 0; }
+--- warning
+main.spec.dorothy:1:32: warning[contract.unproved]: 'x != 0.1' in f will be checked when the program runs, because it uses floating-point numbers
+### Rounding keeps the order, but not strictly.
+--- @SPEC: spec func f(x: double) -> float { requires x >= 0.5; ensures result >= 0.5; }
+--- @ func f(x: double) -> float { return x; }
+--- accepted
+--- @SPEC: spec func f(x: double) -> float { requires x > 0.5; ensures result > 0.5; }
+--- warning
+main.spec.dorothy:1:53: warning[contract.unproved]: 'result > 0.5' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: spec func f(x: double) -> float { requires x >= 0.7; ensures result >= 0.7; }
+--- warning
+main.spec.dorothy:1:54: warning[contract.unproved]: 'result >= 0.7' in f will be checked when the program runs, because it uses floating-point numbers
+
+=== integers are never nan
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: int) -> double { requires n >= 3; ensures result >= 2.5 && result == result; }
+--- @ func f(n: int) -> double { return n; }
+--- @SPEC: spec func f(n: int) -> double { requires n > 0; ensures result > 0; }
+--- accepted
+### 9007199254740993 becomes 9007199254740992.
+--- @SPEC: spec func f(n: long) -> double { requires n > 9007199254740992; ensures result > 9007199254740992.0; }
+--- @ func f(n: long) -> double { return n; }
+--- warning
+main.spec.dorothy:1:65: warning[contract.unproved]: 'result > 9.0072e+15' in f will be checked when the program runs, because it uses floating-point numbers
+### The result of a C function may be a floating-point number.
+--- @SPEC: spec func f() -> double { ensures result == result; }
+--- @ import "math.h"; func f() -> double { var s = sqrt(-1.0); s = s * 2; return s; }
+--- warning
+main.spec.dorothy:1:27: warning[contract.unproved]: 'result == result' in f will be checked when the program runs, because it uses floating-point numbers
+
+### Only the comparison is too complex, and not the whole function (#356).
+=== integers at the limit of a long
+import "main.spec.dorothy";
+func f(a: long) -> int {
+    if (a < 0 || a > 10) { return 1; }
+    let low: long = a + @;
+    let real: double = low;
+    if (real < 5.0) { let n: int = a + 1; return n; }
+    return 2;
+}
+--- file main.spec.dorothy
+spec func f(a: long) -> int { ensures result > 0; }
+--- verify
+--- @ (-9223372036854775807 - 1)
+--- @ 9223372036854775797
+--- accepted
+
+=== what is not followed is unknown
+import "main.spec.dorothy";
+func f(x: double) -> double { @ }
+--- file main.spec.dorothy
+spec func f(x: double) -> double { @SPEC }
+--- verify
+--- @SPEC: ensures result >= 0.0;
+--- @ var y: double = 0.0; var i: int = 0; while (i < 9) { y = x; i = i + 1; } return y;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result >= 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures result == 1.0;
+--- @ var y: double = 1.0; var p: pointer<double> = &y; *p = 2.0; return y;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result == 1' in f will be checked when the program runs, because it depends on a pointer
+--- @SPEC: ensures result == 2.5;
+--- @ var n: int = 0; return n = 2.5;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result == 2.5' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures result == 0.1;
+--- @ var a: float[] = [1.0]; return a[0] = 0.1;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result == 0.1' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures result == 2.5;
+--- @ var a: int[] = [1]; return a[0] = 2.5;
+--- warning
+main.spec.dorothy:1:36: warning[contract.unproved]: 'result == 2.5' in f will be checked when the program runs, because it uses floating-point numbers
+
+=== fields keep their values
+import "main.spec.dorothy";
+impl B {
+    func set(v: float) -> int { @ return 0; }
+    func get() -> float { return this.p; }
+}
+--- file main.spec.dorothy
+class B { var p: float; var q: double; constructor() { } }
+spec class B {
+    invariant this.p >= 0.0;
+    func set(v: float) -> int { requires v >= 0.0; }
+    func get() -> float { ensures result >= 0.0; }
+    writes B.p;
+}
+--- verify
+--- @ this.p = v;
+--- accepted
+--- @ this.p = this.q;
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'this.p >= 0' in B.set will be checked when the program runs, because it uses floating-point numbers
+### Nothing uses the method, so the program does not contain it.
+--- not in ir
+' does not hold
+
+### A number that is the same for all numbers of a quantifier is told apart from one
+### that is another one for each, such as an element.
+=== quantifiers (1)
+import "main.spec.dorothy";
+func f(x: double, n: int, k: int, a: int[], b: double[]) -> double { return x; }
+--- file main.spec.dorothy
+spec func f(x: double, n: int, k: int, a: int[], b: double[]) -> double {
+    requires k >= 0 && k < n && n <= a.length && n <= b.length;
+    @
+}
+--- verify
+--- @ requires x >= 0.0; ensures forall i in 0..n : x >= 0.0;
+--- @ requires forall i in 0..n : x >= 0.0; ensures result >= 0.0;
+--- @ requires exists i in 0..n : x >= 0.0; ensures result >= 0.0;
+--- accepted
+### There may be no such number.
+--- @ requires forall i in 1..n : x >= 0.0; ensures result >= 0.0;
+--- warning
+main.spec.dorothy:3:43: warning[contract.unproved]: 'result >= 0' in f will be checked when the program runs, because it uses floating-point numbers
+### `x` may be NaN.
+--- @ requires forall i in 0..n : !(x < 0.0); ensures result >= 0.0;
+--- warning
+main.spec.dorothy:3:45: warning[contract.unproved]: 'result >= 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ requires forall i in 0..n : b[i] >= 0.0; ensures x >= 0.0;
+--- warning
+main.spec.dorothy:3:46: warning[contract.unproved]: 'x >= 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ requires b[k] >= 0.0; ensures forall i in 0..n : b[i] >= 0.0;
+--- warning
+main.spec.dorothy:3:27: warning[contract.unproved]: 'forall i in 0..n : b[i] >= 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ requires exists i in 0..n : b[i] >= 0.0; ensures b[k] >= 0.0;
+--- warning
+main.spec.dorothy:3:46: warning[contract.unproved]: 'b[k] >= 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ requires exists i in 0..n : i >= x; ensures k >= x;
+--- warning
+main.spec.dorothy:3:41: warning[contract.unproved]: 'k >= x' in f will be checked when the program runs, because it uses floating-point numbers
+### Integers that became floating-point numbers.
+--- @ requires forall i in 0..n : a[i] >= 1; ensures a[k] >= 0.5;
+--- accepted
+--- @ requires forall i in 0..n : a[i] >= 1; ensures a[k] >= 1.5;
+--- warning
+main.spec.dorothy:3:44: warning[contract.unproved]: 'a[k] >= 1.5' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ requires forall i in 0..n : a[i] >= 1; ensures forall i in 0..n : a[i] > 0.5;
+--- accepted
+--- @ requires forall i in 0..n : a[i] >= 0.5; ensures a[k] >= 1;
+--- warning
+main.spec.dorothy:3:46: warning[contract.unproved]: 'a[k] >= 1' in f will be checked when the program runs, because the value of 'a[k]' is not known
+### The one that exists is not the first one.
+--- @ requires exists i in k..n : a[i] <= 0; ensures a[k] <= 0;
+--- warning
+main.spec.dorothy:3:44: warning[contract.unproved]: 'a[k] <= 0' in f will be checked when the program runs, because the value of 'a[k]' is not known
+
+=== quantifiers (2)
+import "main.spec.dorothy";
+func f(x: double, n: int, k: int, a: int[], b: double[]) -> double { return x; }
+--- file main.spec.dorothy
+spec func f(x: double, n: int, k: int, a: int[], b: double[]) -> double {
+    requires n >= 0 && n <= a.length && k >= 0 && k < a.length;
+    requires (exists i in k..n : a[i] <= 0);
+    requires (n <= a[k]);
+    ensures n == 0;
+}
+--- verify
+--- warning
+main.spec.dorothy:5:5: warning[contract.unproved]: 'n == 0' in f will be checked when the program runs, because the value of 'a[k]' is not known
+
+### The verifier relies on this: both backends calculate with `double`, and round
+### once to `float` what is stored, passed or returned as one.
+=== rounds like a float
+func same(x: float) -> float { return x; }
+func narrow(x: double) -> float { return x; }
+func none(x: double) { return x; }
+func main() -> int {
+    var r: int = 0;
+    var x: float = 0.1;
+    var y = x;
+    y = 0.1;
+    if (x != 0.1 && x + 0.0 == x && y == 0.1) r = r + 1;
+    if (same(0.1) == x && narrow(0.1) == x && narrow(0.1) != 0.1) r = r + 2;
+    var n: long = 9007199791611905;
+    var d: double = n;
+    var twice: float = d;
+    var once: float = n;
+    if (once != twice && same(n) == once) r = r + 4;
+    var nan: double = 0.0 / 0.0;
+    if (nan != nan && !(nan == nan) && !(nan < 1.0) && !(nan >= 1.0)) r = r + 8;
+    var none_: double;
+    var z: double = 0.0 * -1.0;
+    if (none_ == 0.0 && 1.0 / z < 0.0 && 1.0 / -0.0 > 0.0 && none(2.5) == 2) r = r + 16;
+    if (x * 3 != 0.3 && 0.1 + 0.2 != 0.3 && (x = 0.1) != 0.1) r = r + 32;
+    return r;
+}
+--- verify
+--- exit 63
+--- vm
+
+### The header tells whether the result of a C function is an integer.
+=== real numbers are no integers (1)
+import "main.spec.dorothy";
+import "stdlib.h";
+import "math.h";
+func f() -> int { @ return 0; }
+--- file main.spec.dorothy
+spec func f() -> int { ensures result == 0; }
+--- verify
+--- @ var s = atof("0.5"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ let s: double = atof("0.5"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ let s: float = atof("0.5"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = atof("0.25"); s = s * 2; if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = 1 + atof("0.25") - 1; if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = atof("0.5"); if (s * 2 == 1) { return 1; }
+### The root is NaN.
+--- @ var s = sqrt(-1.0); if (!(s < 0) && !(s >= 0)) { return 1; }
+--- @ if (atof("0.5")) { return 1; }
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it uses floating-point numbers
+### But what is known about a real number is used, and it is an integer once it is stored as one.
+--- @ var s = atof("0.5"); if (s > 1) { if (!(s >= 0.5)) { return 1; } }
+--- accepted
+--- @ var n = atof("2.5"); var i = 0; while (i < n) { i = i + 1; } if (i > 0) { if (i != n) { return 1; } }
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it uses floating-point numbers
+4:51: warning[termination.unproved]: 'f' may not return, because the loop at main.dorothy:4:51 may never end, and its 'ensures' only holds when it returns
+--- @ let s: int = atof("0.5"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ let s: long = atof("0.5"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+
+=== real numbers are no integers (2)
+import "main.spec.dorothy";
+import "stdlib.h";
+import "math.h";
+func f() -> int {
+    var s = atof("0.5");
+    if (s < 1) { if (!(s <= 0)) { return 1; } }
+    return 0;
+}
+func main() -> int {
+    if (f() == 1) return 42;
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f() -> int { ensures result == 0; }
+--- exit 42
+
+=== real numbers are no integers (3)
+import "main.spec.dorothy";
+import "stdlib.h";
+import "math.h";
+func f() -> int {
+    var s = atof("0.5");
+    if (s < 1) { if (!(s <= 0)) { return 1; } }
+    return 0;
+}
+func main() -> int {
+    if (f() == 1) return 42;
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f() -> int { ensures result == 0; }
+--- verify
+--- exit 1
+--- output
+main.spec.dorothy:1:24: error[contract.ensures]: f: 'result == 0' does not hold
+  implemented at: main.dorothy:4:6
+  result = 1
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it uses floating-point numbers
+
+=== integers are still integers
+import "main.spec.dorothy";
+import "stdlib.h";
+func f() -> int { @ return 0; }
+--- file main.spec.dorothy
+spec func f() -> int { ensures result == 0; }
+--- verify
+--- @ var s = atoi("1"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- accepted
+### An integer can overflow.
+--- @ var s = atoi("1"); s = s * 2; if (s == 1) { return 1; }
+--- warning
+3:44: warning[overflow.unproved]: 's * 2' in f may not fit in long, because it depends on the C function 'atoi', so 'result == 0' of f will be checked when the program runs
+--- @ var s = atoi("1"); if (s < 0) { return 1; }
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'atoi'
+--- @ var s = atol("1"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- accepted
+--- @ var s = atol("1"); s = s * 2; if (s == 1) { return 1; }
+--- warning
+3:44: warning[overflow.unproved]: 's * 2' in f may not fit in long, because it depends on the C function 'atol', so 'result == 0' of f will be checked when the program runs
+--- @ var s = atol("1"); if (s < 0) { return 1; }
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'atol'
+--- @ var s = abs(-1); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- accepted
+--- @ var s = abs(-1); s = s * 2; if (s == 1) { return 1; }
+--- warning
+3:42: warning[overflow.unproved]: 's * 2' in f may not fit in long, because it depends on the C function 'abs', so 'result == 0' of f will be checked when the program runs
+--- @ var s = abs(-1); if (s < 0) { return 1; }
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'abs'
+--- @ var s = strlen("a"); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- accepted
+--- @ var s = strlen("a"); s = s * 2; if (s == 1) { return 1; }
+--- warning
+3:46: warning[overflow.unproved]: 's * 2' in f may not fit in long, because it depends on the C function 'strlen', so 'result == 0' of f will be checked when the program runs
+--- @ var s = strlen("a"); if (s < 0) { return 1; }
+--- warning
+main.spec.dorothy:1:24: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'strlen'
+
+=== without a declaration nothing is known (1)
+import "main.spec.dorothy";
+import some_c_function;
+func f(a: int[]) -> int { @ return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }
+--- verify
+--- @ var s = some_c_function(1); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = some_c_function(1); s = s * 2 + 1; if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = some_c_function(1); if (!(s == s)) { return 1; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'some_c_function'
+--- @ var s = some_c_function(1); let x: double = s; if (x != x) { return 1; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ var s = some_c_function(1); s = 0; if (s != 0) { return 1; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because the type of the result of a C function is not known
+### It is stored as an integer.
+--- @ let s: int = some_c_function(1); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- accepted
+--- @ var s = some_c_function(1); a[s] = 1;
+--- warning
+3:56: warning[array.unproved]: 'a[s]' in f may be out of bounds, because it depends on the C function 'some_c_function'
+--- @ var s = some_c_function(1); return 0 / s;
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'some_c_function'
+3:64: warning[division.unproved]: '0 / s' in f may divide by zero, because it depends on the C function 'some_c_function'
+
+=== without a declaration nothing is known (2)
+import "main.spec.dorothy";
+import "no_such_header.h";
+func f(a: int[]) -> int { @ return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }
+--- verify
+--- @ var s = some_c_function(1); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = some_c_function(1); s = s * 2 + 1; if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- @ var s = some_c_function(1); if (!(s == s)) { return 1; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'some_c_function'
+--- @ var s = some_c_function(1); let x: double = s; if (x != x) { return 1; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it uses floating-point numbers
+--- @ var s = some_c_function(1); s = 0; if (s != 0) { return 1; }
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because the type of the result of a C function is not known
+--- @ let s: int = some_c_function(1); if (s < 1) { if (!(s <= 0)) { return 1; } }
+--- accepted
+--- @ var s = some_c_function(1); a[s] = 1;
+--- warning
+3:56: warning[array.unproved]: 'a[s]' in f may be out of bounds, because it depends on the C function 'some_c_function'
+--- @ var s = some_c_function(1); return 0 / s;
+--- warning
+main.spec.dorothy:1:55: warning[contract.unproved]: 'result == 0' in f will be checked when the program runs, because it depends on the C function 'some_c_function'
+3:64: warning[division.unproved]: '0 / s' in f may divide by zero, because it depends on the C function 'some_c_function'

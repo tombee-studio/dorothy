@@ -1,0 +1,363 @@
+### Specs that the settings of a project require.
+### docs/spec/language-tests.md describes this form.
+
+### In (1), there are no settings.
+=== required stereotypes (1)
+import "main.spec.dorothy";
+class Enemy { }
+struct Position { }
+class Player { }
+func main() { return 0; }
+--- file main.spec.dorothy
+stereotype State { writes none; }
+spec class Player as State { }
+spec class Enemy { }
+spec struct Position { }
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+
+=== required stereotypes (2)
+import "main.spec.dorothy";
+class Enemy { }
+struct Position { }
+class Player { }
+func main() { return 0; }
+--- file main.spec.dorothy
+stereotype State { writes none; }
+@SPEC
+--- file .dorothy/settings.json
+@SETTINGS
+--- @SPEC: spec class Player as State { } spec class Enemy { } spec struct Position { }
+--- @SETTINGS: {}
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+--- @SETTINGS: {"lint": [1]}
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+--- @SETTINGS: {"architecture": {}}
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+--- @SETTINGS: {"architecture": {"requireStereotype": {}}}
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+--- @SETTINGS: {"architecture": {"requireStereotype": {"class": false, "struct": false}}}
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+--- @SETTINGS: {"architecture": {"requireStereotype": {"class": true}}}
+--- command check
+--- exit 1
+--- output
+main.spec.dorothy:2:32: error[stereotype.required]: class Enemy requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.class)
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.required","severity":"error","target":"Enemy","message":"class Enemy requires a stereotype\n  required by .dorothy/settings.json (architecture.requireStereotype.class)","location":"main.spec.dorothy:2:32","related":[".dorothy/settings.json:1:50"]}
+1 error, 0 of 0 examples passed
+--- @SETTINGS: {"architecture": {"requireStereotype": {"class": false, "struct": true}}}
+--- command check
+--- exit 1
+--- output
+main.spec.dorothy:2:53: error[stereotype.required]: struct Position requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.struct)
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.required","severity":"error","target":"Position","message":"struct Position requires a stereotype\n  required by .dorothy/settings.json (architecture.requireStereotype.struct)","location":"main.spec.dorothy:2:53","related":[".dorothy/settings.json:1:67"]}
+1 error, 0 of 0 examples passed
+--- @SETTINGS: {"architecture": {"requireStereotype": {"class": true, "struct": true}}}
+--- command check
+--- exit 1
+--- output
+main.spec.dorothy:2:32: error[stereotype.required]: class Enemy requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.class)
+main.spec.dorothy:2:53: error[stereotype.required]: struct Position requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.struct)
+contracts: not verified because of the errors above
+2 errors, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.required","severity":"error","target":"Enemy","message":"class Enemy requires a stereotype\n  required by .dorothy/settings.json (architecture.requireStereotype.class)","location":"main.spec.dorothy:2:32","related":[".dorothy/settings.json:1:50"]}
+{"code":"stereotype.required","severity":"error","target":"Position","message":"struct Position requires a stereotype\n  required by .dorothy/settings.json (architecture.requireStereotype.struct)","location":"main.spec.dorothy:2:53","related":[".dorothy/settings.json:1:66"]}
+2 errors, 0 of 0 examples passed
+### The other rules stay: an unknown stereotype and a missing spec.
+--- @SPEC: spec class Player as Stat { } spec struct Position as State { }
+--- command check
+--- exit 1
+--- output
+main.spec.dorothy:2:22: error[stereotype.unknown]: 'Stat' is not a stereotype
+main.dorothy:2:7: error[spec.required]: class Enemy has no spec; write 'spec class Enemy' in a .spec.dorothy file
+contracts: not verified because of the errors above
+2 errors, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.unknown","severity":"error","target":"Player","message":"'Stat' is not a stereotype","location":"main.spec.dorothy:2:22"}
+{"code":"spec.required","severity":"error","target":"Enemy","message":"class Enemy has no spec; write 'spec class Enemy' in a .spec.dorothy file","location":"main.dorothy:2:7"}
+2 errors, 0 of 0 examples passed
+
+=== required stereotypes (3)
+import "main.spec.dorothy";
+class Enemy { }
+struct Position { }
+class Player { }
+func main() { return 0; }
+--- file main.spec.dorothy
+stereotype State { }
+spec class Player as State { }
+spec class Enemy as State { }
+spec struct Position as State { }
+--- file .dorothy/settings.json
+{"architecture": {"requireStereotype": {"class": true, "struct": true}}}
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+
+=== a required stereotype as JSON
+import "main.spec.dorothy";
+class Enemy { }
+--- file main.spec.dorothy
+spec class Enemy { }
+--- file .dorothy/settings.json
+{"architecture": {"requireStereotype": {"class": true}}}
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.required","severity":"error","target":"Enemy","message":"class Enemy requires a stereotype\n  required by .dorothy/settings.json (architecture.requireStereotype.class)","location":"main.spec.dorothy:1:1","related":[".dorothy/settings.json:1:50"]}
+1 error, 0 of 0 examples passed
+
+### A file follows the settings nearest to it, wherever the program is started and
+### whatever imports it.
+=== libraries follow their own settings (1)
+import "lib/lib.dorothy";
+import "vendor/v.dorothy";
+--- file .dorothy/settings.json
+{"architecture": {"requireStereotype": {"class": true}}}
+--- file lib/.git/HEAD
+--- file lib/lib.dorothy
+import "lib.spec.dorothy";
+class Lib { }
+struct LibValue { }
+--- file lib/lib.spec.dorothy
+spec class Lib { }
+spec struct LibValue { }
+--- file vendor/v.dorothy
+import "v.spec.dorothy";
+class Vendored { }
+--- file vendor/v.spec.dorothy
+spec class Vendored { }
+--- command check
+--- exit 1
+--- output
+vendor/v.spec.dorothy:1:1: error[stereotype.required]: class Vendored requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.class)
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.required","severity":"error","target":"Vendored","message":"class Vendored requires a stereotype\n  required by .dorothy/settings.json (architecture.requireStereotype.class)","location":"vendor/v.spec.dorothy:1:1","related":[".dorothy/settings.json:1:50"]}
+1 error, 0 of 0 examples passed
+
+=== libraries follow their own settings (2)
+import "lib/lib.dorothy";
+import "vendor/v.dorothy";
+--- file .dorothy/settings.json
+{"architecture": {"requireStereotype": {"class": true}}}
+--- file lib/.git/HEAD
+--- file lib/lib.dorothy
+import "lib.spec.dorothy";
+class Lib { }
+struct LibValue { }
+--- file lib/lib.spec.dorothy
+spec class Lib { }
+spec struct LibValue { }
+--- file vendor/.dorothy/settings.json
+{}
+--- file vendor/v.dorothy
+import "v.spec.dorothy";
+class Vendored { }
+--- file vendor/v.spec.dorothy
+spec class Vendored { }
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed
+--- command check --json
+--- output
+{"code":"contract.summary","severity":"info","message":"contracts: none","contracts":{"proved":0,"unproved":0,"overflow":0,"violated":0,"functions":0,"withoutContract":0,"units":[]}}
+
+=== libraries follow their own settings (3)
+import "lib/lib.dorothy";
+import "vendor/v.dorothy";
+--- file .dorothy/settings.json
+{"architecture": {"requireStereotype": {"class": true}}}
+--- file lib/.dorothy/settings.json
+{"architecture": {"requireStereotype": {"struct": true}}}
+--- file lib/.git/HEAD
+--- file lib/lib.dorothy
+import "lib.spec.dorothy";
+class Lib { }
+struct LibValue { }
+--- file lib/lib.spec.dorothy
+spec class Lib { }
+spec struct LibValue { }
+--- file vendor/.dorothy/settings.json
+{}
+--- file vendor/v.dorothy
+import "v.spec.dorothy";
+class Vendored { }
+--- file vendor/v.spec.dorothy
+spec class Vendored { }
+--- command check
+--- exit 1
+--- output
+lib/lib.spec.dorothy:2:1: error[stereotype.required]: struct LibValue requires a stereotype
+  required by lib/.dorothy/settings.json (architecture.requireStereotype.struct)
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"stereotype.required","severity":"error","target":"LibValue","message":"struct LibValue requires a stereotype\n  required by lib/.dorothy/settings.json (architecture.requireStereotype.struct)","location":"lib/lib.spec.dorothy:2:1","related":["lib/.dorothy/settings.json:1:51"]}
+1 error, 0 of 0 examples passed
+
+=== mistakes in the settings
+func main() { return 0; }
+--- file .dorothy/settings.json
+@
+--- @ { "architecture": {
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:2:1: error[settings.syntax]: expected a key in double quotes, but the file ends
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.syntax","severity":"error","message":"expected a key in double quotes, but the file ends","location":".dorothy/settings.json:2:1"}
+1 error, 0 of 0 examples passed
+--- @ []
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:1: error[settings.value]: the settings must be an object, not an array
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"the settings must be an object, not an array","location":".dorothy/settings.json:1:1"}
+1 error, 0 of 0 examples passed
+--- @ {"architecture": 1}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:18: error[settings.value]: 'architecture' must be an object, not a number
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"'architecture' must be an object, not a number","location":".dorothy/settings.json:1:18"}
+1 error, 0 of 0 examples passed
+--- @ {"architecture": {"requireStereotype": true}}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:40: error[settings.value]: 'architecture.requireStereotype' must be an object, not true
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"'architecture.requireStereotype' must be an object, not true","location":".dorothy/settings.json:1:40"}
+1 error, 0 of 0 examples passed
+--- @ {"architecture": {"requireStereotype": {"class": "yes"}}}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:50: error[settings.value]: 'architecture.requireStereotype.class' must be true or false, not a string
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"'architecture.requireStereotype.class' must be true or false, not a string","location":".dorothy/settings.json:1:50"}
+1 error, 0 of 0 examples passed
+--- @ {"architecture": {"requireStereotype": {"struct": null}}}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:51: error[settings.value]: 'architecture.requireStereotype.struct' must be true or false, not null
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"'architecture.requireStereotype.struct' must be true or false, not null","location":".dorothy/settings.json:1:51"}
+1 error, 0 of 0 examples passed
+--- @ {"architecture": {"requireStereotype": {"clas": true}}}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:41: error[settings.value]: 'architecture.requireStereotype' has no key 'clas'; it can have 'class', 'struct'
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"'architecture.requireStereotype' has no key 'clas'; it can have 'class', 'struct'","location":".dorothy/settings.json:1:41"}
+1 error, 0 of 0 examples passed
+--- @ {"architecture": {"requireStereotypes": {}}}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:19: error[settings.value]: 'architecture' has no key 'requireStereotypes'; it can have 'requireStereotype'
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"settings.value","severity":"error","message":"'architecture' has no key 'requireStereotypes'; it can have 'requireStereotype'","location":".dorothy/settings.json:1:19"}
+1 error, 0 of 0 examples passed

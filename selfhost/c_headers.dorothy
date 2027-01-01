@@ -142,7 +142,7 @@ impl CTypes {
     }
     // From a C type such as "const char *restrict".
     func toLlvm(type: string) -> string {
-        if (strpbrk(type, "*[") != null) { return "ptr"; }
+        if (strpbrk(type, "*[^") != null) { return "ptr"; } // '^' is for a block of macOS
         var name: string = trim(type);
         let qualifiers: Array<string> = ["const ", "volatile ", "restrict ", "__restrict__ ", "__restrict ", "unsigned ", "signed "];
         var i: int = 0;
@@ -173,9 +173,10 @@ impl CTypes {
     }
     // From the type of a function, such as "int (const char *, ...)".
     func toFunction(type: string) -> CFunction {
-        let open: long = find(type, "(", 0);
+        let open: long = parametersIn(type);
         // The name of a typedef. Its parameters are not known.
         if (open < 0) { return CFunction("i64", this.isUnsigned(type)); }
+        // With the '*' of a pointer to a function or to an array, as in "void (*(int))(char)".
         let result: string = substr(type, 0, open);
         let function: CFunction = CFunction(this.toLlvm(result), this.isUnsigned(result));
         // Attributes such as "__attribute__((cdecl))" may follow on Windows.
@@ -201,6 +202,19 @@ impl CTypes {
     }
 }
 
+// The position of the '(' before the parameters in the type of a function, or -1. A function that
+// returns a pointer to a function or to an array has them inside: "void (*(int, void (*)(int)))(int)"
+// takes an int and a pointer, and "int (*(*(char))(long))(int)" takes a char.
+func parametersIn(type: string) -> long {
+    var open: long = find(type, "(", 0);
+    while (open >= 0) {
+        var next: long = open + 1;
+        while (type[next] == ' ') { next = next + 1; }
+        if (type[next] != '*' && type[next] != '^') { return open; }
+        open = find(type, "(", next);
+    }
+    return -1;
+}
 // The LLVM type of a C type that is the same for every target.
 func fixedType(name: string) -> string {
     if (name == "void") { return "void"; }

@@ -1,0 +1,139 @@
+### `dorothy check`, and examples.
+### docs/spec/language-tests.md describes this form.
+
+=== file account.spec.dorothy
+class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
+spec class Account {
+    var balance: int;
+    invariant this.balance >= 0;
+    constructor(initial: int) { requires initial >= 0; ensures this.balance == initial; }
+    func withdraw(amount: int) -> int {
+        requires amount > 0;
+        ensures result == 0 || this.balance == old(this.balance) - amount;
+    }
+}
+
+=== file account.dorothy
+import "account.spec.dorothy";
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (amount > this.balance) return 0;
+        this.balance = this.balance - amount;
+        return 1;
+    }
+}
+
+### ===== dorothy check =====
+=== runs each example
+import "account.dorothy";
+func main() { return 0; }
+example "passes" {
+    let a: Account = Account(100);
+    expect a.withdraw(30) == 1;
+    expect a.balance == 70;
+}
+example "fails" {
+    let a: Account = Account(100);
+    let r: int = a.withdraw(200);
+    expect r == 1;
+}
+--- command check
+--- exit 1
+--- output
+main.dorothy:11:5: error[example.failed]: example "fails": 'r == 1' does not hold
+  r = 0
+contracts: 5 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 2 functions without a contract
+1 error, 1 of 2 examples passed
+--- command check --json
+--- exit 1
+--- output
+{"code":"example.failed","severity":"error","target":"fails","message":"example \"fails\": 'r == 1' does not hold","location":"main.dorothy:11:5","clause":"r == 1","values":{"r":"0"},"example":"fails"}
+{"code":"contract.summary","severity":"info","message":"contracts: 5 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 2 functions without a contract","contracts":{"proved":5,"unproved":0,"overflow":0,"violated":0,"percent":100,"functions":2,"withoutContract":0,"units":[{"name":"Account","proved":5,"unproved":0,"overflow":0,"violated":0,"percent":100,"functions":2,"withoutContract":0}]}}
+1 error, 1 of 2 examples passed
+
+=== crashes
+import "stdlib.h";
+import "stdio.h";
+example "exits" {
+    printf("before\n");
+    exit(0);
+    expect 1;
+}
+example "ok" { expect 1; }
+--- command check
+--- exit 1
+--- output
+main.dorothy:3:1: error[example.crashed]: example "exits" ended before its last statement, with exit code 0
+  output:
+    before
+contracts: none
+1 error, 1 of 2 examples passed
+
+=== reports contracts in examples
+import "account.spec.dorothy";
+import "stdlib.h";
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (amount > this.balance) return 0;
+        this.balance = this.balance - amount;
+        return 1;
+    }
+}
+example "negative" { let a: Account = Account(1); expect a.withdraw(atoi("-1")) == 0; }
+--- command check --json
+--- exit 1
+--- output
+{"code":"contract.unproved","severity":"warning","target":"Account.withdraw","message":"'amount > 0' of Account.withdraw will be checked when the program runs, because it depends on the C function 'atoi'","location":"main.dorothy:10:60","clause":"amount > 0","blame":"caller","related":["account.spec.dorothy:7:9"]}
+{"code":"contract.requires","severity":"error","target":"Account.withdraw","message":"'amount > 0' of Account.withdraw does not hold in example \"negative\"","location":"main.dorothy:10:60","clause":"amount > 0","blame":"caller","values":{"amount":"-1"},"example":"negative","related":["account.spec.dorothy:7:9"]}
+{"code":"contract.summary","severity":"info","message":"contracts: 4 proved, 1 unproved, 0 may overflow, 0 violated (80% proved); 0 of 2 functions without a contract","contracts":{"proved":4,"unproved":1,"overflow":0,"violated":0,"percent":80,"functions":2,"withoutContract":0,"units":[{"name":"Account","proved":4,"unproved":1,"overflow":0,"violated":0,"percent":80,"functions":2,"withoutContract":0}]}}
+1 error, 0 of 1 example passed
+
+=== static errors (1)
+import "account.spec.dorothy";
+--- command check --json
+--- exit 1
+--- output
+{"code":"unimplemented","severity":"unimplemented","target":"Account","message":"Account: func withdraw(amount: int) -> int","location":"account.spec.dorothy:6:5"}
+1 error, 0 of 0 examples passed
+
+=== static errors (2)
+import "main.spec.dorothy";
+func f() { return 0; }
+--- file main.spec.dorothy
+spec func f();
+--- command check
+--- output
+contracts: none; 1 of 1 function without a contract
+0 errors, 0 of 0 examples passed
+
+=== static errors (3)
+@
+--- @ func f() { return 0; } func main() { return 0; }
+--- command check
+--- exit 1
+--- output
+main.dorothy:1:6: error[spec.required]: function f has no spec; write 'spec func f' in a .spec.dorothy file
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+--- @ func f() { return 0 }
+--- command check --json
+--- exit 1
+--- output
+{"code":"compile","severity":"error","message":"expected ';'","location":"main.dorothy:1:21"}
+1 error, 0 of 0 examples passed
+--- @ example "a" { expect 1; } example "a" { expect 1; }
+--- command check
+--- exit 1
+--- output
+main.dorothy:1:35: error[example.duplicate]: this file already has an example "a"
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+
+=== static errors (4)
+example "a" { return 1; }
+--- command check
+--- exit 1
+--- output
+main.dorothy:1:1: error[example.no_expect]: example "a" has no 'expect'
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
