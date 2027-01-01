@@ -616,11 +616,7 @@ class RandomConditions {
                        : kind ? proof::Real::ROUNDED : (proof::Real::Kind)pick(proof::Real::ADD, proof::Real::DIV);
       atom.real.single = pick(0, 1) && (atom.real.kind == proof::Real::ANY || atom.real.kind == proof::Real::INTEGER);
       if (atom.real.kind == proof::Real::CONSTANT) atom.real.value = constants[pick(0, 10)];
-      if (atom.real.kind == proof::Real::INTEGER) {
-        atom.real.integer = lin();
-        // Without a limit of a long, because of #356.
-        if (std::abs(atom.real.integer.constant / 2) > INT_MAX) atom.real.integer.constant = 5;
-      }
+      if (atom.real.kind == proof::Real::INTEGER) atom.real.integer = lin();
       if (atom.real.kind >= proof::Real::ROUNDED) atom.real.a = any(_reals);
       if (atom.real.kind >= proof::Real::ADD) atom.real.b = any(_reals);
       _reals.push_back(add(atom));

@@ -105,10 +105,10 @@ class Order {
     }
     void add_integers(const vector<Lin> &rows, const vector<Lin> &different) {
         int questions = kMostIntegerPairs;
-        auto always = [&](const Lin &l) { // l <= 0
+        auto always = [&](const Lin &a, const Lin &b) { // a <= b. If the numbers become too large, nothing is known.
             try {
                 auto more = rows;
-                more.push_back(combine(number_(1), l, -1));
+                more.push_back(combine(number_(1), combine(a, b, -1), -1));
                 Model unused;
                 return solve(more, different, unused) == IMPOSSIBLE;
             } catch (const TooComplex &) { return false; }
@@ -123,14 +123,14 @@ class Order {
                 if (real(j).kind == Real::CONSTANT && std::fabs(real(j).value) < exact) {
                     questions--;
                     const long long down = (long long)std::floor(real(j).value), up = (long long)std::ceil(real(j).value);
-                    if (always(combine(number_(down + 1), l, -1))) add(j, i, LESS);
-                    else if (down == up && always(combine(number_(down), l, -1))) add(j, i, AT_MOST);
-                    if (always(combine(l, number_(up - 1), -1))) add(i, j, LESS);
-                    else if (down == up && always(combine(l, number_(up), -1))) add(i, j, AT_MOST);
+                    if (always(number_(down + 1), l)) add(j, i, LESS);
+                    else if (down == up && always(number_(down), l)) add(j, i, AT_MOST);
+                    if (always(l, number_(up - 1))) add(i, j, LESS);
+                    else if (down == up && always(l, number_(up))) add(i, j, AT_MOST);
                 }
                 if (real(j).kind == Real::INTEGER && real(j).single == real(i).single) {
                     questions--;
-                    try { if (always(combine(l, real(j).integer, -1))) add(i, j, AT_MOST); } catch (const TooComplex &) {}
+                    if (always(l, real(j).integer)) add(i, j, AT_MOST);
                 }
             }
         }
