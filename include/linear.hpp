@@ -1,6 +1,6 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 // Linear expressions over integers, and a solver for conditions on them. Used
-// by the checks of contracts (verify.cpp and cases.cpp).
+// by the checks of contracts (linear_prover.cpp and cases.cpp).
 #pragma once
 
 #include <map>
