@@ -46,12 +46,15 @@ struct Value {
     bool null_literal = false;
     std::set<string> c_calls; // C functions that make the number real if their result is (see settle)
     string untyped; // "let n" when it is the array of a variable declared without a type
+    // The C functions whose results a `long` may hold, as it can be an address. "" for one that is not known.
+    std::set<string> c_values;
 };
 struct Binding {
     TypeInfo type; // of an element when the variable is a fixed-size array
     bool nonnull;
     bool fixed_array = false;
     string untyped; // as in Value
+    std::set<string> c_values; // as in Value
 };
 struct Flow {
     map<string, Binding> vars;
@@ -257,16 +260,19 @@ class NullChecker {
         if (!reference(target.base_type)) {
             if (v.type.base_type == VarType::ARRAY && !v.null_literal)
                 type_error("array.type", "a dynamic array cannot be used as " + where + ", which is a number");
+            // Only a `long` has room for an address.
+            if (is_number(target.base_type) && target.base_type != VarType::LONG) not_number(v, where);
             if (v.null_literal) error("null cannot be used as " + where);
             if (target.base_type == VarType::STRUCT && v.type.base_type != VarType::STRUCT)
                 type_error("struct.type", "expected struct " + target.type_name + " as " + where);
             if (reference(v.type.base_type)) demand(v, where);
             return;
         }
-        if (!v.null_literal && !reference(v.type.base_type))
-            error("non-reference value cannot be used as " + where + "; use null for nullable references");
-        if (!v.null_literal && v.type.base_type != target.base_type)
-            error("reference types differ in " + where);
+        if (!v.null_literal && v.type.base_type != target.base_type) {
+            const string advice = target.base_type == VarType::STRING ? to_string_advice(v) : "";
+            if (reference(v.type.base_type)) error("reference types differ in " + where + advice);
+            error("non-reference value cannot be used as " + where + (advice.empty() ? "; use null for nullable references" : advice));
+        }
         if (!target.is_nullable) demand(v, where);
         if (target.base_type == VarType::ARRAY && v.type.base_type == VarType::ARRAY &&
             !target.generic_args.empty() && !v.type.generic_args.empty()) {
@@ -390,7 +396,8 @@ class NullChecker {
             case VarType::ARRAY: return "a dynamic array";
             case VarType::STRING: return "a string";
             case VarType::CLASS: return (is_any(t) ? "'" : "an instance of class '") + text(t) + "'";
-            default: return "a real number";
+            case VarType::POINTER: return "a pointer to something other than 'char'";
+            default: return is_float(t.base_type) ? "a real number" : "an integer";
         }
     }
     // The value of a dynamic array, a string or an object is the address of data
@@ -413,6 +420,56 @@ class NullChecker {
             for (auto &header : c_headers)
                 if (c_function_returns_real(header, name)) v.type = type(VarType::DOUBLE);
         v.c_calls.clear();
+    }
+    // A string or an object is not a number. Its address would be stored instead.
+    void not_number(const Value &v, const string &where) const {
+        if (v.null_literal || (v.type.base_type != VarType::STRING && v.type.base_type != VarType::CLASS)) return;
+        type_error("operand.type", description(v.type) + " cannot be used as " + where + ", which is a number" +
+                   (v.type.base_type == VarType::STRING ? "; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof'" : ""));
+    }
+    // Whether `v` can be used like a string: as the address of characters that end with a 0. C functions
+    // return addresses as integers, and a plain `pointer` may be the address of anything.
+    bool is_text(const Value &v) const {
+        if (v.type.base_type == VarType::POINTER)
+            return v.type.generic_args.empty() || v.type.get_element_type().base_type == VarType::CHAR;
+        if (v.type.base_type == VarType::LONG)
+            for (auto &name : v.c_values) {
+                auto result = c_function_result(c_headers, name);
+                if (result == CResult::ADDRESS || result == CResult::UNKNOWN) return true;
+            }
+        return v.type.base_type == VarType::STRING;
+    }
+    // How to make a string from `v`, which is not one.
+    string to_string_advice(const Value &v) const {
+        if (is_text(v)) return "; to copy the text at an address, write '\"\" + buffer'";
+        if (!is_number(v.type.base_type)) return "";
+        return string("; write the ") + (v.type.base_type == VarType::CHAR ? "character to a 'char[2]', with a 0 after it" : "number to a 'char[32]' with 'snprintf'") +
+               ", and add that to a string, as in '\"\" + buffer'";
+    }
+    // The operands of arithmetic (`sum` is for `+`) or a comparison, if one of them is a string. Anything
+    // but text would be read as the address of one.
+    void string_operands(const Expression *e, Value left, Value right, bool sum) const {
+        if (left.type.base_type != VarType::STRING && right.type.base_type != VarType::STRING) return;
+        if (arithmetic(e) && !sum)
+            type_error("operand.type", "a string cannot be used in arithmetic; only '+' can join it with another string");
+        if (left.null_literal || right.null_literal || (is_text(left) && is_text(right))) return;
+        auto &other = is_text(left) ? right : left;
+        settle(other);
+        const auto t = other.type.base_type;
+        string advice;
+        if (sum) advice = to_string_advice(other);
+        else if (is_number(t) && !is_float(t)) advice = "; to compare one byte of the string, use an index, such as 's[0]'";
+        Wide ignored;
+        if (t == VarType::LONG && other.c_values.empty() && !constant(e->children()[&other == &right], ignored))
+            advice += ". If it is the address of a text from C, declare it as 'pointer<char>'";
+        type_error("operand.type", description(other.type) + " cannot be " + (sum ? "added to" : "compared with") + " a string" + advice);
+    }
+    // A string would be true whenever it is not null, also when it is empty.
+    void condition(const Expression *e, Flow &f) {
+        auto v = expr(e, f);
+        not_struct(e, v, "a condition");
+        if (v.type.base_type == VarType::STRING)
+            type_error("operand.type", "a string cannot be used as a condition; compare it, as in 's != \"\"' or 's != null'");
     }
     void index(const Expression *e, Flow &f) {
         auto v = expr(e, f);
@@ -545,8 +602,9 @@ class NullChecker {
         }
         if (auto v = dynamic_cast<const Variable *>(e)) {
             auto it = f.vars.find(v->getVarName());
-            if (it == f.vars.end()) return {type(VarType::LONG)};
-            if (!it->second.fixed_array) return {it->second.type, it->second.nonnull, false, {}, it->second.untyped};
+            // A variable can also be used after the block that declares it, but its type is not known there.
+            if (it == f.vars.end()) return {type(VarType::LONG), true, false, {}, "", {""}};
+            if (!it->second.fixed_array) return {it->second.type, it->second.nonnull, false, {}, it->second.untyped, it->second.c_values};
             // As in C, the value of a fixed-size array is the address of its first element.
             return {address_of(it->second.type)};
         }
@@ -575,6 +633,7 @@ class NullChecker {
             auto lhs = a->getLeftSide();
             TypeInfo target;
             string untyped;
+            bool byte = false; // of a string
             if (auto m = dynamic_cast<MemberAccess *>(lhs)) target = member(m, f, true).type;
             else if (auto index = dynamic_cast<ArrayIndex *>(lhs)) {
                 auto arr = expr(index->getPointer(), f);
@@ -583,6 +642,7 @@ class NullChecker {
                 auto variable = binding(index->getPointer(), f);
                 target = arr.type.get_element_type();
                 untyped = arr.untyped;
+                byte = arr.type.base_type == VarType::STRING;
                 if (arr.type.base_type == VarType::POINTER && !(variable && variable->fixed_array)) {
                     target = pointee(arr);
                     index->setPointee(target);
@@ -600,6 +660,7 @@ class NullChecker {
             record_write(lhs, f);
             if (!dynamic_cast<const Variable *>(lhs)) record(CodeFact::IMPURE, "", "changes a field or an array");
             auto value = expr(a->getExpr(), f, &target);
+            if (byte) not_number(value, "a byte of a string");
             if (dynamic_cast<ArrayIndex *>(lhs)) stored(a->getExpr(), value, target, "array element", untyped);
             else {
                 compatible(value, target, "assignment target");
@@ -609,7 +670,10 @@ class NullChecker {
             invalidate(f); // includes aliases of mutable field paths
             if (auto var = dynamic_cast<Variable *>(lhs)) {
                 auto it = f.vars.find(var->getVarName());
-                if (it != f.vars.end()) it->second.nonnull = value.nonnull && !value.null_literal;
+                if (it != f.vars.end()) {
+                    it->second.nonnull = value.nonnull && !value.null_literal;
+                    it->second.c_values = value.c_values;
+                }
             } else if (auto m = dynamic_cast<MemberAccess *>(lhs)) {
                 string key = path(m);
                 if (constructor && key.compare(0, 5, "this.") == 0) {
@@ -670,7 +734,7 @@ class NullChecker {
             invalidate(f);
             if (expected && expected->base_type == VarType::POINTER)
                 return {type(VarType::POINTER), false}; // foreign return may be a null address
-            return {type(VarType::LONG), true, false, {c->getId()}};
+            return {type(VarType::LONG), true, false, {c->getId()}, "", {c->getId()}};
         }
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);
@@ -696,6 +760,11 @@ class NullChecker {
                     if (c->getMethodName() == "push") stored(arg, v, element, "array element", obj.untyped);
                     else {
                         not_struct(arg, v, "argument to " + c->getMethodName());
+                        if (v.type.base_type == VarType::STRING || element.base_type == VarType::STRING) {
+                            auto wanted = element;
+                            wanted.is_nullable = true;
+                            compatible(v, wanted, "argument to " + c->getMethodName());
+                        }
                         in_range(arg, element, "argument to " + c->getMethodName(), obj.untyped);
                     }
                 }
@@ -821,6 +890,12 @@ class NullChecker {
             real = real || is_float(value.type.base_type);
             (i ? right : left) = value;
         }
+        if (children.size() == 2) string_operands(e, left, right, dynamic_cast<const AddExp *>(e));
+        if (comparison && (left.null_literal || right.null_literal)) {
+            auto &other = left.null_literal ? right : left;
+            settle(other);
+            if (is_float(other.type.base_type)) type_error("operand.type", "a real number cannot be compared with null");
+        }
         if (dynamic_cast<const StringExp *>(e) || (dynamic_cast<const AddExp *>(e) &&
             (left.type.base_type == VarType::STRING || right.type.base_type == VarType::STRING))) return {type(VarType::STRING)};
         if (arithmetic(e) && (left.type.base_type == VarType::POINTER || right.type.base_type == VarType::POINTER)) {
@@ -830,7 +905,8 @@ class NullChecker {
         if (dynamic_cast<const FloatExp *>(e) || (real && arithmetic(e))) return {type(VarType::DOUBLE)};
         if (arithmetic(e)) {
             left.c_calls.insert(right.c_calls.begin(), right.c_calls.end());
-            return {type(VarType::LONG), true, false, left.c_calls};
+            left.c_values.insert(right.c_values.begin(), right.c_values.end());
+            return {type(VarType::LONG), true, false, left.c_calls, "", left.c_values};
         }
         return {type(VarType::LONG)};
     }
@@ -956,6 +1032,7 @@ class NullChecker {
         for (auto &entry : result.vars) {
             auto it = b.vars.find(entry.first);
             entry.second.nonnull = entry.second.nonnull && it != b.vars.end() && it->second.nonnull;
+            if (it != b.vars.end()) entry.second.c_values.insert(it->second.c_values.begin(), it->second.c_values.end());
         }
         for (auto it = result.fields.begin(); it != result.fields.end();)
             if (!b.fields.count(*it)) it = result.fields.erase(it); else ++it;
@@ -965,18 +1042,24 @@ class NullChecker {
     }
     static bool same(const Flow &a, const Flow &b) {
         if (a.fields != b.fields || a.initialized != b.initialized || a.vars.size() != b.vars.size()) return false;
-        for (auto &v : a.vars) if (!b.vars.count(v.first) || v.second.nonnull != b.vars.at(v.first).nonnull) return false;
+        for (auto &v : a.vars) {
+            auto it = b.vars.find(v.first);
+            if (it == b.vars.end() || v.second.nonnull != it->second.nonnull || v.second.c_values != it->second.c_values) return false;
+        }
         return true;
     }
     Flow loop(const Expression *cond, const Statement *body, const Expression *step, Flow entry) {
         Flow head = entry;
+        const string start = location;
         for (;;) {
             Flow iteration = head;
-            not_struct(cond, expr(cond, iteration), "a condition");
+            location = start;
+            condition(cond, iteration);
             Flow exit = iteration;
             refine(cond, false, exit);
             refine(cond, true, iteration);
             iteration = stmt(body, iteration);
+            location = start;
             if (iteration.live) expr(step, iteration);
             Flow next = join(entry, iteration);
             if (same(head, next)) return exit;
@@ -1042,6 +1125,7 @@ class NullChecker {
             }
             if (untyped_arrays.count(decl)) t.generic_args.clear();
             bool nonnull = !reference(t.base_type);
+            std::set<string> c_values;
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {
                 auto v = expr(init->getInit(), f, t.base_type == VarType::INFERRED ? nullptr : &t);
                 if (t.base_type == VarType::INFERRED) {
@@ -1066,6 +1150,7 @@ class NullChecker {
                 }
                 copied(init->getInit(), v, "the value of variable '" + decl->getId() + "'");
                 nonnull = v.nonnull && !v.null_literal;
+                c_values = v.c_values;
             } else if (auto array = dynamic_cast<InitializedDeclArrayVar *>(decl)) {
                 size_t length = array->getLength(), count = array->getValues().size();
                 if (count > length)
@@ -1083,9 +1168,9 @@ class NullChecker {
             auto start = dynamic_cast<InitializedDeclVar *>(decl);
             bool untyped = start && dynamic_cast<ArrayLiteralExp *>(start->getInit()) && (inferred.count(decl) || untyped_arrays.count(decl));
             f.vars[decl->getId()] = {t, nonnull, dynamic_cast<DeclArrayVar *>(decl) != nullptr,
-                                     untyped ? (decl->isConst() ? "let " : "var ") + decl->getId() : ""};
+                                     untyped ? (decl->isConst() ? "let " : "var ") + decl->getId() : "", c_values};
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
-            not_struct(i->getCond(), expr(i->getCond(), f), "a condition");
+            condition(i->getCond(), f);
             auto yes = f, no = f;
             refine(i->getCond(), true, yes); refine(i->getCond(), false, no);
             f = join(stmt(i->getTrueSt(), yes), stmt(i->getFalseSt(), no));

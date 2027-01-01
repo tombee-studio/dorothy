@@ -1,0 +1,10 @@
+// Headers that the other programs do not use, and results of each kind.
+import "stdio.h";
+import "stdlib.h";
+import "math.h";
+import "string.h";
+
+func main() -> int {
+    printf("%f %f %d %ld\n", sqrt(2.0), fabsl(-1.5), abs(-3), strlen("abc"));
+    return atoi("0");
+}

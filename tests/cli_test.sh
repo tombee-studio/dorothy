@@ -158,6 +158,24 @@ echo 'func main() -> int { let n = 4294967301; let x: int = n; return x; }' >"$t
 expect 0 '' '0 errors' check "$tmp/range.dorothy"
 expect 5 '' '' "$tmp/range.dorothy"
 
+# A string is added to and compared with text only
+while IFS='|' read -r code message; do
+    printf 'import "stdlib.h";\nfunc main() -> int { let s: string = "abc"; var t: string = "a"; let n: int = 5;\n%s\nreturn 0; }\n' "$code" >"$tmp/operand.dorothy"
+    expect 1 "operand.dorothy:3:1: error[operand.type]: $message" '1 error' check "$tmp/operand.dorothy"
+    expect 1 '' "operand.dorothy:3:1: error[operand.type]: $message" --emit-llvm "$tmp/operand.dorothy"
+    expect 1 '' "operand.dorothy:3:1: error[operand.type]: $message" "$tmp/operand.dorothy"
+done <<'END'
+t = s + 65;|an integer cannot be added to a string
+t = n + "a";|an integer cannot be added to a string
+t = t + s[1];|an integer cannot be added to a string
+if (s == n) { t = s; }|an integer cannot be compared with a string
+if (s) { t = s; }|a string cannot be used as a condition
+var m: int = s;|a string cannot be used as variable 'm', which is a number
+END
+echo 'import "stdlib.h"; func main() -> int { var b: char[4] = "abc"; let s: string = "" + b + getenv("A"); if (s == b) { return 1; } return 2; }' >"$tmp/operand.dorothy"
+expect 0 '' '0 errors' check "$tmp/operand.dorothy"
+expect 0 '@_dorothy_str_concat' '' --emit-llvm "$tmp/operand.dorothy"
+
 # The VM calls a function that is declared later, also in the file that imports the caller
 expect 5 '' '' "$tmp/later/main.dorothy"
 

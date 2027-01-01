@@ -307,3 +307,52 @@ TEST(SelfhostTest, DiagnosticsEndTheProgram) {
             "error: a.dorothy:2:1: error[undefined.function]: 'f' is not defined\n"
             "1:2: unimplemented: 'g' has no body\n");
 }
+
+// The table as the generation of LLVM IR uses it. tests/compare_test.sh compares whole headers.
+TEST(SelfhostTest, CHeadersFindFunctions) {
+  EXPECT_EQ(run_dorothy(R"(
+import "selfhost/c_headers.dorothy";
+func main() -> int {
+    let headers: CHeaders = CHeaders();
+    let paths: Array<string> = ["string.h", "math.h", "stdio.h"];
+    let length: CFunction? = headers.find(paths, "", "strlen");
+    if (length == null) { return 1; }
+    if (length.result != "i64" || length.isUnsigned == 0 || length.isVariadic || length.returnsReal()) { return 2; }
+    if (length.parameters.length != 1 || length.parameters[0] != "ptr") { return 3; }
+    let print: CFunction? = headers.find(paths, "", "printf");
+    if (print == null) { return 4; }
+    if (print.isVariadic == 0 || print.parameters.length != 1) { return 5; }
+    let root: CFunction? = headers.find(paths, "", "sqrt");
+    if (root == null) { return 6; }
+    if (root.returnsReal() == 0) { return 7; }
+    if (headers.find(paths, "", "no_such_function") != null || headers.find([], "", "printf") != null) { return 8; }
+    // A header is read only once.
+    if (headers.open("stdio.h", "") != headers.open("stdio.h", "")) { return 9; }
+    if (headers.open("no_such_header.h", "").names().length != 0) { return 10; }
+    return 0;
+}
+)"),
+            0);
+}
+
+TEST(SelfhostTest, CHeadersReadTypes) {
+  EXPECT_EQ(run_dorothy(R"dorothy(
+import "selfhost/c_headers.dorothy";
+func main() -> int {
+    let types: CTypes = CTypes();
+    if (types.toLlvm("long double") != "double" || longDoubleType(113) != "fp128" || longDoubleType(106) != "ppc_fp128") { return 1; }
+    if (types.toLlvm("signed char") != "i8" || types.toLlvm("unsigned short") != "i16" || types.toLlvm("_Bool") != "i1") { return 2; }
+    if (types.toLlvm("const volatile int[4]") != "ptr" || types.toLlvm("enum color") != "i32") { return 3; }
+    if (types.toFunction("int (void (*)(int, int), ...)").text() != "i32 ptr ...") { return 4; }
+    if (types.toFunction("int ()").text() != "i32" || types.toFunction("int (int").text() != "i32") { return 5; }
+    let escape: string = fromByte(27);
+    let colored: string = escape + "[0;1mab" + escape + "[0mc" + escape + "[0";
+    if (withoutColors(colored) != "abc") { return 6; }
+    if (isPublicName("a_1") == 0 || isPublicName("_a") || isPublicName("") || isPublicName("operator+")) { return 7; }
+    if (find(headerProgram("./a.h"), "#include \"./a.h\"", 0) < 0) { return 8; }
+    if (find(headerProgram("GL/gl.h"), "__has_include(<OpenGL/gl.h>)", 0) < 0) { return 9; }
+    return 0;
+}
+)dorothy"),
+            0);
+}

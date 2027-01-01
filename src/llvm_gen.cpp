@@ -819,13 +819,25 @@ bool c_function_returns_real(const string& header_path, const string& name) {
 }
 
 CResult c_function_result(const vector<string>& header_paths, const string& name) {
-    if (is_runtime_c_function(name)) return CResult::OTHER;
+    static const std::set<string> addresses = {"malloc", "realloc", "strcpy", "strcat"};
+    if (is_runtime_c_function(name)) return addresses.count(name) ? CResult::ADDRESS : CResult::OTHER;
     for (auto& path : header_paths) {
         const auto& funcs = c_header_funcs(path, "");
         auto it = funcs.find(name);
-        if (it != funcs.end()) return is_real_llvm_type(it->second.ret_type) ? CResult::REAL : CResult::OTHER;
+        if (it == funcs.end()) continue;
+        const string& type = it->second.ret_type;
+        return is_real_llvm_type(type) ? CResult::REAL : type == "ptr" ? CResult::ADDRESS : CResult::OTHER;
     }
     return CResult::UNKNOWN;
+}
+
+void print_c_functions(const string& header_path, const string& target_triple, std::ostream& out) {
+    for (auto& entry : c_header_funcs(header_path, target_triple)) {
+        const CImportedFunc& func = entry.second;
+        out << entry.first << (func.ret_unsigned ? " unsigned " : " ") << func.ret_type;
+        for (auto& type : func.param_types) out << " " << type;
+        out << (func.is_variadic ? " ...\n" : "\n");
+    }
 }
 
 static void hold_argument(LLVMGenCtx&, const vector<Expression*>&, size_t, const string&);

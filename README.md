@@ -290,6 +290,8 @@ Dorothy supports native heap-allocated string operations:
 - **String Literals**: `"Hello, World!"`
 - **Concatenation (`+`)**: Chained string concatenation with dynamic memory allocation
 - **Comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`)**: Lexicographical comparison
+- **Text from C**: a `pointer<char>`, a `char[n]` or the address that a C function returns can also be added to or
+  compared with a string. `"" + buffer` copies the text to a string.
 
 ```dorothy
 import "stdio.h";
@@ -306,6 +308,23 @@ func main() {
 }
 ```
 
+Anything else next to a string is a compile error (`operand.type`), such as `s + 65`, `s == n` or `s - 1`.
+A byte `s[i]` is a number, so `t + s[i]` is an error too. Write a number or a character to a `char[n]` first:
+
+```dorothy
+var digits: char[32];
+snprintf(digits, 32, "%d", n);
+let text: string = "n = " + digits;
+var one: char[2];
+one[0] = s[i];
+one[1] = 0;
+let longer: string = text + one;
+```
+
+A string cannot be stored in an `int`, `char`, `float` or `double`, and is not a condition: write
+`if (s != "")` or `if (s != null)`. A `long` variable counts as text only while it holds the result of a C function;
+declare a parameter or a field for such an address as `pointer<char>`.
+
 On the LLVM target, strings created at runtime (by `+`) are reference counted
 and freed when nothing uses them any more:
 
@@ -317,8 +336,8 @@ and freed when nothing uses them any more:
   is freed at the end of the statement, after it has been passed to any call in that
   statement. A C function must therefore not keep a string pointer it was given.
 - String literals and `char*` values from C are never freed.
-- A string stored in a non-string variable, field or parameter (such as `long` or
-  `pointer`) is kept alive for the rest of the program.
+- A string stored in a `long` variable, field or parameter is kept alive for the rest of
+  the program.
 
 See [Memory management](#memory-management-arc-and-weak) for the rules shared by
 strings, classes, structs and arrays.

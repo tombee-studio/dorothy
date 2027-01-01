@@ -1,0 +1,5 @@
+// The design of the program that prints the functions of a C header. See #314.
+
+spec func usage() -> int { ensures result == 1; }
+spec func targetTriple(name: string) -> string;
+spec func printFunctions(header: CHeader);

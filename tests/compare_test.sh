@@ -1,5 +1,5 @@
 #!/bin/sh
-# Checks selfhost/compare.sh, and the output of --emit-tokens and --emit-ast that it compares.
+# Checks selfhost/compare.sh, and the output of the options that it compares.
 # Run from the repository root:
 #   sh tests/compare_test.sh dist/dorothy
 # Without a compiler, only the script is checked, with small scripts in place of compilers.
@@ -65,6 +65,30 @@ if grep -q -e '--emit-ast .*[.]spec[.]dorothy' "$same.calls"; then fail 'the sta
 
 compares 0 --stage errors "$same" "$same" "$programs/good.dorothy"
 shows 'errors: 1 program, 0 different'
+
+# The headers of the programs, for each target
+printf 'import "stdio.h";\nimport "own.h"; import "a.dorothy";\n// import "no.h";\n' >"$programs/good.dorothy"
+compiler functions <<'END'
+echo "$*" >>"$0.calls"
+case $file in own.h) ;; *) echo 'puts i32 ptr' ;; esac
+END
+compares 0 --stage c-functions "$tmp/functions" "$tmp/functions" "$programs"
+shows 'c-functions: 8 headers, 0 different, 4 skipped'
+shows 'SKIPPED: c-functions own.h -t win: clang found no functions, so the header may be missing'
+for call in '--emit-c-functions stdio.h' '--emit-c-functions -t macos own.h'; do
+    if grep -qxF -e "$call" "$tmp/functions.calls"; then pass; else fail "the compiler was not called with $call" "$tmp/functions.calls"; fi
+done
+if grep -q 'no[.]h' "$tmp/functions.calls"; then fail 'the stage c-functions reads a comment'; else pass; fi
+compiler none <<'END'
+[ "$file" = stdio.h ] && echo 'puts i32 ptr'
+exit 0
+END
+printf '#!/bin/sh\n"%s" "$@"\n[ "$2" != -t ] || echo "more i32"\n' "$tmp/none" >"$tmp/more"
+chmod +x "$tmp/more"
+compares 1 --stage c-functions "$tmp/none" "$tmp/more" "$programs/good.dorothy"
+shows 'DIFFERENT: c-functions own.h -t win'
+shows 'c-functions: 8 headers, 6 different, 1 skipped'
+printf 'one\n10\nthree\n' >"$programs/good.dorothy"
 
 # The first line that differs
 compiler changed <<'END'
@@ -438,10 +462,39 @@ END
     prints 'the syntax tree of a wrong program' --emit-ast syntax.dorothy <<'END'
 error: syntax.dorothy:1:31: expected ';'
 END
+    # The functions of a C header. clang reads it.
+    cat >own.h <<'END'
+typedef unsigned long long big;
+typedef struct shape big_shape;
+enum color { RED };
+int variadic(const char *text, ...);
+big count(void);
+const big *address(big a, struct big *b);
+long double real(float a, double b, _Bool c, short d, unsigned char e, signed char f);
+void callback(int (*call)(int, big), enum color g);
+unsigned int old();
+int _private(int a);
+double variadic_again(double a), count_real(big a);
+long size(unsigned long a);
+END
+    prints 'the functions of a header' --emit-c-functions -t win ./own.h <<'END'
+address ptr i64 ptr
+callback void ptr i32
+count unsigned i64
+count_real double i64
+old unsigned i32
+real x86_fp80 float double i1 i16 i8 i8
+size i32 i32
+variadic i32 ptr ...
+variadic_again double double
+END
+    "$dorothy" --emit-c-functions -t macos ./own.h >"$tmp/log"
+    shows 'size i64 i64'
+    shows 'real double float double i1 i16 i8 i8'
     cd "$root" || exit 1
 
     "$dorothy" --help >"$tmp/log"
-    if grep -q -e '--emit-tokens' -e '--emit-ast' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
+    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-c-functions' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
 
     # Each program of the repository has tokens and a tree
     find example frameworks selfhost/*.dorothy -type f -name '*.dorothy' >"$tmp/files"
@@ -463,6 +516,21 @@ END
     shows 'DIFFERENT: ast example/trait_demo.dorothy'
     shows '    reference:         gt -'
     shows '    other:             ge -'
+
+    # The Dorothy version of the C headers
+    if "$dorothy" --no-verify --emit-llvm selfhost/c_headers_main.dorothy >"$tmp/c_headers.ll" 2>"$tmp/log" &&
+        clang -O2 -Wno-override-module -o "$tmp/c_headers.exe" "$tmp/c_headers.ll" 2>"$tmp/log"; then
+        compares 0 --stage c-functions "$dorothy" "$tmp/c_headers.exe" selfhost frameworks/glinda
+        cd "$tmp" || exit 1
+        for target in linux win macos; do
+            "$dorothy" --emit-c-functions -t $target ./own.h >"$tmp/want"
+            "$tmp/c_headers.exe" --emit-c-functions -t $target ./own.h >"$tmp/log"
+            if [ -s "$tmp/want" ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail "the Dorothy version reads own.h for $target" "$tmp/log"; fi
+        done
+        cd "$root" || exit 1
+    else
+        fail 'building selfhost/c_headers_main.dorothy' "$tmp/log"
+    fi
 fi
 
 echo "$passed passed, $failed failed"
