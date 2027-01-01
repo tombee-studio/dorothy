@@ -35,13 +35,6 @@ static bool is_spec_file(const string &file) {
     return file.size() >= suffix.size() && file.compare(file.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-// Positions are shown relative to the current directory when possible.
-static string display_path(const string &path) {
-    std::error_code ignored;
-    string relative = fs::path(path).lexically_relative(fs::current_path(ignored)).generic_string();
-    return relative.empty() || relative.compare(0, 2, "..") == 0 ? path : relative;
-}
-
 string Parser::resolve_path(const string &path, const string &base_dir) {
     fs::path p(path);
     if (p.is_absolute()) {
