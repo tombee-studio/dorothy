@@ -537,6 +537,7 @@ int main(int argc, char **argv) {
     bool emit_c_functions = false; // the input is a C header, such as stdio.h
     bool emit_conditions = false;  // what the verifier asks the prover
     bool prove = false;            // the input is what `--emit-conditions` prints
+    bool require_spec = true;      // `--no-spec` is for the short programs of tests/language
     Target target = Target::NONE;
     const char *input_file = nullptr;
     bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true, verify = true;
@@ -562,6 +563,8 @@ int main(int argc, char **argv) {
             emit_runtime_checks = false;
         } else if (arg == "--no-verify") {
             verify = false;
+        } else if (arg == "--no-spec") {
+            require_spec = false;
         } else if (arg == "--emit-llvm") {
             emit_llvm = true;
         } else if (arg == "--emit-tokens") {
@@ -629,6 +632,7 @@ int main(int argc, char **argv) {
     Parser parser;
     parser.setEmitRuntimeChecks(emit_runtime_checks);
     parser.setVerify(verify);
+    parser.setRequireSpec(require_spec);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);

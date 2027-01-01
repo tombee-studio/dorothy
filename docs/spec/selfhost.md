@@ -297,10 +297,12 @@ C++ 版は、予約語と記号を 1 つずつ順に試し、トークンごと�
 
 ### 6.5 既存のテスト
 
-**プログラムと期待する結果をファイルに分け、CLI を通して両版で動かす。** 今の GoogleTest は 946 件ある。
+**プログラムと期待する結果をファイルに分け、CLI を通して両版で動かす。** ファイルの形と動かし方は [言語の動作のテスト](language-tests.md) に書く。#327 の前の GoogleTest は 984 件あった。
 
+- 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_graph`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
-- 残りの多くは、プログラムを読み込んで結果か診断を調べるので、移せる（#327、#328）。
+- `gtest_contract` などの `spec` と検証のテストも、プログラムを読み込んで結果か診断を調べるので、多くを移せる（#328）。
+- Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法
 
