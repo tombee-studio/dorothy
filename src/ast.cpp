@@ -414,6 +414,7 @@ void ForSt::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
     int jumpToBottom = 0;
     _init->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     int top = ofs.size() + offset - 1;
     _cond->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
@@ -421,6 +422,7 @@ void ForSt::compile(vector<Code>& ofs, map<string, int>& vars,
     jumpToBottom = ofs.size() - 1;
     _body->compile(ofs, vars, functions, offset);
     _proceed->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::JMP, top, 0));
     ofs[jumpToBottom].op1 = ofs.size() - 1 + offset;
 }
@@ -606,6 +608,8 @@ void ExpressionSt::print(ostream& os, int tab) {
 void ExpressionSt::compile(vector<Code>& ofs, map<string, int>& vars,
                            map<string, int>& functions, int offset) {
     _exp->compile(ofs, vars, functions, offset);
+    // Every expression leaves one value; a statement does not use it.
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
 }
 
 void Assign::print(ostream& os, int tab) {
@@ -624,6 +628,7 @@ void Assign::compile(vector<Code>& ofs, map<string, int>& vars,
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+    ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
 }
 
 void Assign::lcompile(vector<Code>&, map<string, int>&, map<string, int>&,
