@@ -3,6 +3,7 @@
 // Every object (`o` line) of an OBJ file is one region, seen from above: the
 // point (x, z) is inside if some triangle of the object covers it. The game
 // decides what the names mean, usually by prefix (walk_, block_, area_...).
+// Names may contain spaces.
 import "stdio.h";
 import "string.h";
 import "model.dorothy";
@@ -30,8 +31,10 @@ class GlindaRegionMap {
 }
 
 impl GlindaRegionMap {
+    // Replaces the regions read before, even if the file could not be read.
     func loadRegions(directory: string, name: string) -> int {
         var i: int = 0;
+        this.regions = [];
         if (this.model.load(directory, name) == 0) { return 0; }
         while (i < this.model.groupNames.length) { this.addRegion(i); i = i + 1; }
         return 1;
