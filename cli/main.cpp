@@ -144,8 +144,14 @@ static string find_mingw_gcc() {
     return "x86_64-w64-mingw32-gcc";
 }
 
+// The name of a file without its folder and extension. Elsewhere than on Windows,
+// '\' can be part of a name.
 static string file_stem(const string &path) {
+#ifdef _WIN32
+    size_t slash = path.find_last_of("/\\:");
+#else
     size_t slash = path.rfind('/');
+#endif
     size_t dot   = path.rfind('.');
     size_t start = (slash == string::npos) ? 0 : slash + 1;
     if (dot != string::npos && dot > start)
@@ -377,7 +383,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
 static const char kUsage[] =
     R"(Usage:
   dorothy [options] <file>                  Run <file> on the built-in VM
-  dorothy check [--json] <file>             Report problems and run each example
+  dorothy check [options] <file>            Report problems and run each example
   dorothy lint [--json] <file>              Report code that breaks the style rules
   dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart
   dorothy graph --flow <name> <file>        Print a flow as a Mermaid state diagram
@@ -393,11 +399,21 @@ Options:
 Options for check and lint:
   --json                 Print one JSON object per line
 
+Options for check:
+  --stats                Show how many clauses of the contracts of each type and
+                         function are proved; --json always includes this
+  --strict               Treat a contract that is not proved at compile time as an
+                         error; 'verify.strict' in the settings does the same
+
 Options for graph:
   --focus <name>         Show only this type or function and its direct
                          neighbors; repeat it for more
   --flow <name>          Draw this 'spec flow' instead of the types and functions
   --relation <name>      Draw this 'spec relation' instead
+
+Environment:
+  DOROTHY_Z3             The Z3 that helps to prove contracts: the path of the
+                         program, or 'off'; by default, the z3 in PATH if any
 )";
 
 static bool is_help(const string &arg) { return arg == "--help" || arg == "-h"; }
@@ -524,6 +540,10 @@ int main(int argc, char **argv) {
         } else if (check) {
             if (arg == "--json") {
                 options.json = true;
+            } else if (arg == "--stats") {
+                options.stats = true;
+            } else if (arg == "--strict") {
+                options.strict = true;
             } else if (!take_input_file(argv[i], "check", input_file)) {
                 return 1;
             }
@@ -605,13 +625,10 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    map<string, int> vars;
     map<string, int> functions;
     std::vector<Code> codes;
     try {
-        for (auto function : program) {
-            function->compile(codes, vars, functions, 4);
-        }
+        compile_program(program, codes, functions, 4);
     } catch (const std::exception &e) {
         return compile_error(e);
     }

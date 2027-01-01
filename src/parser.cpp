@@ -216,6 +216,11 @@ void Parser::reset() {
     _spec_fields.clear();
     _warnings.clear();
     _settings = SettingsFinder();
+    _main_file.clear();
+    _units.clear();
+    _proofs.clear();
+    _summary = ContractSummary();
+    _z3 = proof::Z3Usage();
     _example_tokens.clear();
     _examples.clear();
     _invariant_fields.clear();
@@ -239,7 +244,7 @@ void Parser::resolve_specs() {
 void Parser::check_program() {
     // Report a mistake in the settings even when no type depends on them.
     for (auto &file : _loaded_files)
-        if (auto settings = _settings.find(file)) { stereotype_rule(*settings); verify_rules(*settings); }
+        if (auto settings = _settings.find(file)) { stereotype_rule(*settings); verify_rules(*settings); strict_setting(*settings); }
     resolve_specs();
     std::set<string> names;
     for (auto &tokens : _example_tokens) {
@@ -250,6 +255,12 @@ void Parser::check_program() {
     SpecChecker checker(_specs, _functions, _warnings, _settings);
     // A design can be compared with its flows and relations before it is implemented.
     auto design_errors = check_flow_specs();
+    const StrictContracts strict(_settings, _main_file, _strict_contracts);
+    for (auto it = _warnings.begin(); it != _warnings.end();) {
+        if (it->code == "flow.unproved") strict.judge(*it, it->location);
+        if (it->severity == "error") design_errors.push_back(*it);
+        it = it->severity == "error" ? _warnings.erase(it) : it + 1;
+    }
     if (!_relations.empty())
         for (auto &found : check_relations(_relations, _specs, spec_operations(), _warnings)) design_errors.push_back(found);
     for (auto &found : check_case_specs()) design_errors.push_back(found);
@@ -262,15 +273,22 @@ void Parser::check_program() {
     auto checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     check_names(checked);
+    find_units();
     weave_contracts();
     checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     CodeRecord record;
     check_null_safety(checked, &record);
     checker.check_code(record, _invariant_fields);
-    verify_contracts({checked, _contracts, record,
-                      [&](const string &type, const string &name) { return checker.effects_of(type, name); },
-                      _settings, _warnings});
+    try {
+        verify_contracts({checked, _contracts, record,
+                          [&](const string &type, const string &name) { return checker.effects_of(type, name); },
+                          _settings, strict, _warnings, _proofs, _z3});
+    } catch (const SpecError &) {
+        summarize_contracts();
+        throw;
+    }
+    summarize_contracts();
     bool needed = false;
     for (auto &contract : _contracts)
         for (auto clauses : {&contract.second.requires_, &contract.second.ensures, &contract.second.entry, &contract.second.exit})
@@ -324,6 +342,7 @@ void Parser::load_file(const string &filepath) {
     }
     string canonical_path = fs::weakly_canonical(p).string();
     reset();
+    _main_file = canonical_path;
     _loaded_files.insert(canonical_path);
 
     std::ifstream ifs(canonical_path);
@@ -1029,7 +1048,9 @@ Function *Parser::parse_function(vector<Token> &tokens) {
             if (id_token.type == Token::NONE)
                 throw ParseError("expected ID or header string", tokens[_pos]);
             if (consume(tokens, (Token::Type)';').type != Token::NONE) {
-                return new ImportFunction(id_token.id, args);
+                auto function = new ImportFunction(id_token.id, args);
+                function->location = id_token.location();
+                return function;
             } else {
                 throw ParseError("expected ';'", tokens[_pos]);
             }
@@ -1127,7 +1148,7 @@ DeclVar *Parser::parse_declvar(vector<Token> &tokens) {
                 if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
                     return new InitializedDeclArrayVar(
                         id_token.id, num_token.int_val,
-                        parse_array_initializer(tokens), vtype);
+                        parse_array_initializer(tokens, vtype), vtype);
                 } else {
                     return new DeclArrayVar(id_token.id, num_token.int_val, vtype);
                 }
@@ -1141,13 +1162,13 @@ DeclVar *Parser::parse_declvar(vector<Token> &tokens) {
     }
 }
 
-vector<Expression *> Parser::parse_array_initializer(vector<Token> &tokens) {
+vector<Expression *> Parser::parse_array_initializer(vector<Token> &tokens, VarType element) {
     // String literal shorthand: "hello" expands to {'h','e','l','l','o',0}
     if (tokens[_pos].type == Token::TK_RAWSTRING) {
         string s = tokens[_pos].id;
         _pos++;
         vector<Expression *> exprs;
-        for (unsigned char c : s) exprs.push_back(new IntExp(c));
+        for (unsigned char c : s) exprs.push_back(new IntExp(element == VarType::CHAR ? (signed char)c : c)); // a `char` is signed
         exprs.push_back(new IntExp(0));
         return exprs;
     }
@@ -1264,7 +1285,7 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
         if (consume(tokens, (Token::Type)']').type == Token::NONE)
             throw ParseError("expected ']'", tokens[_pos]);
         if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
-            auto vals = parse_array_initializer(tokens);
+            auto vals = parse_array_initializer(tokens, vtype);
             if (consume(tokens, (Token::Type)';').type == Token::NONE)
                 throw ParseError("expected ';'", tokens[_pos]);
             return new DeclVarSt(

@@ -521,3 +521,49 @@ TEST(ArcTest, GlindaEntityWithComponentsIsFreedWhenRemoved) {
         "}\n";
     EXPECT_EQ(run_llvm(src, sdl2_flags()), 31);
 }
+
+// =======================================================
+// Instances returned by functions (#254)
+// =======================================================
+
+// `make` also keeps the instance in `last`, so releasing it too often or not at
+// all shows up in the weak field.
+TEST(ArcTest, ReturnedInstanceIsReleasedAfterItsUse) {
+    const string types = R"(
+import "string.h";
+trait Named { func value() -> int; func name() -> string; func self() -> any Named; }
+struct Pair { var a: int; var b: int; }
+class K { var n: int; var text: string; var pair: Pair;
+    constructor(n: int) { this.n = n; this.text = "k" + "3"; this.pair.b = 7; } }
+impl Named for K {
+    func value() -> int { return this.n; }
+    func name() -> string { return this.text; }
+    func self() -> any Named { return this; }
+}
+class Log { var last: K?; weak var seen: K?; constructor() { this.last = null; this.seen = null; } }
+func make(log: Log) -> K { let k = K(3); log.last = k; log.seen = k; return k; }
+func wrap(log: Log) -> any Named { return make(log); }
+func named(log: Log) -> string { return make(log).text; }
+func twice(n: int, m: int) -> int { return n + m; }
+// 0 when `log` holds the only reference that is left.
+func rest(log: Log) -> int {
+    if (log.seen == null) return 1;
+    log.last = null;
+    if (log.seen != null) return 2;
+    return 0;
+}
+func main() -> int {
+    let log = Log();
+)";
+    for (string use : {"if (make(log).value() != 3) return 10;", "if (make(log).n != 3) return 10;",
+                       "make(log).value();", "make(log).n = 4; let k: K? = log.last; if (k == null) return 10; if (k.n != 4) return 11;",
+                       "if (strcmp(make(log).name(), \"k3\") != 0) return 10;", "if (strcmp(make(log).text, \"k3\") != 0) return 10;",
+                       "let s = make(log).text; if (strcmp(s, \"k3\") != 0) return 10;", "if (strcmp(named(log), \"k3\") != 0) return 10;",
+                       "if (make(log).pair.b != 7) return 10;", "let p = make(log).pair; if (p.b != 7) return 10;",
+                       "if (wrap(log).value() != 3) return 10;", "if (wrap(log).self().self().value() != 3) return 10;",
+                       "if (make(log).self().value() != 3) return 10;", "let v = wrap(log).self(); if (v.value() != 3) return 10;",
+                       "if (twice(make(log).n, wrap(log).value()) != 6) return 10;",
+                       "var i: int = 0; while (make(log).n > i) { i = i + 1; }",
+                       "let ks = [make(log)]; if (ks[0].value() != 3) return 10;"})
+        EXPECT_EQ(run_llvm(types + "    { " + use + " }\n    return rest(log);\n}\n"), 0) << use;
+}

@@ -253,7 +253,6 @@ public:
   string location; // "file:line:column" of the name, or ""
   string label;    // what messages call it, when that is not the name
   bool generated = false; // see MethodInfo::generated
-  string forward;  // a function this one may call although it is compiled later
 
   Function(string id, vector<DeclVar *> args, Statement *body,
            VarType ret_type = VarType::LONG, string ret_struct_name = "",
@@ -265,8 +264,11 @@ public:
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int);
+  // The same as llvm_pre_register, for the VM.
+  void declare(map<string, int> &functions) const;
   virtual void llvm_emit(LLVMGenCtx &);
-  void llvm_pre_register(LLVMGenCtx &);
+  // Makes the function known before the code of any function is generated.
+  virtual void llvm_pre_register(LLVMGenCtx &);
   const string &getName() const { return _id; }
   const string &getReceiverStruct() const { return _receiver_struct; }
   void setReceiverStruct(const string &name) { _receiver_struct = name; }
@@ -282,6 +284,11 @@ public:
   const vector<DeclVar *> &getArgs() const { return _args; }
   virtual bool isImport() const { return false; }
 };
+
+// Compiles a program for the VM. `offset` instructions come before the code.
+// `functions` receives the address of each function.
+void compile_program(const vector<Function *> &program, vector<Code> &,
+                     map<string, int> &functions, int offset);
 
 class ImportFunction : public Function {
 public:
@@ -306,6 +313,7 @@ public:
   void print(ostream &, int) override {}
   void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                int) override {}
+  void llvm_pre_register(LLVMGenCtx &) override;
   void llvm_emit(LLVMGenCtx &) override;
   bool isImport() const override { return true; }
 };
@@ -758,6 +766,40 @@ public:
   void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override;
   void lcompile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
     throw CompileError("logical expression is not assignable");
+  }
+  string llvm_rval(LLVMGenCtx &) override;
+  void collect_strings(LLVMGenCtx &ctx) override {
+    for (auto child : children()) child->collect_strings(ctx);
+  }
+};
+
+// `forall i in low..high : body` and `exists ...`, only in contracts. `i` is every
+// number from `low` up to but not including `high`. The value is 0 or 1, and the
+// loop ends at the first number that decides it.
+class QuantifierExp : public Expression {
+  Expression *_low, *_high, *_body;
+
+public:
+  const bool all;    // `forall`
+  const string name; // of the variable, as in the source
+  const string id;   // what the code calls it; no other variable has this name
+
+  QuantifierExp(bool all, string name, string id, Expression *low, Expression *high, Expression *body)
+      : _low(low), _high(high), _body(body), all(all), name(name), id(id) {}
+  Expression *getLow() const { return _low; }
+  Expression *getHigh() const { return _high; }
+  Expression *getBody() const { return _body; }
+  // Whether a variable with this name belongs to a quantifier.
+  static bool binds(const string &variable) { return variable.find("$q") != string::npos; }
+  vector<Expression *> children() const override { return {_low, _high, _body}; }
+
+  void print(ostream &, int tab) override;
+  // Makes the variables of all quantifiers in an expression. The VM has no place
+  // for them in the middle of one.
+  static void declare(Expression *, vector<Code> &, map<string, int> &, map<string, int> &, int);
+  void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override;
+  void lcompile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
+    throw CompileError("a quantifier is not assignable");
   }
   string llvm_rval(LLVMGenCtx &) override;
   void collect_strings(LLVMGenCtx &ctx) override {

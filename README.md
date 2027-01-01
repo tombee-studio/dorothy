@@ -117,7 +117,7 @@ It needs the linker, C headers and libraries of that target (for `win`, `llc` an
 
 OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
 
-Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name after the header, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
+Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
 
 ---
 
@@ -150,7 +150,7 @@ Constants must be initialized when declared and cannot be reassigned:
 let maxUsers: int = 100;
 let greeting = "Hello";  // Type inferred as string
 
-maxUsers = 200; // Compile Error: cannot assign to constant: maxUsers
+maxUsers = 200; // Compile Error: cannot assign to constant 'maxUsers'
 ```
 
 #### Variables (`var`)
@@ -194,7 +194,20 @@ as it does for integers: `-7.5 % 2` is `-1.5`.
 Expressions compute with `long` and `double`. A number is converted to the declared
 type when it is stored in a variable, field or array element, passed as an argument or
 returned: a real number loses its fraction, and an integer that is too large for the type
-wraps around. The VM and native programs give the same results.
+keeps only its lower bits. The VM and native programs give the same results.
+
+An integer that is known when the program is compiled, which is a literal or a calculation
+with literals only, must fit in the type. Otherwise it is a compile error (`integer.range`):
+
+```dorothy
+let a: int = 5000000000;        // error: an int holds -2147483648 to 2147483647
+let b: char = 200;              // error: a char holds -128 to 127
+let c = 5000000000;             // a long, as every integer variable without a type
+let d: int = c;                 // allowed: d is 705032704, the lower 32 bits
+```
+
+This holds for variables, assignments, arguments, return values, fields and array elements, but
+not for the arguments of C functions. Comparisons are made with `long`, so `a == 5000000000` is allowed.
 
 #### Raw pointers (`pointer`)
 
@@ -328,6 +341,16 @@ the types in the header. An argument is converted to the type of the parameter, 
 assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `float`, `double` or
 `long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
 or a real number for an address, is a compile error in the LLVM backend.
+
+A program can define a function with the name of a C function, such as its own `abs` together with
+`import "stdlib.h";`. The calls in the program then use that function, whatever the header declares.
+The C library and Dorothy's own runtime keep using the C function. After `import name;`, which names one
+C function, defining `name` is a compile error (`function.duplicate`).
+
+An unsigned result of up to 32 bits is never negative: an `unsigned int` function that returns
+`4294967295` gives that number, not `-1`. To compare an error value written as `-1` in C, store the
+result in an `int` first, which keeps the 32 bits. An `unsigned long` result of 64 bits does not fit
+in a `long`, so a value above `9223372036854775807` becomes negative.
 
 Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
 and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
@@ -632,7 +655,17 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
 - **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
   `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
-  are a compile error (`array.element`), and so is using an array of integers as one of real numbers (`array.type`).
+  are a compile error (`array.element`), and so is using an array as one of
+  other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`).
+- **Inferred Integers**: without a declared type, `[1, 2]` is an `int[]` if every element fits in an `int`, and a
+  `long[]` otherwise. Calculations with literals only, such as `60 * 60`, count by their value, and comparisons
+  fit. Other elements count by their type: an `int` or `char` variable, field, element or function result fits,
+  but a `long`, any other calculation (`i + 1` is made with 64 bits), a C function result and a variable such as
+  `let n = 3;`, which is a `long`, do not. `[]` is a `long[]`. All of this also holds inside nested arrays, so
+  `[[1], [x]]` is a `long[][]` if `x` is a `long`.
+  Where a type is expected, as in `let xs: long[] = [1, 2];` or a call `f([1, 2])`, the literal has that type.
+  Write the type when larger numbers are added later: as in any `int[]`, adding the literal `5000000000` is a
+  compile error (`integer.range`), and a calculated number that does not fit in an `int` loses its upper bits.
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
@@ -644,6 +677,7 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     variable and write it back, or use a fixed-size array (`var xs: int[3];`), whose elements never move.
     The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+  - Any other method, or a wrong number of arguments, is a compile error (`array.method`).
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
@@ -732,6 +766,30 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+`forall` and `exists` say something about every number of a range, or about one of them. The end of the range is not part of it. They can be used in `requires` and `ensures`:
+
+```dorothy
+spec func largest(a: long[]) -> long {
+    requires a.length > 0;
+    ensures forall i in 0..a.length : a[i] <= result;
+    ensures exists i in 0..a.length : a[i] == result;
+}
+```
+
+With an empty range, `forall` holds and `exists` does not. The compiler uses a `forall` in a `requires` wherever the code reads such an element. It also finds out what a loop has done to the elements before `i`, if the contract says the same about all of them: for a loop that fills or searches an array, or for the first clause above. What it cannot prove, such as the second clause or the result of a sort, is checked when the program runs, by a loop over the range.
+
+To accept only contracts that are proved, use Strict Contracts mode: `dorothy check --strict <file>`, or `{"verify": {"strict": true}}` in `.dorothy/settings.json`, which applies to builds too. Then `contract.unproved`, `flow.unproved`, `overflow.range` and `overflow.unproved` are errors, so the exit code is not 0. Files that follow other settings, such as those of a library, keep the warnings, which say why they are not errors.
+
+`dorothy check` ends with the share of the clauses that is proved. What may only fail because a number is too large counts apart, and the last part shows how much has no contract at all:
+
+```text
+contracts: 8 proved, 1 unproved, 0 may overflow, 0 violated (88% proved); 6 of 13 functions without a contract
+```
+
+`--stats` shows the same for each type and function. With `--json`, both are in a last line with the code `contract.summary`.
+
+When the built-in prover cannot decide a condition, Dorothy asks the SMT solver [Z3](https://github.com/Z3Prover/z3), if there is a `z3` (version 4.8.12 to 5.x) in `PATH`. It is optional, and not part of Dorothy. Set the environment variable `DOROTHY_Z3` to the path of another one, or to `off`. The line after `contracts:` tells whether it was used. See [the use of Z3](docs/spec/z3.md) (in Japanese).
+
 The compiler also checks that the index of an array is in range and that an integer is not divided by zero, in code with or without a contract:
 
 ```text
@@ -763,7 +821,7 @@ To require a stereotype too, put this in `.dorothy/settings.json` at the root of
 { "architecture": { "requireStereotype": { "class": true, "struct": false } } }
 ```
 
-An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
+An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json] [--strict] [--stats]` reports every problem and runs each example in its own process.
 
 `dorothy graph <file> [--focus <name>]` prints a [Mermaid](https://mermaid.js.org/) flowchart of the specs, which GitHub draws in a `mermaid` code block. A solid arrow is what `uses only` allows, a dotted arrow is the fields that `writes` allows, and a dashed border marks a type or function without `uses only`. `--focus` keeps one type or function and its direct neighbors; repeat it for more.
 
@@ -1072,8 +1130,9 @@ gpu.close();    // the app leaves the window open
 
 - What is drawn later covers what was drawn before, in 3D and in 2D. `begin()` empties the
   whole window, so call it before any 2D.
-- `close()` also frees the textures made with the renderer. Make a new `GlindaText` if you
-  open the window again.
+- `close()` also frees the textures made with the renderer, so load your own again after you
+  open the window again. A `GlindaText` can be kept: it works with every `SDL_Renderer`, also
+  with several at once.
 
 The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 
@@ -1180,6 +1239,8 @@ dorothy/
 ## License
 
 [MIT License](LICENSE.md)
+
+The binaries of a release also contain parts of the runtime libraries of their compilers. Their notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is attached to each release.
 
 
 ### Recursive struct methods

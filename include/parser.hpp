@@ -12,6 +12,7 @@
 #include "./settings.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
+#include "./z3_prover.hpp"
 
 using std::vector;
 
@@ -71,6 +72,7 @@ class Parser {
     map<string, TypeInfo> types; // of the parameters and `result`
     // Filled in while parsing.
     bool in_old = false;
+    map<string, string> bound; // variables of the quantifiers around this
     vector<Statement *> olds;  // declarations that save the values of `old`
     map<string, string> shown; // see ContractSt::shown
     std::set<FlowStateExp *> ambiguous; // states of several flows
@@ -84,8 +86,13 @@ class Parser {
     string name;       // the method or function to call
   };
   ClauseScope *_clause = nullptr;
-  int _old_count = 0;
-  bool _emit_runtime_checks = true, _require_spec = true;
+  int _old_count = 0, _quantifier_count = 0;
+  bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false;
+  string _main_file;
+  map<string, std::set<string>> _units; // type or function -> the functions in it
+  map<string, Proof> _proofs;
+  ContractSummary _summary;
+  proof::Z3Usage _z3;
   string _example; // the name of the example being parsed, or ""
   bool _in_example = false;
   int _expect_count = 0;
@@ -115,6 +122,10 @@ public:
   // The `example` blocks. They are not part of the program.
   const vector<Function *> &getExamples() const { return _examples; }
   void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
+  const ContractSummary &getContractSummary() const { return _summary; }
+  proof::Z3Usage &getZ3Usage() { return _z3; }
+  // `dorothy check --strict`, see StrictContracts.
+  void setStrictContracts(bool on) { _strict_contracts = on; }
   // Every class, struct and function except `main` needs a spec. Only the tests
   // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }
@@ -172,6 +183,7 @@ private:
   SpecClause take_clause(vector<Token> &, const ClauseScope &);
   Expression *parse_clause(const SpecClause &, ClauseScope &);
   Expression *parse_clause_name(vector<Token> &);
+  Expression *parse_quantifier(vector<Token> &);
   ClauseScope clause_scope(ContractSt::Kind, const SpecDef &, const SpecMethod &);
   void add_checks(vector<Statement *> &, const vector<SpecClause> &, ClauseScope &, const Checked &);
   Statement *checked_body(const Checked &, const vector<pair<const SpecDef *, const SpecMethod *>> &specs,
@@ -180,6 +192,8 @@ private:
   void weave_constructor(const string &type, const SpecDef &);
   void weave_function(const SpecDef &);
   void weave_contracts();
+  void find_units();          // before weave_contracts
+  void summarize_contracts(); // after verify_contracts, also when that fails
   map<string, ContractInfo> _contracts; // for the verifier
   void collect_invariant_fields(const Expression *, const string &type, const string &location);
   void parse_example(vector<Token> &);
@@ -188,7 +202,7 @@ private:
   vector<DeclVar *> parse_declargs(vector<Token> &);
   DeclVar *parse_declparam(vector<Token> &);
   DeclVar *parse_declvar(vector<Token> &);
-  vector<Expression *> parse_array_initializer(vector<Token> &);
+  vector<Expression *> parse_array_initializer(vector<Token> &, VarType element);
   Block *parse_block(vector<Token> &);
 
   Statement *parse_statement(vector<Token> &);

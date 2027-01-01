@@ -25,9 +25,11 @@ static string trim_str(const string& s) {
     return (a == string::npos) ? "" : s.substr(a, b - a + 1);
 }
 
-// C type name -> LLVM type for one output target: `long` and every typedef of
-// the header, as clang reports them for that target.
-using CTypeMap = std::map<string, string>;
+// The types of a header, as clang reports them for one output target.
+struct CTypeMap {
+    std::map<string, string> llvm;       // `long` and every typedef -> LLVM type
+    std::set<string> unsigned_typedefs;
+};
 
 // Convert a C type string (e.g. "const char *restrict") to an LLVM type.
 static string c_type_to_llvm(string t, const CTypeMap& target_types) {
@@ -47,8 +49,8 @@ static string c_type_to_llvm(string t, const CTypeMap& target_types) {
         if (t.rfind(tag, 0) == 0) return "i32";
     // Widths that depend on the target
     if (t == "long int") t = "long";
-    auto known = target_types.find(t);
-    if (known != target_types.end()) return known->second;
+    auto known = target_types.llvm.find(t);
+    if (known != target_types.llvm.end()) return known->second;
     // Widths that are the same on every supported target
     if (t == "void")   return "void";
     if (t == "_Bool" || t == "bool") return "i1";
@@ -60,6 +62,17 @@ static string c_type_to_llvm(string t, const CTypeMap& target_types) {
     if (t == "float")  return "float";
     if (t == "double" || t == "long double") return "double";
     return "i32";  // int, enums and unknown types
+}
+
+// Whether a C type string is an unsigned integer, also through a typedef.
+static bool is_unsigned_c_type(const string& t, const CTypeMap& target_types) {
+    if (t.find_first_of("*[(") != string::npos) return false;
+    std::istringstream words(t);
+    for (string word, previous; words >> word; previous = word) {
+        bool tag = previous == "struct" || previous == "enum" || previous == "union";
+        if (word == "unsigned" || (!tag && target_types.unsigned_typedefs.count(word))) return true;
+    }
+    return false;
 }
 
 // Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}
@@ -156,6 +169,22 @@ static VarType type_of_elem_kind(int kind) {
 // True for the types whose values are references the holder owns.
 static bool is_owned_ref_type(VarType type) {
     return elem_kind_of(type) != kElemOther;
+}
+
+// The C function that a call of `id` runs, or nullptr. A function of the program
+// comes before a C function with the same name.
+static const CImportedFunc* called_c_function(const LLVMGenCtx& ctx, const string& id) {
+    auto it = ctx.c_imported_funcs.find(id);
+    return it == ctx.c_imported_funcs.end() || ctx.defined_funcs.count(id) ? nullptr : &it->second;
+}
+
+// The name of a function in the IR. A function of the program gets another name when
+// a C header or the runtime declares a C function with its name. Call this only after
+// every header is registered. emit_contract_runtime declares `write` and `snprintf`.
+static string function_symbol(const LLVMGenCtx& ctx, const string& id) {
+    if (id == "main" || !ctx.defined_funcs.count(id)) return id;
+    bool taken = ctx.c_imported_funcs.count(id) || is_runtime_c_function(id) || id == "write" || id == "snprintf";
+    return taken ? "_dorothy_user." + id : id;
 }
 
 static void emit_string_runtime(LLVMGenCtx& ctx) {
@@ -729,13 +758,14 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
             if (func_name == kLongSizeProbe) {
                 size_t bracket = type_str.find('[');
                 if (bracket != string::npos)
-                    target_types["long"] = "i" + to_string(8 * atoi(type_str.c_str() + bracket + 1));
+                    target_types.llvm["long"] = "i" + to_string(8 * atoi(type_str.c_str() + bracket + 1));
             } else if (func_name == kLongDoubleProbe) {
                 size_t bracket = type_str.find('[');
                 if (bracket != string::npos)
-                    target_types["long double"] = long_double_type(atoi(type_str.c_str() + bracket + 1));
+                    target_types.llvm["long double"] = long_double_type(atoi(type_str.c_str() + bracket + 1));
             } else {
-                target_types[func_name] = c_type_to_llvm(type_str, target_types);
+                target_types.llvm[func_name] = c_type_to_llvm(type_str, target_types);
+                if (is_unsigned_c_type(type_str, target_types)) target_types.unsigned_typedefs.insert(func_name);
             }
             continue;
         }
@@ -756,6 +786,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         auto parsed_sig = parse_c_func_type(type_str, target_types);
         CImportedFunc info;
         info.ret_type = parsed_sig.first;
+        info.ret_unsigned = is_unsigned_c_type(type_str.substr(0, type_str.find('(')), target_types);
         info.is_variadic = false;
         for (const auto& p : parsed_sig.second) {
             if (p == "...") info.is_variadic = true;
@@ -785,6 +816,16 @@ bool c_function_returns_real(const string& header_path, const string& name) {
     const auto& funcs = c_header_funcs(header_path, "");
     auto it = funcs.find(name);
     return it != funcs.end() && is_real_llvm_type(it->second.ret_type);
+}
+
+CResult c_function_result(const vector<string>& header_paths, const string& name) {
+    if (is_runtime_c_function(name)) return CResult::OTHER;
+    for (auto& path : header_paths) {
+        const auto& funcs = c_header_funcs(path, "");
+        auto it = funcs.find(name);
+        if (it != funcs.end()) return is_real_llvm_type(it->second.ret_type) ? CResult::REAL : CResult::OTHER;
+    }
+    return CResult::UNKNOWN;
 }
 
 static void hold_argument(LLVMGenCtx&, const vector<Expression*>&, size_t, const string&);
@@ -933,8 +974,8 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
         return r;
     }
     if (ret == "i8" || ret == "i16" || ret == "i32") {
-        string r = ctx.fresh("sext");
-        ctx.out << "  " << r << " = sext " << ret << " " << tmp << " to i64\n";
+        string op = info.ret_unsigned ? "zext" : "sext", r = ctx.fresh(op);
+        ctx.out << "  " << r << " = " << op << " " << ret << " " << tmp << " to i64\n";
         return r;
     }
     if (ret == "ptr") {
@@ -1320,6 +1361,8 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         if (it != ctx.func_return_array.end()) return it->second;
         auto structure = ctx.func_return_struct.find(call->getId());
         if (structure != ctx.func_return_struct.end()) return make_type(VarType::STRUCT, structure->second);
+        auto object = ctx.func_return_class.find(call->getId());
+        if (object != ctx.func_return_class.end()) return object->second;
     }
     if (auto init = dynamic_cast<const ClassInit *>(expr)) return make_type(VarType::CLASS, init->getClassName());
     if (auto cast = dynamic_cast<const AsExp *>(expr)) {
@@ -1512,7 +1555,7 @@ static bool is_string_valued(LLVMGenCtx &ctx, Expression *expr) {
     if (dynamic_cast<StringExp *>(expr)) return true;
     if (auto assign = dynamic_cast<Assign *>(expr)) return is_string_valued(ctx, assign->getExpr());
     if (auto call = dynamic_cast<CallFuncExp *>(expr))
-        return !ctx.c_imported_funcs.count(call->getId()) && ctx.func_return_string.count(call->getId());
+        return !called_c_function(ctx, call->getId()) && ctx.func_return_string.count(call->getId());
     try {
         if (dynamic_cast<AddExp *>(expr)) return expr->llvm_etype(ctx) == VarType::STRING;
         if (dynamic_cast<Variable *>(expr) || dynamic_cast<MemberAccess *>(expr) ||
@@ -1530,7 +1573,7 @@ static bool is_array_valued(LLVMGenCtx &ctx, Expression *expr) {
     if (dynamic_cast<ArrayLiteralExp *>(expr)) return true;
     if (auto assign = dynamic_cast<Assign *>(expr)) return is_array_valued(ctx, assign->getExpr());
     if (auto call = dynamic_cast<CallFuncExp *>(expr))
-        return !ctx.c_imported_funcs.count(call->getId()) && ctx.func_return_array.count(call->getId());
+        return !called_c_function(ctx, call->getId()) && ctx.func_return_array.count(call->getId());
     try {
         if (dynamic_cast<Variable *>(expr) || dynamic_cast<MemberAccess *>(expr) ||
             dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr) ||
@@ -1614,7 +1657,7 @@ static bool may_release(LLVMGenCtx &ctx, const Expression *expr) {
         return false;
     };
     if (auto call = dynamic_cast<const CallFuncExp *>(expr))
-        return !ctx.c_imported_funcs.count(call->getId()) || any(call->getArgs());
+        return !called_c_function(ctx, call->getId()) || any(call->getArgs());
     if (auto call = dynamic_cast<const CallMethodExp *>(expr)) {
         const string &name = call->getMethodName();
         return !((name == "size" || name == "length") && is_array_valued(ctx, call->getObject())) ||
@@ -2077,8 +2120,6 @@ static void emit_call_site(LLVMGenCtx& ctx, const string& callee, const string& 
 static void emit_contract_runtime(LLVMGenCtx& ctx) {
     if (!g_contracts.active) return;
     auto declare = [&](const string& name, const string& ret, const string& params, bool variadic) {
-        if (ctx.defined_funcs.count(name))
-            throw CompileError(("a program with contracts cannot define a function named '" + name + "'").c_str());
         if (ctx.c_imported_funcs.count(name)) return;
         ctx.out << "declare " << ret << " @" << name << "(" << params << (variadic ? ", ..." : "") << ")\n";
         ctx.c_imported_funcs[name] = {ret, {}, variadic};
@@ -2555,7 +2596,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             emit_call_site(ctx, cfe->getId(), cfe->location);
             ctx.out << "  call void ";
             if (is_imported) ctx.out << "(...) ";
-            ctx.out << "@" << cfe->getId() << "(";
+            ctx.out << "@" << function_symbol(ctx, cfe->getId()) << "(";
             for (int i = 0; i < (int)all_args.size(); i++) {
                 if (i > 0) ctx.out << ", ";
                 ctx.out << all_args[i].first << " " << all_args[i].second;
@@ -3029,9 +3070,8 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
         throw CompileError(("struct-returning function result must be assigned to a struct variable: " + _id).c_str());
     RefTempScope temps(ctx);
     // C-imported function: use correct signature with C arg promotions
-    auto cit = ctx.c_imported_funcs.find(_id);
-    if (cit != ctx.c_imported_funcs.end()) {
-        emitCImportedCall(ctx, _id, cit->second, _args, location);
+    if (auto c_function = called_c_function(ctx, _id)) {
+        emitCImportedCall(ctx, _id, *c_function, _args, location);
         temps.flush();
         return;
     }
@@ -3045,7 +3085,7 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
     if (is_imported) {
         ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
     } else {
-        ctx.out << "  " << reg << " = call " << return_type << " @" << _id << "(";
+        ctx.out << "  " << reg << " = call " << return_type << " @" << function_symbol(ctx, _id) << "(";
     }
     for (int i = 0; i < (int)prepared.size(); i++) {
         if (i > 0) ctx.out << ", ";
@@ -3082,7 +3122,7 @@ void Function::llvm_pre_register(LLVMGenCtx& ctx) {
     if (_ret_type == VarType::STRUCT && !_ret_struct_name.empty())
         ctx.func_return_struct[_id] = _ret_struct_name;
     if (_ret_type == VarType::CLASS)
-        ctx.func_return_class.insert(_id);
+        ctx.func_return_class[_id] = {VarType::CLASS, _ret_struct_name, _is_ret_nullable, {}};
     if (_ret_type == VarType::POINTER)
         ctx.func_return_pointer.insert(_id);
     if (_ret_type == VarType::STRING && !isImport())
@@ -3171,7 +3211,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
 
     add_params(_args, llvm_params);
 
-    ctx.out << "define " << ret_llvm << " @" << _id << "(";
+    ctx.out << "define " << ret_llvm << " @" << function_symbol(ctx, _id) << "(";
     for (int i = 0; i < (int)llvm_params.size(); i++) {
         if (i > 0) ctx.out << ", ";
         ctx.out << llvm_params[i].first << " " << llvm_params[i].second;
@@ -3203,7 +3243,9 @@ bool is_runtime_c_function(const string& name) {
 
 // ===== ImportCHeader =====
 
-void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
+// The first function that is emitted brings the methods of all classes with it, so
+// the headers of every file must be known by then.
+void ImportCHeader::llvm_pre_register(LLVMGenCtx& ctx) {
     for (auto& pair : c_header_funcs(_header_path, ctx.target_triple)) {
         const auto& name = pair.first;
         auto& info = pair.second;
@@ -3223,11 +3265,14 @@ void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
     ctx.out << "\n";
 }
 
+void ImportCHeader::llvm_emit(LLVMGenCtx&) {}
+
 // ===== ImportFunction =====
 
 void ImportFunction::llvm_emit(LLVMGenCtx& ctx) {
-    // Skip if already declared via a C header import
-    if (ctx.c_imported_funcs.count(_id)) return;
+    // A header or the runtime may declare the function, with its real types.
+    emit_all_classes(ctx);
+    if (ctx.c_imported_funcs.count(_id) || !ctx.named_imports.insert(_id).second) return;
     ctx.out << "declare i64 @" << _id << "(...)\n\n";
 }
 
@@ -3618,6 +3663,41 @@ string LogicalExp::llvm_rval(LLVMGenCtx& ctx) {
     string value = ctx.fresh("logical.value");
     ctx.out << "  " << value << " = load i1, ptr " << slot << "\n";
     ctx.out << "  " << result << " = zext i1 " << value << " to i64\n";
+    return result;
+}
+
+string QuantifierExp::llvm_rval(LLVMGenCtx& ctx) {
+    string low = _low->llvm_rval(ctx), high = _high->llvm_rval(ctx);
+    string slot = ctx.fresh("quantifier"), result_slot = ctx.fresh("quantifier.slot");
+    string cond = ctx.freshLabel("quantifier.cond"), body = ctx.freshLabel("quantifier.body");
+    string next = ctx.freshLabel("quantifier.next"), decided = ctx.freshLabel("quantifier.decided");
+    string end = ctx.freshLabel("quantifier.end");
+    ctx.allocas() << "  " << slot << " = alloca i64\n  " << result_slot << " = alloca i64\n";
+    ctx.vars[id] = slot;
+    ctx.var_types[id] = VarType::LONG;
+    ctx.out << "  store i64 " << low << ", ptr " << slot << "\n"
+            << "  store i64 " << all << ", ptr " << result_slot << "\n"
+            << "  br label %" << cond << "\n";
+    ctx.startBlock(cond);
+    string now = ctx.fresh("quantifier.now"), inside = ctx.fresh("quantifier.inside");
+    ctx.out << "  " << now << " = load i64, ptr " << slot << "\n"
+            << "  " << inside << " = icmp slt i64 " << now << ", " << high << "\n"
+            << "  br i1 " << inside << ", label %" << body << ", label %" << end << "\n";
+    ctx.startBlock(body);
+    RefTempScope temps(ctx);
+    string holds = emit_truth(ctx, _body);
+    temps.flush();
+    ctx.out << "  br i1 " << holds << ", label %" << (all ? next : decided) << ", label %" << (all ? decided : next) << "\n";
+    ctx.startBlock(next);
+    string more = ctx.fresh("quantifier.more");
+    ctx.out << "  " << more << " = add i64 " << now << ", 1\n"
+            << "  store i64 " << more << ", ptr " << slot << "\n"
+            << "  br label %" << cond << "\n";
+    ctx.startBlock(decided);
+    ctx.out << "  store i64 " << !all << ", ptr " << result_slot << "\n  br label %" << end << "\n";
+    ctx.startBlock(end);
+    string result = ctx.fresh("quantifier.value");
+    ctx.out << "  " << result << " = load i64, ptr " << result_slot << "\n";
     return result;
 }
 
@@ -4030,9 +4110,8 @@ string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
     if (ctx.func_return_struct.count(_id))
         throw CompileError(("struct-returning function result must be assigned to a struct variable: " + _id).c_str());
     // C-imported function: use correct signature with C arg promotions
-    auto cit = ctx.c_imported_funcs.find(_id);
-    if (cit != ctx.c_imported_funcs.end())
-        return emitCImportedCall(ctx, _id, cit->second, _args, location);
+    if (auto c_function = called_c_function(ctx, _id))
+        return emitCImportedCall(ctx, _id, *c_function, _args, location);
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
     emit_call_site(ctx, _id, location);
@@ -4043,7 +4122,7 @@ string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
     if (is_imported) {
         ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
     } else {
-        ctx.out << "  " << reg << " = call " << return_type << " @" << _id << "(";
+        ctx.out << "  " << reg << " = call " << return_type << " @" << function_symbol(ctx, _id) << "(";
     }
     for (int i = 0; i < (int)prepared.size(); i++) {
         if (i > 0) ctx.out << ", ";
@@ -4661,8 +4740,8 @@ void CallMethodSt::collect_strings(LLVMGenCtx& ctx) {
 
 
 VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
-    auto imported = ctx.c_imported_funcs.find(_id);
-    if (imported != ctx.c_imported_funcs.end() && is_real_llvm_type(imported->second.ret_type)) return VarType::DOUBLE;
+    auto c_function = called_c_function(ctx, _id);
+    if (c_function && is_real_llvm_type(c_function->ret_type)) return VarType::DOUBLE;
     if (ctx.func_return_pointer.count(_id)) return VarType::POINTER;
     if (ctx.func_return_float.count(_id)) return VarType::DOUBLE;
     if (ctx.func_return_array.count(_id)) return VarType::ARRAY;

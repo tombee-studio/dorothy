@@ -63,6 +63,7 @@ void compile_call_site(vector<Code> &codes, const string &callee, const string &
 
 void ContractSt::compile(vector<Code> &codes, map<string, int> &vars, map<string, int> &functions, int offset) {
     if (!needed) return;
+    QuantifierExp::declare(_cond, codes, vars, functions, offset);
     if (_kind != EXPECT) codes.push_back(Code::makeCode(Code::CONTRACT, Code::ENTER, 0));
     _cond->compile(codes, vars, functions, offset);
     if (_kind != EXPECT) codes.push_back(Code::makeCode(Code::CONTRACT, Code::LEAVE, 0));
@@ -113,6 +114,7 @@ static string token_text(const Token &t) {
         case Token::TK_AND: return "&&";
         case Token::TK_OR: return "||";
         case Token::TK_IMPLIES: return "==>";
+        case Token::TK_RANGE: return "..";
         default: break;
     }
     if (!t.id.empty()) return t.id;
@@ -172,6 +174,38 @@ Expression *Parser::parse_clause(const SpecClause &clause, ClauseScope &scope) {
     return exp;
 }
 
+// forall i in low..high : condition
+// `forall` and `exists` are only special before a name and `in`, so they can
+// still be the names of parameters and functions.
+Expression *Parser::parse_quantifier(vector<Token> &tokens) {
+    ClauseScope &scope = *_clause;
+    const Token word = tokens[_pos], name = tokens[_pos + 1];
+    if ((word.id != "forall" && word.id != "exists") || name.type != Token::TK_ID || tokens[_pos + 2].type != Token::TK_ID ||
+        tokens[_pos + 2].id != "in") return nullptr;
+    auto fail = [&](const string &code, const string &message, const Token &at) { throw ParseError("error[" + code + "]: " + message, at); };
+    if (scope.kind == ContractSt::INVARIANT) fail("invariant.expression", "an invariant cannot use '" + word.id + "'", word);
+    if (scope.in_old) fail("contract.name", "'" + word.id + "' cannot be used in 'old'", word);
+    if (scope.names.count(name.id) || scope.bound.count(name.id) || name.id == "result" || name.id == "old")
+        fail("contract.name", "'" + name.id + "' already has a meaning here; use another name", name);
+    _pos += 3;
+    auto part = [&](Expression *exp, const string &what) {
+        if (!exp) throw ParseError("expected " + what + "; write '" + word.id + " " + name.id + " in low..high : condition'", tokens[_pos]);
+        return exp;
+    };
+    auto expect = [&](Token::Type type, const string &text) {
+        if (consume(tokens, type).type == Token::NONE) part(nullptr, "'" + text + "'");
+    };
+    auto low = part(parse_add(tokens), "the first number");
+    expect(Token::TK_RANGE, "..");
+    auto high = part(parse_add(tokens), "the end of the range");
+    expect((Token::Type)':', ":");
+    const string id = name.id + "$q" + to_string(_quantifier_count++);
+    scope.bound[name.id] = id;
+    auto body = part(parse_expression(tokens), "a condition");
+    scope.bound.erase(name.id);
+    return new QuantifierExp(word.id == "forall", name.id, id, low, high, body);
+}
+
 // Names that mean something else in a clause. Returns null for the rest.
 Expression *Parser::parse_clause_name(vector<Token> &tokens) {
     ClauseScope &scope = *_clause;
@@ -186,6 +220,13 @@ Expression *Parser::parse_clause_name(vector<Token> &tokens) {
         return nullptr;
     }
     if (token.type != Token::TK_ID) return nullptr;
+    if (auto quantifier = parse_quantifier(tokens)) return quantifier;
+    auto bound = scope.bound.find(token.id);
+    if (bound != scope.bound.end() && tokens[_pos + 1].type != (Token::Type)'(') {
+        if (scope.in_old) fail("contract.name", "'" + token.id + "' cannot be used in 'old', whose value is saved once before the call");
+        _pos++;
+        return new Variable(bound->second);
+    }
     bool named = scope.names.count(token.id) || (token.id == "result" && scope.has_result);
     if (!named && !_flows.empty())
         if (auto state = parse_clause_state(tokens)) return state;
@@ -479,7 +520,6 @@ void Parser::weave_function(const SpecDef &spec) {
                                  function->getRetStructName(), function->hasExplicitRetType(), function->isRetNullable());
         body->setReturnTypeInfo(function->getReturnTypeInfo());
         body->location = function->location;
-        body->forward = spec.name;
         function->setBody(checked_body(checked, {{&spec, &item}}, {}, body->getName()));
         function->generated = true;
         _functions.insert(_functions.begin() + i, body);
@@ -526,6 +566,78 @@ void Parser::weave_contracts() {
             info.olds = ensures.olds;
         }
     }
+}
+
+// ===== Summary =====
+
+void ContractCounts::add(const ContractCounts &o) {
+    proved += o.proved; overflow += o.overflow; unproved += o.unproved; violated += o.violated;
+    functions += o.functions; without += o.without;
+}
+
+string ContractCounts::text() const {
+    string out = "none";
+    if (clauses()) {
+        out = to_string(proved) + " proved, " + to_string(unproved) + " unproved, " + to_string(overflow) +
+              " may overflow, " + to_string(violated) + " violated (" + to_string(percent()) + "% proved)";
+    }
+    if (functions) out += "; " + to_string(without) + " of " + to_string(functions) + (functions == 1 ? " function" : " functions") + " without a contract";
+    return out;
+}
+
+string ContractCounts::json() const {
+    string out = "\"proved\":" + to_string(proved) + ",\"unproved\":" + to_string(unproved) + ",\"overflow\":" + to_string(overflow) +
+                 ",\"violated\":" + to_string(violated);
+    if (clauses()) out += ",\"percent\":" + to_string(percent());
+    return out + ",\"functions\":" + to_string(functions) + ",\"withoutContract\":" + to_string(without);
+}
+
+string ContractSummary::json() const {
+    string list; // the names are identifiers
+    for (auto &unit : units) list += (list.empty() ? "{" : ",{") + ("\"name\":\"" + unit.first) + "\"," + unit.second.json() + "}";
+    return "{\"code\":\"contract.summary\",\"severity\":\"info\",\"message\":\"contracts: " + total.text() + "\",\"contracts\":{" +
+           total.json() + ",\"units\":[" + list + "]}}";
+}
+
+void Parser::find_units() {
+    for (auto function : _functions)
+        if (!function->isImport() && !function->generated && function->getReceiverStruct().empty() && function->getName() != "main")
+            _units[function->getName()].insert(function->getName());
+    auto add = [&](const string &type, const map<string, MethodInfo *> &methods, const ConstructorInfo *constructor) {
+        auto &unit = _units[type];
+        if (constructor) unit.insert(type + ".constructor");
+        for (auto &method : methods)
+            if (method.second->class_name == type && method.second->body) unit.insert(type + "." + method.first);
+    };
+    for (auto &entry : g_class_defs) if (!entry.second.is_trait) add(entry.first, entry.second.methods, entry.second.constructor);
+    for (auto &entry : g_struct_defs) add(entry.first, entry.second.methods, entry.second.constructor);
+}
+
+// A clause counts once, where it is written.
+void Parser::summarize_contracts() {
+    _summary.verified = true;
+    auto count = [&](const string &unit, const vector<SpecClause> &clauses) {
+        for (auto &clause : clauses) {
+            auto proof = _proofs.find(clause.location);
+            if (proof == _proofs.end()) continue; // nothing has to satisfy it
+            auto &counts = _summary.units[unit];
+            (proof->second == Proof::PROVED ? counts.proved : proof->second == Proof::OVERFLOW_ ? counts.overflow :
+             proof->second == Proof::UNPROVED ? counts.unproved : counts.violated)++;
+        }
+    };
+    for (auto &spec : _specs) {
+        count(spec.name, spec.invariants);
+        count(spec.name, spec.constructor.requires_);
+        count(spec.name, spec.constructor.ensures);
+        for (auto &method : spec.methods) { count(spec.name, method.requires_); count(spec.name, method.ensures); }
+    }
+    for (auto &unit : _units)
+        for (auto &function : unit.second) {
+            auto &counts = _summary.units[unit.first];
+            counts.functions++;
+            if (!_contracts.count(function)) counts.without++;
+        }
+    for (auto &unit : _summary.units) _summary.total.add(unit.second);
 }
 
 // An invariant can only use what changes through `this`: the fields, those of

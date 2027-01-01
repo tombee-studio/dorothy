@@ -2,6 +2,7 @@
 #include "dorothy_runner.hpp"
 #include "../include/check.hpp"
 #include "../include/cpu.hpp"
+#include <algorithm>
 #include <filesystem>
 
 namespace {
@@ -56,9 +57,9 @@ int run_bytecode(const string &source) {
     SnippetParser parser;
     auto tokens = Lexer().lex(source);
     auto program = parser.parse(tokens);
-    map<string, int> vars, functions;
+    map<string, int> functions;
     vector<Code> codes;
-    for (auto function : program) function->compile(codes, vars, functions, 4);
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), {Code::makeCode(Code::CALL, functions.at("main"), 0), Code::makeCode(Code::PUSHR, 2, 0),
                                  Code::makeCode(Code::POP, 2, 0), Code::makeCode(Code::EXIT, 0, 0)});
     CPU cpu;
@@ -417,7 +418,8 @@ struct Project {
             options.json = as_json;
             std::ostringstream out, err;
             EXPECT_EQ(run_check(file, options, out, err), found.empty() ? 0 : 1);
-            EXPECT_EQ(out.str(), as_json ? json : text);
+            const string shown = out.str(); // the lines about Z3 and the summary of the contracts are no findings
+            EXPECT_EQ(shown.substr(0, std::min(shown.find("{\"code\":\"contract.z3\""), shown.find("{\"code\":\"contract.summary\""))), as_json ? json : text);
         }
         return message;
     }

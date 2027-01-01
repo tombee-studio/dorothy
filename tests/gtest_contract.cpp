@@ -3,7 +3,11 @@
 #include "../include/check.hpp"
 #include "../include/cpu.hpp"
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <functional>
+#include <random>
+#include <set>
 #include <sstream>
 
 namespace {
@@ -57,9 +61,9 @@ int run_bytecode(const string &spec, const string &code) {
     Project project(spec, code);
     SnippetParser parser;
     auto program = parser.parse_file(project.main());
-    map<string, int> vars, functions;
+    map<string, int> functions;
     vector<Code> codes;
-    for (auto function : program) function->compile(codes, vars, functions, 4);
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), {Code::makeCode(Code::CALL, functions.at("main"), 0), Code::makeCode(Code::PUSHR, 2, 0),
                                  Code::makeCode(Code::POP, 2, 0), Code::makeCode(Code::EXIT, 0, 0)});
     CPU cpu;
@@ -272,7 +276,7 @@ spec class Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0;
 )";
     proved(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } }");
     // A copy does not change the original.
-    found(spec, "impl Body { func move(n: int) { let p: P = this.pos; p.x = p.x + n; return 0; } }", "error[contract.ensures]");
+    found(spec, "impl Body { func move(n: int) { var p: P = this.pos; p.x = p.x + n; return 0; } }", "error[contract.ensures]");
     found(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } } func f(b: Body) { b.pos.x = 5; return 0; }",
           "error[invariant.write]");
 }
@@ -285,8 +289,127 @@ TEST(ContractTest, LeavesTheUnknownToRunTime) {
     proved(kAccount, c + kWithdraw + "func main() { let a: Account = Account(100); let n: int = atoi(\"4\"); if (n > 0) a.withdraw(n); return 0; }");
     left_to_run_time("spec func f(x: float) -> float { ensures result >= x; }", "func f(x: float) -> float { return x + 1.0; }",
                      "floating-point");
-    left_to_run_time("spec func f(a: int, b: int) -> int { ensures result == a; }", "func f(a: int, b: int) -> int { return a * b; }",
-                     "multiplies two values");
+}
+
+// ===== Paths that may never be taken =====
+
+namespace {
+const string kZero = "spec func f(n: int) -> int { ensures result == 0; }";
+string f_with(const string &body) { return "import \"stdlib.h\"; func f(n: int) -> int { " + body + " }"; }
+string count_to(const string &end, const string &body) { return "var i: int = 0; while (i < " + end + ") { " + body + " i = i + 1; } "; }
+const string kFails = "error[contract.ensures]: 'result == 0' in f does not hold when result = 1";
+}
+
+TEST(PathTest, MayNeverBeTaken) {
+    left_to_run_time(kZero, f_with(count_to("10", "if (i == 5) return 0;") + "return 1;"), "may end before that");
+    left_to_run_time(kZero, f_with("if (atoi(\"1\") < 0) return 1; return 0;"), "because it depends on the C function 'atoi'");
+    left_to_run_time("spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }",
+                     "func f(a: int[]) -> int { if (a[0] == 2) return 1; return 0; }", "the value of 'a[0]' is not known");
+    left_to_run_time("spec func g(n: int) { requires n > 0; } " + kZero,
+                     "func g(n: int) { return 0; } func f(n: int) -> int { " + count_to("10", "if (i == 7) { g(0); }") + "return 0; }",
+                     "'n > 0' of g will be checked when the program runs, because the loop at");
+    // The contract allows a result that the code never gives.
+    left_to_run_time("class C { var n: int; constructor() { this.n = 0; } } spec class C { func g() -> int { writes this.n; ensures result == 0 || result == 1; } } " + kZero,
+                     "impl C { func g() -> int { this.n = 5; return 0; } } func f(n: int) -> int { let c: C = C(); return c.g(); }", "the contract of 'C.g'");
+}
+
+// What goes wrong in the first iterations, or without any, is certain.
+TEST(PathTest, IsTakenForSure) {
+    found(kZero, f_with("if (n > 5) return 1; return 0;"), kFails);
+    found(kZero, f_with(count_to("n", "if (i == 2) return 1;") + "return 0;"), kFails);
+    found(kZero, f_with(count_to("n", "if (i == 5) return 0;") + "return 1;"), kFails);
+    found(kZero, f_with(count_to("3", "n = n + 1;") + "return 1;"), kFails);
+    found(kZero, "func f(n: int) -> int { var i: int = 0; while (i < 2) { var j: int = 0; while (j < 2) { if (j == 1 && i == 1) return 1; j = j + 1; } i = i + 1; } return 0; }", kFails);
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(0); return 0; }",
+          "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); var i: int = 0; while (i < 3) { a.withdraw(0); i = i + 1; } return 0; }",
+          "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
+}
+
+// ===== Methods that are too complex to follow =====
+
+namespace {
+const string kLamp = "class Lamp { var on: int; constructor() { this.on = 0; } }\n"
+                     "spec class Lamp { var on: int; invariant this.on == 0 || this.on == 1; constructor() { ensures this.on == 0; }\n"
+                     "func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; } func again(); func busy(a: int[]) -> int; }";
+// `busy` has too many paths; `rest` is the end of it.
+string lamp(const string &again, const string &rest = "") {
+    string body;
+    for (int i = 0; i < 9; ++i) body += "if (a[" + std::to_string(i) + "] > 0) { n = n + a[" + std::to_string(i) + "]; } ";
+    return "impl Lamp { func set(on: int) { this.on = on; } func again() { " + again + " }\n"
+           "func busy(a: int[]) -> int { var n: int = 0; " + body + rest + " return n; } }";
+}
+}
+
+TEST(TooComplexTest, DoesNotChangeOtherMethods) {
+    const string result = verify(kLamp, lamp("this.set(this.on);"));
+    EXPECT_TRUE(contains(result, "'Lamp.busy' is too complex to follow")) << result;
+    EXPECT_FALSE(contains(result, "error[")) << result;
+    EXPECT_FALSE(contains(result, "on == 0 || on == 1")) << result;
+    found(kLamp, lamp("this.set(5);"), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5");
+    found(kLamp, lamp("this.set(this.on + 1);"), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2");
+}
+
+// An invariant may not hold where it calls a method.
+TEST(TooComplexTest, TheMethodsThatItCallsDoNotAssumeTheInvariants) {
+    const string rest = "this.on = 7; this.again(); this.on = 0;";
+    left_to_run_time(kLamp, lamp("this.set(this.on);", rest), "'on == 0 || on == 1' of Lamp.set will be checked when the program runs, because "
+                                                              "an invariant of Lamp may not hold when 'Lamp.again' is called");
+    found(kLamp, lamp("this.set(5);", rest), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5");
+    found(kLamp, lamp("this.set(this.on + 1);", rest), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2");
+    // Through another method, and on another object, where the invariants do hold.
+    string more = kLamp;
+    more.insert(more.find("func again();"), "func more(); ");
+    left_to_run_time(more, lamp("this.more();", rest) + " impl Lamp { func more() { this.set(this.on); } }",
+                     "an invariant of Lamp may not hold when 'Lamp.more' is called");
+    const string other = verify(kLamp, lamp("this.set(this.on);", "let l: Lamp = Lamp(); l.again();"));
+    EXPECT_FALSE(contains(other, "on == 0 || on == 1")) << other;
+}
+
+// ===== Products of values that are not constant =====
+
+namespace {
+string two(const string &clauses) { return "spec func f(a: int, b: int) -> long { " + clauses + " }"; }
+string times(const string &body) { return "func f(a: int, b: int) -> long { " + body + " }"; }
+}
+
+TEST(ProductTest, UsesTheSigns) {
+    proved(two("ensures result >= 0;"), times("return a * a;"));
+    proved(two("requires a >= 0 && b >= 0; ensures result >= 0;"), times("return a * b;"));
+    proved(two("requires a < 0; ensures result < 0;"), times("if (b <= 0) return a; return a * b;"));
+    proved(two("requires a >= b && b > 0; ensures result >= a && result > 0;"), times("return a * b;"));
+    proved(two("requires a >= 0 && a < 100; ensures result >= 0 && result < 1000000;"), times("return a * a * a;"));
+    found(two("ensures result > 0;"), times("return a * a;"), "error[contract.ensures]: 'result > 0' in f does not hold when result = 0");
+    found(two("requires a >= 0; ensures result >= 0;"), times("return a * b;"), "error[contract.ensures]");
+    found(two("ensures result == a;"), times("return a * b;"), "error[contract.ensures]");
+}
+
+TEST(ProductTest, TheSameProductIsTheSameValue) {
+    proved(two("ensures result == b * a;"), times("return a * b;"));
+    proved(two("ensures result == 0;"), times("let p = a * b; return a * b - p;"));
+    proved(two("ensures result == a * a - b * b;"), times("return (a + b) * (a - b);"));
+    // Also when one of the values turns out to be another one later.
+    proved(two("ensures result == 0;"), times("let p = a * b; if (a != b + 1) return 0; return p - b * b - b;"));
+    proved(two("ensures result == 0;"), times("let p = a * b; if (p != 6) return 0; return a * b - 6;"));
+}
+
+TEST(ProductTest, LeavesTheRestToRunTime) {
+    const string c = "import \"stdlib.h\"; ";
+    const string one = "spec func f(s: string) -> long { ensures result ";
+    const string code = c + "func f(s: string) -> long { let n: int = atoi(s); return n * n; }";
+    proved(one + ">= 0; }", code);
+    left_to_run_time(one + "> 3; }", code, "because it depends on the C function 'atoi'");
+}
+
+// As for sums, the result is a number without a limit, and where it may not fit is reported.
+TEST(ProductTest, MayNotFit) {
+    const string square = "func f(n: int) -> int { return n * n; }";
+    found("spec func f(n: int) -> int { ensures result >= 0; }", square,
+          "warning[overflow.range]: 'n * n' in f does not fit in int when n = 2147483647, so 'result >= 0' of f will be checked when the program runs");
+    proved("spec func f(n: int) -> int { requires n > -1000 && n < 1000; ensures result >= 0; }", square);
+    found("spec func f(n: long) -> long { ensures result >= 0; }", "func f(n: long) -> long { return n * n; }",
+          "warning[overflow.range]: 'n * n' in f does not fit in long when n = ");
+    EXPECT_EQ(run("spec func f(n: int) -> int { ensures result >= 0; }", square + "func main() { if (f(3) != 9) return 2; return f(50000); }"), 1);
 }
 
 // A variable whose address is taken has no known value, whatever is assigned to it.
@@ -443,7 +566,7 @@ TEST(ContractTest, RunTimeChecksKeepObjectsAlive) {
 class Node { var name: string; constructor(name: string) { this.name = name; } }
 trait Named { func pick(n: int, a: Node, b: Node) -> Node; }
 class Chooser { var last: Node?; constructor() { } }
-spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name != ""; } }
+spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name + "!" != "!"; } }
 )";
     const string code = R"(
 impl Named for Chooser { func pick(n: int, a: Node, b: Node) -> Node { this.last = a; if (n > 0) return Node(a.name + "!"); return b; } }
@@ -460,7 +583,7 @@ func main() {
     return total;
 }
 )";
-    left_to_run_time(spec, code, "multiplies");
+    left_to_run_time(spec, code, "strings");
     EXPECT_EQ(run(spec, code), 99);
 }
 
@@ -472,10 +595,270 @@ TEST(ContractTest, Bytecode) {
                         "func fact(n: int) -> int { if (n == 0) return 1; return fact(n - 1) * n; }";
     EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
     EXPECT_EQ(run(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
-    EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(fact(1)); return 9; }"), 1);
-    // What a loop leaves behind is known here, so the call is an error.
+    // That `one` ends is not proved, so its result is only known to be at least 1.
+    const string one = "func one(n: int) -> int { if (n == 1) return 1; if (n % 2 == 0) return one(n / 2); return one(3 * n + 1); }";
+    EXPECT_EQ(run_bytecode(spec + "spec func one(n: int) -> int { ensures result >= 1; }", code + one + "func main() { let s: S = S(3); s.add(one(3)); return 9; }"), 1);
+    // What a loop leaves behind and the result of a recursive function are known here, so the call is an error.
+    found(spec, code + "func main() { let s: S = S(3); s.add(fact(1)); return 9; }", "error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1");
     found(spec, code + "func main() { var i: int = 0; while (i < 1) { i = i + 1; } let s: S = S(3); s.add(i); return 9; }",
           "error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1");
+}
+
+// ===== forall and exists =====
+
+namespace {
+// `clauses` are those of f, and `body` is its code.
+string quantified(const string &clauses) { return "spec func f(a: long[], n: long, k: long) -> long { " + clauses + " } "; }
+string quantified_code(const string &body) { return "func f(a: long[], n: long, k: long) -> long { " + body + " } "; }
+const string kPositive = "requires forall i in 0..a.length : a[i] > 0; ";
+const string kInside = "requires 0 <= k && k < a.length; ";
+// A warning or an error, as some of these are certainly wrong.
+void not_proved(const string &spec, const string &code, const string &clause) {
+    const string result = verify(spec, code);
+    EXPECT_TRUE(contains(result, "'" + clause + "' in f will be checked") || contains(result, "'" + clause + "' in f does not hold")) << code << "\n  got: " << result;
+}
+} // namespace
+
+TEST(QuantifierTest, UsesWhatIsKnownAboutAllNumbers) {
+    proved(quantified(kInside + kPositive + "ensures result > 0;"), quantified_code("return a[k];"));
+    proved(quantified("requires a.length > 3; " + kPositive + "ensures result >= 1;"), quantified_code("if (a[0] < a[3]) { return a[0]; } return a[3];"));
+    proved(quantified(kInside + "requires forall i in 0..a.length : a[i] >= i; ensures result >= k;"), quantified_code("return a[k];"));
+    proved(quantified(kPositive + "ensures forall j in 0..a.length : a[j] >= 1;"), quantified_code("return 0;"));
+    proved(quantified(kInside + kPositive + "ensures exists i in 0..a.length : a[i] == result;"), quantified_code("return a[k];"));
+    // `exists` that does not hold says something about all numbers as well.
+    proved(quantified(kInside + "requires !(exists i in 0..a.length : a[i] == n); ensures result != n;"), quantified_code("return a[k];"));
+    // Nothing is known about other numbers.
+    left_to_run_time(quantified("requires 0 <= n && n < a.length; requires forall i in 0..n : a[i] > 0; ensures result > 0;"), quantified_code("return a[n];"),
+                     "the value of 'a[n]' is not known");
+}
+
+TEST(QuantifierTest, TwoQuantifiers) {
+    const string sorted = "requires forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j]; ";
+    proved(quantified(sorted + "requires 0 <= n && n < k && k < a.length; ensures a[n] <= a[k];"), quantified_code("return 0;"));
+    left_to_run_time(quantified(sorted + "requires 0 <= n && n < k && k < a.length; ensures a[n] < a[k];"), quantified_code("return 0;"), "'a[n] < a[k]' in f");
+    proved(quantified(sorted + "ensures forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j];"), quantified_code("return 0;"));
+}
+
+TEST(QuantifierTest, ChangedElements) {
+    const string still = kInside + kPositive + "ensures forall i in 0..a.length : a[i] > 0;";
+    proved(quantified(still), quantified_code("a[k] = 7; return 0;"));
+    left_to_run_time(quantified(still), quantified_code("a[k] = n; return 0;"), "in f will be checked when the program runs");
+    left_to_run_time(quantified(still), quantified_code("a.remove(n); return 0;"), "in f will be checked when the program runs");
+    proved(quantified(kPositive + "ensures forall i in 0..a.length : a[i] > 0;"), quantified_code("a.push(1); return 0;"));
+    // It is known from before the change.
+    proved(quantified(kInside + kPositive + "ensures result > 0;"), quantified_code("let x: long = a[k]; a[k] = 0 - 1; return x;"));
+}
+
+// What a loop does to the elements of arrays.
+TEST(QuantifierTest, LoopsThatFillAnArray) {
+    const string zeros = "ensures forall i in 0..a.length : a[i] == 0;";
+    proved(quantified(zeros), quantified_code("var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0;"));
+    proved(quantified(zeros), quantified_code("var i: long = a.length - 1; while (i >= 0) { a[i] = 0; i = i - 1; } return 0;"));
+    proved(quantified(zeros), quantified_code("var i: long = a.length; while (i > 0) { i = i - 1; a[i] = 0; } return 0;"));
+    proved(quantified("requires a.length == 3; ensures forall i in 0..3 : a[i] == 0;"), quantified_code("var i: long = 0; while (i < 3) { a[i] = 0; i = i + 1; } return 0;"));
+    proved(quantified("ensures forall i in 0..a.length : a[i] >= 0;"), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] < 0) { a[i] = 0; } i = i + 1; } return 0;"));
+    // One element, the first, every other one, or another value.
+    for (string loop : {"var i: long = 0; while (i < a.length) { a[0] = 0; i = i + 1; }", "var i: long = 1; while (i < a.length) { a[i] = 0; i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 2; }", "var i: long = 0; while (i < a.length) { a[i] = i; i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; if (i > 0) { a[i - 1] = n; } i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } if (a.length > 0) { a[0] = n; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; if (i == k) { return 0; } i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; a.remove(n); i = i + 1; }"})
+        not_proved(quantified(zeros), quantified_code(loop + " return 0;"), "forall i in 0..a.length : a[i] == 0");
+}
+
+TEST(QuantifierTest, LoopsWithTwoArrays) {
+    auto spec = [](const string &clauses) { return "spec func f(a: long[], b: long[]) -> int { requires a.length == b.length; " + clauses + " }"; };
+    auto code = [](const string &body) { return "func f(a: long[], b: long[]) -> int { var i: long = 0; while (i < a.length) { " + body + " i = i + 1; } return 0; }"; };
+    proved(spec("requires a != b; ensures forall i in 0..a.length : b[i] == a[i];"), code("b[i] = a[i];"));
+    // They may be the same array.
+    const string first = "ensures forall i in 0..a.length : a[i] == 0;", clause = "'forall i in 0..a.length : a[i] == 0' in f will be checked";
+    left_to_run_time(spec(first), code("a[i] = 0; b[i] = 1;"), clause);
+    proved(spec("requires a != b; " + first), code("a[i] = 0; b[i] = 1;"));
+    left_to_run_time(spec(first), code("a[i] = 0; var c: long[] = b; c[0] = 1;"), clause);
+}
+
+TEST(QuantifierTest, LoopsThatMakeAnArray) {
+    const string code = "func f(a: long[], n: int) -> long[] { let b: long[] = []; var i: int = 0; ";
+    auto spec = [](const string &clauses) { return "spec func f(a: long[], n: int) -> long[] { " + clauses + " }"; };
+    proved(spec("ensures forall i in 0..result.length : result[i] == 1;"), code + "while (i < n) { b.push(1); i = i + 1; } return b; }");
+    proved(spec("ensures result.length == a.length; ensures forall i in 0..a.length : result[i] == a[i];"),
+           code + "while (i < a.length) { b.push(a[i]); i = i + 1; } return b; }");
+    proved(spec("ensures forall i in 0..result.length : result[i] > 0;"), code + "while (i < a.length) { if (a[i] > 0) { b.push(a[i]); } i = i + 1; } return b; }");
+    not_proved(spec("ensures forall i in 0..result.length : result[i] == 1;"), code + "while (i < n) { b.push(1); i = i + 1; } b.push(i); return b; }",
+               "forall i in 0..result.length : result[i] == 1");
+}
+
+TEST(QuantifierTest, LoopsThatSearch) {
+    const string next = " i = i + 1; } return 0 - 1;", none = "ensures result < 0 ==> forall i in 0..a.length : a[i] != n;";
+    proved(quantified(none + " ensures result >= 0 ==> a[result] == n;"), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] == n) { return i; }" + next));
+    proved(quantified("ensures result == 0 - 1 ==> !(exists i in 0..a.length : a[i] == n);"), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] == n) { return i; }" + next));
+    proved(quantified("requires a.length > 0; ensures forall i in 0..a.length : a[i] <= result;"),
+           quantified_code("var m: long = a[0]; var i: long = 1; while (i < a.length) { if (a[i] > m) { m = a[i]; } i = i + 1; } return m;"));
+    left_to_run_time(quantified(none), quantified_code("var i: long = 1; while (i < a.length) { if (a[i] == n) { return i; }" + next), "in f will be checked");
+    left_to_run_time(quantified(none), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] == n) { if (i > 5) { return i; } }" + next), "in f will be checked");
+}
+
+// A number that wraps around is not larger than before.
+TEST(QuantifierTest, LoopsThatMayWrapAround) {
+    const string larger = "ensures forall i in 0..a.length : a[i] > n;", code = quantified_code("var i: long = 0; while (i < a.length) { a[i] = n + 1; i = i + 1; } return 0;");
+    found(quantified(larger), code, "'n + 1' in f may not fit in long");
+    proved(quantified("requires n < 1000; " + larger), code);
+}
+
+// What is known about the variables of a loop does not hide a violation without any iteration.
+TEST(QuantifierTest, LoopsThatMayNotRun) {
+    found("spec func f(a: long[], b: long[], k: long) -> long { requires a.length == b.length; ensures exists i in 1..a.length : b[i] >= 0; }",
+          "func f(a: long[], b: long[], k: long) -> long { var i: long = 1; while (i < b.length) { if (i == k) { return 0; } if (b[i] < 0) { b[i] = 0; } i = i + 1; } return 0; }",
+          "error[contract.ensures]: 'exists i in 1..a.length : b[i] >= 0' in f does not hold when a.length = 0");
+}
+
+// Most questions about these elements have very many cases. There is a limit for
+// all of them together, and what does not need many cases is still proved.
+TEST(ElementTest, ManyCases) {
+    const string product = "(a[k + 1] == n + x ==> x + x <= a[0]) && (k * n >= a[k] || n / 2 != k + x)";
+    const string header = "func f(a: long[], b: long[], x: long, n: long, k: long) -> long { ";
+    const string spec = "spec " + header + "requires 0 <= k && k < a.length; requires (b[2] == 3 || a[k] != 1 + n) ==> (a[k - 1] > x && a[k] > x && a[k + 1] > x); requires " + product +
+                                   "; ensures " + product + "; ensures k >= 0; }";
+    const size_t before = linear::numbers_used();
+    const string result = verify(spec, header + "a[k] = a[k / 2]; a[k + 1] = 0; return n - 1; }");
+    EXPECT_LT(linear::numbers_used() - before, 500000000u); // about two seconds
+    EXPECT_TRUE(contains(result, "warning[contract.unproved]")) << result;
+    EXPECT_FALSE(contains(result, "'k >= 0'")) << result;
+}
+
+// The elements of `double[]` are not followed, and NaN is not equal to itself.
+TEST(QuantifierTest, LoopsWithFloatingPointNumbers) {
+    auto spec = [](const string &clause) { return "spec func f(a: double[], b: long[], x: double, n: long) -> long { ensures " + clause + "; }"; };
+    auto code = [](const string &body, const string &last = "0") {
+        return "func f(a: double[], b: long[], x: double, n: long) -> long { var i: long = 0; var m: double = x; while (i < n) { " + body + " i = i + 1; } return " + last + "; }";
+    };
+    const string inside = "if (i >= a.length || i >= b.length) { return 0; } ";
+    for (auto &wrong : vector<pair<string, string>>{{"forall i in 0..n : x == x", "b[i] = 0;"}, {"forall i in 0..a.length : a[i] == x", "a[i] = x;"},
+                                                   {"forall i in 0..a.length : a[i] == a[i]", "a[i] = m;"}, {"forall i in 0..b.length : b[i] < x", "b[i] = 0; m = m + 1.0;"},
+                                                   {"forall i in 0..a.length : a[i] > 0.5", "a[i] = 0.5;"}})
+        not_proved(spec(wrong.first), code(inside + wrong.second), wrong.first);
+    // `!(b[i] < x)` does not say that `b[i] >= x`.
+    not_proved(spec("result != 0 ==> forall i in 0..n : b[i] >= x"), code(inside + "if (b[i] < x) { return 0; }", "1"), "result != 0 ==> forall i in 0..n : b[i] >= x");
+    // They do not get in the way of integers.
+    proved(spec("result != 0 ==> forall i in 0..n : i >= b.length || b[i] == 0"), code(inside + "b[i] = 0; a[i] = m; m = m * x;", "1"));
+}
+
+// Nothing checks the calls in a clause, so they only help if the contract of the function is proved.
+TEST(QuantifierTest, LoopsWithCallsInTheClause) {
+    const string contract = "spec func g(n: long) -> long { ensures result >= 0; } ";
+    auto spec = [&](const string &clause) { return contract + "spec func f(a: long[], n: long) -> long { ensures " + clause + "; }"; };
+    auto code = [](const string &result) {
+        return "func g(n: long) -> long { var i: long = 0; while (i < n) { i = i + 1; } return " + result + "; } "
+               "func f(a: long[], n: long) -> long { var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0; }";
+    };
+    proved(spec("forall i in 0..a.length : g(a[i]) >= 0"), code("i"));
+    for (auto &clause : {"forall i in 0..a.length : g(a[i]) >= 0", "forall i in 0..a.length : a[i] <= g(n)", "!(exists i in 0..a.length : g(i) < a[i])"})
+        not_proved(spec(clause), code("i - 1"), clause);
+}
+
+// The elements of an object that may not be there say nothing about whether it is.
+TEST(QuantifierTest, LoopsAndNull) {
+    const string spec = "spec class Box { var items: int[]; constructor(items: int[]) { } } "
+                        "spec func f(n: int) -> Box? { ensures result != null ==> forall i in 0..result.items.length : result.items[i] == 1; ensures result != null; }";
+    const string code = "class Box { var items: int[]; constructor(items: int[]) { this.items = items; } } "
+                        "func f(n: int) -> Box? { var box: Box? = null; var i: int = 0; while (i < n) { if (i == 7) { box = Box([1, 1]); } i = i + 1; } return box; }";
+    not_proved(spec, code, "result != null");
+}
+
+// What is known about the elements does not hide what is certainly wrong.
+TEST(QuantifierTest, LoopsWithViolations) {
+    const string fill = "var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0;";
+    found(quantified("ensures forall i in 0..a.length : a[i] == 0; ensures exists i in 0..a.length : a[i] == 0;"), quantified_code(fill),
+          "error[contract.ensures]: 'exists i in 0..a.length : a[i] == 0' in f does not hold when a.length = 0");
+}
+
+TEST(QuantifierTest, EmptyAndShortRanges) {
+    for (string range : {"3..3", "5..2", "n..n", "k + 1..k"}) {
+        proved(quantified("requires k < 9; ensures forall i in " + range + " : a[i] > i;"), quantified_code("return 0;"));
+        proved(quantified("requires k < 9; ensures !(exists i in " + range + " : 1 == 1);"), quantified_code("return 0;"));
+        found(quantified("requires k < 9; ensures exists i in " + range + " : 1 == 1;"), quantified_code("return 0;"), "error[contract.ensures]");
+    }
+    proved(quantified("ensures forall i in 0..8 : i * i <= 49;"), quantified_code("return 0;"));
+    proved(quantified("ensures exists i in 0..5 : i * i == 9;"), quantified_code("return 0;"));
+    found(quantified("ensures forall i in 0..5 : i < 4;"), quantified_code("return 0;"), "'forall i in 0..5 : i < 4' in f does not hold when i = 4");
+    found(quantified("ensures exists i in 0..5 : i > 4;"), quantified_code("return 0;"), "'exists i in 0..5 : i > 4' in f does not hold");
+}
+
+TEST(QuantifierTest, FindsViolations) {
+    found(quantified("ensures forall i in 0..n : i < 5;"), quantified_code("return 0;"), "'forall i in 0..n : i < 5' in f does not hold when n = 6, i = 5");
+    found("spec func f(n: long) -> int { requires forall i in 0..n : i < 5; } ",
+          "func f(n: long) -> int { return 0; } func main() { return f(7); }", "error[contract.requires]: 'forall i in 0..n : i < 5' of f does not hold");
+    // Such an array has to be empty, so the code never runs. It depends on the prover whether that is known.
+    for (string impossible : {"a[i] > a[0]", "exists j in i + 1..a.length : 1 == 1"}) {
+        const string result = verify(quantified(kInside + "requires forall i in 0..a.length : " + impossible + "; ensures result == 1;"), quantified_code("return 0;"));
+        EXPECT_FALSE(contains(result, "error[")) << result;
+    }
+}
+
+TEST(QuantifierTest, IsCheckedWhenTheProgramRuns) {
+    const string spec = "spec func f(n: long, k: long) -> long { requires forall i in 0..n : i + i != k; ensures exists i in 0..n : i * 3 == result; } "
+                        "spec func far(n: long) -> long { } spec func far2(n: long) -> long { } spec func far3(n: long) -> long { } "
+                        "spec func far4(n: long) -> long { } spec func far5(n: long) -> long { }";
+    const string code = "func f(n: long, k: long) -> long { return far(k); } func far(n: long) -> long { return far2(n); } func far2(n: long) -> long { return far3(n); } "
+                        "func far3(n: long) -> long { return far4(n); } func far4(n: long) -> long { return far5(n); } func far5(n: long) -> long { return n; } ";
+    auto call = [&](const string &n, const string &k) { return code + "func main() -> int { let r: long = f(far(" + n + "), far(" + k + ")); return 7; }"; };
+    left_to_run_time(spec, call("5", "9"), "in f will be checked");
+    for (auto start : {run_bytecode, +[](const string &spec, const string &code) { return run(spec, code); }}) {
+        EXPECT_EQ(start(spec, call("4", "9")), 7);
+        EXPECT_EQ(start(spec, call("3", "9")), 1); // 3 is not in the range
+        EXPECT_EQ(start(spec, call("4", "6")), 1); // 3 + 3
+        EXPECT_EQ(start(spec, call("0", "9")), 1); // no number at all
+        EXPECT_EQ(start(spec, call("0 - 5", "9")), 1);
+    }
+}
+
+TEST(QuantifierTest, ElementsAreCheckedWhenTheProgramRuns) {
+    const string spec = quantified("requires forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n;");
+    auto call = [&](const string &last) {
+        return "import \"stdlib.h\"; " + quantified_code("return 5;") + "func main() -> int { let a: long[] = []; a.push(atoi(\"1\")); a.push(atoi(\"3\")); a.push(atoi(\"" + last +
+               "\")); return f(a, 3, 0); }";
+    };
+    EXPECT_EQ(run(spec, call("2")), 5);
+    EXPECT_EQ(run(spec, call("4")), 1);
+    EXPECT_EQ(run(spec, call("4"), false), 5); // without checks
+}
+
+TEST(QuantifierTest, WordsAreStillNames) {
+    proved("spec func exists(forall: int, in: int) -> int { ensures result == forall && (forall > in ==> result > in); } "
+           "spec func forall(n: int) -> int { ensures result == n; } "
+           "spec func g(n: int) -> int { ensures result == forall(n) && exists(n, 1) == n; ensures forall forall_ in 0..n : forall(n) > forall_; }",
+           "func exists(forall: int, in: int) -> int { return forall; } func forall(n: int) -> int { return n; } "
+           "func g(n: int) -> int { var exists: int = n; return exists; }");
+}
+
+TEST(QuantifierTest, Mistakes) {
+    const string code = quantified_code("return 0;");
+    auto ensures = [&](const string &clause) { return quantified("ensures " + clause + ";"); };
+    found(ensures("forall i in 0 : i < 5"), code, "expected '..'; write 'forall i in low..high : condition'");
+    found(ensures("forall i in 0..5"), code, "expected ':'");
+    found(ensures("forall i in 0..5 : "), code, "expected a condition");
+    found(ensures("forall i in ..5 : i > 0"), code, "expected the first number");
+    found(ensures("forall n in 0..5 : n < 5"), code, "error[contract.name]: 'n' already has a meaning here");
+    found(ensures("forall i in 0..5 : exists i in 0..5 : i > 0"), code, "error[contract.name]: 'i' already has a meaning here");
+    found(ensures("(forall i in 0..5 : i < 5) && i > 0"), code, "i");
+    found(ensures("old(forall i in 0..5 : i < 5)"), code, "'forall' cannot be used in 'old'");
+    found(ensures("forall i in 0..5 : old(i) < 5"), code, "error[contract.name]");
+    found(ensures("forall i in 0..a : i < 5"), code, "error[contract.type]");
+    found("class C { var n: int; constructor() { this.n = 0; } } spec class C { var n: int; invariant forall i in 0..3 : this.n >= 0; constructor(); }",
+          "func main() { return 0; }", "error[invariant.expression]: an invariant cannot use 'forall'");
+}
+
+TEST(QuantifierTest, StaysFastWithManyArrays) {
+    string clauses, params;
+    for (int i = 0; i < 4; ++i) {
+        const string a = "a" + std::to_string(i);
+        params += (i ? ", " : "") + a + ": long[]";
+        clauses += "requires forall i in 0.." + a + ".length : forall j in i + 1.." + a + ".length : " + a + "[i] <= " + a + "[j]; ";
+    }
+    const string result = verify("spec func f(" + params + ") -> int { " + clauses + "ensures forall i in 0..a0.length : forall j in i..a0.length : a0[i] <= a0[j]; }",
+                                 "func f(" + params + ") -> int { a1.push(3); return 0; }");
+    EXPECT_FALSE(contains(result, "error[")) << result;
 }
 
 // ===== dorothy check =====
@@ -492,7 +875,7 @@ example "fails" { let a: Account = Account(100); let r: int = a.withdraw(200); e
     EXPECT_TRUE(contains(text.err, "1 error, 1 of 2 examples passed")) << text.err;
     auto json = check(kAccount, code, true);
     EXPECT_TRUE(contains(json.out, "\"code\":\"example.failed\"") && contains(json.out, "\"values\":{\"r\":\"0\"}")) << json.out;
-    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 1);
+    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 3); // with the line about Z3 and the summary of the contracts
 }
 
 TEST(CheckTest, CrashesAndTimeouts) {
@@ -556,7 +939,7 @@ TEST(StructValueTest, MethodsOfClasses) {
                         "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; requires n < 100; requires p.x < 100; ensures result.x == p.x + n; } }\n";
     const string code = "struct P { var x: int; constructor(x: int) { this.x = x; } } class K { constructor() {} }\n";
     const string good = "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n); return q; } }\n";
-    left_to_run_time(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "result.x == p.x + n");
+    found(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "error[contract.ensures]: 'result.x == p.x + n'");
     proved(spec, code + good + "func main() -> int { let k = K(); let q = k.up(P(4), 1); return q.x; }");
     const string use = "import \"stdlib.h\"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi(\"";
     EXPECT_EQ(run(spec, code + good + use + "3\")); return q.x * 10 + p.x; }"), 74);
@@ -576,6 +959,149 @@ TEST(StructValueTest, AssignmentCopiesTheFields) {
     // Only the type itself may replace a struct that its invariant uses.
     found("spec struct P { var x: int; } spec class K { var p: P; invariant this.p.x >= 0; }",
           types + "func main() -> int { var k = K(); k.p = P(x=0-1); return 0; }", "error[invariant.write]");
+}
+
+// ===== Elements of arrays =====
+
+namespace {
+// A function with these parameters, whose arrays have more than 9 elements.
+string element_spec(const string &clause) {
+    return "spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int { requires a.length > 9 && b.length > 9; "
+           "requires i >= 0 && i < 9 && j >= 0 && j < 9; ensures " + clause + "; } "
+           "spec func set(a: int[]) -> int {} spec func get(a: int[]) -> int {} spec func outer(a: int[]) -> int {}";
+}
+string element_code(const string &body) {
+    return "import \"stdlib.h\"; func f(a: int[], b: int[], i: int, j: int, x: int) -> int { " + body + " }\n"
+           "func set(a: int[]) -> int { if (a.length > 0) { a[0] = 1; } return 0; }\n"
+           "func get(a: int[]) -> int { var n: int = 0; if (a.length > 0) { n = a[0]; } return n; }\n"
+           "func outer(a: int[]) -> int { set(a); return 0; }";
+}
+void element_proved(const string &clause, const string &body) { proved(element_spec(clause), element_code(body)); }
+void element_wrong(const string &clause, const string &body, const string &values) {
+    found(element_spec(clause), element_code(body), "error[contract.ensures]: '" + clause + "' in f does not hold when " + values);
+}
+void element_open(const string &clause, const string &body, const string &why) {
+    left_to_run_time(element_spec(clause), element_code(body), why);
+}
+const string kSameIndex = "two indices of an array may be the same", kSameArray = "two references may be to the same array";
+} // namespace
+
+TEST(ElementTest, ReadsWhatWasWritten) {
+    proved("spec func put(a: int[]) -> int { requires a.length > 0; ensures result == 5; }",
+           "func put(a: int[]) -> int { a[0] = 5; return a[0]; }");
+    EXPECT_FALSE(g_contracts.active); // the program has no checks
+    element_proved("result == x", "a[i] = x; return a[i];");
+    element_proved("result == 0", "return a[i] - a[i];");
+    element_proved("a[i] == old(a[j]) && a[j] == old(a[i])", "let t: int = a[i]; a[i] = a[j]; a[j] = t; return 0;");
+    element_proved("result == 5", "var m: int[][] = [a, b]; m[0][1] = 5; return a[1];");
+    element_proved("result > 0", "if (a[i] > 0) { return a[i]; } return 1;");
+}
+
+TEST(ElementTest, AWrongValueIsAnError) {
+    element_wrong("result == 6", "a[0] = 5; return a[0];", "result = 5");
+    element_wrong("result == 1", "let c: int[] = [1, 2, 3]; return c[1];", "result = 2");
+    // But not if it depends on an element that is not known.
+    element_open("result > 0", "return a[i];", "the value of 'a[i]' is not known");
+}
+
+TEST(ElementTest, OtherElementsKeepTheirValues) {
+    element_proved("result == 5", "a[0] = 5; a[1] = 6; return a[0];");
+    element_proved("result == x", "a[i] = x; a[i + 1] = 3; return a[i];");
+    element_proved("result == x", "if (i == j) { return x; } a[i] = x; a[j] = 3; return a[i];");
+}
+
+TEST(ElementTest, IndicesThatMayBeTheSame) {
+    element_open("result == x", "a[i] = x; return a[j];", kSameIndex);
+    element_open("result == 5", "a[i] = 5; a[j] = 6; return a[i];", kSameIndex);
+    element_proved("i != j || result == x", "a[i] = x; return a[j];");
+    element_proved("result == 5 || result == 6", "a[i] = 5; a[j] = 6; return a[i];");
+    // The cases are also told apart by what is known later.
+    element_proved("result == x", "a[i] = x; let r: int = a[j]; if (i == j) { return r; } return x;");
+    element_proved("result == 0", "if (a[i] == 5) { if (a[j] == 6) { if (i == j) { return 1; } } } return 0;");
+    element_proved("result <= 3 && result >= 1", "let c: int[] = [1, 2, 3]; if (i < 3) { return c[i]; } return 1;");
+}
+
+TEST(ElementTest, ReferencesToTheSameArray) {
+    element_open("result == 5", "a[0] = 5; b[0] = 6; return a[0];", kSameArray);
+    element_proved("result == 5 || (result == 6 && a == b)", "a[0] = 5; b[0] = 6; return a[0];");
+    element_proved("result == 5", "if (a == b) { return 5; } a[0] = 5; b[0] = 6; return a[0];");
+    element_proved("result == 6", "if (a != b) { return 6; } a[0] = 5; b[0] = 6; return a[0];");
+    element_proved("result == 5", "a[0] = 5; b[1] = 6; return a[0];");
+    element_proved("result == 5", "a[0] = 5; var c: int[] = [1]; c[0] = 6; return a[0];"); // a new one
+    // An `int[]` is only used as a `long[]` through a pointer.
+    const string wider = "var d: int[] = a; var p: pointer<long[]> = &d; var c: long[] = *p; if (c.length == 0) { return 5; } ";
+    element_open("result == 5", wider + "a[0] = 5; c[0] = 5000000000; return a[0];", "elements of another type");
+    found(element_spec("result == 5"), element_code(wider + "c[0] = 5000000000; if (a[0] <= 2147483647) { return 5; } return 0;"),
+          "'result == 5' in f");
+    // Objects in arrays.
+    const string spec = "spec class C { var n: int; constructor() {} } spec func f(a: C[], i: int, j: int) -> int { requires a.length > 9; "
+                        "requires i >= 0 && i < 9 && j >= 0 && j < 9; writes C.n; ensures ";
+    const string code = "class C { var n: int; constructor() { this.n = 0; } } func f(a: C[], i: int, j: int) -> int { ";
+    proved(spec + "result == 5; }", code + "a[i].n = 5; return a[i].n; }");
+    // These cannot be in an array of numbers.
+    proved("spec class C { constructor() {} } spec func f(a: int[], c: C[]) -> int { requires a.length > 0 && c.length > 0; ensures result == 5; }",
+           "class C { var n: int; constructor() { this.n = 0; } } func f(a: int[], c: C[]) -> int { a[0] = 5; c[0] = C(); return a[0]; }");
+    proved(spec + "result == 5 || result == 6; }", code + "a[i].n = 5; a[j].n = 6; return a[i].n; }");
+}
+
+TEST(ElementTest, Products) {
+    const string small = "if (a[i] > 1000 || a[i] < -1000 || a[j] > 1000 || a[j] < -1000) { return 0; } ";
+    element_proved("result >= 0", small + "return a[i] * a[i];");
+    element_proved("result >= 0", small + "if (i == j) { return a[i] * a[j]; } return 0;");
+    element_proved("result == 0", small + "return a[i] * a[j] - a[j] * a[i];");
+    element_proved("result >= 4", "if (x < 2 || x > 9) { return 4; } a[i] = x; return a[i] * a[i];");
+    element_proved("result >= 0 || i != j", "if (x < 2 || x > 9) { return 4; } a[i] = x; let r: int = a[j]; if (r > 1000 || r < -1000) { return 4; } return r * x;");
+    element_open("result >= 0", small + "return a[i] * a[j];", "the value of 'a[i]' is not known");
+    element_wrong("result == 24", "a[0] = 5; a[1] = 5; return a[0] * a[1];", "result = 25");
+}
+
+// A violation is certain only if the program certainly gets there.
+TEST(ElementTest, PathsThatDependOnElements) {
+    element_open("result == 0", "if (a[i] == 5) { return 1; } return 0;", "the value of 'a[i]' is not known");
+    element_open("result == 0", "a[i] = 5; if (a[j] == 5) { return 1; } return 0;", kSameIndex);
+    element_wrong("result == 0", "a[i] = 5; if (a[i] == 5) { return 1; } return 0;", "result = 1");
+    element_wrong("result == 0", "a[i] = x; if (a[i] == 5) { return 1; } return 0;", "result = 1");
+    element_wrong("result == 0", "a[i] = 5; if (i == j) { if (a[j] == 5) { return 1; } } return 0;", "result = 1");
+    element_proved("result == 0", "a[i] = 5; let r: int = a[j]; if (r == 3) { if (i == j) { return 1; } } return 0;");
+    element_proved("result == 0", "let c: int[] = [1, 2]; if (i > 1) { return 0; } let r: int = c[i]; if (r == 2) { if (i == 0) { return 1; } } return 0;");
+}
+
+TEST(ElementTest, PushAndRemove) {
+    element_proved("result == 5", "a[0] = 5; a.push(7); return a[0];");
+    element_proved("result == x", "a.push(x); return a[a.length - 1];");
+    element_open("result == 5", "a[0] = 5; a.remove(7); return a[0];", "'remove' may have moved the elements of an array");
+    element_open("result == 5", "a[0] = 5; b.remove(7); return a[0];", "'remove' may have moved the elements of an array");
+    element_proved("result == 5", "a[0] = 5; var c: int[] = [1]; c.remove(7); return a[0];");
+}
+
+TEST(ElementTest, CallsAndLoops) {
+    for (string call : {"set", "outer"})
+        element_open("result == 5", "a[0] = 5; " + call + "(b); return a[0];", "'" + call + "' may change a value");
+    element_proved("result == 5", "a[0] = 5; get(b); return a[0];");
+    element_open("result == 5", "a[0] = 5; abs(x); return a[0];", "the C function 'abs'");
+    element_open("result == 5", "a[0] = 5; var c: int[3]; let p: pointer = &c; *p = 6; return a[0];", "it depends on a pointer");
+    element_open("result == 5", "a[0] = 5; for (i = 0; i < 9; i = i + 1) { b[i] = 1; } return a[0];", "may change a value");
+    element_proved("result == 5", "a[0] = 5; for (i = 0; i < 9; i = i + 1) { x = 1; } return a[0];");
+    // What the contract says about an element is used.
+    proved("spec func one(a: int[]) -> int { requires a.length > 0; ensures a[0] == 1; } "
+           "spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 1; }",
+           "func one(a: int[]) -> int { a[0] = 1; return 0; } func f(a: int[]) -> int { one(a); return a[0]; }");
+}
+
+TEST(ElementTest, ACalculationThatMayNotFit) {
+    found(element_spec("result == x + 1"), element_code("a[0] = x + 1; return a[0];"), "warning[overflow.");
+    found(element_spec("result == 5"), element_code("a[0] = 5; a[i - x + 1] = 6; if (i - x + 1 == 1) { return a[0]; } return 5;"), "warning[");
+}
+
+// The list of accesses has a limit, and a question has one for its cases.
+TEST(ElementTest, Limits) {
+    string body = "a[0] = 5; ";
+    for (int n = 0; n < 40; ++n) body += "b[" + std::to_string(n % 9 + 1) + "] = 1; ";
+    element_open("result == 5", body + "return a[0];", "the value of 'a[0]' is not known");
+    body = "a[i] = 1; ";
+    for (string index : {"j", "(i + j) / 2", "(i + 1) / 2", "(j + 1) / 3", "i / 2", "j / 2", "i / 3"}) body += "a[" + index + "] = 1; b[" + index + "] = 2; ";
+    string result = verify(element_spec("result == 1 || result == 2"), element_code(body + "return a[i];"));
+    EXPECT_EQ(result.find("error["), string::npos) << result;
 }
 
 // ===== Array indices and divisors =====
@@ -638,16 +1164,18 @@ TEST(RiskTest, Loops) {
 }
 
 TEST(RiskTest, TellsWhatIsNotKnown) {
-    risky("if (a.length > 0) { i = a[0]; n = a[i]; }", "warning[array.unproved]: 'a[i]' in f may be out of bounds, because the elements of arrays are not followed");
-    risky("if (a.length > 0) { n = 1 / a[0]; }", "warning[division.unproved]: '1 / a[0]' in f may divide by zero, because the elements of arrays are not followed");
+    risky("if (a.length > 0) { i = a[0]; n = a[i]; }", "warning[array.unproved]: 'a[i]' in f may be out of bounds, because the value of 'a[0]' is not known");
+    risky("if (a.length > 0) { n = 1 / a[0]; }", "warning[division.unproved]: '1 / a[0]' in f may divide by zero, because the value of 'a[0]' is not known");
     // There is an example, but the code may never run.
     risky("if (a.length > 0) { if (a[0] == 1) { n = 1 / n; } }",
-          "warning[division.unproved]: '1 / n' in f may divide by zero, because the elements of arrays are not followed");
+          "warning[division.unproved]: '1 / n' in f may divide by zero, because the value of 'a[0]' is not known");
+    safe("if (a.length > 0) { a[0] = 0; n = a[a[0]]; }");
+    safe("if (a.length > 0 && a[0] != 0) { n = 1 / a[0]; }");
     // Another function may have changed the length, or not.
     string changed = risks("if (i >= 0 && i < a.length) { other(a, i); n = a[i]; }");
     EXPECT_NE(changed.find("warning[array.unproved]: 'a[i]' in f"), string::npos) << changed;
     safe("if (i >= 0 && i < a.length) { a[i] = 3; n = a[i]; a.push(n); n = a[i]; }");
-    risky("if (i >= 0 && i < a.length) { a.remove(3); n = a[i]; }", "'a[i]' in f may be out of bounds, because the elements of arrays are not followed");
+    risky("if (i >= 0 && i < a.length) { a.remove(3); n = a[i]; }", "'a[i]' in f may be out of bounds, because it is not known whether 'remove' finds the value");
 }
 
 TEST(RiskTest, LocalArraysAndPointers) {
@@ -845,6 +1373,367 @@ const string kInc = "func f(n: int) -> int { return n + 1; }", kDec = "func f(n:
 const string kIncLong = "func f(n: long) -> long { return n + 1; }", kDecLong = "func f(n: long) -> long { return n - 1; }";
 } // namespace
 
+// Recursive functions. The code of these does not fit in the contracts.
+const string kSum = "func sum(n: long) -> long { if (n <= 0) return 0; return n + sum(n - 1); } ";
+const string kSumSpec = "spec func sum(n: long) -> long { requires n >= 0 && n <= 1000; ensures result >= 0 && result <= 1000 * n; } ";
+const string kFib = "func fib(n: int) -> int { if (n <= 2) return 1; return fib(n - 1) + fib(n - 2); } ";
+string for_n(const string &clauses, const string &type = "long") { return "spec func f(n: " + type + ") -> " + type + " { requires n >= 0 && n <= 1000; " + clauses + " }"; }
+
+TEST(RecursionTest, FollowsTheDefinition) {
+    const string code = kSum + kFib + "func f() -> long { return sum(5) + fib(10); }";
+    proved("spec func f() -> long { ensures result == 70; }", code);
+    found("spec func f() -> long { ensures result == 71; }", code, "error[contract.ensures]: 'result == 71' in f does not hold when result = 70");
+    // The same function written in two ways, and a step of the recursion.
+    proved(kSumSpec + for_n("ensures result == sum(n);"), kSum + "func f(n: long) -> long { if (n < 1) return 0; return f(n - 1) + n; }");
+    proved(kSumSpec + for_n("ensures n < 2 || result == n + (n - 1) + sum(n - 2);"), kSum + "func f(n: long) -> long { return sum(n); }");
+    // A requirement of another function, and a divisor.
+    proved("spec func need(n: int) { requires n == 55; }", kFib + "func need(n: int) { return 0; } func f() { return need(fib(10)); }");
+    found("spec func need(n: int) { requires n == 54; }", kFib + "func need(n: int) { return 0; } func f() { return need(fib(10)); }", "error[contract.requires]");
+    proved("", kFib + "func f() -> int { return 100 / (fib(5) - 4); }");
+    found("", kFib + "func f() -> int { return 100 / (fib(5) - 5); }", "division.zero");
+}
+
+TEST(RecursionTest, TriesInduction) {
+    const string calls_sum = kSum + "func f(n: long) -> long { return sum(n); }";
+    proved(kSumSpec + for_n("ensures 2 * result == n * (n + 1);"), calls_sum);
+    proved(kSumSpec + for_n("ensures result >= n;"), calls_sum);
+    found(kSumSpec + for_n("ensures result >= 2 * n;"), calls_sum, "error[contract.ensures]: 'result >= 2 * n' in f does not hold when result = 1, n = 1");
+    // True, but it does not follow from the same about sum(n - 1).
+    left_to_run_time(kSumSpec + for_n("ensures result != 50;"), calls_sum, "the contract of 'sum' does not say enough about its result");
+    const string twice = "func twice(n: long) -> long { if (n <= 0) return 0; return twice(n - 1) + 2; } ";
+    proved(for_n("ensures result == 2 * n; ensures result % 2 == 0;"), twice + "func f(n: long) -> long { return twice(n); }");
+    // It starts at another number, and there are two calls.
+    proved(kSumSpec + "spec func f(n: long) -> long { requires n >= 0 && n < 1000; ensures result == n + 1; }", kSum + "func f(n: long) -> long { return sum(n + 1) - sum(n); }");
+    // That it is not 0 follows from the same about the recursive calls only if it is not negative either.
+    proved("spec func f(n: int) -> int { requires n <= 20; }", kFib + "func f(n: int) -> int { return 100 / fib(n); }");
+    found("spec func f(n: int) -> int { requires n <= 20; }", kFib + "func f(n: int) -> int { return 100 / (fib(n) - 8); }", "division.unproved");
+}
+
+TEST(RecursionTest, FunctionsThatCallEachOther) {
+    const string code = "func even(n: long) -> long { if (n == 0) return 1; return odd(n - 1); } func odd(n: long) -> long { if (n == 0) return 0; return even(n - 1); } "
+                        "func f(n: long) -> long { return even(n); }";
+    const string spec = "spec func even(n: long) -> long { requires n >= 0; } spec func odd(n: long) -> long { requires n >= 0; } ";
+    proved(spec + for_n("ensures result == 1 - n % 2;"), code);
+    found(spec + for_n("ensures result == n % 2;"), code, "error[contract.ensures]: 'result == n % 2' in f does not hold when result = 1, n = 0");
+    left_to_run_time(for_n("ensures result == 1 - n % 2;"), code, "the contract of 'even'"); // even(-1) never ends
+}
+
+// What holds if a call returns says nothing if it does not.
+TEST(RecursionTest, OnlyFunctionsThatEnd) {
+    const string spec = "spec func f(n: long) -> long { requires n >= 1; ensures result == 1; }";
+    left_to_run_time(spec, "func c(n: long) -> long { if (n == 1) return 1; if (n % 2 == 0) return c(n / 2); return c(3 * n + 1); } func f(n: long) -> long { return c(n); }",
+                     "the contract of 'c' does not say enough");
+    left_to_run_time(spec, "func c(n: long) -> long { if (n == 7) return 1; return c(n + 1); } func f(n: long) -> long { return c(5); }", "the contract of 'c'");
+}
+
+// The result has to depend on nothing but the arguments.
+TEST(RecursionTest, OnlyCalculations) {
+    const string counts = "class C { var k: long; constructor() { this.k = 0; } } ", count_spec = "spec class C { var k: long; } ";
+    left_to_run_time(count_spec + "spec func p(c: C, n: long) -> long { writes C.k; } spec func f(c: C) -> long { writes C.k; ensures result == 0; }",
+                     counts + "func p(c: C, n: long) -> long { if (n <= 0) return 0; c.k = c.k + 1; return p(c, n - 1); } func f(c: C) -> long { return p(c, 9); }",
+                     "the contract of 'p'");
+    left_to_run_time(count_spec + "spec func f(c: C) -> long { ensures result == 0; }",
+                     counts + "func p(c: C, n: long) -> long { if (n <= 0) return 0; return p(c, n - 1); } func f(c: C) -> long { return p(c, 9); }", "the contract of 'p'");
+    left_to_run_time("spec func f() -> long { ensures result == 0; }",
+                     "import \"stdlib.h\"; func p(n: long) -> long { if (n <= 0) return 0; if (rand() == 1) return 1; return p(n - 1); } func f() -> long { return p(9); }", "the contract of 'p'");
+}
+
+TEST(RecursionTest, IntegersMayWrapAround) {
+    const string spec = "spec func f(n: long) -> long { requires n >= 0; ensures result >= 0; }", code = kSum + "func f(n: long) -> long { return sum(n); }";
+    found(spec, code, "warning[overflow.unproved]: 'n + sum(n - 1)' in sum may not fit in long");
+    found("spec func f() -> int { ensures result > 2; }", "func p(n: int) -> int { if (n <= 0) return 2147483647; return p(n - 1) + n; } func f() -> int { return p(1); }",
+          "'p(n - 1) + n' in p does not fit in int when n = 1");
+}
+
+// A function with a contract can be used as a lemma.
+TEST(RecursionTest, Lemmas) {
+    const string spec = kSumSpec + "spec func add(n: long, a: long) -> long { requires n >= 0 && n <= 1000 && a >= 0 && a <= 1000000 - 1000 * n; } "
+                        "spec func add_is_sum(n: long, a: long) -> int { requires n >= 0 && n <= 1000 && a >= 0 && a <= 1000000 - 1000 * n; ensures add(n, a) == a + sum(n); } " +
+                        for_n("ensures result == sum(n);");
+    const string code = kSum + "func add(n: long, a: long) -> long { if (n <= 0) return a; return add(n - 1, a + n); } "
+                        "func add_is_sum(n: long, a: long) -> int { if (n <= 0) return 0; return add_is_sum(n - 1, a + n); } ";
+    left_to_run_time(spec, code + "func f(n: long) -> long { return add(n, 0); }", "the contract of 'add'");
+    proved(spec, code + "func f(n: long) -> long { add_is_sum(n, 0); return add(n, 0); }");
+}
+
+// A contract that is not proved is only checked for calls that happen. `f` is the
+// same as `s`, but never calls it.
+TEST(RecursionTest, ContractsThatAreNotProvedSayNothingAboutOtherCalls) {
+    const string spec = "spec func s(n: long) -> long { ensures n < 5 || result >= 5; } spec func f(n: long) -> long { ensures result == s(n); } "
+                        "spec func g(n: long) -> long { requires n >= 5; ensures result >= 5; }";
+    const string code = "func s(n: long) -> long { if (n <= 0) return 3; return s(n - 1); } func f(n: long) -> long { if (n <= 0) return 3; return f(n - 1); } "
+                        "func g(n: long) -> long { return f(n); }";
+    left_to_run_time(spec, code, "'result >= 5' in g will be checked");
+}
+
+// Random functions: what is proved holds for all arguments, and what is reported
+// as wrong does not.
+TEST(RecursionTest, AgreesWithRunningIt) {
+    std::mt19937 random(191);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    auto text = [](long long n) { return n < 0 ? "(0 - " + to_string(-n) + ")" : to_string(n); };
+    struct Function {
+        bool narrow;
+        int base, a, b, step, times, c, d;
+        long long fit(long long n) const { return narrow ? (int)n : n; }
+        // Sets `wraps` if a number does not fit.
+        long long run(long long n, bool &wraps) const {
+            unsigned long long now = 0;
+            // From the last call to the first one.
+            long long last = n;
+            while (last > base) last -= step;
+            now = fit((long long)((unsigned long long)a * last + b));
+            for (long long i = last + step; i <= n; i += step) {
+                const __int128 exact = (__int128)(long long)now * times + (__int128)c * i + d;
+                now = fit((long long)(now * times + (unsigned long long)c * i + d));
+                wraps = wraps || exact != (long long)now;
+            }
+            return (long long)now;
+        }
+    };
+    int proofs = 0, limited = 0, violations = 0;
+    for (int round = 0; round < 250; ++round) {
+        Function f[2];
+        for (auto &one : f) one = {pick(0, 2) == 0, pick(-1, 3), pick(0, 1), pick(-2, 3), pick(1, 2), pick(0, 5) ? 1 : pick(-2, 3), pick(0, 1) * pick(-1, 2), pick(-2, 3)};
+        if (pick(0, 2)) { f[1] = f[0]; if (pick(0, 1)) f[1].base++; }
+        string code;
+        for (int i : {0, 1}) {
+            const string type = f[i].narrow ? "int" : "long", name = i ? "q" : "p";
+            code += "func " + name + "(n: long) -> " + type + " { if (n <= " + text(f[i].base) + ") return " + text(f[i].a) + " * n + " + text(f[i].b) + "; return " + name +
+                    "(n - " + text(f[i].step) + ") * " + text(f[i].times) + " + " + text(f[i].c) + " * n + " + text(f[i].d) + "; }\n";
+        }
+        code += "func h(n: long) -> long { return p(n); }";
+        const int low = pick(-2, 4), high = pick(0, 3) ? pick(5, 300) : 100000;
+        // Claims that are right for a few numbers.
+        bool unused = false;
+        const long long x = f[0].run(low + 3, unused), slope = f[0].run(low + 4, unused) - x;
+        const int kind = pick(0, 4);
+        const string line = text(slope) + " * n + " + text(x - slope * (low + 3));
+        const string clause = kind == 0 ? "result == " + line : kind == 1 ? "result >= " + line : kind == 2 ? "result >= " + text(x - 3 * std::abs(slope)) :
+                              kind == 3 ? "result % 2 == " + text(x % 2) : "result == q(n)";
+        auto holds = [&](long long n, bool &wraps) {
+            const long long r = f[0].run(n, wraps), y = slope * n + (x - slope * (low + 3));
+            return kind == 0 ? r == y : kind == 1 ? r >= y : kind == 2 ? r >= x - 3 * std::abs(slope) : kind == 3 ? r % 2 == x % 2 : r == f[1].run(n, wraps);
+        };
+        bool all = true, without_limits = true; // for numbers that do not fit, nothing matters for the second one
+        auto check = [&](long long n) {
+            bool wraps = false;
+            const bool right = holds(n, wraps);
+            all = all && right;
+            without_limits = without_limits && (right || wraps);
+        };
+        for (long long n = low; n <= std::min(high, 300); ++n) check(n);
+        check(high);
+        const string spec = "spec func h(n: long) -> long { requires n >= " + text(low) + " && n <= " + to_string(high) + "; ensures " + clause + "; }";
+        const string result = verify(spec, code);
+        ASSERT_EQ(result.find("error[parse"), string::npos) << result;
+        if (result.empty()) { proofs++; EXPECT_TRUE(all) << spec << "\n" << code; }
+        else if (!contains(result, "error[") && !contains(result, "unproved]: '" + clause)) { limited++; EXPECT_TRUE(without_limits) << spec << "\n" << code << result; }
+        if (contains(result, "error[contract.ensures]")) { violations++; EXPECT_FALSE(all) << spec << "\n" << code << result; }
+    }
+    EXPECT_GT(proofs, 5);
+    EXPECT_GT(limited, 20); // if no integer wraps around
+    EXPECT_GT(violations, 20);
+}
+
+// ===== Calls in contracts =====
+//
+// While a clause is evaluated, nothing checks the contracts of what it calls.
+
+namespace {
+const string kThree = "(n: int) -> double { return 3.0; } ";
+const string kUser = "func g(n: int) -> int { if (f(n) >= 5.0) return 1; return 0; } ", kUserSpec = "spec func g(n: int) -> int { ensures result == 1; } ";
+// The clauses that are not proved, by their text and unit.
+std::set<string> open_clauses(const string &result) {
+    std::set<string> out;
+    std::istringstream lines(result);
+    for (string line; std::getline(lines, line);) {
+        const size_t start = line.find("]: '"), end = line.find(" will be checked");
+        if (start != string::npos && end != string::npos && end > start) out.insert(line.substr(start + 3, end - start - 3));
+    }
+    return out;
+}
+} // namespace
+
+TEST(CallsInContractsTest, OnlyWhatIsProvedIsUsed) {
+    const string spec = "spec func s(n: int) -> double { ensures result >= 5.0; } spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;
+    const string code = "func s" + kThree + "func f" + kThree + kUser;
+    left_to_run_time(spec, code, "'result == 1' in g will be checked");
+    EXPECT_NE(run(spec, code + "func main() -> int { return g(1); }"), 0);
+    EXPECT_EQ(run_bytecode(spec, code + "func main() -> int { g(1); return 9; }"), 1);
+    // The same if the contract of `s` is proved, where nothing else changes.
+    const string right = "func s(n: int) -> double { return 6.0; } func f(n: int) -> double { return 6.0; } " + kUser;
+    EXPECT_EQ(open_clauses(verify(spec, right)), std::set<string>{"'result == s(n)' in f"});
+    EXPECT_EQ(run_bytecode(spec, right + "func main() -> int { g(1); return 9; }"), 9);
+    // A call in the code is checked.
+    EXPECT_EQ(open_clauses(verify("spec func f(n: int) -> double { ensures result >= 5.0; } " + kUserSpec, "func f" + kThree + kUser)),
+              std::set<string>{"'result >= 5' in f"});
+}
+
+// What is proved about `s` needs the contract of `t`, which is not.
+TEST(CallsInContractsTest, WhatTheyCall) {
+    const string spec = "spec func t(n: int) -> double { ensures result >= 5.0; } spec func s(n: int) -> double { ensures result >= 5.0; } "
+                        "spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;
+    EXPECT_EQ(open_clauses(verify(spec, "func t" + kThree + "func s(n: int) -> double { return t(n); } func f" + kThree + kUser)),
+              (std::set<string>{"'result >= 5' in t", "'result == s(n)' in f", "'result == 1' in g"}));
+}
+
+TEST(CallsInContractsTest, InRequiresAndOld) {
+    const string s = "spec func s(n: int) -> double { ensures result >= 5.0; } ";
+    left_to_run_time(s + "spec func g(n: int, x: double) -> int { requires s(n) == x; ensures result == 1; }",
+                     "func s" + kThree + "func g(n: int, x: double) -> int { if (x >= 5.0) return 1; return 0; }", "'result == 1' in g");
+    const string methods = "class C { var k: int; constructor() { this.k = 0; } } impl C { func s() -> double { return 3.0; } func f() -> double { return 3.0; } } "
+                           "func g(c: C) -> int { if (c.f() >= 5.0) return 1; return 0; }";
+    left_to_run_time("spec class C { var k: int; func s() -> double { ensures result >= 5.0; } func f() -> double { ensures result == old(this.s()); } } "
+                     "spec func g(c: C) -> int { ensures result == 1; }", methods, "'result == 1' in g");
+    left_to_run_time("spec trait T { func s() -> double { ensures result >= 5.0; } func f() -> double { ensures result == this.s(); } } spec class C { var k: int; } "
+                     "spec func g(c: any T) -> int { ensures result == 1; }",
+                     "trait T { func s() -> double; func f() -> double; } class C { var k: int; constructor() { this.k = 0; } } "
+                     "impl T for C { func s() -> double { return 3.0; } func f() -> double { return 3.0; } } func g(c: any T) -> int { if (c.f() >= 5.0) return 1; return 0; }",
+                     "'result == 1' in g");
+}
+
+// Nothing checks the `requires` of `s` either.
+TEST(CallsInContractsTest, RequiresThatDoNotHold) {
+    const string spec = "spec func s(n: int, x: double) -> double { requires x >= 0.0; ensures result >= 5.0; } "
+                        "spec func f(n: int, x: double) -> double { ensures result == s(n, x); } spec func g(n: int, x: double) -> int { ensures result == 1; }";
+    const string two = "(n: int, x: double) -> double { if (x >= 0.0) return 6.0; return 3.0; } ";
+    EXPECT_TRUE(open_clauses(verify(spec, "func s" + two + "func f" + two + "func g(n: int, x: double) -> int { if (f(n, x) >= 5.0) return 1; return 0; }"))
+                    .count("'result == 1' in g"));
+}
+
+// The same contracts and code, where other names change the order.
+TEST(CallsInContractsTest, TheOrderDoesNotMatter) {
+    auto named = [](string text, const string &names) {
+        for (char &c : text) if (c >= 'A' && c <= 'D') c = names[c - 'A'];
+        return text;
+    };
+    const vector<std::array<string, 2>> programs = {
+        {"spec func A(n: int) -> double { ensures result >= 5.0; } spec func B(n: int) -> double { ensures result == A(n); } spec func D(n: int) -> int { ensures result == 1; }",
+         "func A(n: int) -> double { return 6.0; } func B(n: int) -> double { return 6.0; } func D(n: int) -> int { if (B(n) >= 5.0) return 1; return 0; }"},
+        // Each contract is only right because of the other one.
+        {"spec func A(n: int) -> double { ensures result >= 5.0 || B(n) < 5.0; } spec func B(n: int) -> double { ensures result >= 5.0 || A(n) < 5.0; } "
+         "spec func C(n: int) -> double { ensures result == A(n); } spec func D(n: int) -> int { ensures result == 1; }",
+         "func A(n: int) -> double { return 6.0; } func B(n: int) -> double { return 3.0; } func C(n: int) -> double { return 6.0; } "
+         "func D(n: int) -> int { if (C(n) >= 5.0) return 1; return 0; }"},
+        {"spec func A(n: int) -> double { ensures A(n + 1) >= 5.0; ensures result < 5.0; }", "func A(n: int) -> double { return 3.0; }"}};
+    for (auto &program : programs) {
+        std::set<string> first;
+        for (string names : {"pqrs", "srqp", "qspr", "rpsq"}) {
+            auto open = open_clauses(verify(named(program[0], names), named(program[1], names)));
+            std::set<string> same;
+            for (string text : open)  {
+                for (size_t i = 0; i < text.size(); ++i) {
+                    const size_t at = names.find(text[i]);
+                    const bool whole = (i == 0 || !isalpha((unsigned char)text[i - 1])) && (i + 1 == text.size() || !isalpha((unsigned char)text[i + 1]));
+                    if (at != string::npos && whole) text[i] = (char)('A' + at);
+                }
+                same.insert(text);
+            }
+            if (names == "pqrs") first = same;
+            EXPECT_EQ(same, first) << names << "\n" << program[0];
+        }
+        EXPECT_EQ(first.count("'result == 1' in D"), 0u + (program[0].find("B(n) < 5.0") != string::npos));
+    }
+}
+
+// Random functions that call each other, also in their contracts. A clause that
+// is not reported as open holds whenever the program gets there.
+TEST(CallsInContractsTest, AgreesWithRunningThem) {
+    std::mt19937 random(292);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    struct Term { int callee, value; }; // a constant, or the result for n + value
+    struct Clause { int kind, callee, shift, value; };
+    struct Function { int cut; Term low, high; vector<Clause> requires_, ensures; };
+    const int kCount = 4;
+    int proofs = 0, with_calls = 0, open_ones = 0;
+    for (int round = 0; round < 300; ++round) {
+        vector<Function> all(kCount);
+        // The code only calls functions with a higher number. Contracts call any.
+        auto term = [&](int from) { return from + 1 < kCount && pick(0, 2) == 0 ? Term{pick(from + 1, kCount - 1), pick(-1, 1)} : Term{-1, pick(1, 4)}; };
+        for (int i = 0; i < kCount; ++i) {
+            auto &f = all[i];
+            f.cut = pick(-3, 3); f.low = term(i); f.high = pick(0, 2) ? f.low : term(i);
+            if (i + 1 < kCount && pick(0, 3) == 0) f.requires_.push_back({4, pick(i + 1, kCount - 1), 0, pick(1, 3)});
+            for (int k = pick(1, 2); k > 0; --k) f.ensures.push_back({pick(0, 3), pick(0, kCount - 1), pick(0, 3) ? 0 : pick(-1, 1), pick(1, 4)});
+        }
+        vector<string> names;
+        auto call = [&](int callee, int shift) { return names[callee] + "(n" + (shift < 0 ? " - 1)" : shift > 0 ? " + 1)" : ")"); };
+        auto shown = [&](const Clause &c, const string &end) {
+            const string value = to_string(c.value) + end, other = call(c.callee, c.shift);
+            return c.kind == 0 ? "result >= " + value : c.kind == 1 ? "result == " + other : c.kind == 2 ? other + " >= " + value + " || result == 1" + end :
+                   c.kind == 3 ? "result >= " + other : other + " >= " + value;
+        };
+        struct Stop { int function, clause; };
+        // `checks`: outside of a clause
+        std::function<int(int, int, bool)> value;
+        auto holds = [&](const Clause &c, int n, int result) {
+            const int other = c.kind ? value(c.callee, n + c.shift, false) : 0;
+            return c.kind == 0 ? result >= c.value : c.kind == 1 ? result == other : c.kind == 2 ? other >= c.value || result == 1 : c.kind == 3 ? result >= other : other >= c.value;
+        };
+        value = [&](int i, int n, bool checks) {
+            auto &f = all[i];
+            if (checks) for (auto &c : f.requires_) if (!holds(c, n, 0)) throw Stop{i, -1};
+            const Term &t = n < f.cut ? f.low : f.high;
+            const int result = t.callee < 0 ? t.value : value(t.callee, n + t.value, checks);
+            if (checks) for (size_t k = 0; k < f.ensures.size(); ++k) if (!holds(f.ensures[k], n, result)) throw Stop{i, (int)k};
+            return result;
+        };
+        std::set<std::pair<int, int>> reported;
+        bool skipped = false;
+        for (const char *order : {"pqrs", "srqp"}) {
+            names.clear();
+            for (const char *c = order; *c; ++c) names.push_back(string(1, *c));
+            string spec, code;
+            for (int i = 0; i < kCount; ++i) {
+                auto &f = all[i];
+                auto written = [&](const Term &t) { return t.callee < 0 ? to_string(t.value) + ".0" : call(t.callee, t.value); };
+                spec += "spec func " + names[i] + "(n: long) -> double { ";
+                for (auto &c : f.requires_) spec += "requires " + shown(c, ".0") + "; ";
+                for (auto &c : f.ensures) spec += "ensures " + shown(c, ".0") + "; ";
+                spec += "}\n";
+                code += "func " + names[i] + "(n: long) -> double { if (n < " + to_string(f.cut) + ") return " + written(f.low) + "; return " + written(f.high) + "; }\n";
+            }
+            const string result = verify(spec, code);
+            ASSERT_EQ(result.find("error["), string::npos) << spec << code << result;
+            // It can be too complex. Or there are more clauses than the message about an overflow shows.
+            const bool unclear = contains(result, "too complex") || contains(result, " more will be checked");
+            if (order[0] == 'p') skipped = unclear;
+            EXPECT_EQ(unclear, skipped) << spec << code << result;
+            if (unclear) continue;
+            auto is_open = [&](const Clause &c, int i) {
+                const string text = "'" + shown(c, "") + "' ";
+                return contains(result, text + "in " + names[i]) || contains(result, text + "of " + names[i]);
+            };
+            std::set<std::pair<int, int>> found_open;
+            for (int i = 0; i < kCount; ++i) {
+                for (size_t k = 0; k < all[i].ensures.size(); ++k) {
+                    const bool left = is_open(all[i].ensures[k], i);
+                    if (left) { found_open.insert({i, (int)k}); open_ones++; }
+                    else { proofs++; with_calls += all[i].ensures[k].kind > 0; }
+                }
+                for (auto &c : all[i].requires_) if (is_open(c, i)) found_open.insert({i, -1});
+            }
+            for (int i = 0; i < kCount; ++i)
+                for (int n = -8; n <= 8; ++n) {
+                    bool starts = true;
+                    for (auto &c : all[i].requires_) starts = starts && holds(c, n, 0);
+                    if (!starts) continue; // whoever calls it is to blame
+                    try { value(i, n, true); } catch (const Stop &stop) {
+                        EXPECT_TRUE(found_open.count({stop.function, stop.clause})) << names[i] << "(" << n << ") stops at clause " << stop.clause << " of " << names[stop.function]
+                                                                                  << "\n" << spec << code << result;
+                    }
+                }
+            if (order[0] == 'p') reported = found_open;
+            EXPECT_EQ(found_open, reported) << spec << code << result;
+        }
+    }
+    RecordProperty("with_calls", with_calls); RecordProperty("proofs", proofs); RecordProperty("open", open_ones);
+    EXPECT_GT(with_calls, 50);
+    EXPECT_GT(proofs, 200);
+    EXPECT_GT(open_ones, 200);
+}
+
 TEST(OverflowTest, LimitsOfInt) {
     may_wrap(inc(""), kInc, "2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs");
     may_wrap(inc("requires n <= 2147483647;"), kInc, "when n = 2147483647");
@@ -886,6 +1775,16 @@ TEST(OverflowTest, PathsThatNeedAnOverflow) {
     // Large constants are numbers like any other.
     found("spec func f(a: long, b: long) -> long { ensures result > b; }",
           "func f(a: long, b: long) -> long { var y: long = 4611686018427387903; while (a < y) { a = a + 1; y = b; } return b; }", "error[contract.ensures]");
+}
+
+// #295: what a narrower type keeps of a number is not the number. One that is known is an error.
+TEST(OverflowTest, KnownNumbersThatDoNotFit) {
+    for (const string body : {"return 5000000000;", "let x: int = 5000000000; return x;", "let a = [1]; a.push(5000000000); return a[1];"})
+        found("spec func f() -> int { ensures result == 5000000000; }", "func f() -> int { " + body + " }", "error[integer.range]: 5000000000 cannot be used as ");
+    for (const string body : {"let x = 5000000000; return x;", "let x = 5000000000; let y: int = x; return y;", "let x = 5000000000; let a = [1]; a.push(x); return a[1];"})
+        may_wrap("spec func f() -> int { ensures result == 5000000000; }", "func f() -> int { " + body + " }", "warning[overflow.range]: 'x' in f does not fit in int");
+    // In a clause, it is only compared.
+    fits("spec func f(n: int) -> int { requires n < 5000000000; ensures result != 5000000000; }", "func f(n: int) -> int { return n; }");
 }
 
 // A calculation in a clause can wrap around as well.
@@ -949,4 +1848,433 @@ TEST(OverflowTest, Severity) {
         EXPECT_TRUE(parser.getWarnings().empty());
         if (severity == "off") { EXPECT_TRUE(g_contracts.active); }
     }
+}
+
+// ===== Strict Contracts =====
+
+namespace {
+// The findings of `dorothy check` for a project with these files besides s.spec.dorothy.
+// The program needs no example.
+Checked check_strict(const string &spec, const string &code, bool option, const map<string, string> &files = {}) {
+    Project project(spec, code);
+    for (auto &file : files) {
+        std::filesystem::create_directories((project.dir / file.first).parent_path());
+        std::ofstream(project.dir / file.first) << file.second;
+    }
+    CheckOptions options;
+    options.strict = option;
+    options.build = [](const string &, const string &) { return false; };
+    std::ostringstream out, err;
+    int status = run_check(project.main(), options, out, err);
+    return {status, out.str(), err.str()};
+}
+const string kSettings = ".dorothy/settings.json", kStrict = "{\"verify\": {\"strict\": true}}";
+const string kUnknownSpec = "spec func f(a: int[]) -> int { ensures result > 0; }";
+const string kUnknown = "func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; } func main() { return 0; }";
+} // namespace
+
+TEST(StrictTest, AnUnprovedContractIsAnError) {
+    auto normal = check_strict(kUnknownSpec, kUnknown, false);
+    EXPECT_EQ(normal.code, 0) << normal.out;
+    EXPECT_TRUE(contains(normal.out, "warning[contract.unproved]: 'result > 0' in f")) << normal.out;
+    for (bool option : {true, false}) {
+        auto strict = check_strict(kUnknownSpec, kUnknown, option, {{kSettings, option ? "{}" : kStrict}});
+        EXPECT_EQ(strict.code, 1);
+        EXPECT_TRUE(contains(strict.out, "error[contract.unproved]: 'result > 0' in f")) << strict.out;
+        EXPECT_FALSE(contains(strict.out, "warning[")) << strict.out;
+    }
+    auto off = check_strict(kUnknownSpec, kUnknown, false, {{kSettings, "{\"verify\": {\"strict\": false}}"}});
+    EXPECT_EQ(off.out, normal.out);
+    auto wrong = check_strict(kUnknownSpec, kUnknown, false, {{kSettings, "{\"verify\": {\"strict\": \"yes\"}}"}});
+    EXPECT_TRUE(contains(wrong.out, "error[settings.value]: 'verify.strict' must be true or false, not a string")) << wrong.out;
+}
+
+TEST(StrictTest, AProvedProgramPasses) {
+    auto result = check_strict(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); return a.balance; }", true);
+    EXPECT_EQ(result.code, 0) << result.out;
+    EXPECT_EQ(result.out, "");
+}
+
+TEST(StrictTest, AViolationKeepsItsCode) {
+    auto result = check_strict(kUnknownSpec + "spec func g() -> int { ensures result == 1; }",
+                               kUnknown + "func g() -> int { return 2; }", true);
+    EXPECT_TRUE(contains(result.out, "error[contract.ensures]: 'result == 1' in g does not hold")) << result.out;
+    EXPECT_TRUE(contains(result.out, "error[contract.unproved]: 'result > 0' in f")) << result.out;
+}
+
+TEST(StrictTest, Overflow) {
+    for (string rule : {"", "off", "warning"}) {
+        string rules = rule.empty() ? "{}" : "{\"verify\": {\"rules\": {\"overflow.range\": \"" + rule + "\"}}}";
+        auto result = check_strict(inc(""), kInc + " func main() { return 0; }", true, {{kSettings, rules}});
+        EXPECT_EQ(result.code, 1);
+        EXPECT_TRUE(contains(result.out, "error[overflow.range]: 'n + 1' in f does not fit in int")) << rule << result.out;
+    }
+    auto fits = check_strict(inc("requires n < 2147483647;"), kInc + " func main() { return 0; }", true);
+    EXPECT_EQ(fits.code, 0) << fits.out;
+}
+
+TEST(StrictTest, OtherRulesStayTheSame) {
+    auto result = check_strict("spec func f(a: int[], n: int) -> int { }", "func f(a: int[], n: int) -> int { return a[n] / a[0]; } func main() { return 0; }", true);
+    EXPECT_EQ(result.code, 0) << result.out;
+    EXPECT_TRUE(contains(result.out, "warning[array.bounds]")) << result.out;
+    auto endless = check_strict("spec func f(n: int) -> int { ensures result == 0; }",
+                                "func f(n: int) -> int { while (n != 0) { n = n - 2; } return 0; } func main() { return 0; }", true);
+    EXPECT_EQ(endless.code, 0) << endless.out;
+    EXPECT_TRUE(contains(endless.out, "warning[termination.unproved]")) << endless.out;
+}
+
+// Files with settings of their own follow those, and the exception is shown.
+TEST(StrictTest, LibrariesWithTheirOwnSettings) {
+    const string import = "import \"lib/l.dorothy\";\n";
+    const string wraps = "spec func g(n: int) -> int { ensures result > n; }";
+    map<string, string> files{{"lib/l.dorothy", "import \"l.spec.dorothy\";\n" + kUnknown.substr(0, kUnknown.find(" func main")) + "\nfunc g(n: int) -> int { return n + 1; }"},
+                              {"lib/l.spec.dorothy", kUnknownSpec + wraps},
+                              {"lib/.dorothy/settings.json", "{\"verify\": {\"rules\": {\"overflow.range\": \"off\"}}}"}};
+    const string code = import + "func main() { return 0; }";
+    auto normal = check_strict("", code, false, files);
+    EXPECT_FALSE(contains(normal.out, "overflow.range")) << normal.out;
+    auto result = check_strict("", code, true, files);
+    EXPECT_EQ(result.code, 0) << result.out;
+    EXPECT_TRUE(contains(result.out, "warning[contract.unproved]: 'result > 0' in f")) << result.out;
+    EXPECT_TRUE(contains(result.out, "warning[overflow.range]: 'n + 1' in g")) << result.out;
+    EXPECT_TRUE(contains(result.out, "lib/.dorothy/settings.json does not set 'verify.strict'")) << result.out;
+    files["lib/.dorothy/settings.json"] = kStrict;
+    EXPECT_EQ(check_strict("", code, false, files).code, 1); // whoever uses it
+    files.erase("lib/.dorothy/settings.json");
+    files[kSettings] = "{}";
+    EXPECT_EQ(check_strict("", code, true, files).code, 1); // part of the project
+}
+
+// These are checked when the program runs without a warning in the normal mode.
+TEST(StrictTest, ChecksThatNormallyGiveNoWarning) {
+    const string spec = "spec func main(n: int) { requires n > 0; }", code = "func main(n: int) { return 0; }";
+    EXPECT_EQ(check_strict(spec, code, false).out, "");
+    auto called = check_strict(spec, code, true);
+    EXPECT_TRUE(contains(called.out, "error[contract.unproved]: 'n > 0' in main will be checked when the program runs, because nothing")) << called.out;
+
+    const string shared = "spec class C { var a: int[]; invariant this.a.length > 0; func first() -> int { } }";
+    const string type = "class C { var a: int[]; constructor() { this.a = [1]; } } impl C { func first() -> int { return 1; } } func main() { return 0; }";
+    EXPECT_EQ(check_strict(shared, type, false).out, "");
+    auto length = check_strict(shared, type, true);
+    EXPECT_EQ(length.code, 1);
+    EXPECT_TRUE(contains(length.out, "because other code may share the array and change its length")) << length.out;
+}
+
+TEST(StrictTest, TooComplexToFollow) {
+    string body;
+    for (int i = 0; i < 16; ++i) body += "if (a[" + to_string(i) + "] > 0) r = r + a[" + to_string(i + 1) + "]; ";
+    auto result = check_strict("spec class C { func f(a: int[]) -> int { ensures result > 0; } }",
+                               "class C { var n: int; constructor() { this.n = 0; } } impl C { func f(a: int[]) -> int { var r: int = 0; " + body + "return r; } } func main() { return 0; }", true);
+    EXPECT_EQ(result.code, 1);
+    EXPECT_TRUE(contains(result.out, "error[contract.unproved]: 'C.f' is too complex")) << result.out;
+}
+
+// A function that is too complex to follow only leaves the requirements of what it calls.
+TEST(StrictTest, TooComplexToFollowKeepsOtherContracts) {
+    string body = "var r: int = 0; ";
+    for (int i = 0; i < 16; ++i) body += "if (a[" + to_string(i) + "] > 0) r = r + a[" + to_string(i + 1) + "]; ";
+    const string spec = "spec func g(n: int) -> int { requires n > 0; } spec func h(n: int) -> int { requires n > 1; } spec func f(a: int[]) -> int { requires a.length > 20; } spec func make() -> int[] { }";
+    const string g = "func g(n: int) -> int { return n; } func h(n: int) -> int { return n; } ";
+    const string main = "func make() -> int[] { let a: int[] = [1]; while (a.length < 30) { a.push(a.length); } return a; } func main() { h(2); return g(1); } ";
+    auto apart = check_strict(spec, g + main + "func f(a: int[]) -> int { " + body + "return r; }", true);
+    EXPECT_FALSE(contains(apart.out, "contract.unproved")) << apart.out;
+    auto calls = check_strict(spec, g + main + "func f(a: int[]) -> int { " + body + "return g(r); }", true);
+    EXPECT_TRUE(contains(calls.out, "error[contract.unproved]: 'f' is too complex")) << calls.out;
+    EXPECT_FALSE(contains(calls.out, "n > 1")) << calls.out;
+    auto example = check_strict(spec, g + main + "func f(a: int[]) -> int { return 1; } example \"long\" { let a: int[] = make(); " + body + "expect g(r) == 1; }", true);
+    EXPECT_TRUE(contains(example.out, "error[contract.unproved]: example \"long\" is too complex")) << example.out;
+}
+
+// ===== The proved share =====
+
+namespace {
+string counts(const string &spec, const string &code, const map<string, string> &files = {}) {
+    auto result = check_strict(spec, code, false, files);
+    size_t start = result.err.find("contracts: ");
+    return start == string::npos ? result.err : result.err.substr(start + 11, result.err.find('\n', start) - start - 11);
+}
+const string kMain = " func main() { return 0; }";
+} // namespace
+
+TEST(SummaryTest, CountsEachResult) {
+    EXPECT_EQ(counts(kUnknownSpec + inc("").replace(10, 1, "k") + "spec func g() -> int { ensures result == 1; ensures result > 0; } spec func h() { }",
+                     kUnknown + "func k(n: int) -> int { return n + 1; } func g() -> int { return 2; } func h() { }"),
+              "1 proved, 1 unproved, 1 may overflow, 1 violated (25% proved); 1 of 4 functions without a contract");
+}
+
+// Nothing checks the `requires` for a call in a contract, so nothing says that.
+TEST(StrictTest, CallsInContracts) {
+    const string spec = "spec func s(n: int) -> double { requires n > 0; } spec func f(a: int[]) -> double { requires a.length > 0; ", s = "func s" + kThree;
+    const string in_contract = "'n > 0' of s is not proved for this call in a contract, because the value of 'a[0]' is not known, and it is not checked when the program runs";
+    const string in_code = "'n > 0' of s will be checked when the program runs, because the value of 'a[0]' is not known";
+    for (bool strict : {false, true}) {
+        const string prefix = string(strict ? "error" : "warning") + "[contract.unproved]: ";
+        auto contract = check_strict(spec + "ensures result == s(a[0]); }", s + "func f(a: int[]) -> double { return 3.0; }" + kMain, strict);
+        EXPECT_TRUE(contains(contract.out, prefix + in_contract)) << contract.out;
+        EXPECT_FALSE(contains(contract.out, "'n > 0' of s will be checked")) << contract.out;
+        EXPECT_TRUE(contains(contract.out, prefix + "'result == s(a[0])' in f will be checked")) << contract.out;
+        auto code = check_strict(spec + "}", s + "func f(a: int[]) -> double { return s(a[0]); }" + kMain, strict);
+        EXPECT_TRUE(contains(code.out, prefix + in_code)) << code.out;
+    }
+    Project project(spec + "ensures result == s(a[0]); }", s + "func f(a: int[]) -> double { return 3.0; }" + kMain);
+    CheckOptions options;
+    options.json = true;
+    options.build = [](const string &, const string &) { return false; };
+    std::ostringstream out, err;
+    run_check(project.main(), options, out, err);
+    EXPECT_TRUE(contains(out.str(), "\"message\":\"" + in_contract + "\"")) << out.str();
+}
+
+// The same if it may not hold because an integer wraps around, by calculation.
+TEST(OverflowTest, CallsInContracts) {
+    const string spec = "spec func s(n: long) -> double { requires n > 0; } spec func f(n: long) -> long { requires n > 0; ", s = "func s(n: long) -> double { return 3.0; } ";
+    const string in_contract = "so 'n > 0' of s may not hold for a call in a contract, which is not checked when the program runs", in_code = "so 'n > 0' of s will be checked when the program runs";
+    const string clause = "ensures s(n + 1) != 1.0 || result == 3; }", plain = "func f(n: long) -> long { return 3; }", calls = "func f(n: long) -> long { s(n + 2); return 3; }";
+    const string contract = verify(spec + clause, s + plain), code = verify(spec + "}", s + calls), both = verify(spec + clause, s + calls);
+    EXPECT_TRUE(contains(contract, in_contract) && !contains(contract, in_code)) << contract;
+    EXPECT_TRUE(!contains(code, in_contract) && contains(code, in_code)) << code;
+    EXPECT_TRUE(contains(both, "'n + 2' in f does not fit in long when n = 9223372036854775806, " + in_code)) << both;
+    EXPECT_TRUE(contains(both, "'n + 1' in f does not fit in long when n = 9223372036854775807, " + in_contract)) << both;
+}
+
+// A clause that needs a contract that is not proved is not proved either.
+TEST(SummaryTest, CallsInContracts) {
+    const string spec = "spec func s(n: int) -> double { ensures result >= 5.0; } spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;
+    const string wrong = "func s" + kThree + "func f" + kThree + kUser, right = "func s(n: int) -> double { return 6.0; } func f(n: int) -> double { return 6.0; } " + kUser;
+    EXPECT_EQ(counts(spec, wrong + kMain), "0 proved, 3 unproved, 0 may overflow, 0 violated (0% proved); 0 of 3 functions without a contract");
+    EXPECT_EQ(counts(spec, right + kMain), "2 proved, 1 unproved, 0 may overflow, 0 violated (66% proved); 0 of 3 functions without a contract");
+    EXPECT_TRUE(contains(check_strict(spec, wrong + kMain, true).out, "error[contract.unproved]: 'result == 1' in g"));
+    EXPECT_FALSE(contains(check_strict(spec, right + kMain, true).out, "'result == 1' in g"));
+}
+
+TEST(SummaryTest, WithoutContracts) {
+    EXPECT_EQ(counts("", kMain), "none");
+    EXPECT_EQ(counts("spec func h() { }", "func h() { }" + kMain), "none; 1 of 1 function without a contract");
+    EXPECT_EQ(counts("", "func main( {"), "not verified because of the errors above");
+}
+
+TEST(SummaryTest, OneHundredPercentMeansAll) {
+    string spec = "spec func f(a: int[]) -> int { ensures result > 0; ";
+    for (int i = 0; i < 200; ++i) spec += "ensures 1 == 1; ";
+    EXPECT_EQ(counts(spec + "}", kUnknown).substr(0, 63), "200 proved, 1 unproved, 0 may overflow, 0 violated (99% proved)");
+}
+
+// However many methods and calls an invariant or `requires` concerns, it is one clause.
+TEST(SummaryTest, AClauseCountsOnce) {
+    EXPECT_EQ(counts(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(20); return a.balance; }"),
+              "5 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 2 functions without a contract");
+    EXPECT_EQ(counts(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(0); return a.balance; }"),
+              "4 proved, 0 unproved, 0 may overflow, 1 violated (80% proved); 0 of 2 functions without a contract");
+}
+
+TEST(SummaryTest, TraitsCountTheWorstType) {
+    const string spec = "spec trait T { func f() -> int { ensures result == 1; } } ";
+    const string trait = "trait T { func f() -> int; } class A { var n: int; } class B { var n: int; } impl T for A { func f() -> int { return 1; } } ";
+    EXPECT_EQ(counts(spec, "trait T { func f() -> int; }" + kMain), "none"); // nothing implements it
+    EXPECT_EQ(counts(spec + "spec class A { } spec class B { }", trait + kMain).substr(0, 9), "1 proved,");
+    EXPECT_EQ(counts(spec + "spec class A { } spec class B { }", trait + "impl T for B { func f() -> int { return 2; } }" + kMain).substr(0, 64),
+              "0 proved, 0 unproved, 0 may overflow, 1 violated (0% proved); 0 ");
+}
+
+// The settings do not hide what is not proved.
+TEST(SummaryTest, RulesThatAreOff) {
+    EXPECT_EQ(counts(inc(""), kInc + kMain, {{kSettings, "{\"verify\": {\"rules\": {\"overflow.range\": \"off\"}}}"}}).substr(0, 42),
+              "0 proved, 0 unproved, 1 may overflow, 0 vi");
+    EXPECT_EQ(counts("spec func main(n: int) { requires n > 0; }", "func main(n: int) { return 0; }").substr(0, 22), "0 proved, 1 unproved, ");
+}
+
+TEST(SummaryTest, JsonAndUnits) {
+    const string spec = kUnknownSpec + "spec func h() { }", code = kUnknown + "func h() { }";
+    auto json = check(spec, code, true);
+    EXPECT_EQ(json.err, "");
+    size_t last = json.out.rfind("{\"code\":\"contract.summary\",\"severity\":\"info\",\"message\":\"contracts: 0 proved, 1 unproved, ");
+    ASSERT_NE(last, string::npos) << json.out;
+    EXPECT_EQ(json.out.find('\n', last), json.out.size() - 1);
+    EXPECT_TRUE(contains(json.out, "\"contracts\":{\"proved\":0,\"unproved\":1,\"overflow\":0,\"violated\":0,\"percent\":0,\"functions\":2,\"withoutContract\":1,\"units\":["
+                                   "{\"name\":\"f\",\"proved\":0,\"unproved\":1,\"overflow\":0,\"violated\":0,\"percent\":0,\"functions\":1,\"withoutContract\":0},"
+                                   "{\"name\":\"h\",\"proved\":0,\"unproved\":0,\"overflow\":0,\"violated\":0,\"functions\":1,\"withoutContract\":1}]}}")) << json.out;
+    parse_json(json.out.substr(last), "summary.json"); // throws when it is not valid
+    EXPECT_FALSE(contains(check("", "func main( {", true).out, "contract.summary"));
+}
+
+// ===== Floating-point numbers =====
+//
+// What needs calculations is in gtest_z3_prover.cpp.
+
+namespace {
+string real_f(const string &clauses, const string &result = "double", const string &parameter = "double") {
+    return "spec func f(x: " + parameter + ") -> " + result + " { " + clauses + " }";
+}
+string real_body(const string &body, const string &result = "double", const string &parameter = "double") {
+    return "func f(x: " + parameter + ") -> " + result + " { " + body + " }";
+}
+const string kReal = "because it uses floating-point numbers";
+}
+
+TEST(RealTest, ComparesWithoutCalculating) {
+    const string spec = "spec func need(x: double) -> int { requires x >= 0.0; } ", need = "func need(x: double) -> int { return 0; } ";
+    proved(spec, need + "func g(x: double) -> int { if (x >= 0.0) { return need(x); } return 0; }");
+    proved(spec, need + "func g(x: double) -> int { var y: double = x; if (y < 0.5 || y != y) return 0; var z = y; return need(z); }");
+    proved(spec, need + "func g() -> int { return need(0.0) + need(-0.0) + need(2) + need(1.0 / 0.0); }");
+    left_to_run_time(spec, need + "func g() -> int { return need(-1.5); }", kReal);
+    proved(real_f("ensures result >= -1.5 && result <= 1.0;"), real_body("if (x > 1.0) return 1; if (x >= -1.5) return x; return -1.5;"));
+    proved(real_f("requires x > 0.0; ensures result == x && result != 0.0;"), real_body("return x;"));
+}
+
+TEST(RealTest, NanIsNotOrdered) {
+    const string spec = "spec func need(x: double) -> int { requires x >= 0.0; } ", need = "func need(x: double) -> int { return 0; } ";
+    left_to_run_time(spec, need + "func g(x: double) -> int { if (!(x < 0.0)) { return need(x); } return 0; }", kReal);
+    left_to_run_time(spec, need + "func g(x: double) -> int { if (x < 0.0) { return 0; } return need(x); }", kReal);
+    left_to_run_time(real_f("ensures result == x;"), real_body("return x;"), kReal);
+    proved(real_f("requires x == x; ensures result == x;"), real_body("return x;"));
+    proved(real_f("ensures result != result;"), real_body("return 0.0 / 0.0;"));
+    left_to_run_time(real_f("ensures result <= 1.0 || result > 1.0;"), real_body("return x;"), kReal);
+    proved(real_f("ensures !(result <= 1.0) || result <= 1.0;"), real_body("return x;"));
+}
+
+TEST(RealTest, ZerosAreEqualButNotTheSame) {
+    proved(real_f("requires x == 0.0; ensures result == -0.0 && result >= 0.0;"), real_body("return x;"));
+    left_to_run_time(real_f("requires x == 0.0; ensures 1.0 / result > 0.0;"), real_body("return x;"), kReal);
+}
+
+TEST(RealTest, StoringAsFloatRounds) {
+    proved(real_f("requires x == x; ensures result == x;", "float", "float"), real_body("var y: float = x; return y;", "float", "float"));
+    left_to_run_time(real_f("requires x == x; ensures result == x;", "float"), real_body("return x;", "float"), kReal);
+    left_to_run_time(real_f("ensures result == 0.1;", "float"), real_body("return 0.1;", "float"), kReal);
+    left_to_run_time(real_f("ensures x != 0.1;", "int", "float"), real_body("return 0;", "int", "float"), kReal);
+    // Rounding keeps the order, but not strictly.
+    proved(real_f("requires x >= 0.5; ensures result >= 0.5;", "float"), real_body("return x;", "float"));
+    left_to_run_time(real_f("requires x > 0.5; ensures result > 0.5;", "float"), real_body("return x;", "float"), kReal);
+    left_to_run_time(real_f("requires x >= 0.7; ensures result >= 0.7;", "float"), real_body("return x;", "float"), kReal);
+}
+
+TEST(RealTest, IntegersAreNeverNan) {
+    proved("spec func f(n: int) -> double { requires n >= 3; ensures result >= 2.5 && result == result; }", "func f(n: int) -> double { return n; }");
+    proved("spec func f(n: int) -> double { requires n > 0; ensures result > 0; }", "func f(n: int) -> double { return n; }");
+    // 9007199254740993 becomes 9007199254740992.
+    left_to_run_time("spec func f(n: long) -> double { requires n > 9007199254740992; ensures result > 9007199254740992.0; }",
+                     "func f(n: long) -> double { return n; }", kReal);
+    // The result of a C function may be a floating-point number.
+    left_to_run_time("spec func f() -> double { ensures result == result; }",
+                     "import \"math.h\"; func f() -> double { var s = sqrt(-1.0); s = s * 2; return s; }", kReal);
+}
+
+TEST(RealTest, WhatIsNotFollowedIsUnknown) {
+    left_to_run_time(real_f("ensures result >= 0.0;"), real_body("var y: double = 0.0; var i: int = 0; while (i < 9) { y = x; i = i + 1; } return y;"), kReal);
+    left_to_run_time(real_f("ensures result == 1.0;"), real_body("var y: double = 1.0; var p: pointer<double> = &y; *p = 2.0; return y;"), "because it depends on a pointer");
+    left_to_run_time(real_f("ensures result == 2.5;"), real_body("var n: int = 0; return n = 2.5;"), kReal);
+    left_to_run_time(real_f("ensures result == 0.1;"), real_body("var a: float[] = [1.0]; return a[0] = 0.1;"), kReal);
+    left_to_run_time(real_f("ensures result == 2.5;"), real_body("var a: int[] = [1]; return a[0] = 2.5;"), kReal);
+}
+
+TEST(RealTest, FieldsKeepTheirValues) {
+    const string spec = R"(
+class B { var p: float; var q: double; constructor() { } }
+spec class B { invariant this.p >= 0.0; func set(v: float) -> int { requires v >= 0.0; } func get() -> float { ensures result >= 0.0; } writes B.p; }
+)";
+    proved(spec, "impl B { func set(v: float) -> int { this.p = v; return 0; } func get() -> float { return this.p; } }");
+    left_to_run_time(spec, "impl B { func set(v: float) -> int { this.p = this.q; return 0; } func get() -> float { return this.p; } }", kReal);
+}
+
+// A number that is the same for all numbers of a quantifier is told apart from one
+// that is another one for each, such as an element.
+TEST(RealTest, Quantifiers) {
+    const string parameters = "(x: double, n: int, k: int, a: int[], b: double[])", code = "func f" + parameters + " -> double { return x; }";
+    auto spec = [&](const string &clauses) {
+        return "spec func f" + parameters + " -> double { requires k >= 0 && k < n && n <= a.length && n <= b.length; " + clauses + " }";
+    };
+    proved(spec("requires x >= 0.0; ensures forall i in 0..n : x >= 0.0;"), code);
+    proved(spec("requires forall i in 0..n : x >= 0.0; ensures result >= 0.0;"), code);
+    proved(spec("requires exists i in 0..n : x >= 0.0; ensures result >= 0.0;"), code);
+    left_to_run_time(spec("requires forall i in 1..n : x >= 0.0; ensures result >= 0.0;"), code, kReal); // maybe for no number
+    left_to_run_time(spec("requires forall i in 0..n : !(x < 0.0); ensures result >= 0.0;"), code, kReal); // NaN
+    left_to_run_time(spec("requires forall i in 0..n : b[i] >= 0.0; ensures x >= 0.0;"), code, kReal);
+    left_to_run_time(spec("requires b[k] >= 0.0; ensures forall i in 0..n : b[i] >= 0.0;"), code, kReal);
+    left_to_run_time(spec("requires exists i in 0..n : b[i] >= 0.0; ensures b[k] >= 0.0;"), code, kReal);
+    left_to_run_time(spec("requires exists i in 0..n : i >= x; ensures k >= x;"), code, kReal);
+    // Integers that became floating-point numbers.
+    proved(spec("requires forall i in 0..n : a[i] >= 1; ensures a[k] >= 0.5;"), code);
+    left_to_run_time(spec("requires forall i in 0..n : a[i] >= 1; ensures a[k] >= 1.5;"), code, kReal);
+    proved(spec("requires forall i in 0..n : a[i] >= 1; ensures forall i in 0..n : a[i] > 0.5;"), code);
+    left_to_run_time(spec("requires forall i in 0..n : a[i] >= 0.5; ensures a[k] >= 1;"), code, "because");
+    // The one that exists is not the first one.
+    left_to_run_time(spec("requires exists i in k..n : a[i] <= 0; ensures a[k] <= 0;"), code, "because");
+    left_to_run_time("spec func f" + parameters + " -> double { requires n >= 0 && n <= a.length && k >= 0 && k < a.length; "
+                     "requires (exists i in k..n : a[i] <= 0); requires (n <= a[k]); ensures n == 0; }", code, "because");
+}
+
+// The header tells whether the result of a C function is an integer.
+TEST(CResultTest, RealNumbersAreNoIntegers) {
+    const string spec = "spec func f() -> int { ensures result == 0; }", imports = "import \"stdlib.h\"; import \"math.h\"; ";
+    auto f = [&](const string &body) { return imports + "func f() -> int { " + body + " return 0; }"; };
+    const string between = "if (s < 1) { if (!(s <= 0)) { return 1; } }";
+    left_to_run_time(spec, f("var s = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("let s: double = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("let s: float = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("var s = atof(\"0.25\"); s = s * 2; " + between), kReal);
+    left_to_run_time(spec, f("var s = 1 + atof(\"0.25\") - 1; " + between), kReal);
+    left_to_run_time(spec, f("var s = atof(\"0.5\"); if (s * 2 == 1) { return 1; }"), kReal);
+    left_to_run_time(spec, f("var s = sqrt(-1.0); if (!(s < 0) && !(s >= 0)) { return 1; }"), kReal); // NaN
+    left_to_run_time(spec, f("if (atof(\"0.5\")) { return 1; }"), kReal);
+    // But what is known about a real number is used, and it is an integer once it is stored as one.
+    proved(spec, f("var s = atof(\"0.5\"); if (s > 1) { if (!(s >= 0.5)) { return 1; } }"));
+    const string loop = "var n = atof(\"2.5\"); var i = 0; while (i < n) { i = i + 1; } ";
+    left_to_run_time(spec, f(loop + "if (i > 0) { if (i != n) { return 1; } }"), kReal);
+    proved(spec, f("let s: int = atof(\"0.5\"); " + between));
+    proved(spec, f("let s: long = atof(\"0.5\"); " + between));
+
+    const string code = f("var s = atof(\"0.5\"); " + between) + " func main() -> int { if (f() == 1) return 42; return 0; }";
+    EXPECT_EQ(run(spec, code, false), 42);
+    EXPECT_NE(run(spec, code), 42); // it stops
+}
+
+TEST(CResultTest, IntegersAreStillIntegers) {
+    const string spec = "spec func f() -> int { ensures result == 0; }";
+    for (string call : {"atoi(\"1\")", "atol(\"1\")", "abs(-1)", "strlen(\"a\")"}) {
+        const string start = "import \"stdlib.h\"; func f() -> int { var s = " + call + "; ";
+        proved(spec, start + "if (s < 1) { if (!(s <= 0)) { return 1; } } return 0; }");
+        found(spec, start + "s = s * 2; if (s == 1) { return 1; } return 0; }", "overflow.unproved"); // otherwise it is proved
+        left_to_run_time(spec, start + "if (s < 0) { return 1; } return 0; }", "it depends on the C function '" + call.substr(0, call.find('(')));
+    }
+}
+
+TEST(CResultTest, WithoutADeclarationNothingIsKnown) {
+    const string spec = "spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }";
+    for (string import_ : {"import some_c_function; ", "import \"no_such_header.h\"; "}) {
+        auto f = [&](const string &body) { return import_ + "func f(a: int[]) -> int { " + body + " return 0; }"; };
+        const string why = "it depends on the C function 'some_c_function'", between = "if (s < 1) { if (!(s <= 0)) { return 1; } }";
+        left_to_run_time(spec, f("var s = some_c_function(1); " + between), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); s = s * 2 + 1; " + between), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); if (!(s == s)) { return 1; }"), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); let x: double = s; if (x != x) { return 1; }"), kReal);
+        left_to_run_time(spec, f("var s = some_c_function(1); s = 0; if (s != 0) { return 1; }"), "because the type of the result of a C function is not known");
+        proved(spec, f("let s: int = some_c_function(1); " + between)); // it is stored as an integer
+        found(spec, f("var s = some_c_function(1); a[s] = 1;"), "array.unproved");
+        found(spec, f("var s = some_c_function(1); return 0 / s;"), "division.unproved");
+    }
+}
+
+// The verifier relies on this: both backends calculate with `double`, and round
+// once to `float` what is stored, passed or returned as one.
+TEST(RealTest, BothBackendsRoundAlike) {
+    const string code = R"(
+func same(x: float) -> float { return x; }
+func narrow(x: double) -> float { return x; }
+func none(x: double) { return x; }
+func main() -> int {
+    var r: int = 0; var x: float = 0.1; var y = x; y = 0.1;
+    if (x != 0.1 && x + 0.0 == x && y == 0.1) r = r + 1;
+    if (same(0.1) == x && narrow(0.1) == x && narrow(0.1) != 0.1) r = r + 2;
+    var n: long = 9007199791611905; var d: double = n; var twice: float = d; var once: float = n;
+    if (once != twice && same(n) == once) r = r + 4;
+    var nan: double = 0.0 / 0.0;
+    if (nan != nan && !(nan == nan) && !(nan < 1.0) && !(nan >= 1.0)) r = r + 8;
+    var none_: double; var z: double = 0.0 * -1.0;
+    if (none_ == 0.0 && 1.0 / z < 0.0 && 1.0 / -0.0 > 0.0 && none(2.5) == 2) r = r + 16;
+    if (x * 3 != 0.3 && 0.1 + 0.2 != 0.3 && (x = 0.1) != 0.1) r = r + 32;
+    return r;
+}
+)";
+    EXPECT_EQ(run("", code), 63);
+    EXPECT_EQ(run_bytecode("", code), 63);
 }

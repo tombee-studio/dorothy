@@ -18,12 +18,9 @@ static int run_program(const std::string& source) {
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
-    std::map<std::string, int> vars;
     std::map<std::string, int> functions;
     std::vector<Code> codes;
-    for (auto func : program) {
-        func->compile(codes, vars, functions, 4);
-    }
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions["main"], 0));
     codes.insert(codes.begin() + 1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin() + 2, Code::makeCode(Code::POP, 2, 0));
@@ -400,4 +397,41 @@ TEST(AssignValueTest, LongLoopsDoNotExhaustTheStack) {
     const std::string limit = std::to_string(STACK_SIZE + 10);
     EXPECT_EQ(run_program("func main() -> int { var i: int = 0; var n: int = 0; "
                           "for (i = 0; i < " + limit + "; i = i + 1) { n = i; } return i - n; }"), 1);
+}
+
+// --- 後で宣言した関数 (#226) ---
+
+// Runs the program on both backends, which must agree.
+static int run_both(const std::string& source) {
+    int vm = run_program(source);
+    EXPECT_EQ(run_dorothy(source), vm) << source;
+    return vm;
+}
+
+TEST(IntegrationTest, CallsAFunctionDeclaredLater) {
+    EXPECT_EQ(run_both("func main() -> int { return g(); } func g() -> int { return 3; }"), 3);
+    EXPECT_EQ(run_both("func main() -> int { g(1); return g(2) + g(g(3)) + h(4); }\n"
+                       "func g(n: int) -> int { return n + h(n); } func h(n: int) -> int { return n * 2; }"), 6 + 27 + 8);
+    EXPECT_EQ(run_both("func main() -> int { return even(7) * 10 + odd(7); }\n"
+                       "func even(n: int) -> int { if (n == 0) return 1; return odd(n - 1); }\n"
+                       "func odd(n: int) -> int { if (n == 0) return 0; return even(n - 1); }"), 1);
+}
+
+// The types of the parameters and of the result are known before the declaration.
+TEST(IntegrationTest, ConvertsTheValuesOfAFunctionDeclaredLater) {
+    EXPECT_EQ(run_both("func main() -> int { let x: int = half(5) * 10.0; return x + whole(2.9); }\n"
+                       "func half(x: double) -> double { return x / 2.0; } func whole(n: int) -> int { return n; }"), 27);
+    EXPECT_EQ(run_both("struct P { var x: int; } impl P { func next() -> int { return add(this.x, 1); } }\n"
+                       "func main() -> int { let p: P = P(x=4); return p.next(); }\n"
+                       "func add(a: int, b: int) -> int { return a + b; }"), 5);
+}
+
+TEST(IntegrationTest, AFunctionWithoutADeclarationIsStillAnError) {
+    EXPECT_THROW(run_program("func main() -> int { return g(); }"), CompileError);
+    try { // the check cannot tell when a C header may declare it
+        run_program("import \"stdio.h\"; func main() -> int { return g(); }");
+        ADD_FAILURE() << "no error";
+    } catch (const CompileError& e) {
+        EXPECT_STREQ(e.what(), "1:47: undefined function: g");
+    }
 }

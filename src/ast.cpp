@@ -2,6 +2,7 @@
 #include <cstring>
 #include "../include/ast.hpp"
 #include "../include/contract.hpp"
+#include "../include/typechecker.hpp"
 #include "../include/utils.hpp"
 
 // ===== Global struct & class registry =====
@@ -574,31 +575,56 @@ void Function::print(ostream& os, int tab) {
     _body->print(os, tab);
 }
 
+void Function::declare(map<string, int>& functions) const {
+    functions["$declared:" + _id] = 1;
+    functions["$ret:" + _id] = (int)_ret_type;
+    for (size_t i = 0; i < _args.size(); i++)
+        functions["$param:" + _id + ":" + to_string(i)] = (int)_args[i]->getType();
+}
+
+void compile_program(const vector<Function*>& program, vector<Code>& codes, map<string, int>& functions, int offset) {
+    for (auto function : program) function->declare(functions);
+    map<string, int> vars;
+    for (auto function : program) function->compile(codes, vars, functions, offset);
+}
+
+// The address to call before the function has one; resolve_calls fills it in.
+// Unresolved calls carry a negative relocation ID owned by this compilation's
+// function table, so independent or failed compilations cannot share fixups.
+static int pending_call(map<string, int>& functions, const string& name) {
+    string key = "$pending:" + name;
+    if (!functions.count(key)) functions[key] = --functions["$next-method-relocation"];
+    return functions.at(key);
+}
+
+// The address of a function, which may be compiled later, or 0 when nothing declares it.
+static int call_address(map<string, int>& functions, const string& name) {
+    auto known = functions.find(name);
+    if (known != functions.end() && known->second) return known->second;
+    return functions.count("$declared:" + name) ? pending_call(functions, name) : 0;
+}
+
+// The function now has an address: complete the calls that came before it.
+static void resolve_calls(vector<Code>& ofs, map<string, int>& functions, const string& name) {
+    auto pending = functions.find("$pending:" + name);
+    if (pending == functions.end()) return;
+    for (auto &code : ofs)
+        if (code.mnemonic == Code::CALL && code.op1 == pending->second)
+            code.op1 = functions[name];
+    functions.erase(pending);
+}
+
 void Function::compile(vector<Code>& ofs, map<string, int>& vars,
                        map<string, int>& functions, int offset) {
     vector<DeclVar *> args = _args;
     DeclVar receiver("$thisptr");
     if (!_receiver_struct.empty()) args.insert(args.begin(), &receiver);
-    // `forward` has the same signature.
-    for (const string& name : {_id, forward}) {
-        functions["$ret:" + name] = (int)_ret_type;
-        for (size_t i = 0; i < _args.size(); i++)
-            functions["$param:" + name + ":" + to_string(i)] = (int)_args[i]->getType();
-    }
+    declare(functions);
     reset_vars(vars, functions, 0);
     g_var_struct_types.clear();
     g_this_struct.clear();
     functions[_id] = ofs.size() - 1 + offset;
-    if (!forward.empty()) functions["$forward:" + forward] = 1;
-    // Unresolved calls carry a negative relocation ID owned by this compilation's
-    // function table, so independent or failed compilations cannot share fixups.
-    auto pending = functions.find("$pending:" + _id);
-    if (pending != functions.end()) {
-        for (auto &code : ofs)
-            if (code.mnemonic == Code::CALL && code.op1 == pending->second)
-                code.op1 = functions[_id];
-        functions.erase(pending);
-    }
+    resolve_calls(ofs, functions, _id);
     ofs.push_back(Code::makeCode(Code::PUSHR, 0, 0));
     ofs.push_back(Code::makeCode(Code::MOVE, 0, 1));
     if (args.size() > 0) {
@@ -664,6 +690,7 @@ void ImportFunction::compile(vector<Code>& ofs, map<string, int>& vars,
         ofs.push_back(code);
     }
     ifs.close();
+    resolve_calls(ofs, functions, _id);
 }
 
 void ReturnSt::print(ostream& os, int tab) {
@@ -961,6 +988,62 @@ void LogicalExp::compile(vector<Code>& ofs, map<string, int>& vars,
     land(end);
 }
 
+void QuantifierExp::print(ostream& os, int tab) {
+    os << "(" << (all ? "forall " : "exists ") << name << " in ";
+    _low->print(os, tab);
+    os << "..";
+    _high->print(os, tab);
+    os << " : ";
+    _body->print(os, tab);
+    os << ")";
+}
+
+void QuantifierExp::declare(Expression* exp, vector<Code>& ofs, map<string, int>& vars,
+                            map<string, int>& functions, int offset) {
+    if (!exp) return;
+    if (auto quantifier = dynamic_cast<QuantifierExp*>(exp))
+        for (string id : {quantifier->id, quantifier->id + "$end"})
+            if (!vars.count(id)) DeclVar(id).compile(ofs, vars, functions, offset);
+    for (auto part : parts_of(exp)) declare(part, ofs, vars, functions, offset);
+}
+
+void QuantifierExp::compile(vector<Code>& ofs, map<string, int>& vars,
+                            map<string, int>& functions, int offset) {
+    Variable variable(id), end(id + "$end");
+    auto store = [&](Variable& target) { // what is on top of the stack
+        target.lcompile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+    };
+    auto jump = [&](Code::Mnemonic op) {
+        ofs.push_back(Code::makeCode(op, 0, 0));
+        return ofs.size() - 1;
+    };
+    auto land = [&](size_t from) { ofs[from].op1 = ofs.size() - 1 + offset; };
+
+    _low->compile(ofs, vars, functions, offset);
+    _high->compile(ofs, vars, functions, offset);
+    store(end);
+    store(variable);
+    const int top = ofs.size() - 1 + offset;
+    LTExp(&variable, &end).compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    size_t finished = jump(Code::JNE);
+    compile_truth(ofs, vars, functions, offset, _body);
+    size_t decided = jump(all ? Code::JNE : Code::JE);
+    IntExp one(1);
+    AddExp(&variable, &one).compile(ofs, vars, functions, offset);
+    store(variable);
+    ofs.push_back(Code::makeCode(Code::JMP, top, 0));
+    land(finished);
+    ofs.push_back(Code::makeCode(Code::PUSHI, all, 0));
+    size_t done = jump(Code::JMP);
+    land(decided);
+    ofs.push_back(Code::makeCode(Code::PUSHI, !all, 0));
+    land(done);
+}
+
 void LTExp::print(ostream& os, int tab) {
     _left->print(os, tab);
     os << "<";
@@ -1225,13 +1308,6 @@ void CallFuncExp::print(ostream& os, int tab) {
     os << ")";
 }
 
-// The address to call before the function has one; Function::compile fills it in.
-static int pending_call(map<string, int>& functions, const string& name) {
-    string key = "$pending:" + name;
-    if (!functions.count(key)) functions[key] = --functions["$next-method-relocation"];
-    return functions.at(key);
-}
-
 VarType CallFuncExp::compile_type(map<string, int>& vars) const {
     return canonical_type(compile_declared_type(vars));
 }
@@ -1259,8 +1335,7 @@ void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
         compile_argument(ofs, vars, functions, offset, _args[i], param != functions.end() ?
                          (VarType)param->second : _args[i]->compile_declared_type(vars));
     }
-    int address = functions[_id];
-    if (!address && functions.count("$forward:" + _id)) address = pending_call(functions, _id);
+    int address = call_address(functions, _id);
     if (address) {
         compile_call_site(ofs, _id, location);
         ofs.push_back(Code::makeCode(Code::CALL, address, 0));

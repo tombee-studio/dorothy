@@ -76,10 +76,45 @@ TEST(Names, AHeaderMayDeclareFunctionsButNotVariables) {
     EXPECT_EQ(errors_in("import \"stdio.h\";\n" + in_main("return EOF;")), "3:8 undefined.variable\n");
 }
 
+// #276
+TEST(Names, AFunctionImportedByNameCannotBeDefined) {
+    const string f = "func f() -> int { return 1; }\n", main = "func main() -> int { return f(); }\n";
+    EXPECT_EQ(errors_in("import f;\n" + f + main), "1:8 function.duplicate\n");
+    EXPECT_EQ(errors_in(f + "import f;\n" + main), "2:8 function.duplicate\n");
+    EXPECT_EQ(errors_in("import f;\nimport f;\n" + main), "");
+}
+
 TEST(Names, ReportsBreakAndContinue) {
     EXPECT_EQ(errors_in(in_main("while (1) { break; }")), "2:13 unsupported.statement\n");
     EXPECT_EQ(errors_in(in_main("while (1) continue;")), "2:11 unsupported.statement\n");
     EXPECT_EQ(errors_in(in_main("var break: int = 1; while (1) { break; }")), "2:33 unsupported.statement\n");
+}
+
+// #255: an assignment to a constant.
+TEST(Names, ReportsAssignmentsToConstants) {
+    EXPECT_EQ(errors_in(in_main("let n: int = 1; n = 2;")), "2:17 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let n = 1; var m: int = 1; m = n = 2;")), "2:32 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let n = 1; for (n = 0; n < 3; n = n + 1) { }")), "2:17 constant.assign\n2:31 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let xs: int[] = [1]; xs.push(2); xs[0] = 3;")), "2:34 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let p: pointer<int> = null; p[0] = 3; *p = 3;")), "2:29 constant.assign\n");
+    EXPECT_EQ(errors_in("func f(let n: int, m: int) { m = 1; n = 2; }\n" + in_main("")), "1:37 constant.assign\n");
+    const string types = "struct P { var x: int; } class K { var p: P; constructor() { let q = 1; q = 2; this.p.x = 1; } }\n";
+    const string constructor = "1:73 constant.assign\n";
+    EXPECT_EQ(errors_in(types + in_main("let k = K(); k.p.x = 2;\nlet p = P(x=1); p.x = 2; k.p = p;\nlet ps = [p]; ps[0].x = 2;")),
+              constructor + "3:14 constant.assign\n4:17 constant.assign\n4:26 constant.assign\n5:15 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("") + "\nexample \"e\" { let a = 1; a = 2; expect a == 2; }"), "4:26 constant.assign\n");
+}
+
+// The same rules as in the generated code: a block hides the outer variable
+// until it ends, and another variable stays visible after it.
+TEST(Names, ConstantsFollowTheBlocks) {
+    EXPECT_EQ(errors_in(in_main("let n = 1; if (n) { var n = 5; n = 7; }")), "");
+    EXPECT_EQ(errors_in(in_main("let n = 1; if (n) { var n = 5; n = 7; } n = 2;")), "2:41 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("var n = 1; if (n) { let n = 5; } n = 2;")), "");
+    EXPECT_EQ(errors_in(in_main("var n = 1; if (n) let n = 5; else let n = 6; while (0) let n = 5; n = 2;")), "");
+    EXPECT_EQ(errors_in(in_main("if (1) { let n = 5; } n = 2;")), "2:23 constant.assign\n");
+    EXPECT_EQ(errors_in(in_main("let n = 1; var n = 2; n = 3;")), "");
+    EXPECT_EQ(errors_in(in_main("if (1) { if (1) { let n = 1; } var n = 2; } n = 3;")), "");
 }
 
 TEST(Names, ChecksMethodsAndConstructors) {

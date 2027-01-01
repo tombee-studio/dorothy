@@ -49,6 +49,15 @@ echo 'func main() -> int { return missing; }' >"$tmp/variable.dorothy"
 echo 'func main() -> int { return missing(); }' >"$tmp/function.dorothy"
 echo 'func main() -> int { while (1) { break; } return 0; }' >"$tmp/break.dorothy"
 echo 'import "stdio.h"; func main() -> int { return missing(); }' >"$tmp/header.dorothy"
+echo 'func main() -> int { let n: int = 1; n = 2; return n; }' >"$tmp/constant.dorothy"
+mkdir "$tmp/later"
+echo 'spec func first() -> int;' >"$tmp/later/first.spec.dorothy"
+echo 'import "first.spec.dorothy"; func first() -> int { return second() + 1; }' >"$tmp/later/first.dorothy"
+echo 'spec func second() -> int;' >"$tmp/later/main.spec.dorothy"
+echo 'import "first.dorothy"; import "main.spec.dorothy"; func main() -> int { return first(); } func second() -> int { return 4; }' >"$tmp/later/main.dorothy"
+echo 'func main() -> int { let s: string = "abc; return 0; }' >"$tmp/text.dorothy"
+printf '%s' 'func main() -> int { let s: string = "abc\' >"$tmp/backslash.dorothy"
+echo "func main() -> int { let c: char = 'ab'; return 0; }" >"$tmp/character.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -57,7 +66,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
+                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation' 'DOROTHY_Z3'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -120,21 +129,92 @@ expect 1 '' 'cannot be used together' graph --relation R --focus S "$tmp/relatio
 expect 1 '' 'cannot be used together' graph --relation R --flow F "$tmp/relation.dorothy"
 expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 
+# An assignment to a constant
+for call in '' --emit-llvm; do
+    expect 1 '' "constant.dorothy:1:38: error[constant.assign]: cannot assign to constant 'n'" $call "$tmp/constant.dorothy"
+done
+expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
+
+# The methods of an array
+for call in 'push():takes 1 argument, not 0' 'push(1, 2):takes 1 argument, not 2' 'remove():takes 1 argument, not 0' \
+            'remove(1, 2):takes 1 argument, not 2' 'size(5):takes no arguments, not 1' 'length(5):takes no arguments, not 1' \
+            "pop():an array has no method 'pop'"; do
+    echo "func main() -> int { let a: int[] = [1]; a.${call%%:*}; return 0; }" >"$tmp/method.dorothy"
+    expect 1 'method.dorothy:1:44: error[array.method]: ' '1 error' check "$tmp/method.dorothy"
+    expect 1 "${call#*:}" '1 error' check "$tmp/method.dorothy"
+    expect 1 '' "method.dorothy:1:44: error[array.method]" --emit-llvm "$tmp/method.dorothy"
+done
+echo 'func main() -> int { let a: int[] = [1]; a.push(2); a.remove(1); return a.size() + a.length() + a.length; }' >"$tmp/method.dorothy"
+expect 0 '' '0 errors' check "$tmp/method.dorothy"
+
+# A number that does not fit
+echo 'func main() -> int { let n = [1]; n.push(5000000000); return 0; }' >"$tmp/range.dorothy"
+message='range.dorothy:1:35: error[integer.range]: 5000000000 cannot be used as array element, because an int holds'
+expect 1 "$message" '1 error' check "$tmp/range.dorothy"
+expect 1 '' "$message" --emit-llvm "$tmp/range.dorothy"
+expect 1 '' "$message" "$tmp/range.dorothy"
+echo 'func main() -> int { let n = 4294967301; let x: int = n; return x; }' >"$tmp/range.dorothy"
+expect 0 '' '0 errors' check "$tmp/range.dorothy"
+expect 5 '' '' "$tmp/range.dorothy"
+
+# The VM calls a function that is declared later, also in the file that imports the caller
+expect 5 '' '' "$tmp/later/main.dorothy"
+
+# A literal that is not closed
+for file in text backslash; do
+    message="no closing '\"'"
+    expect 1 '' "$file.dorothy:1:38: this string literal has $message" "$tmp/$file.dorothy"
+    expect 1 "$file.dorothy:1:38: error" '1 error' check "$tmp/$file.dorothy"
+    expect 1 '"location":"' '1 error' check --json "$tmp/$file.dorothy"
+    expect 1 "$file.dorothy:1:38\"" '1 error' lint --json "$tmp/$file.dorothy"
+done
+expect 1 '' 'character.dorothy:1:36: a character literal must be' "$tmp/character.dorothy"
+expect 1 'character.dorothy:1:36"' '1 error' check --json "$tmp/character.dorothy"
+expect 1 'character.dorothy:1:36"' '1 error' lint --json "$tmp/character.dorothy"
+
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"
 echo 'func main() -> int { let a: int[] = [1]; if (a.length > 5) { return a[9] / 0; } return 0; }' >"$tmp/verify.dorothy"
 echo 'func main() -> int { let a: int[] = [1]; if (a.length == 1) { return 0; } return a[1]; }' >"$tmp/verify/fine.dorothy"
-echo 'func main() -> int { let a: int[] = [1]; if (a[0] == 1) { return 0; } return a[1]; }' >"$tmp/verify/index.dorothy"
+echo 'func main() -> int { let a: int[] = [1]; if (a[0] == 1) { return 0; } return a[1]; }' >"$tmp/verify/element.dorothy"
+echo 'import "stdlib.h"; func main() -> int { let a: int[] = [1]; return a[abs(0)]; }' >"$tmp/verify/index.dorothy"
 cp "$tmp/verify/index.dorothy" "$tmp/index.dorothy"
 echo '{"verify": {"rules": {"array.unproved": "error"}}}' >"$tmp/verify/.dorothy/settings.json"
 expect 0 'define' '' --emit-llvm "$tmp/verify.dorothy"
 expect 0 'define' '' --emit-llvm "$tmp/verify/fine.dorothy"
+expect 0 'define' '' --emit-llvm "$tmp/verify/element.dorothy"
 expect 0 'define' 'warning[array.unproved]' --emit-llvm "$tmp/index.dorothy"
 expect 0 'warning[array.unproved]' '0 errors' check "$tmp/index.dorothy"
 expect 1 '' 'error[array.unproved]' --emit-llvm "$tmp/verify/index.dorothy"
 expect 1 'error[array.unproved]' '1 error' check "$tmp/verify/index.dorothy"
 echo '{"verify": {"rules": {"array.bound": "error"}}}' >"$tmp/verify/.dorothy/settings.json"
 expect 1 "has no key 'array.bound'" '1 error' check "$tmp/verify/index.dorothy"
+
+# A contract that is not proved is an error in Strict Contracts mode
+echo 'spec func f(a: int[]) -> int { requires a.length > 0; ensures result > 0; }' >"$tmp/unproved.spec.dorothy"
+echo 'import "unproved.spec.dorothy"; func f(a: int[]) -> int { return a[0]; } func main() -> int { return f([0]); }' >"$tmp/unproved.dorothy"
+cp "$tmp/unproved.dorothy" "$tmp/unproved.spec.dorothy" "$tmp/verify/"
+echo '{"verify": {"strict": true}}' >"$tmp/verify/.dorothy/settings.json"
+expect 0 'warning[contract.unproved]' '0 errors' check "$tmp/unproved.dorothy"
+expect 1 'error[contract.unproved]' '1 error' check --strict "$tmp/unproved.dorothy"
+before=${DOROTHY_Z3-}
+export DOROTHY_Z3=off
+expect 0 'warning[contract.unproved]' 'Z3 is turned off by DOROTHY_Z3' check "$tmp/unproved.dorothy"
+export DOROTHY_Z3="$tmp/nothing"
+expect 0 'warning[contract.unproved]' 'cannot be used: it is not a program' check "$tmp/unproved.dorothy"
+export DOROTHY_Z3="$before"
+expect 1 '{"code":"contract.unproved","severity":"error",' '1 error' check "$tmp/unproved.dorothy" --strict --json
+expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.dorothy"
+expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"
+expect 0 'define' 'warning[contract.unproved]' --emit-llvm "$tmp/unproved.dorothy"
+expect 1 '' "unknown option '--strict'" --strict "$a"
+
+# The proved share of the contracts comes last
+expect 0 '' 'contracts: none' check "$a"
+expect 0 'warning[contract.unproved]' 'contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 1 function without a contract' check "$tmp/unproved.dorothy"
+expect 0 'f: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved)' '0 errors' check --stats "$tmp/unproved.dorothy"
+expect 0 '"contracts":{"proved":1,"unproved":1,"overflow":0,"violated":0,"percent":50,' '' check --json "$tmp/unproved.dorothy"
+expect 1 '' "unknown option '--stats'" --stats "$a"
 
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do
@@ -179,8 +259,15 @@ expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.doro
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then
     expect 0 '' '1 of 1 example passed' check "$tmp/example.dorothy"
-    expect 0 '' '' check --json "$tmp/example.dorothy"
-    expect 0 '' '' check "$tmp/example.dorothy" --json
+    expect 0 '{"code":"contract.summary","severity":"info",' '' check --json "$tmp/example.dorothy"
+    expect 0 '{"code":"contract.summary","severity":"info",' '' check "$tmp/example.dorothy" --json
+    # Functions of the program with the names of C functions. The contract checks use write and snprintf.
+    # The contract is about the result of a C function, so it stays open with and without Z3.
+    echo 'spec func abs(n: int) -> int; spec func write(n: int) -> long { ensures result < 10; }' >"$tmp/same.spec.dorothy"
+    echo 'import "stdlib.h"; import "same.spec.dorothy"; func abs(n: int) -> int { return n; } func write(n: int) -> long { return labs(n); } example "one" { expect abs(-3) == -3; expect write(3) == 3; }' >"$tmp/same.dorothy"
+    echo 'import "same.dorothy"; example "two" { expect write(10) == 10; }' >"$tmp/broken.dorothy"
+    expect 0 'contract.unproved' '1 of 1 example passed' check "$tmp/same.dorothy"
+    expect 1 "'result < 10' of write does not hold" '1 error' check "$tmp/broken.dorothy"
 else
     echo 'clang not found: skipped dorothy check'
 fi
@@ -400,6 +487,34 @@ else
         builds 1 '' "$spool" "$tmp/broken" $target
         builds 1 'error: cannot write the intermediate file' "$tmp/missing" "$gl/llvm" $target
     done
+fi
+
+# outputs <input file> <executable>: -t makes it in the current folder, and nothing beside the input
+outputs() {
+    rm -rf "$tmp/place"
+    mkdir -p "$tmp/place/sub"
+    cp "$a" "$tmp/place/sub/x.y.dorothy"
+    [ -n "$windows" ] || cp "$a" "$tmp/place/sub\\x.y.dorothy"
+    (cd "$tmp/place" && LLVM_PREFIX=$gl/llvm PATH=$gl/path:$PATH "$dorothy_path" -t linux "$1") >"$tmp/out" 2>&1
+    if grep -qxF "output: $2" "$tmp/out" && grep -qF -e "-o $2 " "$gl/link" && [ "$(ls "$tmp/place/sub")" = x.y.dorothy ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo "FAILED: dorothy -t linux $1, expected the output '$2'" && head -n 5 "$tmp/out" && cat "$gl/link"
+    fi
+}
+
+if [ -z "$windows" ] || [ -f "$tmp/run.exe" ]; then
+    outputs sub/x.y.dorothy x.y
+    outputs ./sub/x.y.dorothy x.y
+    if [ -n "$windows" ]; then
+        outputs 'sub\x.y.dorothy' x.y
+        outputs '.\sub/x.y.dorothy' x.y
+        outputs './sub\x.y.dorothy' x.y
+        outputs "$(cygpath -w "$tmp")\\place\\sub\\x.y.dorothy" x.y
+    else
+        outputs 'sub\x.y.dorothy' 'sub\x.y' # '\' is part of the name
+    fi
 fi
 
 # With the real linker on Windows. Without llc, clang takes its place.

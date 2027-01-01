@@ -25,8 +25,8 @@ static string pointer_ir(const string &source) {
 }
 static int pointer_vm(const string &source) {
     auto program = pointer_parse(source);
-    map<string, int> vars, functions; vector<Code> codes;
-    for (auto f : program) f->compile(codes, vars, functions, 4);
+    map<string, int> functions; vector<Code> codes;
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions.at("main"), 0));
     codes.insert(codes.begin()+1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin()+2, Code::makeCode(Code::POP, 2, 0));
@@ -150,9 +150,9 @@ TEST(PointerTest, VmMemoryIsNotOnTheStack) {
 TEST(PointerTest, PointerDemoRunsOnTheVm) {
     Parser parser;
     auto program = parser.parse_file("example/pointer_demo.dorothy");
-    map<string, int> vars, functions;
+    map<string, int> functions;
     vector<Code> codes;
-    for (auto f : program) f->compile(codes, vars, functions, 4);
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions.at("main"), 0));
     codes.insert(codes.begin() + 1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin() + 2, Code::makeCode(Code::POP, 2, 0));
@@ -415,6 +415,150 @@ TEST(ManagedValueTest, CannotBecomeANumber) {
     for (const string use : {"n = *(xs + 1);", "n = *(1 + xs);", "var m = xs - 8;", "n = xs * 1;", "n = *(a + 16);"}) expect_error_at_line_3("operand.type", use);
     for (const string use : {"n = xs;", "var m: long = xs;", "take(xs);", "return xs;", "a.x = xs;", "var m: long[1] = {xs};"}) expect_error_at_line_3("array.type", use);
     for (const string use : {"n = a[0];", "a[0] = 1;", "n = d[0];"}) expect_error_at_line_3("array.receiver", use);
+}
+// #280: an array of `int` would receive numbers that do not fit.
+TEST(ManagedValueTest, ArraysOfDifferentIntegersAreDifferent) {
+    const vector<string> types = {"char", "int", "long"};
+    for (auto &from : types) for (auto &to : types) {
+        const string declared = "struct Q { var ys: Array<" + to + ">?; } class Box { var ys: " + to + "[]; constructor(ys: " + to + "[]) { this.ys = ys; } }\n"
+                                "func take(ys: " + to + "[]) -> int { return ys.length; } func give() -> " + from + "[] { return [1]; }\n"
+                                "func convert(xs: " + from + "[], yss: " + to + "[][], b: Box) -> " + to + "[] {\n";
+        for (const string use : {"var ys: " + to + "[] = xs;", string("yss[0] = xs;"), string("yss.push(xs);"), string("b.ys = xs;"), string("take(xs);"),
+                                 string("take(give());"), string("var c = Box(xs);"), string("var q = Q(ys=xs);"), string("yss = [xs];"),
+                                 "var zs: Array<Array<" + from + ">> = [xs]; yss = zs;", string("return xs;")}) {
+            const string message = pointer_error(declared + use + "\nreturn [1]; }\nfunc main() -> int { return 0; }");
+            if (from == to) { EXPECT_EQ(message, "") << use; continue; }
+            EXPECT_EQ(message.compare(0, 2, "4:"), 0) << use << "\n" << message;
+            EXPECT_NE(message.find("error[array.type]: an array of " + from + " cannot be converted to an array of " + to), string::npos) << use << "\n" << message;
+        }
+    }
+    // A literal takes the type that is declared. Variables keep their own in one without a type.
+    EXPECT_EQ(pointer_error("func take(xs: char[], ys: long[][]) -> int { return 0; } func main() -> int { var xs: int[] = [1]; var ys: int[] = []; var both = [xs, ys]; "
+                            "var zs: int[][] = [xs, [2], []]; zs = both; var ws: long[] = [xs[0]]; return take([1], [[1], ws]); }"), "");
+}
+// #295: a number that is known when the program is compiled must fit where it is stored.
+static const string kPlaces =
+    "struct S { var i: int; } class B { var i: int; var c: char; constructor(i: int) { this.i = i; this.c = 1; } }\n"
+    "impl B { func set(c: char) { this.c = c; } } func g(n: int) -> int { return n; } func wide(n: long) -> long { return n; } func all(a: int[]) -> int { return a[0]; }\n"
+    "func main() -> int { var b = B(1); var s = S(); var n = [1, 2]; var m = [[1]]; var x: int = 1; var l = 1; var c: char = 1; var p = &x; var f: int[2] = {1};\n";
+static string does_not_fit(const string &number, const string &where, const string &type) {
+    return "4:1: error[integer.range]: " + number + " cannot be used as " + where + ", because " + (type == "int" ? "an " : "a ") + type + " holds numbers from ";
+}
+TEST(IntegerRangeTest, KnownNumbersMustFit) {
+    struct Case { string code, number, where, type; };
+    const string big = "2147483648";
+    for (const Case &one : vector<Case>{
+             {"let y: int = 5000000000;", "5000000000", "variable 'y'", "int"},
+             {"x = 2147483648;", big, "assignment target", "int"},
+             {"x = -2147483649;", "-2147483649", "assignment target", "int"},
+             {"x = 65536 * 65536;", "4294967296", "assignment target", "int"},
+             {"x = 5000000000 / -1;", "-5000000000", "assignment target", "int"},
+             {"x = 5000000001 % 5000000000 + 2147483647;", big, "assignment target", "int"},
+             {"g(2147483648);", big, "argument 'n' to g", "int"},
+             {"x = g(2147483648);", big, "argument 'n' to g", "int"},
+             {"B(2147483648);", big, "argument 'i' to B", "int"},
+             {"b.set(128);", "128", "argument 'c' to set", "char"},
+             {"return 2147483648;", big, "return value", "int"},
+             {"b.i = 2147483648;", big, "assignment target", "int"},
+             {"b.c = -129;", "-129", "assignment target", "char"},
+             {"s = S(i=2147483648);", big, "field 'i' of S", "int"},
+             {"s.i = 2147483648;", big, "assignment target", "int"},
+             {"n[0] = 2147483648;", big, "array element", "int"},
+             {"n.push(2147483648);", big, "array element", "int"},
+             {"n.remove(2147483648);", big, "argument to remove", "int"},
+             {"let y: int[] = [1, 2147483648];", big, "array literal element", "int"},
+             {"let y: int[][] = [[1], [2147483648]];", big, "array literal element", "int"},
+             {"m.push([2147483648]);", big, "array literal element", "int"},
+             {"all([2147483648]);", big, "array literal element", "int"},
+             {"var y: int[2] = {1, 2147483648};", big, "fixed array element", "int"},
+             {"f[1] = 2147483648;", big, "array element", "int"},
+             {"*p = 2147483648;", big, "assignment target", "int"},
+             {"p[0] = 2147483648;", big, "array element", "int"},
+             {"for (x = 2147483648; x < 3; x = x + 1) { }", big, "assignment target", "int"},
+             {"c = 200;", "200", "assignment target", "char"},
+             {"let y: char[] = [128];", "128", "array literal element", "char"},
+             {"let y: long = 9223372036854775807 + 1;", "9223372036854775808", "variable 'y'", "long"},
+             {"let y = 9223372036854775807 * 9223372036854775807;", "85070591730234615847396907784232501249", "variable 'y'", "long"},
+             {"wide(-9223372036854775807 - 2);", "-9223372036854775809", "argument 'n' to wide", "long"},
+             {"x = 9223372036854775807 * 4 / 4;", "36893488147419103228", "assignment target", "int"}}) {
+        const string message = pointer_error(kPlaces + one.code + " return 0; }"), wanted = does_not_fit(one.number, one.where, one.type);
+        EXPECT_EQ(message.substr(0, wanted.size()), wanted) << one.code;
+    }
+    // The type that an array takes from its elements can be changed.
+    for (const string code : {"n.push(2147483648);", "n[0] = 2147483648;", "n.remove(2147483648);"})
+        EXPECT_NE(pointer_error(kPlaces + code + " return 0; }").find("; declare the type of the variable, as in 'var n: long[] = ...'"), string::npos) << code;
+    EXPECT_EQ(pointer_error(kPlaces + "var y: int[] = []; y.push(2147483648); return 0; }").find("declare the type"), string::npos);
+}
+TEST(IntegerRangeTest, NumbersAtTheLimitsAndValuesOfTheProgram) {
+    for (const string code : {"x = 2147483647; x = -2147483648; c = 127; c = -128;", "x = 5000000000 - 4999999999;", "x = 7 / 0;",
+                              "l = 5000000000; let y: long[] = [5000000000];", "l = 9223372036854775807; l = -9223372036854775807 - 1;",
+                              "l = 9223372036854775807 + 1 - 1;", "var d: double = 5000000000; var r: float = 5000000000;", "wide(5000000000);",
+                              "if (x == 5000000000 || g(1) < 5000000000) { return 1; }", "l = 5000000000; x = l; g(l); n.push(l); c = x;", "x = l * 5000000000;"})
+        EXPECT_EQ(pointer_error(kPlaces + code + " return 0; }"), "") << code;
+    EXPECT_EQ(pointer_error("func f() { return 5000000000; } func main() { return f(); }"), "");
+    // The arguments of a C function have the types of its header.
+    EXPECT_EQ(pointer_error("import \"stdlib.h\"; func main() -> int { labs(5000000000); return 0; }"), "");
+    // A number that the program calculates keeps its lower bits.
+    pointer_both("func g(n: int) -> int { return n; } func back() -> int { var l = 4294967301; return l; } func main() -> int { var l = 4294967301; var x: int = l; if (x != 5 || g(l) != 5 || back() != 5) { return 1; } "
+                 "x = l + 1; if (x != 6) { return 2; } var c: char = l + 123; if (c != -128) { return 3; } return 42; }", 42);
+}
+// The bytes of a text are numbers from -128 to 127 in a `char`.
+TEST(IntegerRangeTest, TextInAnArrayOfCharacters) {
+    pointer_both("func main() -> int { var s: char[4] = \"\xC3\xA9\"; if (s[0] != -61 || s[1] != -87 || s[2] != 0) { return 1; } return 42; }", 42);
+    pointer_both("func main() -> int { var s: int[3] = \"\xC3\xA9\"; if (s[0] != 195 || s[1] != 169 || s[2] != 0) { return 1; } return 42; }", 42);
+}
+
+// #283: an array literal without a declared type is an `int[]` if all its elements fit.
+TEST(ManagedValueTest, LiteralsWithoutATypeAreAsWideAsTheirElements) {
+    const string functions = "class Box { var i: int; var l: long; constructor() { this.i = 1; this.l = 2; } }\n"
+                             "func count() -> int { return 5; } func total() -> long { return 5; } func half() -> double { return 0.5; }\n";
+    auto type_of = [&](const string &literal) {
+        string found;
+        for (const string type : {"char", "int", "long", "double"})
+            for (const string brackets : {"[]", "[][]"}) {
+                const string program = functions + "func take(xs: " + type + brackets + ") -> int { return 0; }\n"
+                    "func main() -> int { var i: int = 3; var l: long = 4; var c: char = 65; var n = 3; var b = Box(); var xs: int[] = [1]; var ls: long[] = [1];\n"
+                    "let a = " + literal + "; return take(a); }";
+                if (pointer_error(program).empty()) found += type + brackets;
+            }
+        return found;
+    };
+    for (const string literal : {"[1, 2]", "[-1, 0]", "[2147483647, -2147483648]", "[i, 1]", "[c]", "['a', 'b']", "[c, i]", "[count()]", "[b.i]", "[xs[0]]",
+                                 "[60 * 60, 7 / 2, 7 % 2]", "[3000000000 - 2999999999]", "[i == 1, i < l, !i, i && l]"})
+        EXPECT_EQ(type_of(literal), "int[]") << literal;
+    for (const string literal : {"[2147483648]", "[1, -2147483649]", "[65536 * 65536]", "[l]", "[1, l]", "[l, 1]", "[n]", "[i + 1]", "[-i]", "[total()]", "[b.l, 1]",
+                                 "[xs.length]", "[xs.size()]", "[]"})
+        EXPECT_EQ(type_of(literal), "long[]") << literal;
+    for (const string literal : {"[1, 2.5]", "[2.5, l]", "[half(), 1]", "[i * 1.5]"}) EXPECT_EQ(type_of(literal), "double[]") << literal;
+    for (const string literal : {"[[1, 2], [3]]", "[[], [1]]", "[[1], []]", "[xs, [1]]", "[[1], xs]"}) EXPECT_EQ(type_of(literal), "int[][]") << literal;
+    for (const string literal : {"[[1], [l]]", "[[l], [1]]", "[[1], [3000000000]]", "[[]]", "[ls, [1]]", "[[1], ls]"}) EXPECT_EQ(type_of(literal), "long[][]") << literal;
+    EXPECT_EQ(type_of("[[1], [2.5]]"), "double[][]");
+}
+TEST(ManagedValueTest, LiteralsWithoutATypeKeepTheirNumbers) {
+    EXPECT_EQ(pointer_native("func sum(a: int[]) -> int { var s: int = 0; var i: int = 0; while (i < a.length) { s = s + a[i]; i = i + 1; } return s; }\n"
+                             "func wide(a: long[]) -> long { return a[0] - 3000000000; }\n"
+                             "func main() -> int { let n = [1, -2]; let m = [3000000005, 1]; let k = [[1, 2], [3]]; var x: long = 3000000006; let q = [[1], [x]];\n"
+                             "if (n[1] != -2 || m[0] != 3000000005 || q[1][0] != x || q[0][0] != 1) { return 1; }\n"
+                             "return (sum(n) + 6) * 10 + wide(m) + wide(q[1]) - sum(k[1]) - sum(k[0]) - sum([2]) ; }"), 53);
+    // Where a type is expected, the literal has it.
+    EXPECT_EQ(pointer_native("struct S { var x: Array<long>?; } class B { var x: long[]; constructor() { this.x = [3000000000]; } }\n"
+                             "func f(a: long[]) -> long { return a[0] + 3000000000; } func g() -> long[] { return [1, 2]; }\n"
+                             "func main() -> int { var a: long[] = [1, 2]; a.push(3000000000); let s = S(x=[1]); var b = B(); b.x = [1]; var r: long[][] = [[1]]; r.push([2]); r[0] = [5];\n"
+                             "a[0] = 3000000000; if (a[2] != 3000000000 || a[0] != a[2] || f([1, 2]) != 3000000001 || f(g()) != 3000000001 || f(r[0]) != 3000000005 || f(b.x) != 3000000001) { return 1; }\n"
+                             "return 42; }"), 42);
+    // Later numbers are cut as in an `int[]` with a declared type.
+    for (const string declaration : {"var a = [1, 2];", "var a: int[] = [1, 2];"})
+        EXPECT_EQ(pointer_native("func main() -> int { " + declaration + " var x: long = 4294967337; a.push(x); a[0] = x; if (a[0] != 41 || a[2] != 41) { return 1; } return 42; }"), 42) << declaration;
+}
+TEST(ManagedValueTest, ErrorsSayHowToDeclareALiteral) {
+    auto error = [](const string &parameter, const string &code) {
+        return pointer_error("func f(a: " + parameter + ") -> int { return 0; }\nfunc main() -> int { " + code + " }");
+    };
+    EXPECT_NE(error("long[]", "let n = [1, 2]; return f(n);").find("declare the type of the variable, as in 'let n: long[] = ...'"), string::npos);
+    EXPECT_NE(error("int[]", "var n = []; return f(n);").find("as in 'var n: int[] = ...'"), string::npos);
+    EXPECT_NE(error("long[][]", "let n = [[1], [2]]; return f(n);").find("as in 'let n: long[][] = ...'"), string::npos);
+    EXPECT_NE(error("long[]", "let n: int[] = [1]; return f(n);").find("declare both with the same type of elements"), string::npos);
+    EXPECT_NE(error("long[]", "let n: int[] = [1]; let m = n; return f(m);").find("declare both with the same type of elements"), string::npos);
 }
 TEST(ManagedValueTest, AddressesStillWork) {
     pointer_both("func main() -> int { var xs: int[2] = {4, 5}; *xs = *xs + 2; return *xs * 10 + xs[1]; }", 65);

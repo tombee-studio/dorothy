@@ -35,9 +35,9 @@ void Parser::parse_relation(const vector<Token> &tokens) {
     auto multiplicity = [&]() {
         Multiplicity count;
         count.low = count.high = expect(Token::TK_INT, "a multiplicity such as '1', '0..1' or '0..*'").int_val;
-        if (!at('.')) return count;
+        if (at('.')) expect(Token::TK_RANGE, "'..'");
+        if (tokens[_pos].type != Token::TK_RANGE) return count;
         _pos++;
-        expect((Token::Type)'.', "'..'");
         if (at('*')) {
             _pos++;
             count.unbounded = true;
