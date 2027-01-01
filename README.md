@@ -1109,8 +1109,9 @@ gpu.close();    // the app leaves the window open
 
 - What is drawn later covers what was drawn before, in 3D and in 2D. `begin()` empties the
   whole window, so call it before any 2D.
-- `close()` also frees the textures made with the renderer. Make a new `GlindaText` if you
-  open the window again.
+- `close()` also frees the textures made with the renderer, so load your own again after you
+  open the window again. A `GlindaText` can be kept: it works with every `SDL_Renderer`, also
+  with several at once.
 
 The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 

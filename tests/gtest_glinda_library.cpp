@@ -1384,8 +1384,8 @@ func ink(surface: pointer) -> int {
     return n;
 }
 func cached(t: GlindaText) -> int {
-    let textures: Array<pointer> = t.textures; var i: int = 0; var n: int = 0;
-    while (i < textures.length) { if (textures[i] != pointer.null) { n = n + 1; } i = i + 1; }
+    let surfaces: Array<pointer> = t.surfaces; var i: int = 0; var n: int = 0;
+    while (i < surfaces.length) { if (surfaces[i] != pointer.null) { n = n + 1; } i = i + 1; }
     return n;
 }
 func main() -> int {
@@ -1410,6 +1410,92 @@ func main() -> int {
 )",
                         true),
             0);
+}
+
+// One GlindaText draws with several SDL_Renderers, also with one made after another was
+// destroyed. That one often gets the address of the old one; the loop goes on until it does.
+TEST(GlindaLibraryTest, TextIsDrawnWithEveryRenderer) {
+  std::string font = test_font();
+  if (font.empty())
+    GTEST_SKIP() << "SDL2_ttf or a test font is not installed";
+  EXPECT_EQ(run_dorothy(R"(
+import "stdio.h";
+import "string.h";
+import "frameworks/glinda/text.dorothy";
+func canvas() -> pointer { return SDL_CreateRGBSurfaceWithFormat(0, 160, 40, 32, 372645892); }
+// Draws "Hello" and returns the sum of the pixels
+func drawn(t: GlindaText, ren: pointer, surface: pointer) -> long {
+    var pixels: pointer = pointer.null; var i: int = 0; var sum: long = 0; var px: int = 0;
+    if (surface == null) { return 0; }
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderClear(ren);
+    t.draw(ren, 4, 4, "Hello", "body", 20, 255, 255, 255, 0);
+    SDL_RenderFlush(ren);
+    memcpy(&pixels, surface + 32, 8);
+    if (pixels == null) { return 0; }
+    while (i < 6400) { memcpy(&px, pixels + (i * 4), 4); sum = sum + (((px % 256) + 256) % 256); i = i + 1; }
+    return sum;
+}
+func main() -> int {
+    let t: GlindaText = GlindaText();
+    let a: pointer = canvas(); let b: pointer = canvas();
+    let first: pointer = SDL_CreateSoftwareRenderer(a);
+    let second: pointer = SDL_CreateSoftwareRenderer(b);
+    var old: pointer = pointer.null; var ren: pointer = pointer.null;
+    var want: long = 0; var i: int = 0; var reused: int = 0;
+    t.addFont("body", ")" + font + R"(");
+    if (t.open() == 0) { return 1; }
+    want = drawn(t, first, a);
+    if (want < 5000) { return 2; }
+    if (drawn(t, second, b) != want) { return 3; }
+    if (drawn(t, first, a) != want) { return 4; }
+    SDL_DestroyRenderer(first);
+    if (drawn(t, second, b) != want) { return 5; }
+    old = second;
+    while (i < 100 && reused < 3) {
+        SDL_DestroyRenderer(old);
+        ren = SDL_CreateSoftwareRenderer(a);
+        if (ren == old) { reused = reused + 1; }
+        if (drawn(t, ren, a) != want) { return 6; }
+        old = ren;
+        i = i + 1;
+    }
+    if (reused == 0) { printf("no SDL_Renderer had the address of an earlier one\n"); }
+    return 0;
+}
+)",
+                        true),
+            0);
+}
+
+// The same for a window that is closed and opened again.
+TEST(GlindaLibraryTest, TextIsDrawnAfterTheWindowIsOpenedAgain) {
+  std::string font = test_font();
+  if (font.empty())
+    GTEST_SKIP() << "SDL2_ttf or a test font is not installed";
+  EXPECT_GPU(R"(
+    let text: GlindaText = GlindaText();
+    var i: int = 0; var x: int = 0; var y: int = 0; var ink: int = 0;
+    text.addFont("body", ")" + font + R"(");
+    if (text.open() == 0) { return 1; }
+    while (i < 3) {
+        let ren: pointer = gpu.overlay();
+        if (ren == pointer.null) { return 2; }
+        let view: View = View(ren);
+        gpu.setBackground(0);
+        gpu.begin();
+        text.draw(ren, 10, 10, "Hello", "body", 20, 255, 255, 255, 0);
+        if (view.read() != 0) { return 3; }
+        ink = 0; y = 0;
+        while (y < 40) { x = 0; while (x < 100) { if ((view.at(x, y) % 256) != 0) { ink = ink + 1; } x = x + 1; } y = y + 1; }
+        if (ink < 50) { printf("window %d: %d\n", i, ink); return 4; }
+        gpu.present();
+        gpu.close();
+        if (gpu.open("again") == 0) { return 5; }
+        i = i + 1;
+    }
+)",
+             std::string("import \"frameworks/glinda/text.dorothy\";") + kOverlayView, true);
 }
 
 // Runs an app that sends itself one event in frame 2 and calls stop() in frame 6.
