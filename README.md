@@ -1227,6 +1227,8 @@ dorothy/
 
 [MIT License](LICENSE.md)
 
+The binaries of a release also contain parts of the runtime libraries of their compilers. Their notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is attached to each release.
+
 
 ### Recursive struct methods
 

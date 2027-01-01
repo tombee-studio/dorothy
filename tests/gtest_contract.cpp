@@ -3,8 +3,11 @@
 #include "../include/check.hpp"
 #include "../include/cpu.hpp"
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <functional>
 #include <random>
+#include <set>
 #include <sstream>
 
 namespace {
@@ -1407,6 +1410,204 @@ TEST(RecursionTest, AgreesWithRunningIt) {
     EXPECT_GT(violations, 20);
 }
 
+// ===== Calls in contracts =====
+//
+// While a clause is evaluated, nothing checks the contracts of what it calls.
+
+namespace {
+const string kThree = "(n: int) -> double { return 3.0; } ";
+const string kUser = "func g(n: int) -> int { if (f(n) >= 5.0) return 1; return 0; } ", kUserSpec = "spec func g(n: int) -> int { ensures result == 1; } ";
+// The clauses that are not proved, by their text and unit.
+std::set<string> open_clauses(const string &result) {
+    std::set<string> out;
+    std::istringstream lines(result);
+    for (string line; std::getline(lines, line);) {
+        const size_t start = line.find("]: '"), end = line.find(" will be checked");
+        if (start != string::npos && end != string::npos && end > start) out.insert(line.substr(start + 3, end - start - 3));
+    }
+    return out;
+}
+} // namespace
+
+TEST(CallsInContractsTest, OnlyWhatIsProvedIsUsed) {
+    const string spec = "spec func s(n: int) -> double { ensures result >= 5.0; } spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;
+    const string code = "func s" + kThree + "func f" + kThree + kUser;
+    left_to_run_time(spec, code, "'result == 1' in g will be checked");
+    EXPECT_NE(run(spec, code + "func main() -> int { return g(1); }"), 0);
+    EXPECT_EQ(run_bytecode(spec, code + "func main() -> int { g(1); return 9; }"), 1);
+    // The same if the contract of `s` is proved, where nothing else changes.
+    const string right = "func s(n: int) -> double { return 6.0; } func f(n: int) -> double { return 6.0; } " + kUser;
+    EXPECT_EQ(open_clauses(verify(spec, right)), std::set<string>{"'result == s(n)' in f"});
+    EXPECT_EQ(run_bytecode(spec, right + "func main() -> int { g(1); return 9; }"), 9);
+    // A call in the code is checked.
+    EXPECT_EQ(open_clauses(verify("spec func f(n: int) -> double { ensures result >= 5.0; } " + kUserSpec, "func f" + kThree + kUser)),
+              std::set<string>{"'result >= 5' in f"});
+}
+
+// What is proved about `s` needs the contract of `t`, which is not.
+TEST(CallsInContractsTest, WhatTheyCall) {
+    const string spec = "spec func t(n: int) -> double { ensures result >= 5.0; } spec func s(n: int) -> double { ensures result >= 5.0; } "
+                        "spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;
+    EXPECT_EQ(open_clauses(verify(spec, "func t" + kThree + "func s(n: int) -> double { return t(n); } func f" + kThree + kUser)),
+              (std::set<string>{"'result >= 5' in t", "'result == s(n)' in f", "'result == 1' in g"}));
+}
+
+TEST(CallsInContractsTest, InRequiresAndOld) {
+    const string s = "spec func s(n: int) -> double { ensures result >= 5.0; } ";
+    left_to_run_time(s + "spec func g(n: int, x: double) -> int { requires s(n) == x; ensures result == 1; }",
+                     "func s" + kThree + "func g(n: int, x: double) -> int { if (x >= 5.0) return 1; return 0; }", "'result == 1' in g");
+    const string methods = "class C { var k: int; constructor() { this.k = 0; } } impl C { func s() -> double { return 3.0; } func f() -> double { return 3.0; } } "
+                           "func g(c: C) -> int { if (c.f() >= 5.0) return 1; return 0; }";
+    left_to_run_time("spec class C { var k: int; func s() -> double { ensures result >= 5.0; } func f() -> double { ensures result == old(this.s()); } } "
+                     "spec func g(c: C) -> int { ensures result == 1; }", methods, "'result == 1' in g");
+    left_to_run_time("spec trait T { func s() -> double { ensures result >= 5.0; } func f() -> double { ensures result == this.s(); } } spec class C { var k: int; } "
+                     "spec func g(c: any T) -> int { ensures result == 1; }",
+                     "trait T { func s() -> double; func f() -> double; } class C { var k: int; constructor() { this.k = 0; } } "
+                     "impl T for C { func s() -> double { return 3.0; } func f() -> double { return 3.0; } } func g(c: any T) -> int { if (c.f() >= 5.0) return 1; return 0; }",
+                     "'result == 1' in g");
+}
+
+// Nothing checks the `requires` of `s` either.
+TEST(CallsInContractsTest, RequiresThatDoNotHold) {
+    const string spec = "spec func s(n: int, x: double) -> double { requires x >= 0.0; ensures result >= 5.0; } "
+                        "spec func f(n: int, x: double) -> double { ensures result == s(n, x); } spec func g(n: int, x: double) -> int { ensures result == 1; }";
+    const string two = "(n: int, x: double) -> double { if (x >= 0.0) return 6.0; return 3.0; } ";
+    EXPECT_TRUE(open_clauses(verify(spec, "func s" + two + "func f" + two + "func g(n: int, x: double) -> int { if (f(n, x) >= 5.0) return 1; return 0; }"))
+                    .count("'result == 1' in g"));
+}
+
+// The same contracts and code, where other names change the order.
+TEST(CallsInContractsTest, TheOrderDoesNotMatter) {
+    auto named = [](string text, const string &names) {
+        for (char &c : text) if (c >= 'A' && c <= 'D') c = names[c - 'A'];
+        return text;
+    };
+    const vector<std::array<string, 2>> programs = {
+        {"spec func A(n: int) -> double { ensures result >= 5.0; } spec func B(n: int) -> double { ensures result == A(n); } spec func D(n: int) -> int { ensures result == 1; }",
+         "func A(n: int) -> double { return 6.0; } func B(n: int) -> double { return 6.0; } func D(n: int) -> int { if (B(n) >= 5.0) return 1; return 0; }"},
+        // Each contract is only right because of the other one.
+        {"spec func A(n: int) -> double { ensures result >= 5.0 || B(n) < 5.0; } spec func B(n: int) -> double { ensures result >= 5.0 || A(n) < 5.0; } "
+         "spec func C(n: int) -> double { ensures result == A(n); } spec func D(n: int) -> int { ensures result == 1; }",
+         "func A(n: int) -> double { return 6.0; } func B(n: int) -> double { return 3.0; } func C(n: int) -> double { return 6.0; } "
+         "func D(n: int) -> int { if (C(n) >= 5.0) return 1; return 0; }"},
+        {"spec func A(n: int) -> double { ensures A(n + 1) >= 5.0; ensures result < 5.0; }", "func A(n: int) -> double { return 3.0; }"}};
+    for (auto &program : programs) {
+        std::set<string> first;
+        for (string names : {"pqrs", "srqp", "qspr", "rpsq"}) {
+            auto open = open_clauses(verify(named(program[0], names), named(program[1], names)));
+            std::set<string> same;
+            for (string text : open)  {
+                for (size_t i = 0; i < text.size(); ++i) {
+                    const size_t at = names.find(text[i]);
+                    const bool whole = (i == 0 || !isalpha((unsigned char)text[i - 1])) && (i + 1 == text.size() || !isalpha((unsigned char)text[i + 1]));
+                    if (at != string::npos && whole) text[i] = (char)('A' + at);
+                }
+                same.insert(text);
+            }
+            if (names == "pqrs") first = same;
+            EXPECT_EQ(same, first) << names << "\n" << program[0];
+        }
+        EXPECT_EQ(first.count("'result == 1' in D"), 0u + (program[0].find("B(n) < 5.0") != string::npos));
+    }
+}
+
+// Random functions that call each other, also in their contracts. A clause that
+// is not reported as open holds whenever the program gets there.
+TEST(CallsInContractsTest, AgreesWithRunningThem) {
+    std::mt19937 random(292);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    struct Term { int callee, value; }; // a constant, or the result for n + value
+    struct Clause { int kind, callee, shift, value; };
+    struct Function { int cut; Term low, high; vector<Clause> requires_, ensures; };
+    const int kCount = 4;
+    int proofs = 0, with_calls = 0, open_ones = 0;
+    for (int round = 0; round < 300; ++round) {
+        vector<Function> all(kCount);
+        // The code only calls functions with a higher number. Contracts call any.
+        auto term = [&](int from) { return from + 1 < kCount && pick(0, 2) == 0 ? Term{pick(from + 1, kCount - 1), pick(-1, 1)} : Term{-1, pick(1, 4)}; };
+        for (int i = 0; i < kCount; ++i) {
+            auto &f = all[i];
+            f.cut = pick(-3, 3); f.low = term(i); f.high = pick(0, 2) ? f.low : term(i);
+            if (i + 1 < kCount && pick(0, 3) == 0) f.requires_.push_back({4, pick(i + 1, kCount - 1), 0, pick(1, 3)});
+            for (int k = pick(1, 2); k > 0; --k) f.ensures.push_back({pick(0, 3), pick(0, kCount - 1), pick(0, 3) ? 0 : pick(-1, 1), pick(1, 4)});
+        }
+        vector<string> names;
+        auto call = [&](int callee, int shift) { return names[callee] + "(n" + (shift < 0 ? " - 1)" : shift > 0 ? " + 1)" : ")"); };
+        auto shown = [&](const Clause &c, const string &end) {
+            const string value = to_string(c.value) + end, other = call(c.callee, c.shift);
+            return c.kind == 0 ? "result >= " + value : c.kind == 1 ? "result == " + other : c.kind == 2 ? other + " >= " + value + " || result == 1" + end :
+                   c.kind == 3 ? "result >= " + other : other + " >= " + value;
+        };
+        struct Stop { int function, clause; };
+        // `checks`: outside of a clause
+        std::function<int(int, int, bool)> value;
+        auto holds = [&](const Clause &c, int n, int result) {
+            const int other = c.kind ? value(c.callee, n + c.shift, false) : 0;
+            return c.kind == 0 ? result >= c.value : c.kind == 1 ? result == other : c.kind == 2 ? other >= c.value || result == 1 : c.kind == 3 ? result >= other : other >= c.value;
+        };
+        value = [&](int i, int n, bool checks) {
+            auto &f = all[i];
+            if (checks) for (auto &c : f.requires_) if (!holds(c, n, 0)) throw Stop{i, -1};
+            const Term &t = n < f.cut ? f.low : f.high;
+            const int result = t.callee < 0 ? t.value : value(t.callee, n + t.value, checks);
+            if (checks) for (size_t k = 0; k < f.ensures.size(); ++k) if (!holds(f.ensures[k], n, result)) throw Stop{i, (int)k};
+            return result;
+        };
+        std::set<std::pair<int, int>> reported;
+        bool skipped = false;
+        for (const char *order : {"pqrs", "srqp"}) {
+            names.clear();
+            for (const char *c = order; *c; ++c) names.push_back(string(1, *c));
+            string spec, code;
+            for (int i = 0; i < kCount; ++i) {
+                auto &f = all[i];
+                auto written = [&](const Term &t) { return t.callee < 0 ? to_string(t.value) + ".0" : call(t.callee, t.value); };
+                spec += "spec func " + names[i] + "(n: long) -> double { ";
+                for (auto &c : f.requires_) spec += "requires " + shown(c, ".0") + "; ";
+                for (auto &c : f.ensures) spec += "ensures " + shown(c, ".0") + "; ";
+                spec += "}\n";
+                code += "func " + names[i] + "(n: long) -> double { if (n < " + to_string(f.cut) + ") return " + written(f.low) + "; return " + written(f.high) + "; }\n";
+            }
+            const string result = verify(spec, code);
+            ASSERT_EQ(result.find("error["), string::npos) << spec << code << result;
+            // It can be too complex. Or there are more clauses than the message about an overflow shows.
+            const bool unclear = contains(result, "too complex") || contains(result, " more will be checked");
+            if (order[0] == 'p') skipped = unclear;
+            EXPECT_EQ(unclear, skipped) << spec << code << result;
+            if (unclear) continue;
+            auto is_open = [&](const Clause &c, int i) {
+                const string text = "'" + shown(c, "") + "' ";
+                return contains(result, text + "in " + names[i]) || contains(result, text + "of " + names[i]);
+            };
+            std::set<std::pair<int, int>> found_open;
+            for (int i = 0; i < kCount; ++i) {
+                for (size_t k = 0; k < all[i].ensures.size(); ++k) {
+                    const bool left = is_open(all[i].ensures[k], i);
+                    if (left) { found_open.insert({i, (int)k}); open_ones++; }
+                    else { proofs++; with_calls += all[i].ensures[k].kind > 0; }
+                }
+                for (auto &c : all[i].requires_) if (is_open(c, i)) found_open.insert({i, -1});
+            }
+            for (int i = 0; i < kCount; ++i)
+                for (int n = -8; n <= 8; ++n) {
+                    bool starts = true;
+                    for (auto &c : all[i].requires_) starts = starts && holds(c, n, 0);
+                    if (!starts) continue; // whoever calls it is to blame
+                    try { value(i, n, true); } catch (const Stop &stop) {
+                        EXPECT_TRUE(found_open.count({stop.function, stop.clause})) << names[i] << "(" << n << ") stops at clause " << stop.clause << " of " << names[stop.function]
+                                                                                  << "\n" << spec << code << result;
+                    }
+                }
+            if (order[0] == 'p') reported = found_open;
+            EXPECT_EQ(found_open, reported) << spec << code << result;
+        }
+    }
+    RecordProperty("with_calls", with_calls); RecordProperty("proofs", proofs); RecordProperty("open", open_ones);
+    EXPECT_GT(with_calls, 50);
+    EXPECT_GT(proofs, 200);
+    EXPECT_GT(open_ones, 200);
+}
+
 TEST(OverflowTest, LimitsOfInt) {
     may_wrap(inc(""), kInc, "2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs");
     may_wrap(inc("requires n <= 2147483647;"), kInc, "when n = 2147483647");
@@ -1663,6 +1864,16 @@ TEST(SummaryTest, CountsEachResult) {
     EXPECT_EQ(counts(kUnknownSpec + inc("").replace(10, 1, "k") + "spec func g() -> int { ensures result == 1; ensures result > 0; } spec func h() { }",
                      kUnknown + "func k(n: int) -> int { return n + 1; } func g() -> int { return 2; } func h() { }"),
               "1 proved, 1 unproved, 1 may overflow, 1 violated (25% proved); 1 of 4 functions without a contract");
+}
+
+// A clause that needs a contract that is not proved is not proved either.
+TEST(SummaryTest, CallsInContracts) {
+    const string spec = "spec func s(n: int) -> double { ensures result >= 5.0; } spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;
+    const string wrong = "func s" + kThree + "func f" + kThree + kUser, right = "func s(n: int) -> double { return 6.0; } func f(n: int) -> double { return 6.0; } " + kUser;
+    EXPECT_EQ(counts(spec, wrong + kMain), "0 proved, 3 unproved, 0 may overflow, 0 violated (0% proved); 0 of 3 functions without a contract");
+    EXPECT_EQ(counts(spec, right + kMain), "2 proved, 1 unproved, 0 may overflow, 0 violated (66% proved); 0 of 3 functions without a contract");
+    EXPECT_TRUE(contains(check_strict(spec, wrong + kMain, true).out, "error[contract.unproved]: 'result == 1' in g"));
+    EXPECT_FALSE(contains(check_strict(spec, right + kMain, true).out, "'result == 1' in g"));
 }
 
 TEST(SummaryTest, WithoutContracts) {

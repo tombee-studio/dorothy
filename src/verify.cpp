@@ -330,7 +330,9 @@ class Verifier {
     // recursive functions. CONTRACT: like those of any other recursive function.
     enum Way { CONTRACT, UNFOLDING, INDUCTION } way = CONTRACT;
     std::set<string> defined, considered; // considered: it is known whether they are in `defined`
-    std::set<string> unsure; // those of them whose `ensures` are not proved
+    std::set<string> unsure; // those of them whose `ensures` may not hold if nothing checks the calls in their code
+    map<string, std::set<string>> reached; // by reachable(), from one unit
+    std::set<string> visited, open; // open: units with a clause that is not proved; see relies_on()
     struct Claim { // all of these facts never hold together
         vector<Lin> le, ne;
         vector<Application> others, fixed; // the result is an atom; `fixed` has the same arguments for all numbers
@@ -1914,8 +1916,12 @@ class Verifier {
         auto found = in.contracts.find(name);
         const ContractInfo &info = found == in.contracts.end() ? none : found->second;
         const auto scope = scope_for(info, args, self);
-        States states{s};
-        for (auto clause : info.requires_) states = demand(states, clause, scope, site);
+        States states{s}, astray;
+        const bool checked = checking == CODE;
+        for (auto clause : info.requires_) states = demand(states, clause, scope, site, OTHER_CLAUSE, checked ? nullptr : &astray);
+        Results out;
+        for (auto &state : astray)
+            out.push_back({state, rounded_unknown(unknown(type, "the 'requires' of '" + name + "' may not hold, and nothing checks it for a call in a contract"))});
         for (auto &state : states) recursive_call(state, units, args, self, site);
         if (on_this && !info.entry.empty() && !weak.count(name)) {
             Evaluating clause_mode(checking, OTHER_CLAUSE);
@@ -1928,7 +1934,12 @@ class Verifier {
                     if (!no.empty()) weak.insert(name);
                 }
         }
-        if (way != CONTRACT && !self && defined.count(name)) return apply_all(states, name, args);
+        if (way != CONTRACT && !self && defined.count(name)) {
+            auto applied = apply_all(states, name, args);
+            out.insert(out.end(), applied.begin(), applied.end());
+            return out;
+        }
+        const string open_end = checked || info.ensures.empty() ? "" : relies_on(name, units);
         // Effect-free code can be followed instead of described, but nothing is
         // known about a fraction either way.
         size_t dot = name.find('.');
@@ -1936,7 +1947,6 @@ class Verifier {
         bool fraction = type.base_type == VarType::FLOAT || type.base_type == VarType::DOUBLE;
         bool follow = !fraction && !following.count(name) && name != unit && units.size() == 1 && bodies.count(units[0]) && depth < 4 && !(self && is_trait_name(self->type)) &&
                       in.impurity(owner, name.substr(dot == string::npos ? 0 : dot + 1)).empty();
-        Results out;
         for (auto &state : states) {
             auto values = scope;
             State current = state;
@@ -1964,7 +1974,7 @@ class Verifier {
                 for (auto &u : units) w.add(written(u));
                 string text = "'" + name + "'";
                 forget(before, w, self, text + " may change a value and its contract does not say how");
-                Value result = rounded_unknown(unknown(type, "the contract of " + text + " does not say enough about its result"));
+                Value result = rounded_unknown(unknown(type, open_end.empty() ? "the contract of " + text + " does not say enough about its result" : open_end));
                 before.vars["result$"] = result;
                 States after{before};
                 auto inside = [&](const vector<ContractSt *> &clauses) {
@@ -1979,7 +1989,7 @@ class Verifier {
                         after = next;
                     }
                 };
-                inside(info.ensures);
+                if (open_end.empty()) inside(info.ensures);
                 if (!on_this) inside(info.exit);
                 for (auto &end : after) {
                     Value v = end.vars.at("result$");
@@ -2199,8 +2209,9 @@ class Verifier {
         return d;
     }
     // Check that a clause holds, and continue as if it did.
+    // The states where it may not hold go to `astray`, for when nothing checks it.
     States demand(const States &states, const ContractSt *clause, const map<string, Value> &scope, const string &site,
-                  Checking whose = OTHER_CLAUSE) {
+                  Checking whose = OTHER_CLAUSE, States *astray = nullptr) {
         Evaluating clause_mode(checking, whose);
         States out;
         for (auto &s : states) {
@@ -2208,9 +2219,16 @@ class Verifier {
             enter(inner, scope);
             States yes, no;
             branch(clause->getCond(), inner, yes, no);
+            auto stray = [&](State state) {
+                if (!astray) return;
+                leave(state);
+                state.doubt = s.doubt;
+                astray->push_back(state);
+            };
+            if (quiet) for (auto &failing : no) stray(failing);
             if (!quiet) {
                 if (way != INDUCTION || !proved_by_induction(no, clause))
-                    for (auto &failing : no) judge(inner, failing, clause, site);
+                    for (auto &failing : no) if (!judge(inner, failing, clause, site)) stray(failing);
                 // It may only be true for numbers without a limit.
                 int site = s.overflow;
                 for (auto list : {&yes, &no}) for (auto &state : *list) if (!site) site = state.overflow;
@@ -2231,7 +2249,8 @@ class Verifier {
         if (clause->getKind() == ContractSt::INVARIANT) found.kept_invariants.insert(type_of(clause));
     }
     static string type_of(const ContractSt *clause) { return clause->target.substr(0, clause->target.find('.')); }
-    void judge(const State &before, State &failing, const ContractSt *clause, const string &site) {
+    // Returns whether it is proved.
+    bool judge(const State &before, State &failing, const ContractSt *clause, const string &site) {
         auto c = condition(failing);
         auto collect = [](const Lin &l, std::set<int> &ids) { for (auto &term : l.terms) ids.insert(term.first); };
         vector<pair<string, Value>> values;
@@ -2267,9 +2286,9 @@ class Verifier {
         const string related = caller ? clause->location : clause->related;
         if (!related.empty()) c.origin.related.push_back(related);
         const auto verdict = concluded(c, failing, prover.prove(c), &doubted);
-        if (verdict.kind == Verdict::PROVED || never_taken(failing)) return;
+        if (verdict.kind == Verdict::PROVED || never_taken(failing)) return true;
         keep(clause);
-        if (strict) return blame(c, clause, verdict.involved);
+        if (strict) { blame(c, clause, verdict.involved); return false; }
 
         Diagnostic d = diagnostic(c.origin);
         d.blame = caller ? "caller" : "implementation";
@@ -2278,7 +2297,7 @@ class Verifier {
             d.severity = "warning"; d.code = "contract.unproved";
             d.message = subject + " will be checked when the program runs, because " + verdict.reason;
             if (found.reported.insert(key(d)).second) found.warnings.push_back(d);
-            return;
+            return false;
         }
         d.severity = "error"; d.code = clause->code();
         string example;
@@ -2291,6 +2310,7 @@ class Verifier {
         d.message = subject + " does not hold" + (example.empty() ? "" : " when " + example) +
                     (caller ? "" : clause->related.empty() ? "" : " (implemented at " + clause->related + ")");
         if (found.reported.insert(key(d)).second) found.errors.push_back(d);
+        return false;
     }
 
     // Remembers the calculations whose results the clause depends on.
@@ -3198,8 +3218,12 @@ class Verifier {
         auto &out = contract_calls[name];
         auto contract = in.contracts.find(name);
         if (contract == in.contracts.end()) return out;
-        out = called_by(contract->second.requires_);
-        auto more = called_by(contract->second.ensures);
+        auto &c = contract->second;
+        for (auto clauses : {&c.requires_, &c.ensures, &c.entry, &c.exit}) {
+            auto more = called_by(*clauses);
+            out.insert(more.begin(), more.end());
+        }
+        auto more = called_by(c.olds);
         out.insert(more.begin(), more.end());
         return out;
     }
@@ -3215,6 +3239,10 @@ class Verifier {
                 for (auto &next : *more) if (seen.insert(next).second) pending.push_back(next);
         }
         return seen;
+    }
+    const std::set<string> &behind(const string &name) {
+        auto known = reached.find(name);
+        return known != reached.end() ? known->second : reached[name] = reachable({name});
     }
     // Whether a recursive function belongs in `defined`.
     bool has_definition(const string &name) {
@@ -3232,15 +3260,16 @@ class Verifier {
         map<int, vector<Step>> steps;
         for (auto &other : code) {
             auto group = groups.find(other);
-            if (group == groups.end()) continue;
+            if (group == groups.end()) {
+                if (in.contracts.count(other) || concerned(other)) follow_unit(other, "", false);
+                continue;
+            }
             if (!follow_unit(other, "", false)) return false;
-            auto contract = in.contracts.find(other);
-            if (contract != in.contracts.end())
-                for (auto clause : contract->second.ensures) if (found.kept.count(clause)) unsure.insert(other);
             auto &calls = steps[group->second];
             calls.insert(calls.end(), ending.calls.begin(), ending.calls.end());
         }
         for (auto &group : steps) if (!must_end(group.second)) return false;
+        if (!found.kept.empty()) unsure.insert(name);
         return true;
     }
     // Finds the functions in `defined` that the unit has to do with. Returns
@@ -3337,13 +3366,18 @@ class Verifier {
         approximated++;
         // Only calls that really happen are checked when the program runs.
         const bool checked = checking == CODE && !supposing;
+        string open_end;
+        if (!checked && !info.ensures.empty()) {
+            if (checking != CODE) open_end = relies_on(name, {name});
+            else if (unsure.count(name)) open_end = "the contract of '" + name + "' does not say enough about its result";
+        }
         Evaluating clause_mode(checking, OTHER_CLAUSE);
         State s = start;
         enter(s, scope_for(info, args, nullptr));
         States states = exec_olds(info.olds, s);
-        for (auto &state : states) state.vars["result$"] = unknown(returned_by(name), "the contract of '" + name + "' does not say enough about its result");
+        for (auto &state : states) state.vars["result$"] = unknown(returned_by(name), open_end.empty() ? "the contract of '" + name + "' does not say enough about its result" : open_end);
         for (auto clause : info.ensures) {
-            if (!checked && unsure.count(name)) break;
+            if (!open_end.empty()) break;
             States next;
             for (auto &state : states) {
                 States yes, no;
@@ -3839,6 +3873,34 @@ class Verifier {
         ending.complete = complete;
         return complete;
     }
+    // While a clause is evaluated, nothing checks the contracts of the functions
+    // that it calls, or that these call. So what such a contract says about the
+    // result is only used if all of them are proved. Returns why not, or "".
+    // What is proved with the help of a unit must not help to prove that unit.
+    string relies_on(const string &name, const vector<string> &units) {
+        for (auto &each : units) {
+            if (!bodies.count(each)) return "nothing proves the contract of '" + name + "'";
+            auto &all = behind(each);
+            if (all.count(root)) return "the contract of '" + name + "' depends on '" + root + "' itself";
+            for (auto &other : all)
+                if (open.count(other))
+                    return "the contract of '" + name + "' is not proved" + (other == each ? "" : " without that of '" + other + "'") +
+                           ", and nothing checks it for a call in a contract";
+        }
+        return "";
+    }
+    // Checks a unit after all units that relies_on() asks for. That leaves no
+    // choice: a unit that is being visited depends on the one that asks.
+    void visit(const string &name) {
+        if (!concerned(label_of(name)) || !visited.insert(name).second) return;
+        for (auto &user : behind(name))
+            for (auto &called : called_by_contract(user)) {
+                auto &all = behind(called);
+                if (!all.count(name)) for (auto &other : all) visit(other);
+            }
+        const size_t dot = name.find('.');
+        check_unit(name, dot == string::npos ? "" : name.substr(0, dot), dot != string::npos && name.substr(dot + 1) == "constructor");
+    }
     static string key(const Diagnostic &d) { return d.code + d.location + d.clause + d.target; }
     // Relations between loop variables take time, and are only true as long as
     // no integer wraps around. So they are left for when something is not
@@ -3900,6 +3962,7 @@ class Verifier {
         found = all;
         add_risks(name, first.risks, followed);
         if (only_risks) return;
+        if (!first.kept.empty()) open.insert(name);
         for (auto &assumed : first.assumed)
             for (int site : assumed.second) {
                 auto &clauses = found.overflows[site];
@@ -4086,9 +4149,9 @@ class Verifier {
     }
     bool may_repeat(const string &name) { return groups.count(name) || mentioned(name).count("a loop"); }
     // The functions that a clause may call; a method counts for every type that has it.
-    std::set<string> called_by(const vector<ContractSt *> &clauses) {
+    template <class T> std::set<string> called_by(const vector<T *> &clauses) {
         std::set<string> names, out;
-        for (auto clause : clauses) assigned(clause->getCond(), names);
+        for (auto clause : clauses) assigned(clause, names);
         for (auto &body : bodies) {
             const string &name = body.first;
             if (names.count("()" + name.substr(name.find('.') == string::npos ? 0 : name.find('.') + 1))) out.insert(name);
@@ -4312,13 +4375,9 @@ public:
         do { // what a method can rely on depends on how others call it
             known = weak.size();
             found = Outcome();
-            for (auto &body : bodies) {
-                const string &name = body.first;
-                size_t dot = name.find('.');
-                string type = dot == string::npos ? "" : name.substr(0, dot);
-                if (!concerned(label_of(name))) continue;
-                check_unit(name, type, dot != string::npos && name.substr(dot + 1) == "constructor");
-            }
+            visited.clear();
+            open.clear();
+            for (auto &body : bodies) visit(body.first);
         } while (weak.size() != known);
         for (auto &body : bodies) {
             const string &name = body.first;
