@@ -21,7 +21,7 @@ string text_of(const Lin &l, const std::map<int, string> &names) {
 
 } // namespace
 
-string to_smt(const Condition &c, std::set<int> &ids) {
+string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     ids = atoms_about(c);
     ids.insert(c.shown.begin(), c.shown.end());
     vector<Lin> rows, different;
@@ -31,12 +31,20 @@ string to_smt(const Condition &c, std::set<int> &ids) {
     for (int id : ids) {
         const string name = names[id] = "a" + std::to_string(names.size());
         auto &atom = c.atoms[id];
+        if (!atom.factors.empty()) { // these have smaller ids
+            script += "(define-fun " + name + " () Int (*";
+            for (int factor : atom.factors) script += " " + names.at(factor);
+            script += "))\n";
+            continue;
+        }
         script += "(declare-const " + name + " Int)\n";
+        if (!with_limits) continue;
         // The other limits are among the rows. With these, every value fits in a `long`.
         if (atom.low <= kNoLow) script += "(assert (>= " + name + " " + text_of(atom.least) + "))\n";
         if (atom.high >= kNoHigh) script += "(assert (<= " + name + " " + text_of(atom.greatest) + "))\n";
     }
-    for (auto &l : rows) script += "(assert (<= " + text_of(l, names) + " 0))\n";
+    for (auto &l : rows)
+        if (with_limits || l.terms.size() != 1 || (l.constant > -INT_MAX && l.constant < INT_MAX)) script += "(assert (<= " + text_of(l, names) + " 0))\n";
     for (auto &l : different) script += "(assert (not (= " + text_of(l, names) + " 0)))\n";
     if (c.range) {
         const string value = text_of(c.range->e, names);
@@ -59,7 +67,10 @@ Verdict Z3Prover::prove(const Condition &c) const {
             } else {
                 vector<string> names;
                 for (size_t i = 0; i < v.involved.size(); ++i) names.push_back("a" + std::to_string(i));
-                reply = z3::ask(_usage.z3(), script, names);
+                bool products = false;
+                for (int id : v.involved) products = products || !c.atoms[id].factors.empty();
+                if (products) reply = z3::ask(_usage.z3(), to_smt(c, v.involved, false), {});
+                if (reply.answer != z3::UNSAT) reply = z3::ask(_usage.z3(), script, names);
                 (reply.answer == z3::UNSAT ? _usage.proved : reply.answer == z3::SAT ? _usage.violated : _usage.unknown)++;
                 _usage.failed = reply.answer == z3::UNKNOWN && !reply.gave_up;
             }
@@ -73,7 +84,8 @@ Verdict Z3Prover::prove(const Condition &c) const {
     } else if (reply.answer == z3::SAT) {
         size_t i = 0;
         for (int id : v.involved)
-            if (!z3::to_integer(reply.values.at("a" + std::to_string(i++)), v.example[id])) return v;
+            if (!c.atoms[id].factors.empty()) i++; // it may be too large
+            else if (!z3::to_integer(reply.values.at("a" + std::to_string(i++)), v.example[id])) return v;
         v.kind = Verdict::VIOLATED;
         v.reason = "";
     }

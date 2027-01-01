@@ -1,6 +1,8 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/condition.hpp"
 
+#include <algorithm>
+
 namespace proof {
 
 using namespace linear;
@@ -26,7 +28,26 @@ std::set<int> atoms_about(const Condition &c) {
     return ids;
 }
 
+Limits limits_of(const vector<int> &factors, const std::function<Limits(int)> &limits) {
+    auto times = [](const Limits &a, const Limits &b) {
+        const auto ends = std::minmax({a.low * b.low, a.low * b.high, a.high * b.low, a.high * b.high});
+        auto shortened = [](Wide n) { return n > LLONG_MAX ? kUnlimited : n < LLONG_MIN ? -kUnlimited : n; };
+        return Limits{shortened(ends.first), shortened(ends.second)};
+    };
+    Limits all{1, 1};
+    for (size_t i = 0, next; i < factors.size(); i = next) {
+        const Limits one = limits(factors[i]);
+        Limits power = one;
+        for (next = i + 1; next < factors.size() && factors[next] == factors[i]; ++next) power = times(power, one);
+        if ((next - i) % 2 == 0) power.low = std::max<Wide>(power.low, 0);
+        all = times(all, power);
+    }
+    return all;
+}
+
 void relevant(const Condition &c, std::set<int> &ids, vector<Lin> &rows, vector<Lin> &different) {
+    auto add = [&](int id) { ids.insert(id); ids.insert(c.atoms[id].factors.begin(), c.atoms[id].factors.end()); };
+    for (int id : std::set<int>(ids)) add(id);
     vector<std::pair<const Lin *, vector<Lin> *>> facts; // with where they go; null when used
     for (auto list : {&c.known.le, &c.against.le}) for (auto &l : *list) facts.push_back({&l, &rows});
     for (auto list : {&c.known.ne, &c.against.ne}) for (auto &l : *list) facts.push_back({&l, &different});
@@ -36,10 +57,13 @@ void relevant(const Condition &c, std::set<int> &ids, vector<Lin> &rows, vector<
             if (!fact.second) continue;
             const Lin &l = *fact.first;
             bool touches = l.is_constant();
-            for (auto &term : l.terms) touches = touches || ids.count(term.first);
+            for (auto &term : l.terms) {
+                touches = touches || ids.count(term.first);
+                for (int factor : c.atoms[term.first].factors) touches = touches || ids.count(factor);
+            }
             if (!touches) continue;
             grown = true;
-            for (auto &term : l.terms) ids.insert(term.first);
+            for (auto &term : l.terms) add(term.first);
             fact.second->push_back(l);
             fact.second = nullptr;
         }

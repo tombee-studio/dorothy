@@ -7,6 +7,7 @@
 #pragma once
 
 #include <climits>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
@@ -30,9 +31,18 @@ struct Atom {
     long long low, high;
     // What is known without `low` and `high`. A prover may ignore these.
     long long least = LLONG_MIN, greatest = LLONG_MAX;
+    // If this is a product: two or more atoms that are not products, in order,
+    // such as {2, 2, 5}. A product is an integer without a limit, so none of
+    // the limits here are used for it. See limits_of().
+    vector<int> factors = {};
     Wide lowest() const { return low > kNoLow ? low : least; }
     Wide highest() const { return high < kNoHigh ? high : greatest; }
 };
+
+// The smallest and largest value. A `low` of -kUnlimited or a `high` of
+// kUnlimited says nothing.
+struct Limits { Wide low, high; };
+const Wide kUnlimited = ((Wide)1 << 63) + 1; // the product of two of them fits in a `Wide`
 
 // Facts that hold together. The atoms are indices of Condition::atoms.
 struct Facts {
@@ -64,6 +74,7 @@ struct Condition {
     std::set<int> shown;   // atoms that only the counterexample needs
 
     // Why a counterexample may not be real. See conclude().
+    bool wants_example = true; // whether VIOLATED is worth looking for
     string vague;                             // why `known` is not exact, or ""
     string doubt;                             // why `known` may never happen, or ""
     const std::set<int> *replaced = nullptr;  // atoms that are written as others, whose tags do not matter
@@ -75,7 +86,7 @@ struct Condition {
 
 struct Verdict {
     enum Kind { PROVED, VIOLATED, UNPROVED } kind = UNPROVED;
-    Model example;          // VIOLATED: a counterexample
+    Model example;          // VIOLATED: a counterexample, without the products
     string reason;          // UNPROVED: why
     std::set<int> involved; // unless PROVED: the atoms that the answer depends on
     bool second = false;    // the answer is from the second prover of a ProverPair
@@ -96,8 +107,10 @@ Verdict conclude(const Condition &, Verdict);
 
 // The atoms of `against`, `range` and `subject`.
 std::set<int> atoms_about(const Condition &);
+// The limits of a product, given those of all atoms that are its factors.
+Limits limits_of(const vector<int> &factors, const std::function<Limits(int)> &limits);
 // Selects the facts of `known` and `against` that have something to do with the
-// atoms in `ids`, and adds their atoms to it.
+// atoms in `ids`, and adds their atoms to it, and the factors of products.
 void relevant(const Condition &, std::set<int> &ids, vector<Lin> &rows, vector<Lin> &different);
 
 } // namespace proof

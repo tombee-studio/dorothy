@@ -49,6 +49,8 @@ public:
 // The condition in SMT-LIB 2. It can be satisfied if the condition is violated.
 // Atoms are named a0, a1, ... in the order of `ids`, which are found here, so
 // that the same condition on other atoms gives the same text.
-string to_smt(const Condition &, std::set<int> &ids);
+// Without the limits of types, which make products much harder for Z3, it can be
+// satisfied in more cases.
+string to_smt(const Condition &, std::set<int> &ids, bool with_limits = true);
 
 } // namespace proof

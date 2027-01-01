@@ -285,8 +285,52 @@ TEST(ContractTest, LeavesTheUnknownToRunTime) {
     proved(kAccount, c + kWithdraw + "func main() { let a: Account = Account(100); let n: int = atoi(\"4\"); if (n > 0) a.withdraw(n); return 0; }");
     left_to_run_time("spec func f(x: float) -> float { ensures result >= x; }", "func f(x: float) -> float { return x + 1.0; }",
                      "floating-point");
-    left_to_run_time("spec func f(a: int, b: int) -> int { ensures result == a; }", "func f(a: int, b: int) -> int { return a * b; }",
-                     "multiplies two values");
+}
+
+// ===== Products of values that are not constant =====
+
+namespace {
+string two(const string &clauses) { return "spec func f(a: int, b: int) -> long { " + clauses + " }"; }
+string times(const string &body) { return "func f(a: int, b: int) -> long { " + body + " }"; }
+}
+
+TEST(ProductTest, UsesTheSigns) {
+    proved(two("ensures result >= 0;"), times("return a * a;"));
+    proved(two("requires a >= 0 && b >= 0; ensures result >= 0;"), times("return a * b;"));
+    proved(two("requires a < 0; ensures result < 0;"), times("if (b <= 0) return a; return a * b;"));
+    proved(two("requires a >= b && b > 0; ensures result >= a && result > 0;"), times("return a * b;"));
+    proved(two("requires a >= 0 && a < 100; ensures result >= 0 && result < 1000000;"), times("return a * a * a;"));
+    found(two("ensures result > 0;"), times("return a * a;"), "error[contract.ensures]: 'result > 0' in f does not hold when result = 0");
+    found(two("requires a >= 0; ensures result >= 0;"), times("return a * b;"), "error[contract.ensures]");
+    found(two("ensures result == a;"), times("return a * b;"), "error[contract.ensures]");
+}
+
+TEST(ProductTest, TheSameProductIsTheSameValue) {
+    proved(two("ensures result == b * a;"), times("return a * b;"));
+    proved(two("ensures result == 0;"), times("let p = a * b; return a * b - p;"));
+    proved(two("ensures result == a * a - b * b;"), times("return (a + b) * (a - b);"));
+    // Also when one of the values turns out to be another one later.
+    proved(two("ensures result == 0;"), times("let p = a * b; if (a != b + 1) return 0; return p - b * b - b;"));
+    proved(two("ensures result == 0;"), times("let p = a * b; if (p != 6) return 0; return a * b - 6;"));
+}
+
+TEST(ProductTest, LeavesTheRestToRunTime) {
+    const string c = "import \"stdlib.h\"; ";
+    const string one = "spec func f(s: string) -> long { ensures result ";
+    const string code = c + "func f(s: string) -> long { let n: int = atoi(s); return n * n; }";
+    proved(one + ">= 0; }", code);
+    left_to_run_time(one + "> 3; }", code, "because it depends on the C function 'atoi'");
+}
+
+// As for sums, the result is a number without a limit, and where it may not fit is reported.
+TEST(ProductTest, MayNotFit) {
+    const string square = "func f(n: int) -> int { return n * n; }";
+    found("spec func f(n: int) -> int { ensures result >= 0; }", square,
+          "warning[overflow.range]: 'n * n' in f does not fit in int when n = 2147483647, so 'result >= 0' of f will be checked when the program runs");
+    proved("spec func f(n: int) -> int { requires n > -1000 && n < 1000; ensures result >= 0; }", square);
+    found("spec func f(n: long) -> long { ensures result >= 0; }", "func f(n: long) -> long { return n * n; }",
+          "warning[overflow.range]: 'n * n' in f does not fit in long when n = ");
+    EXPECT_EQ(run("spec func f(n: int) -> int { ensures result >= 0; }", square + "func main() { if (f(3) != 9) return 2; return f(50000); }"), 1);
 }
 
 // A variable whose address is taken has no known value, whatever is assigned to it.
@@ -443,7 +487,7 @@ TEST(ContractTest, RunTimeChecksKeepObjectsAlive) {
 class Node { var name: string; constructor(name: string) { this.name = name; } }
 trait Named { func pick(n: int, a: Node, b: Node) -> Node; }
 class Chooser { var last: Node?; constructor() { } }
-spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name != ""; } }
+spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name + "!" != "!"; } }
 )";
     const string code = R"(
 impl Named for Chooser { func pick(n: int, a: Node, b: Node) -> Node { this.last = a; if (n > 0) return Node(a.name + "!"); return b; } }
@@ -460,7 +504,7 @@ func main() {
     return total;
 }
 )";
-    left_to_run_time(spec, code, "multiplies");
+    left_to_run_time(spec, code, "strings");
     EXPECT_EQ(run(spec, code), 99);
 }
 
@@ -556,7 +600,7 @@ TEST(StructValueTest, MethodsOfClasses) {
                         "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; requires n < 100; requires p.x < 100; ensures result.x == p.x + n; } }\n";
     const string code = "struct P { var x: int; constructor(x: int) { this.x = x; } } class K { constructor() {} }\n";
     const string good = "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n); return q; } }\n";
-    left_to_run_time(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "result.x == p.x + n");
+    found(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "error[contract.ensures]: 'result.x == p.x + n'");
     proved(spec, code + good + "func main() -> int { let k = K(); let q = k.up(P(4), 1); return q.x; }");
     const string use = "import \"stdlib.h\"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi(\"";
     EXPECT_EQ(run(spec, code + good + use + "3\")); return q.x * 10 + p.x; }"), 74);

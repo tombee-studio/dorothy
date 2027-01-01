@@ -217,8 +217,9 @@ class Verifier {
     // `prover` for those whose answers are reported.
     const Prover &quick, &prover;
     bool helped = false, unaided = false; // whether `prover` changed how the code is followed, and must not
-    vector<Atom> atoms;
-    vector<Role> roles; // of the atoms
+    mutable vector<Atom> atoms;
+    mutable vector<Role> roles; // of the atoms
+    mutable map<vector<int>, int> products; // the atoms that are products, by factors
     map<string, long long> literals;
     long long objects = kNewObject;
     map<string, const Function *> functions;
@@ -280,10 +281,58 @@ class Verifier {
 
     // ----- Values -----
 
-    int new_atom(const string &tag, long long low, long long high) {
+    int new_atom(const string &tag, long long low, long long high) const {
         atoms.push_back({tag, low, high});
         roles.push_back({});
         return (int)atoms.size() - 1;
+    }
+    // The atom for the product of two atoms. The same product is the same atom.
+    int product_atom(int a, int b) const {
+        vector<int> factors;
+        for (int id : {a, b}) {
+            auto &more = atoms[id].factors;
+            if (more.empty()) factors.push_back(id); else factors.insert(factors.end(), more.begin(), more.end());
+        }
+        if (factors.size() > 4) throw TooComplex();
+        std::sort(factors.begin(), factors.end());
+        auto known = products.find(factors);
+        if (known != products.end()) return known->second;
+        const int id = new_atom("", kNoLow, kNoHigh);
+        for (int factor : factors) {
+            if (atoms[id].tag.empty()) atoms[id].tag = atoms[factor].tag;
+            roles[id].loop = roles[id].loop || roles[factor].loop;
+        }
+        atoms[id].factors = factors;
+        return products[factors] = id;
+    }
+    // Multiplies as if there were no limit. Returns false if that is too complex.
+    bool multiply(const Lin &x, const Lin &y, Lin &out) const {
+        if (x.terms.size() * y.terms.size() > 16) return false;
+        try {
+            Lin rest = x;
+            rest.constant = 0;
+            out = combine(scaled(y, x.constant), rest, y.constant);
+            for (auto &a : x.terms)
+                for (auto &b : y.terms) out = combine(out, scaled(atom(product_atom(a.first, b.first)), a.second), b.second);
+            return true;
+        } catch (const TooComplex &) { return false; }
+    }
+    bool is_product(int id) const { return !atoms[id].factors.empty(); }
+    // Writes the value instead of the atom, also inside of products.
+    Lin rewritten(const Lin &l, int id, const Lin &value) const {
+        Lin out = replaced(l, id, value);
+        for (auto &term : l.terms) {
+            const auto factors = atoms[term.first].factors;
+            if (std::find(factors.begin(), factors.end(), id) == factors.end()) continue;
+            Lin product = number(1), next;
+            bool possible = true;
+            for (int factor : factors) {
+                possible = possible && multiply(product, factor == id ? value : atom(factor), next);
+                product = next;
+            }
+            try { if (possible) out = replaced(out, term.first, product); } catch (const TooComplex &) {} // it is still true
+        }
+        return out;
     }
     Value unknown(VarType base, const string &type, bool nullable, const string &tag, const TypeInfo &info = {}) {
         Value v;
@@ -326,26 +375,27 @@ class Verifier {
     bool possible(const State &s, const Lin &about) const {
         auto c = condition(s);
         c.subject = atoms_in(about);
+        c.wants_example = false;
         return quick.prove(c).kind != Verdict::PROVED;
     }
-    static void substitute(State &s, int id, const Lin &value) {
-        auto change = [&](Value &v) { v.e = replaced(v.e, id, value); };
+    void substitute(State &s, int id, const Lin &value) const {
+        auto change = [&](Value &v) { v.e = rewritten(v.e, id, value); };
         for (auto &v : s.vars) change(v.second);
         for (auto &v : s.entry) change(v.second);
         change(s.result);
         map<Slot, Value> heap;
         for (auto &entry : s.heap) {
             Slot slot = entry.first;
-            slot.object = replaced(slot.object, id, value);
+            slot.object = rewritten(slot.object, id, value);
             change(entry.second);
             heap[slot] = entry.second;
         }
         s.heap = heap;
         std::set<Lin> valid;
-        for (auto &l : s.valid) valid.insert(replaced(l, id, value));
+        for (auto &l : s.valid) valid.insert(rewritten(l, id, value));
         s.valid = valid;
-        for (auto &l : s.le) l = replaced(l, id, value);
-        for (auto &l : s.ne) l = replaced(l, id, value);
+        for (auto &l : s.le) l = rewritten(l, id, value);
+        for (auto &l : s.ne) l = rewritten(l, id, value);
     }
     // These return false when the state becomes impossible.
     bool assume_le(State &s, const Lin &l) const {
@@ -373,8 +423,12 @@ class Verifier {
                 return assume_le(s, scaled(l, -1));
             }
         int chosen = -1;
-        for (auto &term : l.terms) // prefer to get rid of what is not known
-            if (std::abs(term.second) == 1 && (chosen < 0 || atoms[chosen].tag.empty())) chosen = term.first;
+        std::set<int> inside; // factors, which cannot be written as something with themselves
+        for (auto &term : l.terms) inside.insert(atoms[term.first].factors.begin(), atoms[term.first].factors.end());
+        for (bool product : {false, true}) // prefer to get rid of what is not known
+            for (auto &term : l.terms)
+                if (chosen < 0 || (is_product(chosen) == product && atoms[chosen].tag.empty()))
+                    if (std::abs(term.second) == 1 && is_product(term.first) == product && !inside.count(term.first)) chosen = term.first;
         if (chosen < 0) {
             s.le.push_back(l);
             return assume_le(s, scaled(l, -1));
@@ -398,6 +452,7 @@ class Verifier {
         if (l.is_constant()) return l.constant <= 0;
         auto c = condition(s); // only a question, which does not depend on State::overflow
         c.against.le.push_back(combine(number(1), l, -1));
+        c.wants_example = false;
         return quick.prove(c).kind == Verdict::PROVED;
     }
     bool always_zero(const State &s, const Lin &l) const { return always_le(s, l) && always_le(s, scaled(l, -1)); }
@@ -1082,10 +1137,15 @@ class Verifier {
     // An atom with the limits of value / divisor, where the divisor is positive.
     int quotient_atom(const string &tag, const Lin &value, long long divisor) {
         Wide low = value.constant, high = value.constant;
+        bool limited = true;
         for (auto &term : value.terms) {
-            const Wide a = term.second * atoms[term.first].lowest(), b = term.second * atoms[term.first].highest();
+            auto limits = [&](int id) { return Limits{atoms[id].lowest(), atoms[id].highest()}; };
+            const Limits known = is_product(term.first) ? limits_of(atoms[term.first].factors, limits) : limits(term.first);
+            limited = limited && known.low > -kUnlimited && known.high < kUnlimited;
+            const Wide a = term.second * known.low, b = term.second * known.high;
             low += std::min(a, b); high += std::max(a, b);
         }
+        if (!limited) { low = LLONG_MIN; high = LLONG_MAX; }
         low /= divisor; high /= divisor;
         const int id = new_atom(tag, kNoLow, kNoHigh);
         atoms[id].least = (long long)std::max<Wide>(low, LLONG_MIN);
@@ -1108,6 +1168,8 @@ class Verifier {
                 auto v = arithmetic(s, a, b, x.is_constant() ? scaled(y, x.constant) : scaled(x, y.constant), e);
                 return out.push_back({s, v});
             }
+            Lin product;
+            if (multiply(x, y, product)) { auto v = arithmetic(s, a, b, product, e); return out.push_back({s, v}); }
             return out.push_back({s, unknown(VarType::LONG, "", true, "it multiplies two values that are not constant")});
         }
         bool remainder = dynamic_cast<const ModExp *>(e);
@@ -1443,10 +1505,18 @@ class Verifier {
     // ----- Obligations -----
 
     // The number in a counterexample, or "" when it does not fit in a `long`.
-    static string number_in(const Value &v, const Model &model) {
-        try { return to_string(value_in(v.e, model)); } catch (const TooComplex &) { return ""; }
+    string number_in(const Value &v, const Model &model) const {
+        try {
+            Lin e = v.e;
+            for (auto &term : v.e.terms) {
+                Lin product = number(1);
+                for (int factor : atoms[term.first].factors) product = scaled(product, value_in(atom(factor), model));
+                if (is_product(term.first)) e = replaced(e, term.first, product);
+            }
+            return to_string(value_in(e, model));
+        } catch (const TooComplex &) { return ""; }
     }
-    static string shown(const Value &v, const Model &model) {
+    string shown(const Value &v, const Model &model) {
         const string n = number_in(v, model);
         if (!is_reference(v.base)) return n;
         return n == "0" ? "null" : "";
@@ -2243,7 +2313,7 @@ class Verifier {
                 bool useful = false, old = false;
                 for (auto &term : l.terms) {
                     useful = useful || (roles[term.first].loop && std::abs(term.second) == 1);
-                    old = old || s.replaced_.count(term.first);
+                    old = old || s.replaced_.count(term.first) || is_product(term.first);
                 }
                 if (useful && !old) { found = l; break; }
             }
