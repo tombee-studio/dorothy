@@ -612,6 +612,25 @@ spec class Order {
 
 It reports states that cannot be reached or cannot end (`flow.unreachable`, `flow.dead_end`), a contract that allows a transition outside the flow (`flow.transition`), and a transition that no operation takes (`flow.missing`). When a contract does not say enough, it gives a `flow.unproved` warning instead. Code outside contracts writes a state as `OrderFlow.Paid`. `dorothy graph <file> --flow OrderFlow` prints the flow as a Mermaid state diagram. See [example/spec_demo/order.spec.dorothy](example/spec_demo/order.spec.dorothy) and the [specification](docs/spec/spec-flow.md) (in Japanese).
 
+`spec relation` describes data that spans several types: how many objects belong together, and which properties are unique.
+
+```dorothy
+// shop.spec.dorothy
+spec relation ShopData {
+    Customer 1 -> 0..* Order;   // an order has one customer, who can have any number of orders
+    Order 1 -> 1..* OrderItem;
+    invariant unique Customer.email in Shop.customers;
+}
+
+spec class Order {
+    var customer: Customer;
+    var items: OrderItem[];
+    invariant this.items.length >= 1;
+}
+```
+
+The compiler finds the properties that hold the references and compares their types, invariants and contracts with the relations, even before they are implemented. It reports a design that breaks a relation (`relation.null`, `relation.count`, `relation.unique`), a relation that no property stands for (`relation.missing`), and, as a `relation.unproved` warning, what the specs do not prove. When several properties fit, write `by Order.customer` after the relation. `dorothy graph <file> --relation ShopData` prints a Mermaid ER diagram. See [example/spec_demo/shop.spec.dorothy](example/spec_demo/shop.spec.dorothy) and the [specification](docs/spec/spec-relation.md) (in Japanese).
+
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
 ### Style Rules (`dorothy lint`)

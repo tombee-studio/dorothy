@@ -1,0 +1,67 @@
+import "stdio.h";
+import "shop.spec.dorothy";
+
+class Customer {
+    var email: string;
+    constructor(email: string) { this.email = email; }
+}
+
+class Product {
+    var price: int;
+    constructor(price: int) { this.price = price; }
+}
+
+impl Product {
+    func changePrice(price: int) { this.price = price; }
+}
+
+class OrderItem {
+    var product: Product;
+    var price: int;
+    constructor(product: Product) { this.product = product; this.price = product.price; }
+}
+
+class Order {
+    var customer: Customer;
+    var items: OrderItem[];
+    var payment: Payment?;
+    constructor(customer: Customer, product: Product) {
+        this.customer = customer;
+        this.items = [];
+        this.items.push(OrderItem(product));
+        this.payment = null;
+    }
+}
+
+impl Order {
+    func add(product: Product) { this.items.push(OrderItem(product)); }
+    func reduce() {
+        let first: OrderItem = this.items[0];
+        this.items = [];
+        this.items.push(first);
+    }
+    func pay(payment: Payment) { this.payment = payment; }
+}
+
+class Payment {
+    var amount: int;
+    constructor(amount: int) { this.amount = amount; }
+}
+
+class Shop {
+    var customers: Customer[];
+    var products: Product[];
+    constructor() { this.customers = []; this.products = []; }
+}
+
+impl Shop {
+    func register(customer: Customer) { this.customers.push(customer); }
+    func sell(product: Product) { this.products.push(product); }
+    func discontinue(product: Product) { this.products.remove(product); }
+}
+
+func main() {
+    let order: Order = Order(Customer("a@example.com"), Product(120));
+    printf("items: %ld\n", order.items.length);
+    return 0;
+}

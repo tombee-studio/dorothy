@@ -8,6 +8,7 @@
 #include "./ast.hpp"
 #include "./contract.hpp"
 #include "./flow.hpp"
+#include "./relation.hpp"
 #include "./settings.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
@@ -53,6 +54,7 @@ class Parser {
   vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
   vector<SpecDef> _specs;
   vector<FlowDef> _flows;
+  vector<RelationDef> _relations;
   SpecFieldTypes _spec_fields; // only filled in when there is a flow
   vector<Diagnostic> _warnings;
   SettingsFinder _settings;
@@ -95,6 +97,7 @@ public:
   // The specs of a program, without checking that the program follows them.
   const vector<SpecDef> &parse_specs(const string &filepath);
   const vector<FlowDef> &getFlows() const { return _flows; }
+  const vector<RelationDef> &getRelations() const { return _relations; }
   const map<string, StructDefInfo> &getStructDefs() const {
     return _struct_defs;
   }
@@ -157,6 +160,9 @@ private:
   TypeInfo clause_variable_type(const string &name) const;
   void collect_spec_fields();
   vector<Diagnostic> check_flow_specs();
+  vector<FlowOperation> spec_operations();
+  // relation.cpp
+  void parse_relation(const vector<Token> &);
   // contract.cpp
   SpecClause take_clause(vector<Token> &, const ClauseScope &);
   Expression *parse_clause(const SpecClause &, ClauseScope &);

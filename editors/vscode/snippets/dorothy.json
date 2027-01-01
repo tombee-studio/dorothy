@@ -245,6 +245,20 @@
     ],
     "description": "Specify the states and transitions of a process (.spec.dorothy)"
   },
+  "Spec of Relations": {
+    "prefix": "spec-relation",
+    "body": [
+      "spec relation ${1:RelationName} {",
+      "\t${2:Customer} ${3:1} -> ${4:0..*} ${5:Order};${0}",
+      "}"
+    ],
+    "description": "Specify how many objects of two types belong together (.spec.dorothy)"
+  },
+  "Unique Property": {
+    "prefix": "unique",
+    "body": ["invariant unique ${1:Type}.${2:property} in ${3:Type}.${4:array};"],
+    "description": "A property that is different in every object of a set (spec relation)"
+  },
   "Stereotype": {
     "prefix": "stereotype",
     "body": [

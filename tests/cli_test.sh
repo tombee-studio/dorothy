@@ -43,6 +43,8 @@ echo 'spec struct S { var n: int; } spec struct T { var n: int; }' >"$tmp/s.spec
 echo 'import "s.spec.dorothy"; func main() { return 0; }' >"$tmp/s.dorothy"
 echo 'spec flow F { initial A; A -> B; terminal B; }' >"$tmp/flow.spec.dorothy"
 echo 'import "flow.spec.dorothy"; func main() { return 0; }' >"$tmp/flow.dorothy"
+echo 'spec relation R { S 1 -> 0..1 T; } spec struct S { var t: T?; } spec struct T { var n: int; }' >"$tmp/relation.spec.dorothy"
+echo 'import "relation.spec.dorothy"; func main() { return 0; }' >"$tmp/relation.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -51,7 +53,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus' '--flow'; do
+                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -108,6 +110,11 @@ expect 1 '' '--flow requires the name' graph "$s" --flow
 expect 1 '' '--flow can only be used once' graph --flow F --flow F "$tmp/flow.dorothy"
 expect 1 '' 'cannot be used together' graph --flow F --focus S "$s"
 expect 1 '' "'X' is not a flow" graph --flow X "$tmp/flow.dorothy"
+expect 1 '' '--relation requires the name' graph "$s" --relation
+expect 1 '' '--relation can only be used once' graph --relation R --relation R "$tmp/relation.dorothy"
+expect 1 '' 'cannot be used together' graph --relation R --focus S "$tmp/relation.dorothy"
+expect 1 '' 'cannot be used together' graph --relation R --flow F "$tmp/relation.dorothy"
+expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do
@@ -128,6 +135,7 @@ expect 0 'flowchart' '' graph "$s"
 expect 0 'flowchart' '' graph --focus S "$s" --focus T
 expect 0 'stateDiagram-v2' '' graph --flow F "$tmp/flow.dorothy"
 expect 0 'flow.unused' '0 errors' check "$tmp/flow.dorothy"
+expect 0 'erDiagram' '' graph --relation R "$tmp/relation.dorothy"
 
 expect 0 '' '0 errors, 0 warnings' lint "$a"
 expect 0 'style.dorothy:1:19: warning[lint.naming]:' '0 errors, 1 warning' lint "$style"
