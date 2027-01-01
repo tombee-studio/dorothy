@@ -1,0 +1,77 @@
+// The design of errors and warnings. See #307.
+
+spec class Diagnostic {
+    var severity: string;
+    var location: string;
+    var code: string;
+    var message: string;
+
+    uses only none;
+    exposes only text;
+
+    func text() -> string { writes none; }
+
+    example "an error has a position and a code" {
+        let found: Diagnostic = Diagnostic("error", "a.dorothy:3:7", "spec.kind", "wrong");
+        expect found.text() == "a.dorothy:3:7: error[spec.kind]: wrong";
+    }
+    example "a syntax error has no code" {
+        expect Diagnostic("error", "a.dorothy:3:7", "", "wrong").text() == "a.dorothy:3:7: wrong";
+        expect Diagnostic("error", "", "", "wrong").text() == "wrong";
+    }
+    example "something unimplemented is not an error" {
+        let found: Diagnostic = Diagnostic("unimplemented", "1:2", "unimplemented", "no body");
+        expect found.text() == "1:2: unimplemented: no body";
+    }
+}
+
+// The only part that ends the program because of an error in the source.
+spec class Diagnostics {
+    var found: Array<Diagnostic>;
+
+    uses only {
+        Diagnostic
+        printError
+        exit
+    }
+    exposes only {
+        add
+        text
+        fail
+        failIfAny
+    }
+
+    func add(severity: string, location: string, code: string, message: string);
+    func text() -> string { writes none; }
+    func fail(location: string, code: string, message: string) { writes none; }
+    func failIfAny() { writes none; }
+
+    example "nothing ends without an error" {
+        let errors: Diagnostics = Diagnostics();
+        errors.failIfAny();
+        expect errors.text() == "";
+    }
+    example "errors are shown in the order in which they were found" {
+        let errors: Diagnostics = Diagnostics();
+        errors.add("error", "2:1", "", "second line");
+        errors.add("error", "1:1", "", "first line");
+        expect errors.found.length == 2;
+        expect errors.text() == "2:1: second line\n1:1: first line";
+    }
+}
+
+spec func locationOf(file: string, line: int, column: int) -> string;
+spec func printError(text: string) {
+    uses only {
+        rest
+        fflush
+        strlen
+        write
+    }
+}
+
+example "a location can have no file" {
+    expect locationOf("a.dorothy", 3, 7) == "a.dorothy:3:7";
+    expect locationOf("", 3, 7) == "3:7";
+    expect locationOf("a.dorothy", 0, 0) == "";
+}

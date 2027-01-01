@@ -1,0 +1,90 @@
+// Bytes that grow at the end, for the compiler written in Dorothy. Long texts such as LLVM IR
+// are written here, because each + on a string copies the whole string again.
+//
+//     let out: Buffer = Buffer();
+//     out.add("ret i64 ");
+//     out.add(fromLong(7));
+//     out.text();     // "ret i64 7"
+//     out.release();  // otherwise the memory stays until the program ends
+//
+// A buffer can hold the byte 0, which a string cannot: text() stops there, but length counts
+// every byte. To add another buffer, use addBytes(other.bytes, other.length).
+import "stdlib.h";
+import "string.h";
+import "text.dorothy";
+import "buffer.spec.dorothy";
+
+class Buffer {
+    var length: long;
+    // For C functions. There is always a 0 after the last byte. Adding can move the bytes.
+    var bytes: pointer<char>;
+    var capacity: long;
+
+    constructor() {
+        this.length = 0; this.capacity = 64; this.bytes = calloc(64, 1);
+        if (this.bytes == null) { outOfMemory(); }
+    }
+}
+
+impl Buffer {
+    func add(text: string) {
+        let count: long = strlen(text);
+        this.reserve(count);
+        // With the 0 at the end of the text.
+        if (this.bytes != null) { memcpy(this.bytes + this.length, text, count + 1); }
+        this.length = this.length + count;
+    }
+    // The byte is 0 to 255.
+    func addByte(byte: int) {
+        this.reserve(1);
+        var bytes: pointer<char> = this.bytes;
+        if (bytes == null) { return 0; }
+        bytes[this.length] = byte;
+        this.length = this.length + 1;
+        bytes[this.length] = 0;
+    }
+    func addBytes(from: pointer<char>, count: long) {
+        this.reserve(count);
+        var bytes: pointer<char> = this.bytes;
+        if (bytes == null) { return 0; }
+        memcpy(bytes + this.length, from, count);
+        this.length = this.length + count;
+        bytes[this.length] = 0;
+    }
+    // 0 to 255, like text[i] of a string. 0 outside the buffer.
+    func at(i: long) -> int {
+        if (this.bytes == null || i < 0 || i >= this.length) { return 0; }
+        let byte: int = this.bytes[i];
+        if (byte < 0) { return byte + 256; }
+        return byte;
+    }
+    func text() -> string {
+        if (this.bytes == null) { return ""; }
+        return "" + this.bytes;
+    }
+    // Keeps the memory for the next text.
+    func clear() {
+        this.length = 0;
+        this.reserve(0);
+        if (this.bytes != null) { this.bytes[0] = 0; }
+    }
+    // Frees the memory. The buffer is empty after this and can be used again.
+    func release() {
+        free(this.bytes);
+        this.length = 0; this.bytes = null; this.capacity = 0;
+    }
+
+    // --- Internal ---
+
+    // Makes room for count more bytes and the 0 after them.
+    func reserve(count: long) {
+        let needed: long = this.length + count + 1;
+        if (needed <= this.capacity) { return 0; }
+        // At least twice as much, so that adding n bytes copies less than 2n.
+        this.capacity = this.capacity * 2;
+        if (this.capacity < needed) { this.capacity = needed; }
+        if (this.capacity < 64) { this.capacity = 64; }
+        this.bytes = realloc(this.bytes, this.capacity);
+        if (this.bytes == null) { outOfMemory(); }
+    }
+}
