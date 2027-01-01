@@ -1262,7 +1262,7 @@ dorothy/
 ├── include/    # Headers (lexer, parser, AST, codegen, typechecker)
 ├── src/        # Implementation (lexer, parser, AST, VM, LLVM codegen, typechecker)
 ├── example/    # Example programs (Breakout, Glinda demo, etc.)
-├── tests/      # Unit & integration tests (Google Test)
+├── tests/      # Tests of the language (tests/language/) and of the parts of the compiler (Google Test)
 ├── Lib/        # Built static library
 ├── obj/        # Object files
 └── dist/       # Built binary

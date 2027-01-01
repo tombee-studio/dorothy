@@ -1,0 +1,1217 @@
+### Numeric types, and how their values are converted.
+### docs/spec/language-tests.md describes this form.
+
+### #295: a number that is known when the program is compiled must fit where it is stored.
+=== known numbers must fit
+struct S { var i: int; }
+class B { var i: int; var c: char; constructor(i: int) { this.i = i; this.c = 1; } }
+impl B { func set(c: char) { this.c = c; } }
+func g(n: int) -> int { return n; }
+func wide(n: long) -> long { return n; }
+func all(a: int[]) -> int { return a[0]; }
+func main() -> int {
+    var b = B(1);
+    var s = S();
+    var n = [1, 2];
+    var m = [[1]];
+    var x: int = 1;
+    var l = 1;
+    var c: char = 1;
+    var p = &x;
+    var f: int[2] = {1};
+    @
+    return 0;
+}
+--- @ let y: int = 5000000000;
+--- error
+17:5: error[integer.range]: 5000000000 cannot be used as variable 'y', because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ x = 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ x = -2147483649;
+--- error
+17:5: error[integer.range]: -2147483649 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ x = 65536 * 65536;
+--- error
+17:5: error[integer.range]: 4294967296 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ x = 5000000000 / -1;
+--- error
+17:5: error[integer.range]: -5000000000 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ x = 5000000001 % 5000000000 + 2147483647;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ g(2147483648);
+--- @ x = g(2147483648);
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as argument 'n' to g, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ B(2147483648);
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as argument 'i' to B, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ b.set(128);
+--- error
+17:5: error[integer.range]: 128 cannot be used as argument 'c' to set, because a char holds numbers from -128 to 127 (in main)
+--- @ return 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as return value, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ b.i = 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ b.c = -129;
+--- error
+17:5: error[integer.range]: -129 cannot be used as assignment target, because a char holds numbers from -128 to 127 (in main)
+--- @ s = S(i=2147483648);
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as field 'i' of S, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ s.i = 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ n[0] = 2147483648;
+--- @ n.push(2147483648);
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as array element, because an int holds numbers from -2147483648 to 2147483647; declare the type of the variable, as in 'var n: long[] = ...' (in main)
+--- @ n.remove(2147483648);
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as argument to remove, because an int holds numbers from -2147483648 to 2147483647; declare the type of the variable, as in 'var n: long[] = ...' (in main)
+--- @ let y: int[] = [1, 2147483648];
+--- @ let y: int[][] = [[1], [2147483648]];
+--- @ m.push([2147483648]);
+--- @ all([2147483648]);
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as array literal element, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ var y: int[2] = {1, 2147483648};
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as fixed array element, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ f[1] = 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as array element, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ *p = 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ p[0] = 2147483648;
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as array element, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ for (x = 2147483648; x < 3; x = x + 1) { }
+--- error
+17:5: error[integer.range]: 2147483648 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ c = 200;
+--- error
+17:5: error[integer.range]: 200 cannot be used as assignment target, because a char holds numbers from -128 to 127 (in main)
+--- @ let y: char[] = [128];
+--- error
+17:5: error[integer.range]: 128 cannot be used as array literal element, because a char holds numbers from -128 to 127 (in main)
+--- @ let y: long = 9223372036854775807 + 1;
+--- error
+17:5: error[integer.range]: 9223372036854775808 cannot be used as variable 'y', because a long holds numbers from -9223372036854775808 to 9223372036854775807 (in main)
+--- @ let y = 9223372036854775807 * 9223372036854775807;
+--- error
+17:5: error[integer.range]: 85070591730234615847396907784232501249 cannot be used as variable 'y', because a long holds numbers from -9223372036854775808 to 9223372036854775807 (in main)
+--- @ wide(-9223372036854775807 - 2);
+--- error
+17:5: error[integer.range]: -9223372036854775809 cannot be used as argument 'n' to wide, because a long holds numbers from -9223372036854775808 to 9223372036854775807 (in main)
+--- @ x = 9223372036854775807 * 4 / 4;
+--- error
+17:5: error[integer.range]: 36893488147419103228 cannot be used as assignment target, because an int holds numbers from -2147483648 to 2147483647 (in main)
+--- @ var y: int[] = []; y.push(2147483648);
+--- error
+17:24: error[integer.range]: 2147483648 cannot be used as array element, because an int holds numbers from -2147483648 to 2147483647 (in main)
+
+=== numbers at the limits and values of the program (1)
+struct S { var i: int; }
+class B { var i: int; var c: char; constructor(i: int) { this.i = i; this.c = 1; } }
+impl B { func set(c: char) { this.c = c; } }
+func g(n: int) -> int { return n; }
+func wide(n: long) -> long { return n; }
+func all(a: int[]) -> int { return a[0]; }
+func main() -> int {
+    var b = B(1);
+    var s = S();
+    var n = [1, 2];
+    var m = [[1]];
+    var x: int = 1;
+    var l = 1;
+    var c: char = 1;
+    var p = &x;
+    var f: int[2] = {1};
+    @
+    return 0;
+}
+--- @ x = 2147483647; x = -2147483648; c = 127; c = -128;
+--- @ x = 5000000000 - 4999999999;
+--- exit 0
+--- @ x = 7 / 0;
+--- exit 1
+--- output
+ArithmeticException: division by zero
+--- @ l = 5000000000; let y: long[] = [5000000000];
+--- @ l = 9223372036854775807; l = -9223372036854775807 - 1;
+--- @ l = 9223372036854775807 + 1 - 1;
+--- @ var d: double = 5000000000; var r: float = 5000000000;
+--- @ wide(5000000000);
+--- exit 0
+--- @ if (x == 5000000000 || g(1) < 5000000000) { return 1; }
+--- exit 1
+--- @ l = 5000000000; x = l; g(l); n.push(l); c = x;
+--- @ x = l * 5000000000;
+--- exit 0
+
+=== numbers at the limits and values of the program (2)
+func f() { return 5000000000; }
+func main() { return f(); }
+
+=== numbers at the limits and values of the program (3)
+import "stdlib.h";
+func main() -> int {
+    labs(5000000000);
+    return 0;
+}
+
+=== numbers at the limits and values of the program (4)
+func g(n: int) -> int { return n; }
+func back() -> int { var l = 4294967301; return l; }
+func main() -> int {
+    var l = 4294967301;
+    var x: int = l;
+    if (x != 5 || g(l) != 5 || back() != 5) { return 1; }
+    x = l + 1;
+    if (x != 6) { return 2; }
+    var c: char = l + 123;
+    if (c != -128) { return 3; }
+    return 42;
+}
+--- exit 42
+--- vm
+
+### The bytes of a text are numbers from -128 to 127 in a `char`.
+=== text in an array of characters
+func main() -> int {
+    @
+    return 42;
+}
+--- @ var s: char[4] = "é"; if (s[0] != -61 || s[1] != -87 || s[2] != 0) { return 1; }
+--- @ var s: int[3] = "é"; if (s[0] != 195 || s[1] != 169 || s[2] != 0) { return 1; }
+--- exit 42
+--- vm
+
+### #239: integers and real numbers are converted into each other
+=== integers become real
+func main() -> int {
+    @
+    return 42;
+}
+--- @T float double
+--- @ var x: @T = 1; if (x != 1.0) { return 1; }
+--- @ var x: @T; x = 1; if (x != 1.0) { return 1; }
+--- @ var x: @T = 8.0; if (x + 1 != 9.0) { return 1; }
+--- @ var x: @T = 8.0; if (x != 8) { return 1; }
+--- @ var xs: @T[2] = {1, 2}; if (xs[0] != 1.0) { return 1; } if (xs[1] != 2.0) { return 2; }
+--- @ var xs: @T[2]; xs[0] = 1; if (xs[0] != 1.0) { return 1; }
+--- @ var n: int = -3; var x: @T = n; if (x != -3.0) { return 1; } x = n * 2; if (x != -6.0) { return 2; }
+--- @ var x: @T = 1.5; var p: pointer<@T> = &x; *p = 3; if (x != 3.0) { return 1; } if (*p + 1 != 4.0) { return 2; }
+--- exit 42
+--- vm
+
+=== real numbers lose their fraction in integers (1)
+func main() -> int {
+    var x: @T = 2.75;
+    var n: @U = x;
+    if (n != 2) { return 1; }
+    n = 7.5;
+    if (n != 7) { return 2; }
+    var xs: @U[2] = {x, 5.9};
+    if (xs[0] != 2) { return 3; }
+    if (xs[1] != 5) { return 4; }
+    xs[0] = x + 1;
+    if (xs[0] != 3) { return 5; }
+    return 42;
+}
+--- @T float double
+--- @U char int long
+--- exit 42
+--- vm
+
+=== real numbers lose their fraction in integers (2)
+func main() -> int {
+    var n: int = -2.75;
+    if (n != -2) { return 1; }
+    return 42;
+}
+--- exit 42
+--- vm
+
+=== mixed operators
+func main() -> int {
+    var x: @T = 7.5;
+    var n: int = 3;
+    if (x + n != 10.5) { return 1; }
+    if (n + x != 10.5) { return 2; }
+    if (x - n != 4.5) { return 3; }
+    if (n - x != -4.5) { return 4; }
+    if (x * n != 22.5) { return 5; }
+    if (n * x != 22.5) { return 6; }
+    if (x / n != 2.5) { return 7; }
+    if (n / (x + 4 + 0.5) != 0.25) { return 8; }
+    if (n / 2 + x != 8.5) { return 9; }
+    if (x < n) { return 10; }
+    if (x <= n) { return 11; }
+    if (n > x) { return 12; }
+    if (n >= x) { return 13; }
+    if (x == 7) { return 14; }
+    if (-x > -n) { return 15; }
+    if (-n <= -x) { return 16; }
+    if (n != 3.0) { return 17; }
+    if (n < x && x > n && n <= 3.0 && 3.0 >= n && n == 3.0) { return 42; }
+    return 18;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== an inferred variable keeps the type of its value
+func main() -> int {
+    var x: @T = 1.5;
+    var y = x;
+    var z = y + 1;
+    var i = 2;
+    y = 4;
+    if (z != 2.5) { return 1; }
+    if (y != 4.0) { return 2; }
+    i = z;
+    if (i != 2) { return 3; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== fields
+struct In { var v: @T; var n: int; }
+struct Out { var a: int; var i: In; }
+struct P { var v: @T; constructor(x: @T, n: int) { this.v = x + n; } }
+func main() -> int {
+    var o = Out();
+    o.a = 3.5;
+    o.i.v = 2;
+    o.i.n = o.i.v + 0.5;
+    if (o.a != 3) { return 1; }
+    if (o.i.v != 2.0) { return 2; }
+    if (o.i.v + 1 != 3.0) { return 3; }
+    if (o.i.n != 2) { return 4; }
+    var p = P(2, 3.5);
+    if (p.v != 5.0) { return 5; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== arguments and return values
+func real(x: @T) -> @T { return x; }
+func whole(a: int, x: @T, b: int) -> int {
+    if (x != 2.0) { return 0; }
+    return a * 10 + b;
+}
+func one() -> @T { return 1; }
+func cut() { return 1.5; }
+func down(x: @T) -> @T {
+    if (x < 1) { return x; }
+    return down(x - 1);
+}
+func main() -> int {
+    if (real(1) != 1.0) { return 1; }
+    if (whole(3.7, 2, 4.9) != 34) { return 2; }
+    if (one() != 1.0) { return 3; }
+    var x: @T = real(2.5);
+    if (x != 2.5) { return 4; }
+    var y = real(x) + 1;
+    if (y != 3.5) { return 5; }
+    x = cut();
+    if (x != 1.0) { return 6; }
+    if (down(3) != 0.0) { return 7; }
+    if (down(2.5) != 0.5) { return 8; }
+    var xs: @T[1] = {42.5};
+    return xs[0];
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== a constructor sees the types of functions
+func half() -> @T { return 0.5; }
+struct P { var v: @T; constructor() { this.v = half() + 1; } }
+func main() -> int {
+    var p = P();
+    if (p.v != 1.5) { return 1; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+### #249: an integer literal keeps all of its digits
+=== integer literals
+func main() -> int { @ }
+--- @ var x: int = 99999; if (x == 99998 + 1) { return 42; } return 1;
+--- @ var x: int = 100000; if (x == 99999 + 1) { return 42; } return 1;
+--- @ var x: int = 2147483647; if (x / 65536 != 32767) { return 1; } if (x % 65536 != 65535) { return 2; } return 42;
+--- @ var x: int = -2147483647; if (x / 65536 != -32767) { return 1; } if (x % 65536 != -65535) { return 2; } return 42;
+--- exit 42
+--- vm
+
+### #250: the remainder of real numbers
+=== remainder of real numbers
+func main() -> int {
+    var x: @T = 7.0;
+    var y: @T = 4.0;
+    var n: int = 4;
+    var z: @T = x % y;
+    if (z != 3.0) { return 1; }
+    if (x % n != 3.0) { return 2; }
+    if (n % (x - 4.5) != 1.5) { return 3; }
+    x = -7.5;
+    if (x % 2 != -1.5) { return 4; }
+    if (7.5 % -2.0 != 1.5) { return 5; }
+    n = x % y;
+    if (n != -3) { return 6; }
+    if (1 + x % 2 * 2 != -2.0) { return 7; }
+    if (7 % 4 != 3) { return 8; }
+    var r = x % y;
+    if (r != -3.5) { return 9; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+### #251: a real number is a condition
+=== real conditions (1)
+func main() -> int {
+    var zero: @T = 0.0;
+    var half: @T = 0.5;
+    var n: int = 0;
+    @
+    if (x) { return 1; }
+    if (x) { return 2; } else { n = n + 1; }
+    while (x) { return 3; }
+    for (n = 1; x; n = n + 1) { return 4; }
+    if (!x) { n = n + 1; }
+    if (x || zero) { return 5; }
+    if (half && x) { return 6; }
+    if (half) { n = n + 1; }
+    if (-half) { n = n + 1; }
+    if (0.25) { n = n + 1; }
+    if (n != 5) { return 7; }
+    return 42;
+}
+--- @T float double
+--- @ var x: @T = 0.0;
+--- @ var x: @T = -zero;
+--- @ var x: @T = 0.0 * -1.0;
+--- @ var x: @T = half - 0.5;
+--- exit 42
+--- vm
+
+=== real conditions (2)
+func less(x: @T) -> @T { return x - 1; }
+struct P { var v: @T; }
+func main() -> int {
+    var x: @T = 2.0;
+    var n: int = 0;
+    while (x) { x = x - 1.0; n = n + 1; }
+    for (x = 3.0; x; x = x - 1.5) { n = n + 1; }
+    if (n != 4) { return 1; }
+    if (less(1.0)) { return 2; }
+    if (less(1.5)) { n = 0; }
+    if (n) { return 3; }
+    var p = P();
+    if (p.v) { return 4; }
+    p.v = 0.5;
+    if (!p.v) { return 5; }
+    var xs: @T[2] = {0.0, 0.5};
+    if (xs[0]) { return 6; }
+    if (xs[1]) { return 42; }
+    return 7;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+### #252: the value of an assignment is the value that the left side has then
+=== chained assignments (1)
+func main() -> int {
+    var x: double;
+    var y: double;
+    @
+    if (y == 1.0) { return 42; }
+    return 1;
+}
+--- @ y = x = 1;
+--- @ y = x = 1.0;
+--- exit 42
+--- vm
+
+=== chained assignments (2)
+func id(x: @T) -> @T { return x; }
+struct P { var n: int; var v: @T; }
+func main() -> int {
+    var i: int;
+    var j: long;
+    var x: @T;
+    var y: @T;
+    i = x = 2;
+    if (i != 2 || x != 2.0) { return 1; }
+    x = i = 2.5;
+    if (i != 2 || x != 2.0) { return 2; }
+    y = i = x = 7.75;
+    if (x != 7.75 || i != 7 || y != 7.0) { return 3; }
+    j = y = i = 3.5;
+    if (j != 3 || y != 3.0) { return 4; }
+    if ((x = 3) / 2 != 1.5) { return 5; }
+    if ((i = 3.5) / 2 != 1) { return 6; }
+    if (id(i = 4.5) != 4.0) { return 7; }
+    var p = P();
+    p.v = p.n = 1.5;
+    if (p.v != 1.0) { return 8; }
+    p.n = p.v = 2;
+    if (p.n != 2 || p.v != 2.0) { return 9; }
+    var xs: @T[2];
+    var ns: int[2];
+    xs[0] = ns[1] = 5.5;
+    if (xs[0] != 5.0) { return 10; }
+    ns[0] = xs[1] = 6;
+    if (ns[0] != 6 || xs[1] != 6.0) { return 11; }
+    var q: pointer<@T> = &x;
+    y = *q = 8;
+    if (y != 8.0) { return 12; }
+    if (x = 0) { return 13; }
+    var z = x = 3;
+    if (z / 2 != 1.5) { return 14; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== chained assignments (3)
+class C { var v: double; var n: int; }
+func main() -> int {
+    var c = C();
+    var xs: Array<double> = [0.5];
+    var x: double;
+    x = c.n = 2.5;
+    if (x != 2.0) { return 1; }
+    x = c.v = 3;
+    if (x != 3.0) { return 2; }
+    x = xs[0] = 4;
+    if (x != 4.0) { return 3; }
+    if (xs[0] != 4.0) { return 4; }
+    xs.push(5);
+    if (xs[1] != 5.0) { return 5; }
+    return 42;
+}
+--- exit 42
+
+=== literals and special values (1)
+func main() -> int {
+    var x: long = 9223372036854775807;
+    if (x / 4294967296 != 2147483647) { return 1; }
+    x = x + 1;
+    if (x > 0) { return 2; }
+    var n: int = -2147483648;
+    if (n != -2147483647 - 1) { return 3; }
+    n = n - 1;
+    if (n != 2147483647) { return 4; }
+    return 42;
+}
+--- exit 42
+--- vm
+
+=== literals and special values (2)
+func main() -> int {
+    var zero: double = 0.0;
+    var nan: double = zero / zero;
+    if (nan == nan) { return 1; }
+    if (nan < 0 || nan >= 0) { return 2; }
+    if (nan != nan && 1.0 / zero > 1000000000000.0) { return 42; }
+    return 3;
+}
+--- exit 42
+--- vm
+
+=== literals and special values (3)
+func main() {
+    var x: double = 42.75;
+    return x;
+}
+--- exit 42
+--- vm
+
+=== literals and special values (4)
+func main() -> @T {
+    var x: double = 42.75;
+    return x;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== literals and special values (5)
+func main() -> int { @ }
+--- @ return 9223372036854775808;
+--- syntax error
+1:29: integer literal does not fit in a long: 9223372036854775808
+--- @ var xs: int[4294967298]; return 0;
+--- syntax error
+array is too large: xs
+
+=== an array without a type is real when an element is (1)
+func half() -> double { return 0.5; }
+func main() -> int {
+    var x: float = 1.5;
+    var a = [x, 2];
+    if (a[0] + a[1] != 3.5) { return 1; }
+    var b = [1, 2.5];
+    if (b[0] / 2 != 0.5 || b[1] != 2.5) { return 2; }
+    var c = [[half(), 2]];
+    if (c[0][0] + c[0][1] != 2.5) { return 3; }
+    var d = [7, 2];
+    if (d[0] / d[1] != 3) { return 4; }
+    var e: Array<double> = [1, 2];
+    e.remove(1);
+    if (e.size() != 1 || e[0] != 2.0) { return 5; }
+    return 42;
+}
+--- exit 42
+
+=== an array without a type is real when an element is (2)
+class Node { var x: int; }
+func main() -> int {
+    var a = [1];
+    var b: Array<Node> = a;
+    return 0;
+}
+--- error
+4:5: null safety in main: array reference element types differ in variable 'b'
+
+### #261: numbers are converted to the types that a C header declares, and back.
+=== C functions: arguments (1)
+import "math.h";
+import "stdlib.h";
+func main() -> int { @ }
+--- @ return sqrt(1764);
+--- @ return abs(-42.5);
+--- @ var n: int = 1764; var c: char = 2; if (pow(c, 3) != 8.0) { return 1; } return sqrt(n);
+--- exit 42
+
+=== C functions: arguments (2)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    if (sqrtf(16) != 4.0 || sqrtf(6.25) != 2.5) { return 1; }
+    if (labs(-7.9) != 7) { return 2; }
+    if (ldexp(3, 2.9) != 12.0) { return 3; }
+    if (ldexp(1.5, 1) != 3.0) { return 4; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: arguments (3)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var x: double = sqrtl(2);
+    if (x < 1.414 || x > 1.415) { return 1; }
+    if (fabsl(-2.5) != 2.5) { return 2; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: real results (1)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var x: double = sqrt(2.0);
+    if (x < 1.414 || x > 1.415) { return 1; }
+    var n: int = sqrt(6.25);
+    if (n != 2) { return 2; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: real results (2)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var x = sqrt(6.25);
+    var p = &x;
+    if (*p != 2.5) { return 1; }
+    *p = 0.5;
+    if (x != 0.5) { return 2; }
+    var y = 1 + sqrtf(6.25) * 2;
+    var q = &y;
+    if (*q != 6.0) { return 3; }
+    y = y / 4;
+    if (y != 1.5) { return 4; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: real results (3)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    if (!sqrt(0.25)) { return 1; }
+    if (sqrt(0.25)) { } else { return 2; }
+    if (sqrt(0.0)) { return 3; }
+    var i: int = 0;
+    while (sqrt(0.25) && i < 3) { i = i + 1; }
+    return 39 + i;
+}
+--- exit 42
+
+=== C functions: real results (4)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var xs = [sqrt(6.25), 1];
+    if (xs[0] != 2.5 || xs[1] != 1.0) { return 1; }
+    var ys: Array<double> = [sqrt(6.25)];
+    ys.push(sqrt(2.25));
+    if (ys[0] != 2.5 || ys[1] != 1.5) { return 2; }
+    var zs: float[2] = {sqrt(6.25)};
+    zs[1] = sqrt(2.25);
+    if (zs[0] != 2.5 || zs[1] != 1.5) { return 3; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: real results (5)
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var n: int = 0;
+    var y = (n = sqrt(6.25));
+    var p = &y;
+    if (*p != 2) { return 1; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: real results (6)
+import "math.h";
+class P { var x: double; constructor(x: double) { this.x = x; } }
+struct S { var y: float; }
+func root(x: double) -> double { return sqrt(x); }
+func main() -> int {
+    var p = P(sqrt(6.25));
+    var s = S(y=sqrt(2.25));
+    if (p.x != 2.5 || s.y != 1.5) { return 1; }
+    var r = root(sqrt(39.0625));
+    if (r != 2.5) { return 2; }
+    return 42;
+}
+--- exit 42
+
+=== C functions: what is not a number
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var xs: int[3] = {1, 2, 42};
+    @
+    return 0;
+}
+--- @ return xs[sqrt(4.0)];
+--- error
+5:5: error[array.index]: a real number cannot be used as an index; it must be an integer (in main)
+--- @ return *(&xs[0] + sqrt(1.0));
+--- error
+5:5: error[pointer.arithmetic]: only an integer can be added to or subtracted from a pointer, and a pointer can be subtracted from a pointer (in main)
+--- @ free(1.5);
+--- error
+5:5: argument 1 of the C function 'free' is an address, not a real number
+--- @ return sqrt();
+--- error
+5:12: the C function 'sqrt' takes 1 argument, not 0
+--- @ return sqrt(1.0, 2.0);
+--- error
+5:12: the C function 'sqrt' takes 1 argument, not 2
+
+### An element of a fixed-size array is passed, not the whole array.
+=== C functions: addresses in an argument
+import "math.h";
+import "stdlib.h";
+func main() -> int {
+    var xs: long[2];
+    xs[1] = calloc(1, 8);
+    var p: pointer<long> = realloc(xs[1], 16);
+    if (p == null) { return 1; }
+    if (*p != 0) { return 2; }
+    xs[1] = 0;
+    free(xs[1]);
+    free(p);
+    return 42;
+}
+--- exit 42
+
+### Each pair of types, with three pairs of values.
+=== operators on every pair of numeric types
+import "stdio.h";
+func left_char(n: int) -> char { if (n == 0) { return 100; } if (n == 1) { return -128; } return 0; }
+func left_int(n: int) -> int { if (n == 0) { return 100000; } if (n == 1) { return -2147483648; } return 0; }
+func left_long(n: int) -> long { if (n == 0) { return 3000000000; } if (n == 1) { return -9000000000001; } return 0; }
+func left_float(n: int) -> float { if (n == 0) { return 0.1; } if (n == 1) { return -2.5; } return 0.0; }
+func left_double(n: int) -> double { if (n == 0) { return 0.1; } if (n == 1) { return -3000000000.5; } return 0.0; }
+func right_char(n: int) -> char { if (n == 0) { return 7; } if (n == 1) { return -3; } return 2; }
+func right_int(n: int) -> int { if (n == 0) { return 3; } if (n == 1) { return -65536; } return 2147483647; }
+func right_long(n: int) -> long { if (n == 0) { return 7; } if (n == 1) { return -3000000000; } return 2; }
+func right_float(n: int) -> float { if (n == 0) { return 0.75; } if (n == 1) { return -3.3; } return 16777216.0; }
+func right_double(n: int) -> double { if (n == 0) { return 0.3; } if (n == 1) { return -7.75; } return 10000000000.0; }
+func whole(n: long) { printf(" %lld", n); }
+func real(x: double) { printf(" %.17g", x); }
+func check(a: @T, b: @U) -> int {
+    @R(a + b); @R(a - b); @R(a * b); @R(a / b); @R(a % b); @S(-a);
+    // Half of a value depends on whether it is an integer.
+    @R((a + b) / 2); @R((a - b) / 2); @R((a * b) / 2); @R((a / b) / 2); @R((a % b) / 2); @S((-a) / 2);
+    printf("\n");
+    whole(a == b); whole(a != b); whole(a < b); whole(a <= b); whole(a > b); whole(a >= b); whole(a && b); whole(a || b); whole(!a);
+    if ((a == b) / 2 != 0 || (a != b) / 2 != 0 || (a < b) / 2 != 0 || (a <= b) / 2 != 0 || (a > b) / 2 != 0 || (a >= b) / 2 != 0) { return 1; }
+    if ((a && b) / 2 != 0 || (a || b) / 2 != 0 || (!a) / 2 != 0) { return 2; }
+    var n: int = 0;
+    if (a) { n = 1; } else { n = 1000; }
+    var w: @T = a;
+    while (w) { w = 0; n = n + 10; }
+    for (w = a; w; w = 0) { n = n + 100; }
+    whole(n);
+    return 0;
+}
+func main() -> int {
+    var i: int = 0;
+    var failed: int = 0;
+    while (i < 3 && failed == 0) { failed = check(left_@T(i), right_@U(i)); printf("\n"); i = i + 1; }
+    return failed;
+}
+--- @T char
+--- @U char
+--- @S whole
+--- @R whole
+--- output
+ 107 93 700 14 2 -100 53 46 350 7 1 -50
+ 0 1 0 0 1 1 1 1 0 111
+ -131 -125 384 42 -2 128 -65 -62 192 21 -1 64
+ 0 1 1 1 0 0 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U int
+--- output
+ 103 97 300 33 1 -100 51 48 150 16 0 -50
+ 0 1 0 0 1 1 1 1 0 111
+ -65664 65408 8388608 0 -128 128 -32832 32704 4194304 0 -64 64
+ 0 1 0 0 1 1 1 1 0 111
+ 2147483647 -2147483647 0 0 0 0 1073741823 -1073741823 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U long
+--- output
+ 107 93 700 14 2 -100 53 46 350 7 1 -50
+ 0 1 0 0 1 1 1 1 0 111
+ -3000000128 2999999872 384000000000 0 -128 128 -1500000064 1499999936 192000000000 0 -64 64
+ 0 1 0 0 1 1 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T int
+--- @U char
+--- output
+ 100007 99993 700000 14285 5 -100000 50003 49996 350000 7142 2 -50000
+ 0 1 0 0 1 1 1 1 0 111
+ -2147483651 -2147483645 6442450944 715827882 -2 2147483648 -1073741825 -1073741822 3221225472 357913941 -1 1073741824
+ 0 1 1 1 0 0 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U int
+--- output
+ 100003 99997 300000 33333 1 -100000 50001 49998 150000 16666 0 -50000
+ 0 1 0 0 1 1 1 1 0 111
+ -2147549184 -2147418112 140737488355328 32768 0 2147483648 -1073774592 -1073709056 70368744177664 16384 0 1073741824
+ 0 1 1 1 0 0 1 1 0 111
+ 2147483647 -2147483647 0 0 0 0 1073741823 -1073741823 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U long
+--- output
+ 100007 99993 700000 14285 5 -100000 50003 49996 350000 7142 2 -50000
+ 0 1 0 0 1 1 1 1 0 111
+ -5147483648 852516352 6442450944000000000 0 -2147483648 2147483648 -2573741824 426258176 3221225472000000000 0 -1073741824 1073741824
+ 0 1 0 0 1 1 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T long
+--- @U char
+--- output
+ 3000000007 2999999993 21000000000 428571428 4 -3000000000 1500000003 1499999996 10500000000 214285714 2 -1500000000
+ 0 1 0 0 1 1 1 1 0 111
+ -9000000000004 -8999999999998 27000000000003 3000000000000 -1 9000000000001 -4500000000002 -4499999999999 13500000000001 1500000000000 0 4500000000000
+ 0 1 1 1 0 0 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U int
+--- output
+ 3000000003 2999999997 9000000000 1000000000 0 -3000000000 1500000001 1499999998 4500000000 500000000 0 -1500000000
+ 0 1 0 0 1 1 1 1 0 111
+ -9000000065537 -8999999934465 589824000000065536 137329101 -36865 9000000000001 -4500000032768 -4499999967232 294912000000032768 68664550 -18432 4500000000000
+ 0 1 1 1 0 0 1 1 0 111
+ 2147483647 -2147483647 0 0 0 0 1073741823 -1073741823 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U long
+--- output
+ 3000000007 2999999993 21000000000 428571428 4 -3000000000 1500000003 1499999996 10500000000 214285714 2 -1500000000
+ 0 1 0 0 1 1 1 1 0 111
+ -9003000000001 -8997000000001 -6033323907783565824 3000 -1 9000000000001 -4501500000000 -4498500000000 -3016661953891782912 1500 0 4500000000000
+ 0 1 1 1 0 0 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T char
+--- @U float
+--- @R real
+--- output
+ 100.75 99.25 75 133.33333333333334 0.25 -100 50.375 49.625 37.5 66.666666666666671 0.125 -50
+ 0 1 0 0 1 1 1 1 0 111
+ -131.29999995231628 -124.70000004768372 422.39999389648438 38.787879348348554 -2.6000018119812012 128 -65.649999976158142 -62.350000023841858 211.19999694824219 19.393939674174277 -1.3000009059906006 64
+ 0 1 1 1 0 0 1 1 0 111
+ 16777216 -16777216 0 0 0 0 8388608 -8388608 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U double
+--- output
+ 100.3 99.700000000000003 30 333.33333333333337 0.1000000000000037 -100 50.149999999999999 49.850000000000001 15 166.66666666666669 0.050000000000001849 -50
+ 0 1 0 0 1 1 1 1 0 111
+ -135.75 -120.25 992 16.516129032258064 -4 128 -67.875 -60.125 496 8.258064516129032 -2 64
+ 0 1 1 1 0 0 1 1 0 111
+ 10000000000 -10000000000 0 0 0 0 5000000000 -5000000000 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T int
+--- @U float
+--- output
+ 100000.75 99999.25 75000 133333.33333333334 0.25 -100000 50000.375 49999.625 37500 66666.666666666672 0.125 -50000
+ 0 1 0 0 1 1 1 1 0 111
+ -2147483651.3000002 -2147483644.7 7086695936 650752630.00918293 -0.030303478240966797 2147483648 -1073741825.6500001 -1073741822.35 3543347968 325376315.00459146 -0.015151739120483398 1073741824
+ 0 1 1 1 0 0 1 1 0 111
+ 16777216 -16777216 0 0 0 0 8388608 -8388608 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U double
+--- output
+ 100000.3 99999.699999999997 30000 333333.33333333337 0.10000000000370074 -100000 50000.150000000001 49999.849999999999 15000 166666.66666666669 0.05000000000185037 -50000
+ 0 1 0 0 1 1 1 1 0 111
+ -2147483655.75 -2147483640.25 16642998272 277094664.25806451 -2 2147483648 -1073741827.875 -1073741820.125 8321499136 138547332.12903225 -1 1073741824
+ 0 1 1 1 0 0 1 1 0 111
+ 10000000000 -10000000000 0 0 0 0 5000000000 -5000000000 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T long
+--- @U float
+--- output
+ 3000000000.75 2999999999.25 2250000000 4000000000 0 -3000000000 1500000000.375 1499999999.625 1125000000 2000000000 0 -1500000000
+ 0 1 0 0 1 1 1 1 0 111
+ -9000000000004.3008 -8999999999997.6992 29699999570849.859 2727272766681.0605 -0.19957089424133301 9000000000001 -4500000000002.1504 -4499999999998.8496 14849999785424.93 1363636383340.5303 -0.099785447120666504 4500000000000
+ 0 1 1 1 0 0 1 1 0 111
+ 16777216 -16777216 0 0 0 0 8388608 -8388608 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U double
+--- output
+ 3000000000.3000002 2999999999.6999998 900000000 10000000000 1.1102230246251565e-07 -3000000000 1500000000.1500001 1499999999.8499999 450000000 5000000000 5.5511151231257827e-08 -1500000000
+ 0 1 0 0 1 1 1 1 0 111
+ -9000000000008.75 -8999999999993.25 69750000000007.75 1161290322580.7742 -6 9000000000001 -4500000000004.375 -4499999999996.625 34875000000003.875 580645161290.38708 -3 4500000000000
+ 0 1 1 1 0 0 1 1 0 111
+ 10000000000 -10000000000 0 0 0 0 5000000000 -5000000000 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T float
+--- @U char
+--- @S real
+--- output
+ 7.1000000014901161 -6.8999999985098839 0.70000001043081284 0.014285714498588018 0.10000000149011612 -0.10000000149011612 3.5500000007450581 -3.4499999992549419 0.35000000521540642 0.0071428572492940089 0.05000000074505806 -0.05000000074505806
+ 0 1 1 1 0 0 1 1 0 111
+ -5.5 0.5 7.5 0.83333333333333337 -2.5 2.5 -2.75 0.25 3.75 0.41666666666666669 -1.25 1.25
+ 0 1 0 0 1 1 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U int
+--- output
+ 3.1000000014901161 -2.8999999985098839 0.30000000447034836 0.033333333830038704 0.10000000149011612 -0.10000000149011612 1.5500000007450581 -1.4499999992549419 0.15000000223517418 0.016666666915019352 0.05000000074505806 -0.05000000074505806
+ 0 1 1 1 0 0 1 1 0 111
+ -65538.5 65533.5 163840 3.814697265625e-05 -2.5 2.5 -32769.25 32766.75 81920 1.9073486328125e-05 -1.25 1.25
+ 0 1 0 0 1 1 1 1 0 111
+ 2147483647 -2147483647 0 0 0 0 1073741823.5 -1073741823.5 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U long
+--- output
+ 7.1000000014901161 -6.8999999985098839 0.70000001043081284 0.014285714498588018 0.10000000149011612 -0.10000000149011612 3.5500000007450581 -3.4499999992549419 0.35000000521540642 0.0071428572492940089 0.05000000074505806 -0.05000000074505806
+ 0 1 1 1 0 0 1 1 0 111
+ -3000000002.5 2999999997.5 7500000000 8.3333333333333335e-10 -2.5 2.5 -1500000001.25 1499999998.75 3750000000 4.1666666666666668e-10 -1.25 1.25
+ 0 1 0 0 1 1 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T double
+--- @U char
+--- output
+ 7.0999999999999996 -6.9000000000000004 0.70000000000000007 0.014285714285714287 0.10000000000000001 -0.10000000000000001 3.5499999999999998 -3.4500000000000002 0.35000000000000003 0.0071428571428571435 0.050000000000000003 -0.050000000000000003
+ 0 1 1 1 0 0 1 1 0 111
+ -3000000003.5 -2999999997.5 9000000001.5 1000000000.1666666 -0.5 3000000000.5 -1500000001.75 -1499999998.75 4500000000.75 500000000.08333331 -0.25 1500000000.25
+ 0 1 1 1 0 0 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U int
+--- output
+ 3.1000000000000001 -2.8999999999999999 0.30000000000000004 0.033333333333333333 0.10000000000000001 -0.10000000000000001 1.55 -1.45 0.15000000000000002 0.016666666666666666 0.050000000000000003 -0.050000000000000003
+ 0 1 1 1 0 0 1 1 0 111
+ -3000065536.5 -2999934464.5 196608000032768 45776.367195129395 -24064.5 3000000000.5 -1500032768.25 -1499967232.25 98304000016384 22888.183597564697 -12032.25 1500000000.25
+ 0 1 1 1 0 0 1 1 0 111
+ 2147483647 -2147483647 0 0 0 0 1073741823.5 -1073741823.5 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U long
+--- output
+ 7.0999999999999996 -6.9000000000000004 0.70000000000000007 0.014285714285714287 0.10000000000000001 -0.10000000000000001 3.5499999999999998 -3.4500000000000002 0.35000000000000003 0.0071428571428571435 0.050000000000000003 -0.050000000000000003
+ 0 1 1 1 0 0 1 1 0 111
+ -6000000000.5 -0.5 9.0000000015000003e+18 1.0000000001666667 -0.5 3000000000.5 -3000000000.25 -0.25 4.5000000007500001e+18 0.50000000008333334 -0.25 1500000000.25
+ 0 1 1 1 0 0 1 1 0 111
+ 2 -2 0 0 0 0 1 -1 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T float
+--- @U float
+--- output
+ 0.85000000149011612 -0.64999999850988388 0.07500000111758709 0.13333333532015482 0.10000000149011612 -0.10000000149011612 0.42500000074505806 -0.32499999925494194 0.037500000558793545 0.066666667660077408 0.05000000074505806 -0.05000000074505806
+ 0 1 1 1 0 0 1 1 0 111
+ -5.7999999523162842 0.79999995231628418 8.2499998807907104 0.75757576852243258 -2.5 2.5 -2.8999999761581421 0.39999997615814209 4.1249999403953552 0.37878788426121629 -1.25 1.25
+ 0 1 0 0 1 1 1 1 0 111
+ 16777216 -16777216 0 0 0 0 8388608 -8388608 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U double
+--- output
+ 0.40000000149011611 -0.19999999850988387 0.030000000447034835 0.33333333830038708 0.10000000149011612 -0.10000000149011612 0.20000000074505805 -0.099999999254941935 0.015000000223517418 0.16666666915019354 0.05000000074505806 -0.05000000074505806
+ 0 1 1 1 0 0 1 1 0 111
+ -10.25 5.25 19.375 0.32258064516129031 -2.5 2.5 -5.125 2.625 9.6875 0.16129032258064516 -1.25 1.25
+ 0 1 0 0 1 1 1 1 0 111
+ 10000000000 -10000000000 0 0 0 0 5000000000 -5000000000 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @T double
+--- @U float
+--- output
+ 0.84999999999999998 -0.65000000000000002 0.075000000000000011 0.13333333333333333 0.10000000000000001 -0.10000000000000001 0.42499999999999999 -0.32500000000000001 0.037500000000000006 0.066666666666666666 0.050000000000000003 -0.050000000000000003
+ 0 1 1 1 0 0 1 1 0 111
+ -3000000003.8000002 -2999999997.1999998 9899999858.5988522 909090922.3784343 -1.248833179473877 3000000000.5 -1500000001.9000001 -1499999998.5999999 4949999929.2994261 454545461.18921715 -0.62441658973693848 1500000000.25
+ 0 1 1 1 0 0 1 1 0 111
+ 16777216 -16777216 0 0 0 0 8388608 -8388608 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+--- @U double
+--- output
+ 0.40000000000000002 -0.19999999999999998 0.029999999999999999 0.33333333333333337 0.10000000000000001 -0.10000000000000001 0.20000000000000001 -0.099999999999999992 0.014999999999999999 0.16666666666666669 0.050000000000000003 -0.050000000000000003
+ 0 1 1 1 0 0 1 1 0 111
+ -3000000008.25 -2999999992.75 23250000003.875 387096774.25806451 -2 3000000000.5 -1500000004.125 -1499999996.375 11625000001.9375 193548387.12903225 -1 1500000000.25
+ 0 1 1 1 0 0 1 1 0 111
+ 10000000000 -10000000000 0 0 0 0 5000000000 -5000000000 0 0 0 0
+ 0 1 1 1 0 0 0 1 1 1000
+
+=== conversions between every pair of numeric types
+import "stdio.h";
+func left_char(n: int) -> char { if (n == 0) { return 100; } if (n == 1) { return -128; } return 0; }
+func left_int(n: int) -> int { if (n == 0) { return 100000; } if (n == 1) { return -2147483648; } return 0; }
+func left_long(n: int) -> long { if (n == 0) { return 3000000000; } if (n == 1) { return -9000000000001; } return 0; }
+func left_float(n: int) -> float { if (n == 0) { return 0.1; } if (n == 1) { return -2.5; } return 0.0; }
+func left_double(n: int) -> double { if (n == 0) { return 0.1; } if (n == 1) { return -3000000000.5; } return 0.0; }
+func right_char(n: int) -> char { if (n == 0) { return 7; } if (n == 1) { return -3; } return 2; }
+func right_int(n: int) -> int { if (n == 0) { return 3; } if (n == 1) { return -65536; } return 2147483647; }
+func right_long(n: int) -> long { if (n == 0) { return 7; } if (n == 1) { return -3000000000; } return 2; }
+func right_float(n: int) -> float { if (n == 0) { return 0.75; } if (n == 1) { return -3.3; } return 16777216.0; }
+func right_double(n: int) -> double { if (n == 0) { return 0.3; } if (n == 1) { return -7.75; } return 10000000000.0; }
+func whole(n: long) { printf(" %lld", n); }
+func real(x: double) { printf(" %.17g", x); }
+struct S { var t: @T; var u: @U; }
+impl S {
+    func in(x: @U) -> long { this.u = x; return 0; }
+    func out() -> @U { return this.t; }
+}
+struct K { var u: @U; constructor(u: @U) { this.u = u; } }
+class C { var t: @T; var u: @U; constructor(u: @U) { this.u = u; } }
+impl C {
+    func in(x: @U) -> long { this.u = x; return 0; }
+    func out() -> @U { return this.t; }
+}
+func argument(x: @U) -> @U { return x; }
+func result(x: @T) -> @U { return x; }
+func first(xs: Array<@U>) -> @U { return xs[0]; }
+func make(x: @T) -> Array<@U> { return [x]; }
+// Whether two values are equal and both are integers, or both are real.
+func differ(x: @U, half: double, y: @U) -> int { return x != y || half != x / 2; }
+func check(a: @T, b: @U) -> int {
+    var x: @U = a;
+    @R(x); @R(x / 2);
+    let to: @U = x;
+    x = 0; x = a; if (differ(to, x / 2, x)) { return 1; }
+    if (differ(to, (x = a) / 2, x = a)) { return 2; }
+    var back: @T; back = x = a; @S(back); @S(back / 2);
+    var same = a; @S(same); @S(same / 2);
+    x = a; x = x * 0 + a * b; @R(x);
+    if (differ(to, argument(a) / 2, argument(a))) { return 3; }
+    if (differ(to, result(a) / 2, result(a))) { return 4; }
+    var s = S(); s.t = a; s.u = a; if (differ(to, s.u / 2, s.u)) { return 5; }
+    s.in(b); if (differ(to, s.out() / 2, s.out())) { return 6; }
+    s.in(a); if (differ(to, s.u / 2, s.u)) { return 7; }
+    var k = K(a); if (differ(to, k.u / 2, k.u)) { return 8; }
+    var xs: @U[2] = {a, b}; if (differ(to, xs[0] / 2, xs[0])) { return 9; }
+    xs[1] = a; if (differ(to, xs[1] / 2, xs[1])) { return 10; }
+    x = 0; var p: pointer<@U> = &x; *p = a; if (differ(to, x / 2, x)) { return 11; }
+    var o = C(a); if (differ(to, o.u / 2, o.u)) { return 12; }
+    o.t = a; o.in(b); if (differ(to, o.out() / 2, o.out())) { return 13; }
+    o.in(a); if (differ(to, o.u / 2, o.u)) { return 14; }
+    o.u = b; o.u = a; if (differ(to, o.u / 2, o.u)) { return 15; }
+    var ys: Array<@U> = [a, b]; if (differ(to, ys[0] / 2, ys[0])) { return 16; }
+    ys[1] = a; if (differ(to, ys[1] / 2, ys[1])) { return 17; }
+    ys.push(a); if (differ(to, ys[2] / 2, ys[2])) { return 18; }
+    if (differ(to, (ys[0] = a) / 2, ys[0] = a)) { return 19; }
+    if (differ(to, first([a]) / 2, first([a]))) { return 20; }
+    ys = make(a); if (differ(to, ys[0] / 2, ys[0])) { return 21; }
+    var zs = [b, a]; @Z(zs[1]); @Z(zs[1] / 2);
+    return 0;
+}
+func main() -> int {
+    var i: int = 0;
+    var failed: int = 0;
+    while (i < 3 && failed == 0) { failed = check(left_@T(i), right_@U(i)); printf("\n"); i = i + 1; }
+    return failed;
+}
+--- @T char
+--- @U char
+--- @S whole
+--- @R whole
+--- @Z whole
+--- output
+ 100 50 100 50 100 50 -68 100 50
+ -128 -64 -128 -64 -128 -64 -128 -128 -64
+ 0 0 0 0 0 0 0 0 0
+--- @U int
+--- output
+ 100 50 100 50 100 50 300 100 50
+ -128 -64 -128 -64 -128 -64 8388608 -128 -64
+ 0 0 0 0 0 0 0 0 0
+--- @U long
+--- output
+ 100 50 100 50 100 50 700 100 50
+ -128 -64 -128 -64 -128 -64 384000000000 -128 -64
+ 0 0 0 0 0 0 0 0 0
+--- @T int
+--- @U char
+--- output
+ -96 -48 -96 -48 100000 50000 96 100000 50000
+ 0 0 0 0 -2147483648 -1073741824 0 -2147483648 -1073741824
+ 0 0 0 0 0 0 0 0 0
+--- @U int
+--- output
+ 100000 50000 100000 50000 100000 50000 300000 100000 50000
+ -2147483648 -1073741824 -2147483648 -1073741824 -2147483648 -1073741824 0 -2147483648 -1073741824
+ 0 0 0 0 0 0 0 0 0
+--- @U long
+--- output
+ 100000 50000 100000 50000 100000 50000 700000 100000 50000
+ -2147483648 -1073741824 -2147483648 -1073741824 -2147483648 -1073741824 6442450944000000000 -2147483648 -1073741824
+ 0 0 0 0 0 0 0 0 0
+--- @T long
+--- @U char
+--- output
+ 0 0 0 0 3000000000 1500000000 0 3000000000 1500000000
+ -1 0 -1 0 -9000000000001 -4500000000000 3 -9000000000001 -4500000000000
+ 0 0 0 0 0 0 0 0 0
+--- @U int
+--- output
+ -1294967296 -647483648 -1294967296 -647483648 3000000000 1500000000 410065408 3000000000 1500000000
+ -2043514881 -1021757440 -2043514881 -1021757440 -9000000000001 -4500000000000 -1878982656 -9000000000001 -4500000000000
+ 0 0 0 0 0 0 0 0 0
+--- @U long
+--- output
+ 3000000000 1500000000 3000000000 1500000000 3000000000 1500000000 21000000000 3000000000 1500000000
+ -9000000000001 -4500000000000 -9000000000001 -4500000000000 -9000000000001 -4500000000000 -6033323907783565824 -9000000000001 -4500000000000
+ 0 0 0 0 0 0 0 0 0
+--- @T char
+--- @U float
+--- @R real
+--- @Z real
+--- output
+ 100 50 100 50 100 50 75 100 50
+ -128 -64 -128 -64 -128 -64 422.39999389648438 -128 -64
+ 0 0 0 0 0 0 0 0 0
+--- @U double
+--- output
+ 100 50 100 50 100 50 30 100 50
+ -128 -64 -128 -64 -128 -64 992 -128 -64
+ 0 0 0 0 0 0 0 0 0
+--- @T int
+--- @U float
+--- output
+ 100000 50000 100000 50000 100000 50000 75000 100000 50000
+ -2147483648 -1073741824 -2147483648 -1073741824 -2147483648 -1073741824 7086695936 -2147483648 -1073741824
+ 0 0 0 0 0 0 0 0 0
+--- @U double
+--- output
+ 100000 50000 100000 50000 100000 50000 30000 100000 50000
+ -2147483648 -1073741824 -2147483648 -1073741824 -2147483648 -1073741824 16642998272 -2147483648 -1073741824
+ 0 0 0 0 0 0 0 0 0
+--- @T long
+--- @U float
+--- output
+ 3000000000 1500000000 3000000000 1500000000 3000000000 1500000000 2249999872 3000000000 1500000000
+ -9000000159744 -4500000079872 -9000000159744 -4500000079872 -9000000000001 -4500000000000 29699998744576 -9000000000001 -4500000000000.5
+ 0 0 0 0 0 0 0 0 0
+--- @U double
+--- output
+ 3000000000 1500000000 3000000000 1500000000 3000000000 1500000000 900000000 3000000000 1500000000
+ -9000000000001 -4500000000000.5 -9000000000001 -4500000000000 -9000000000001 -4500000000000 69750000000007.75 -9000000000001 -4500000000000.5
+ 0 0 0 0 0 0 0 0 0
+--- @T float
+--- @U char
+--- @S real
+--- @R whole
+--- output
+ 0 0 0 0 0.10000000149011612 0.05000000074505806 0 0.10000000149011612 0.05000000074505806
+ -2 -1 -2 -1 -2.5 -1.25 7 -2.5 -1.25
+ 0 0 0 0 0 0 0 0 0
+--- @U int
+--- output
+ 0 0 0 0 0.10000000149011612 0.05000000074505806 0 0.10000000149011612 0.05000000074505806
+ -2 -1 -2 -1 -2.5 -1.25 163840 -2.5 -1.25
+ 0 0 0 0 0 0 0 0 0
+--- @U long
+--- output
+ 0 0 0 0 0.10000000149011612 0.05000000074505806 0 0.10000000149011612 0.05000000074505806
+ -2 -1 -2 -1 -2.5 -1.25 7500000000 -2.5 -1.25
+ 0 0 0 0 0 0 0 0 0
+--- @T double
+--- @U char
+--- output
+ 0 0 0 0 0.10000000000000001 0.050000000000000003 0 0.10000000000000001 0.050000000000000003
+ 0 0 0 0 -3000000000.5 -1500000000.25 1 -3000000000.5 -1500000000.25
+ 0 0 0 0 0 0 0 0 0
+--- @U int
+--- output
+ 0 0 0 0 0.10000000000000001 0.050000000000000003 0 0.10000000000000001 0.050000000000000003
+ 1294967296 647483648 1294967296 647483648 -3000000000.5 -1500000000.25 1577091072 -3000000000.5 -1500000000.25
+ 0 0 0 0 0 0 0 0 0
+--- @U long
+--- output
+ 0 0 0 0 0.10000000000000001 0.050000000000000003 0 0.10000000000000001 0.050000000000000003
+ -3000000000 -1500000000 -3000000000 -1500000000 -3000000000.5 -1500000000.25 9000000001500000256 -3000000000.5 -1500000000.25
+ 0 0 0 0 0 0 0 0 0
+--- @T float
+--- @U float
+--- @R real
+--- output
+ 0.10000000149011612 0.05000000074505806 0.10000000149011612 0.05000000074505806 0.10000000149011612 0.05000000074505806 0.075000002980232239 0.10000000149011612 0.05000000074505806
+ -2.5 -1.25 -2.5 -1.25 -2.5 -1.25 8.25 -2.5 -1.25
+ 0 0 0 0 0 0 0 0 0
+--- @U double
+--- output
+ 0.10000000149011612 0.05000000074505806 0.10000000149011612 0.05000000074505806 0.10000000149011612 0.05000000074505806 0.030000000447034835 0.10000000149011612 0.05000000074505806
+ -2.5 -1.25 -2.5 -1.25 -2.5 -1.25 19.375 -2.5 -1.25
+ 0 0 0 0 0 0 0 0 0
+--- @T double
+--- @U float
+--- output
+ 0.10000000149011612 0.05000000074505806 0.10000000149011612 0.05000000074505806 0.10000000000000001 0.050000000000000003 0.075000002980232239 0.10000000000000001 0.050000000000000003
+ -3000000000 -1500000000 -3000000000 -1500000000 -3000000000.5 -1500000000.25 9900000256 -3000000000.5 -1500000000.25
+ 0 0 0 0 0 0 0 0 0
+--- @U double
+--- output
+ 0.10000000000000001 0.050000000000000003 0.10000000000000001 0.050000000000000003 0.10000000000000001 0.050000000000000003 0.029999999999999999 0.10000000000000001 0.050000000000000003
+ -3000000000.5 -1500000000.25 -3000000000.5 -1500000000.25 -3000000000.5 -1500000000.25 23250000003.875 -3000000000.5 -1500000000.25
+ 0 0 0 0 0 0 0 0 0

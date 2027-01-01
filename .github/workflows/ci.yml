@@ -45,9 +45,10 @@ jobs:
         run: sh .github/install-z3.sh "$RUNNER_TEMP/z3"
 
       # The tests spend nearly all of their time in the compiler, which is about ten
-      # times slower without optimization. GoogleTest reads these variables and
-      # runs a different quarter of the tests in each job. With DOROTHY_TEST_Z3, the
-      # tests that need Z3 fail instead of being skipped when it is missing.
+      # times slower without optimization. GoogleTest and tests/language_test.sh read
+      # these variables and run a different quarter of the tests in each job. With
+      # DOROTHY_TEST_Z3, the tests that need Z3 fail instead of being skipped when it
+      # is missing.
       - name: Run the tests
         env:
           DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
@@ -158,6 +159,10 @@ jobs:
 
       - name: Test the command line
         run: sh tests/cli_test.sh dist/dorothy.exe
+
+      # Starting a process is slow on Windows, so this leaves out the stage 'syntax'.
+      - name: Test the language
+        run: sh tests/language_test.sh --stage run --stage commands --jobs 4 dist/dorothy.exe
 
       - name: Test the comparison of two compilers
         run: sh tests/compare_test.sh dist/dorothy.exe
