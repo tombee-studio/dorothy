@@ -305,3 +305,28 @@ TEST(LexerTest, CarriageReturnInAStringIsKeptWithoutANewline) {
     ASSERT_EQ(tokens.size(), 2u);
     EXPECT_EQ(tokens[0].id, "a\r\nb\rc");
 }
+
+// #235: the error has the position where the literal starts.
+TEST(LexerTest, UnclosedLiteralsAreErrors) {
+    const string text = "no closing '\"'", character = "must be one ASCII character";
+    const std::pair<string, string> cases[] = {
+        {"\"", text}, {"\"abc; return 0; }\n", text}, {"\"abc\\", text}, {"\"abc\\\"", text}, {"\"abc\r", text},
+        {"'", character}, {"'a", character}, {"''", character}, {"'ab'", character}, {"'a;\n'", character}, {"'\\n'", character},
+    };
+    for (auto& c : cases) {
+        try {
+            Lexer().lex("let s =\n  " + c.first, "a.dorothy");
+            ADD_FAILURE() << "no error: " << c.first;
+        } catch (const LexerError& e) {
+            EXPECT_EQ(string(e.what()).find("a.dorothy:2:3: "), 0u) << c.first << " -> " << e.what();
+            EXPECT_NE(string(e.what()).find(c.second), string::npos) << c.first << " -> " << e.what();
+        }
+    }
+}
+
+TEST(LexerTest, ClosedLiteralsAtTheEndOfTheSource) {
+    EXPECT_EQ(Lexer().lex("\"a\\\"\"")[0].id, "a\"");
+    EXPECT_EQ(Lexer().lex("\"\"")[0].id, "");
+    EXPECT_EQ(Lexer().lex("'a'")[0].int_val, 'a');
+    EXPECT_EQ(Lexer().lex("\'\'\'")[0].int_val, '\'');
+}

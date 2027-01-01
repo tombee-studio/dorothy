@@ -117,7 +117,7 @@ It needs the linker, C headers and libraries of that target (for `win`, `llc` an
 
 OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
 
-Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name after the header, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
+Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
 
 ---
 
@@ -150,7 +150,7 @@ Constants must be initialized when declared and cannot be reassigned:
 let maxUsers: int = 100;
 let greeting = "Hello";  // Type inferred as string
 
-maxUsers = 200; // Compile Error: cannot assign to constant: maxUsers
+maxUsers = 200; // Compile Error: cannot assign to constant 'maxUsers'
 ```
 
 #### Variables (`var`)
@@ -328,6 +328,11 @@ the types in the header. An argument is converted to the type of the parameter, 
 assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `float`, `double` or
 `long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
 or a real number for an address, is a compile error in the LLVM backend.
+
+An unsigned result of up to 32 bits is never negative: an `unsigned int` function that returns
+`4294967295` gives that number, not `-1`. To compare an error value written as `-1` in C, store the
+result in an `int` first, which keeps the 32 bits. An `unsigned long` result of 64 bits does not fit
+in a `long`, so a value above `9223372036854775807` becomes negative.
 
 Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
 and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
@@ -741,6 +746,8 @@ contracts: 8 proved, 1 unproved, 0 may overflow, 0 violated (88% proved); 6 of 1
 ```
 
 `--stats` shows the same for each type and function. With `--json`, both are in a last line with the code `contract.summary`.
+
+When the built-in prover cannot decide a condition, Dorothy asks the SMT solver [Z3](https://github.com/Z3Prover/z3), if there is a `z3` (version 4.8.12 to 5.x) in `PATH`. It is optional, and not part of Dorothy. Set the environment variable `DOROTHY_Z3` to the path of another one, or to `off`. The line after `contracts:` tells whether it was used. See [the use of Z3](docs/spec/z3.md) (in Japanese).
 
 The compiler also checks that the index of an array is in range and that an integer is not divided by zero, in code with or without a contract:
 

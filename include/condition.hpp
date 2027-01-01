@@ -78,6 +78,7 @@ struct Verdict {
     Model example;          // VIOLATED: a counterexample
     string reason;          // UNPROVED: why
     std::set<int> involved; // unless PROVED: the atoms that the answer depends on
+    bool second = false;    // the answer is from the second prover of a ProverPair
 };
 
 class Prover {

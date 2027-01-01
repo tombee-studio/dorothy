@@ -9,6 +9,7 @@
 
 // Positions are shown relative to the current directory when possible.
 string display_path(const string &path);
+string json_string(const string &); // with the quotes
 
 // One finding. Empty members do not apply.
 struct Diagnostic {

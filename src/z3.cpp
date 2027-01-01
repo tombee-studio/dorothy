@@ -384,6 +384,7 @@ Reply understand(const Run &run, const vector<string> &names) {
     reply.answer = answer == "sat" ? SAT : answer == "unsat" ? UNSAT : UNKNOWN;
     if (reply.answer == UNKNOWN) {
         string reason = parts[1].items[1].text;
+        reply.gave_up = true;
         reply.reason = "it gave up: " + reason.substr(1, std::max<size_t>(reason.size(), 2) - 2);
     }
     bool failed = !names.empty() && is_error(parts[2]); // there are no values

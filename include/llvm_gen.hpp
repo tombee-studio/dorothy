@@ -20,6 +20,7 @@ struct CImportedFunc {
     std::string ret_type;            // LLVM return type: "i32", "i64", "ptr", "void", etc.
     std::vector<std::string> param_types;  // LLVM types for known (non-variadic) params
     bool is_variadic;
+    bool ret_unsigned = false;       // widen the returned integer without a sign
 };
 
 // C functions that the generated code declares itself, so that a program can
@@ -50,7 +51,7 @@ struct LLVMGenCtx {
     // struct param/return support
     std::map<std::string, std::vector<ParamInfo>> func_param_info;
     std::map<std::string, std::string> func_return_struct;  // func -> return struct name
-    std::set<std::string> func_return_class;               // func -> returns class
+    std::map<std::string, TypeInfo> func_return_class;     // func -> class or `any Trait` it returns
     std::vector<std::string> sret_field_ptrs;  // ptr regs for sret params
     std::string current_ret_struct;            // struct name if current func returns struct
     std::vector<std::string> struct_result;    // where the next method call writes the struct it returns
@@ -63,8 +64,9 @@ struct LLVMGenCtx {
     bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;
-    // C header import: function name -> signature (populated by ImportCHeader::llvm_emit)
+    // C header import: function name -> signature (populated by ImportCHeader::llvm_pre_register)
     std::map<std::string, CImportedFunc> c_imported_funcs;
+    std::set<std::string> named_imports;  // declared by `import name;`, without a signature
     // Array variable name -> raw alloca ptr register (for provenance-safe pointer passing)
     std::map<std::string, std::string> array_data_ptrs;
     // Fixed array variable name -> number of elements

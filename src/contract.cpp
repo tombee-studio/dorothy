@@ -479,7 +479,6 @@ void Parser::weave_function(const SpecDef &spec) {
                                  function->getRetStructName(), function->hasExplicitRetType(), function->isRetNullable());
         body->setReturnTypeInfo(function->getReturnTypeInfo());
         body->location = function->location;
-        body->forward = spec.name;
         function->setBody(checked_body(checked, {{&spec, &item}}, {}, body->getName()));
         function->generated = true;
         _functions.insert(_functions.begin() + i, body);

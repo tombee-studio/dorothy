@@ -220,37 +220,31 @@ TEST(ConstantsTest, TypecheckerValidLet) {
     EXPECT_NO_THROW(tc.check(program));
 }
 
-// 6. TypeChecker: Reassigning let throws TypeCheckError
-TEST(ConstantsTest, TypecheckerReassignLetThrows) {
+// 6. Reassigning let is found before any code is generated
+TEST(ConstantsTest, ReassignLetThrows) {
     clear_global_defs();
     Lexer lexer;
     SnippetParser parser;
-    TypeChecker tc;
     auto tokens = lexer.lex("func main() { let a: int = 10; a = 20; }");
-    auto program = parser.parse(tokens);
-    EXPECT_THROW(tc.check(program), TypeCheckError);
+    EXPECT_THROW(parser.parse(tokens), CompileError);
 }
 
-// 7. TypeChecker: Reassigning inferred let throws TypeCheckError
-TEST(ConstantsTest, TypecheckerReassignInferredLetThrows) {
+// 7. Reassigning inferred let
+TEST(ConstantsTest, ReassignInferredLetThrows) {
     clear_global_defs();
     Lexer lexer;
     SnippetParser parser;
-    TypeChecker tc;
     auto tokens = lexer.lex("func main() { let a = 10; a = 2; }");
-    auto program = parser.parse(tokens);
-    EXPECT_THROW(tc.check(program), TypeCheckError);
+    EXPECT_THROW(parser.parse(tokens), CompileError);
 }
 
-// 8. TypeChecker: Reassigning const parameter throws TypeCheckError
-TEST(ConstantsTest, TypecheckerReassignConstParamThrows) {
+// 8. Reassigning const parameter
+TEST(ConstantsTest, ReassignConstParamThrows) {
     clear_global_defs();
     Lexer lexer;
     SnippetParser parser;
-    TypeChecker tc;
     auto tokens = lexer.lex("func foo(let x: int) { x = 10; }");
-    auto program = parser.parse(tokens);
-    EXPECT_THROW(tc.check(program), TypeCheckError);
+    EXPECT_THROW(parser.parse(tokens), CompileError);
 }
 
 // 9. LLVM: Read and compute with let constants

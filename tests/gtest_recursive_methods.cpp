@@ -18,9 +18,9 @@ static vector<Function *> parse_methods(const string &source) {
 
 static int run_methods_vm(const string &source) {
     auto program = parse_methods(source);
-    map<string, int> vars, functions;
+    map<string, int> functions;
     vector<Code> codes;
-    for (auto function : program) function->compile(codes, vars, functions, 4);
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions.at("main"), 0));
     codes.insert(codes.begin() + 1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin() + 2, Code::makeCode(Code::POP, 2, 0));

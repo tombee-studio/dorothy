@@ -253,7 +253,6 @@ public:
   string location; // "file:line:column" of the name, or ""
   string label;    // what messages call it, when that is not the name
   bool generated = false; // see MethodInfo::generated
-  string forward;  // a function this one may call although it is compiled later
 
   Function(string id, vector<DeclVar *> args, Statement *body,
            VarType ret_type = VarType::LONG, string ret_struct_name = "",
@@ -265,8 +264,11 @@ public:
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int);
+  // The same as llvm_pre_register, for the VM.
+  void declare(map<string, int> &functions) const;
   virtual void llvm_emit(LLVMGenCtx &);
-  void llvm_pre_register(LLVMGenCtx &);
+  // Makes the function known before the code of any function is generated.
+  virtual void llvm_pre_register(LLVMGenCtx &);
   const string &getName() const { return _id; }
   const string &getReceiverStruct() const { return _receiver_struct; }
   void setReceiverStruct(const string &name) { _receiver_struct = name; }
@@ -282,6 +284,11 @@ public:
   const vector<DeclVar *> &getArgs() const { return _args; }
   virtual bool isImport() const { return false; }
 };
+
+// Compiles a program for the VM. `offset` instructions come before the code.
+// `functions` receives the address of each function.
+void compile_program(const vector<Function *> &program, vector<Code> &,
+                     map<string, int> &functions, int offset);
 
 class ImportFunction : public Function {
 public:
@@ -306,6 +313,7 @@ public:
   void print(ostream &, int) override {}
   void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                int) override {}
+  void llvm_pre_register(LLVMGenCtx &) override;
   void llvm_emit(LLVMGenCtx &) override;
   bool isImport() const override { return true; }
 };

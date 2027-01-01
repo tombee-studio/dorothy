@@ -213,7 +213,10 @@ class Verifier {
     struct Written { std::set<pair<string, string>> fields; bool arrays = false; };
 
     const VerifyInput &in;
-    const Prover &prover;
+    // `quick` is for the many questions that decide how the code is followed, and
+    // `prover` for those whose answers are reported.
+    const Prover &quick, &prover;
+    bool helped = false, unaided = false; // whether `prover` changed how the code is followed, and must not
     vector<Atom> atoms;
     vector<Role> roles; // of the atoms
     map<string, long long> literals;
@@ -323,7 +326,7 @@ class Verifier {
     bool possible(const State &s, const Lin &about) const {
         auto c = condition(s);
         c.subject = atoms_in(about);
-        return prover.prove(c).kind != Verdict::PROVED;
+        return quick.prove(c).kind != Verdict::PROVED;
     }
     static void substitute(State &s, int id, const Lin &value) {
         auto change = [&](Value &v) { v.e = replaced(v.e, id, value); };
@@ -395,7 +398,7 @@ class Verifier {
         if (l.is_constant()) return l.constant <= 0;
         auto c = condition(s); // only a question, which does not depend on State::overflow
         c.against.le.push_back(combine(number(1), l, -1));
-        return prover.prove(c).kind == Verdict::PROVED;
+        return quick.prove(c).kind == Verdict::PROVED;
     }
     bool always_zero(const State &s, const Lin &l) const { return always_le(s, l) && always_le(s, scaled(l, -1)); }
     // What is known to be 0 among the constraints on the atoms of `about`.
@@ -445,8 +448,11 @@ class Verifier {
     // calculation as an index of `sites` + 1.
     int may_wrap(State &s, const Lin &e, VarType type, const Expression *from) {
         auto c = fits(s, e, type);
-        auto verdict = prover.prove(c);
-        if (verdict.kind == Verdict::PROVED) return 0;
+        auto verdict = (relating || simple || unaided ? quick : prover).prove(c);
+        if (verdict.kind == Verdict::PROVED) {
+            helped = helped || verdict.second;
+            return 0;
+        }
         Site site;
         site.origin.target = label_of(unit);
         site.type = type == VarType::INT ? "int" : type == VarType::CHAR ? "char" : "long";
@@ -464,7 +470,8 @@ class Verifier {
                 if (from) show(s, values, from);
                 for (auto &v : values) {
                     if (is_float_value(v.second) || is_reference(v.second.base)) continue;
-                    try { sites[at].values.push_back({v.first, to_string(value_in(v.second.e, verdict.example))}); } catch (const TooComplex &) {}
+                    const string n = number_in(v.second, verdict.example);
+                    if (!n.empty()) sites[at].values.push_back({v.first, n});
                 }
             } else if (!sites[at].described) {
                 sites[at].reason = verdict.reason;
@@ -492,7 +499,7 @@ class Verifier {
             bool counted = thorough;
             for (auto &term : v.e.terms) counted = counted && roles[term.first].loop;
             if (v.e.terms.size() == 1 && v.e == atom(v.e.terms.begin()->first) && !tag.empty() && !counted) {
-                if (prover.prove(fits(s, v.e, t.base_type)).kind != Verdict::PROVED) return unknown(t, tag);
+                if (quick.prove(fits(s, v.e, t.base_type)).kind != Verdict::PROVED) return unknown(t, tag);
             } else if (!v.overflow) { // otherwise this is not the first one
                 int site = may_wrap(s, v.e, t.base_type, from);
                 if (site && strict) return wrapped(site, t, tag);
@@ -1435,10 +1442,14 @@ class Verifier {
 
     // ----- Obligations -----
 
+    // The number in a counterexample, or "" when it does not fit in a `long`.
+    static string number_in(const Value &v, const Model &model) {
+        try { return to_string(value_in(v.e, model)); } catch (const TooComplex &) { return ""; }
+    }
     static string shown(const Value &v, const Model &model) {
-        long long n = value_in(v.e, model);
-        if (!is_reference(v.base)) return to_string(n);
-        return n ? "" : "null";
+        const string n = number_in(v, model);
+        if (!is_reference(v.base)) return n;
+        return n == "0" ? "null" : "";
     }
     // Why a counterexample on this path may not be real.
     static void describe(Condition &c, const State &s) {
@@ -1609,8 +1620,10 @@ class Verifier {
             string example;
             for (auto &v : risk.values) {
                 if (is_float_value(v.second) || is_reference(v.second.base)) continue;
-                d.values.push_back({v.first, to_string(value_in(v.second.e, verdict.example))});
-                example += (example.empty() ? "" : ", ") + d.values.back().first + " = " + d.values.back().second;
+                const string n = number_in(v.second, verdict.example);
+                if (n.empty()) continue;
+                d.values.push_back({v.first, n});
+                example += (example.empty() ? "" : ", ") + v.first + " = " + n;
             }
             d.message += (risk.kind == "array" ? " is out of bounds" : " divides by zero") + (example.empty() ? "" : " when " + example);
             break;
@@ -2005,7 +2018,7 @@ class Verifier {
         if (!s.vague.empty() || !s.doubt.empty()) return false;
         auto c = condition(s);
         for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) c.subject.insert(term.first);
-        const auto verdict = prover.prove(c);
+        const auto verdict = quick.prove(c);
         if (model) *model = verdict.example;
         return verdict.kind == Verdict::VIOLATED;
     }
@@ -2017,8 +2030,10 @@ class Verifier {
         string example;
         for (auto &v : values) {
             if (is_float_value(v.second) || is_reference(v.second.base) || v.second.base == VarType::STRUCT) continue;
-            d.values.push_back({v.first, to_string(value_in(v.second.e, model))});
-            example += (example.empty() ? "" : ", ") + v.first + " = " + d.values.back().second;
+            const string n = number_in(v.second, model);
+            if (n.empty()) continue;
+            d.values.push_back({v.first, n});
+            example += (example.empty() ? "" : ", ") + v.first + " = " + n;
         }
         d.message = what + (example.empty() ? "" : " when " + example) + why;
         for (auto &other : ending.never) if (key(other) == key(d)) return;
@@ -2491,7 +2506,15 @@ class Verifier {
         found = Outcome();
         strict = true;
         thorough = relations;
-        const bool complete = follow_unit(name, type, constructor);
+        helped = false;
+        bool complete = follow_unit(name, type, constructor);
+        if (!complete && helped) { // what it proved may have made this too complex
+            found = Outcome();
+            weak = before;
+            unaided = true;
+            complete = follow_unit(name, type, constructor);
+            unaided = false;
+        }
         strict = thorough = false;
         weak = before;
         if (!complete) { // all clauses are kept
@@ -2801,7 +2824,7 @@ class Verifier {
     }
 
 public:
-    Verifier(const VerifyInput &in, const Prover &prover) : in(in), prover(prover) {
+    Verifier(const VerifyInput &in, const Prover &quick, const Prover &prover) : in(in), quick(quick), prover(prover) {
         for (auto f : in.functions) {
             functions[f->getName()] = f;
             if (f->isImport() || f->generated) continue;
@@ -2918,8 +2941,10 @@ map<string, string> verify_rules(const Settings &settings) {
 }
 
 void verify_contracts(const VerifyInput &in) {
-    const LinearProver prover;
-    Verifier verifier(in, prover);
+    const LinearProver linear;
+    const Z3Prover z3(in.z3);
+    const ProverPair prover(linear, z3);
+    Verifier verifier(in, linear, prover);
     for (auto &entry : g_class_defs) verifier.add_constructor(entry.first, entry.second.constructor);
     for (auto &entry : g_struct_defs) verifier.add_constructor(entry.first, entry.second.constructor);
     verifier.run();

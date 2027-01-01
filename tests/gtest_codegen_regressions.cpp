@@ -223,7 +223,7 @@ TEST(CodegenRegressionTest, MethodLoopLocalsAreHoistedAndReinitialized) {
 TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
     Lexer lexer;
     SnippetParser parser;
-    auto tokens = lexer.lex("func main() -> int { let a: int = 1; a = 2; return a; }");
+    auto tokens = lexer.lex("func main() -> int { let a: int[] = [1]; a.push(); return 0; }");
     auto program = parser.parse(tokens);
     std::ostringstream out;
     LLVMGenCtx ctx(out);
@@ -381,5 +381,57 @@ TEST(CHeaderTargetTest, LongDoubleFollowsTheTarget) {
     for (auto &expected : std::map<const char *, string>{{kLinux, "x86_fp80"}, {kWindows, "x86_fp80"}, {kMacOS, "double"}, {"aarch64-linux-gnu", "fp128"}}) {
         string ir = emit_ir(source, expected.first);
         EXPECT_NE(ir.find("declare " + expected.second + " @twice(" + expected.second + ")"), string::npos) << expected.first << ir;
+    }
+}
+
+// #266: an unsigned result of 32 bits or less is widened without a sign.
+TEST(CHeaderTargetTest, UnsignedResultsAreNotNegative) {
+    TempHeader header(
+        "typedef unsigned char Uint8;\n"
+        "typedef unsigned int uint32;\n"
+        "typedef const uint32 color;\n"
+        "typedef uint32 *address;\n"
+        "unsigned char u8(void);\n"
+        "unsigned short u16(void);\n"
+        "unsigned u32(void);\n"
+        "Uint8 t8(void);\n"
+        "color t32(void);\n"
+        "int s32(unsigned a);\n"
+        "address p32(void);\n"
+        "enum color { RED } e32(void);\n");
+    for (auto target : {kLinux, kWindows, kMacOS})
+        for (auto &call : std::map<string, string>{{"u8()", "zext i8"}, {"u16()", "zext i16"}, {"u32()", "zext i32"},
+                                                   {"t8()", "zext i8"}, {"t32()", "zext i32"}, {"s32(1)", "sext i32"},
+                                                   {"p32()", "ptrtoint ptr"}, {"e32()", "sext i32"}}) {
+            string ir = emit_ir(header.import() + "func main() -> int { var x: long = " + call.first + "; return 0; }\n", target);
+            EXPECT_NE(function_ir(ir, "main").find(call.second), string::npos) << call.first << function_ir(ir, "main");
+        }
+    const string start = "import \"arpa/inet.h\";\nfunc main() -> int { ";
+    EXPECT_EQ(run_native(start + "var x: long = htonl(128); if (x > 0) { return 42; } return 1; }"), 42);
+    EXPECT_EQ(run_native(start + "if (htonl(128) == 2147483648 && htons(128) == 32768) { return 42; } return 1; }"), 42);
+    // An `int` keeps the same 32 bits, as in C.
+    EXPECT_EQ(run_native(start + "var x: int = inet_addr(\"-\"); if (x == -1 && inet_addr(\"-\") == 4294967295) { return 42; } return 1; }"), 42);
+}
+
+// #230: the code of all classes comes with the first function, before the header.
+TEST(CHeaderTargetTest, HeadersAreKnownToEveryMethod) {
+    const string b = "import \"math.h\";\nclass B { var n: int; constructor() { this.n = ldexp(1.0, 1); } }\n"
+                     "impl B { func g(x: double) -> int { if (ldexp(x, 1) == 32.0) { return 39 + this.n; } return 0; } }\n";
+    const string one = "func one() -> int { return 1; }\n";
+    const string main = "func main() -> int { let b: B = B(); return b.g(16.0) + one(); }\n";
+    EXPECT_EQ(run_native(one + b + main), 42);
+    EXPECT_EQ(run_native(b + one + main), 42);
+    EXPECT_EQ(run_native("import ldexp;\n" + one + b + main), 42);
+}
+
+// #230: one declaration for each function, with the types of the header or the runtime.
+TEST(CHeaderTargetTest, ImportsByNameDoNotRepeatADeclaration) {
+    const string main = "func main() -> int { puts(\"a\"); return abs(-42); }\n";
+    const string names = "import puts;\nimport abs;\n", headers = "import \"stdio.h\";\nimport \"stdlib.h\";\n";
+    for (auto &imports : {names, names + names, names + headers, headers + names, headers + headers}) {
+        EXPECT_EQ(run_native(imports + main), 42) << imports;
+        string ir = emit_ir(imports + main);
+        EXPECT_NE(ir.find("declare i32 @puts(ptr)"), string::npos) << imports;
+        EXPECT_EQ(ir.find("declare i32 @abs(i32)") != string::npos, imports.find("stdlib.h") != string::npos) << imports;
     }
 }

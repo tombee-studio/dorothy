@@ -21,7 +21,8 @@ flowchart LR
 |---|---|
 | `src/verify.cpp` | 経路をたどって検証条件を作り、答えを診断にする。条件の解き方は知らない |
 | `include/condition.hpp`、`src/condition.cpp` | 検証条件、答え、証明器のインターフェース |
-| `src/linear_prover.cpp` | 今の証明器。整数の一次式を解く `src/linear.cpp` を使う |
+| `src/linear_prover.cpp` | 組み込みの証明器。整数の一次式を解く `src/linear.cpp` を使う |
+| `src/z3_prover.cpp` | 外部の Z3 を使う証明器（[Z3 の利用](z3.md)） |
 
 ### 1.1 決めたことと理由
 
@@ -115,7 +116,14 @@ flowchart LR
 - 同じ条件には、いつも同じ答えを返す。時間で打ち切らない。
 - `PROVED` 以外では、答えが依存するアトムを `involved` に入れる。
 
-証明器は `verify_contracts()` で選ぶ。今は `LinearProver` だけである。
+証明器は `verify_contracts()` で選ぶ。検証器には2つ渡す。
+
+| 証明器 | 使う問い（2.4） |
+|---|---|
+| `LinearProver` | 経路、不変条件、停止性、無限ループ。関数のたどり方を決めるもので、数が多い |
+| `ProverPair`。`LinearProver` が `UNPROVED` を返した条件だけを `Z3Prover` に尋ねる | 条項、配列の添字と除数、桁あふれ。答えが診断になるもの |
+
+Z3 がなければ、`Z3Prover` はいつも `UNPROVED` を返すので、2つは同じ答えになる。分ける理由は [Z3 の利用](z3.md)の 5.1 に書く。
 
 ### 3.1 手間の上限
 
@@ -147,4 +155,6 @@ flowchart LR
 
 - **新しい種類の事実**（配列の要素、量化子、非線形の計算）は、`Facts` に種類ごとのリストとして加える。今の証明器のように扱えないものは、その事実があれば `VIOLATED` の代わりに `UNPROVED` を返す。
 - **整数でない値**は、`Atom` に種類を加える。
-- **新しい証明器**は、`Prover` を継承して作る。「先に今の証明器を試し、`UNPROVED` だけを別の証明器に渡す」という組み合わせも、1つの `Prover` として書ける。
+- **新しい証明器**は、`Prover` を継承して作る。`ProverPair` で今の証明器の後に加えられる。
+
+Z3 に渡すために必要な変更は、[Z3 の利用](z3.md)の6章に手順を書く。

@@ -59,9 +59,9 @@ vector<Function *> program(const string &source) {
     return parser.parse(tokens);
 }
 int run_bytecode(const vector<Function *> &functions) {
-    map<string, int> vars, ids;
+    map<string, int> ids;
     vector<Code> codes;
-    for (auto function : functions) function->compile(codes, vars, ids, 4);
+    compile_program(functions, codes, ids, 4);
     codes.insert(codes.begin(), {Code::makeCode(Code::CALL, ids.at("main"), 0), Code::makeCode(Code::PUSHR, 2, 0),
                                  Code::makeCode(Code::POP, 2, 0), Code::makeCode(Code::EXIT, 0, 0)});
     CPU cpu;

@@ -49,6 +49,15 @@ echo 'func main() -> int { return missing; }' >"$tmp/variable.dorothy"
 echo 'func main() -> int { return missing(); }' >"$tmp/function.dorothy"
 echo 'func main() -> int { while (1) { break; } return 0; }' >"$tmp/break.dorothy"
 echo 'import "stdio.h"; func main() -> int { return missing(); }' >"$tmp/header.dorothy"
+echo 'func main() -> int { let n: int = 1; n = 2; return n; }' >"$tmp/constant.dorothy"
+mkdir "$tmp/later"
+echo 'spec func first() -> int;' >"$tmp/later/first.spec.dorothy"
+echo 'import "first.spec.dorothy"; func first() -> int { return second() + 1; }' >"$tmp/later/first.dorothy"
+echo 'spec func second() -> int;' >"$tmp/later/main.spec.dorothy"
+echo 'import "first.dorothy"; import "main.spec.dorothy"; func main() -> int { return first(); } func second() -> int { return 4; }' >"$tmp/later/main.dorothy"
+echo 'func main() -> int { let s: string = "abc; return 0; }' >"$tmp/text.dorothy"
+printf '%s' 'func main() -> int { let s: string = "abc\' >"$tmp/backslash.dorothy"
+echo "func main() -> int { let c: char = 'ab'; return 0; }" >"$tmp/character.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -57,7 +66,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
+                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation' 'DOROTHY_Z3'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -120,6 +129,27 @@ expect 1 '' 'cannot be used together' graph --relation R --focus S "$tmp/relatio
 expect 1 '' 'cannot be used together' graph --relation R --flow F "$tmp/relation.dorothy"
 expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 
+# An assignment to a constant
+for call in '' --emit-llvm; do
+    expect 1 '' "constant.dorothy:1:38: error[constant.assign]: cannot assign to constant 'n'" $call "$tmp/constant.dorothy"
+done
+expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
+
+# The VM calls a function that is declared later, also in the file that imports the caller
+expect 5 '' '' "$tmp/later/main.dorothy"
+
+# A literal that is not closed
+for file in text backslash; do
+    message="no closing '\"'"
+    expect 1 '' "$file.dorothy:1:38: this string literal has $message" "$tmp/$file.dorothy"
+    expect 1 "$file.dorothy:1:38: error" '1 error' check "$tmp/$file.dorothy"
+    expect 1 '"location":"' '1 error' check --json "$tmp/$file.dorothy"
+    expect 1 "$file.dorothy:1:38\"" '1 error' lint --json "$tmp/$file.dorothy"
+done
+expect 1 '' 'character.dorothy:1:36: a character literal must be' "$tmp/character.dorothy"
+expect 1 'character.dorothy:1:36"' '1 error' check --json "$tmp/character.dorothy"
+expect 1 'character.dorothy:1:36"' '1 error' lint --json "$tmp/character.dorothy"
+
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"
 echo 'func main() -> int { let a: int[] = [1]; if (a.length > 5) { return a[9] / 0; } return 0; }' >"$tmp/verify.dorothy"
@@ -143,6 +173,12 @@ cp "$tmp/unproved.dorothy" "$tmp/unproved.spec.dorothy" "$tmp/verify/"
 echo '{"verify": {"strict": true}}' >"$tmp/verify/.dorothy/settings.json"
 expect 0 'warning[contract.unproved]' '0 errors' check "$tmp/unproved.dorothy"
 expect 1 'error[contract.unproved]' '1 error' check --strict "$tmp/unproved.dorothy"
+before=${DOROTHY_Z3-}
+export DOROTHY_Z3=off
+expect 0 'warning[contract.unproved]' 'Z3 is turned off by DOROTHY_Z3' check "$tmp/unproved.dorothy"
+export DOROTHY_Z3="$tmp/nothing"
+expect 0 'warning[contract.unproved]' 'cannot be used: it is not a program' check "$tmp/unproved.dorothy"
+export DOROTHY_Z3="$before"
 expect 1 '{"code":"contract.unproved","severity":"error",' '1 error' check "$tmp/unproved.dorothy" --strict --json
 expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.dorothy"
 expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"

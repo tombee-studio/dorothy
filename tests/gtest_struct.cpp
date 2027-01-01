@@ -295,12 +295,9 @@ static int run_program_for_struct(const std::string& source) {
     auto tokens = lexer.lex(source);
     auto program = parser.parse(tokens);
 
-    std::map<std::string, int> vars;
     std::map<std::string, int> functions;
     std::vector<Code> codes;
-    for (auto func : program) {
-        func->compile(codes, vars, functions, 4);
-    }
+    compile_program(program, codes, functions, 4);
     codes.insert(codes.begin(), Code::makeCode(Code::CALL, functions["main"], 0));
     codes.insert(codes.begin() + 1, Code::makeCode(Code::PUSHR, 2, 0));
     codes.insert(codes.begin() + 2, Code::makeCode(Code::POP, 2, 0));
