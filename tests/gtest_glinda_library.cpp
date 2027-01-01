@@ -129,6 +129,132 @@ func main() -> int {
             0);
 }
 
+// Both files name their material "paint" and count their vertices from 1.
+TEST(GlindaLibraryTest, LoadReplacesTheModel) {
+  write_file("glinda_first.mtl", "newmtl paint\nKd 1 0 0\n");
+  write_file("glinda_first.obj",
+             "mtllib glinda_first.mtl\no walk_old\nusemtl paint\n"
+             "v 1 0 0\nv 2 0 0\nv 1 0 -1\nv 2 0 -1\nf 1 2 3\nf 2 4 3\n");
+  write_file("glinda_second.mtl", "newmtl paint\nKd 0 0 1\n");
+  std::string dir = write_file(
+      "glinda_second.obj",
+      "mtllib glinda_second.mtl\no area_new\nusemtl paint\n"
+      "v 10 0 0\nv 12 0 0\nv 10 0 -2\nf 1 2 3\n");
+  EXPECT_EQ(run_dorothy(R"(
+import "frameworks/glinda/region.dorothy";
+func main() -> int {
+    let dir: string = ")" + dir + R"(";
+    let m: GlindaModel = GlindaModel();
+    let f: GlindaBuffer = m.faces;
+    m.setFlipZ(0);
+    if (m.load(dir, "glinda_first.obj") == 0) { return 1; }
+    if (m.count() != 2) { return 2; }
+    if (m.load(dir, "glinda_second.obj") == 0) { return 3; }
+    if (m.count() != 1) { return 4; }
+    // The vertices and the colour of the second file, with the same settings
+    if (f.get(0) != 10.0) { return 5; }
+    if (f.get(3) != 12.0) { return 6; }
+    if (f.get(8) != -2.0) { return 7; }
+    if (f.get(9) != 0.0) { return 8; }
+    if (f.get(11) <= 0.0) { return 9; }
+    if (m.groupNames.length != 1) { return 10; }
+    if (m.groupStarts[0] != 0) { return 11; }
+    // A load that fails leaves nothing of the model before it.
+    if (m.load(dir, "glinda_none.obj")) { return 12; }
+    if (m.count() != 0) { return 13; }
+
+    let map: GlindaRegionMap = GlindaRegionMap();
+    if (map.loadRegions(dir, "glinda_first.obj") == 0) { return 14; }
+    if (map.loadRegions(dir, "glinda_second.obj") == 0) { return 15; }
+    if (map.regions.length != 1) { return 16; }
+    if (map.find("walk_") != -1) { return 17; }
+    if (map.contains(0, 10.5, 0.5) == 0) { return 18; }
+    if (map.loadRegions(dir, "glinda_none.obj")) { return 19; }
+    if (map.regions.length != 0) { return 20; }
+    return 0;
+}
+)"),
+            0);
+}
+
+// The names end in spaces, tabs, LF or CRLF, or at the end of the file.
+TEST(GlindaLibraryTest, MaterialNamesMayHaveSpaces) {
+  write_file("glinda my colours.mtl",
+             "newmtl Red metal \t\r\nKd 1 0 0\r\n"
+             "\tnewmtl  Red wood_flat\nKd 0 1 0\n");
+  std::string dir =
+      write_file("glinda_names.obj", "mtllib glinda my colours.mtl \r\n"
+                                     "v 0 0 0\r\nv 1 0 0\r\nv 0 0 -1\r\n"
+                                     "usemtl Red wood_flat\t \r\nf 1 2 3\r\n"
+                                     "usemtl\tRed metal\nf 1 2 3\n"
+                                     "usemtl Red wood_flat\nf 1 2 3\n");
+  write_file("glinda_unknown.obj", "mtllib glinda my colours.mtl\n"
+                                   "v 0 0 0\nv 1 0 0\nv 0 0 -1\n"
+                                   "usemtl Red\nf 1 2 3\n");
+  EXPECT_EQ(run_dorothy(R"(
+import "frameworks/glinda/model.dorothy";
+func main() -> int {
+    let dir: string = ")" + dir + R"(";
+    let m: GlindaModel = GlindaModel();
+    let f: GlindaBuffer = m.faces;
+    if (m.load(dir, "glinda_names.obj") == 0) { return 1; }
+    if (m.count() != 3) { return 2; }
+    if (m.materials[1].name != "Red metal") { return 3; }
+    if (m.materials[2].name != "Red wood_flat") { return 4; }
+    if ((f.get(9) != 0.0) + (f.get(10) != 255.0)) { return 5; }
+    if ((f.get(22) <= 0.0) + (f.get(23) != 0.0)) { return 6; }
+    if ((f.get(35) != 0.0) + (f.get(36) != 255.0)) { return 7; }
+    // Part of a name is not the name.
+    if (m.load(dir, "glinda_unknown.obj")) { return 8; }
+    return 0;
+}
+)"),
+            0);
+}
+
+// `mtllib` may also list several files. Only the first one is read.
+TEST(GlindaLibraryTest, FirstOfSeveralMaterialFilesIsRead) {
+  write_file("glinda_list.mtl", "newmtl blue_flat\nKd 0 0 1\n");
+  std::string dir = write_file("glinda_list.obj",
+                               "mtllib glinda_list.mtl glinda_other.mtl\n"
+                               "v 0 0 0\nv 1 0 0\nv 0 0 -1\n"
+                               "usemtl blue_flat\nf 1 2 3\n");
+  EXPECT_EQ(run_dorothy(R"(
+import "frameworks/glinda/model.dorothy";
+func main() -> int {
+    let m: GlindaModel = GlindaModel();
+    if (m.load(")" + dir + R"(", "glinda_list.obj") == 0) { return 1; }
+    if (m.faces.get(11) != 255.0) { return 2; }
+    return 0;
+}
+)"),
+            0);
+}
+
+TEST(GlindaLibraryTest, RegionNamesMayHaveSpaces) {
+  std::string dir = write_file(
+      "glinda_places.obj", "v 0 0 0\nv 1 0 0\nv 0 0 -1\n"
+                           "o area_north gate.001 \r\nf 1 2 3\n"
+                           "o area_north hall\nf 1 2 3\n");
+  EXPECT_EQ(run_dorothy(R"(
+import "frameworks/glinda/region.dorothy";
+func main() -> int {
+    let map: GlindaRegionMap = GlindaRegionMap();
+    let list: Array<int> = [];
+    if (map.loadRegions(")" + dir + R"(", "glinda_places.obj") == 0) { return 1; }
+    if (map.regions.length != 2) { return 2; }
+    if (map.regions[0].name != "area_north gate") { return 3; }
+    if (map.nameAfter(1, 5) != "north hall") { return 4; }
+    if (map.find("area_north hall") != 1) { return 5; }
+    // A prefix without the space still finds both.
+    map.collect(list, "area_north");
+    if (list.length != 2) { return 6; }
+    return 0;
+}
+)"),
+            0);
+}
+
 TEST(GlindaLibraryTest, RasterDepthAndLight) {
   std::string dir = write_file(
       "glinda_raster.obj", "mtllib glinda_raster.mtl\nusemtl near_flat\n"

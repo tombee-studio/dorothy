@@ -792,7 +792,7 @@ usage example.
 | File | Provides |
 | :--- | :--- |
 | `glinda/math.dorothy` | `GlindaMath` (sin, atan2, exp, sqrt, clamp, ...) and `GlindaRandom`, a repeatable generator |
-| `glinda/model.dorothy` | `GlindaModel`: triangles and colours from Wavefront OBJ + MTL files |
+| `glinda/model.dorothy` | `GlindaModel`: triangles and colours from a Wavefront OBJ file and its MTL files. Loading again replaces the model |
 | `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
 | `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
 | `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
