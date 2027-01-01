@@ -310,7 +310,7 @@ void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
         ofs.push_back(Code::makeCode(Code::MOVE, 1, 3));
         for (int i = 0; i < _values.size(); i++) {
             ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHI, 1, 0));
+            ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
             ofs.push_back(Code::makeCode(Code::POP, 3, 0));
             ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
             ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));

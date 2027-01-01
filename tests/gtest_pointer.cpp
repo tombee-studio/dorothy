@@ -376,3 +376,23 @@ TEST(FixedArrayTest, StringBytesStayUnsigned) {
         "var s: string = \"\xE3\x81\x82\"; if (s[0] != 227) { return 2; } if (s[1] != 129) { return 3; } if (s[2] != 130) { return 4; } "
         "if (s[3] != 0) { return 5; } var xs: string = s; if (xs[0] != 227) { return 6; } if (first(s) != 227) { return 7; } return 42; }"), 42);
 }
+
+// #233: an initialized array can be declared anywhere in a function.
+TEST(FixedArrayTest, InitialValuesAfterOtherVariables) {
+    pointer_both("func main() -> int { var n: int = 3; var xs: int[3] = {4, 5, 6}; return n * 10 + xs[1]; }", 35);
+    pointer_both("func main() -> int { var xs: int[3] = {4, 5, 6}; var n: int = 3; return n * 10 + xs[1]; }", 35);
+    pointer_each_type("func main() -> int { var a: @T = @7; var xs: @T[2] = {@1, @2}; var b: @T = @8; var ys: @T[3] = {@3, xs[1], a}; "
+        "var c: @T = @9; if (a != @7) { return 1; } if (b != @8) { return 2; } if (c != @9) { return 3; } "
+        "if (xs[0] != @1) { return 4; } if (xs[1] != @2) { return 5; } if (ys[0] != @3) { return 6; } "
+        "if (ys[1] != @2) { return 7; } if (ys[2] != @7) { return 8; } return 42; }");
+}
+TEST(FixedArrayTest, InitialValuesInAFunctionWithParameters) {
+    pointer_each_type("func pick(a: @T, i: int, b: @T) -> @T { var xs: @T[3] = {a, @5, b}; if (a != @3) { return @1; } "
+        "if (b != @7) { return @2; } if (i < 3) { return xs[i]; } return @9; } "
+        "func main() -> int { var n: @T = @6; if (pick(@3, 0, @7) != @3) { return 1; } if (pick(@3, 1, @7) != @5) { return 2; } "
+        "if (pick(@3, 2, @7) != @7) { return 3; } if (pick(@3, 3, @7) != @9) { return 4; } if (n != @6) { return 5; } return 42; }");
+}
+TEST(FixedArrayTest, InitialValuesInALoop) {
+    pointer_both("func main() -> int { var sum: int = 0; var i: int = 0; while (i < 3) { var xs: int[2] = {i, i * 10}; "
+        "sum = sum + xs[0] + xs[1]; i = i + 1; } return sum + i; }", 36);
+}
