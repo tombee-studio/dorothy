@@ -79,6 +79,7 @@ test: | obj dist
 		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
 		sh tests/cli_test.sh dist/dorothy
 		sh tests/compare_test.sh dist/dorothy
+		sh tests/selfhost_test.sh dist/dorothy
 
 # Only the part that runs Z3. Unlike the other tests, these also run on Windows.
 test-z3: | dist

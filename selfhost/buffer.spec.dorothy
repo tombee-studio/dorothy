@@ -16,7 +16,9 @@ spec class Buffer {
         add
         addByte
         addBytes
+        addEscaped
         at
+        part
         text
         clear
         release
@@ -25,7 +27,9 @@ spec class Buffer {
     func add(text: string);
     func addByte(byte: int);
     func addBytes(from: pointer<char>, count: long) { requires count >= 0; }
+    func addEscaped(from: Buffer);
     func at(i: long) -> int { writes none; }
+    func part(at: long, count: long) -> string { writes none; }
     func text() -> string { writes none; }
     func clear() { ensures this.length == 0; }
     func release() { ensures this.length == 0; }

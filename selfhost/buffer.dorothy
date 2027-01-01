@@ -51,12 +51,41 @@ impl Buffer {
         this.length = this.length + count;
         bytes[this.length] = 0;
     }
+    // The bytes as LLVM IR writes them in a string: '"', '\' and all that are not printable ASCII
+    // become a '\' and two digits.
+    func addEscaped(from: Buffer) {
+        let digits: string = "0123456789ABCDEF";
+        var i: long = 0;
+        while (i < from.length) {
+            let byte: int = from.at(i);
+            if (byte < 32 || byte > 126 || byte == '"' || byte == '\') {
+                this.addByte('\');
+                this.addByte(digits[byte / 16]);
+                this.addByte(digits[byte % 16]);
+            } else {
+                this.addByte(byte);
+            }
+            i = i + 1;
+        }
+    }
     // 0 to 255, like text[i] of a string. 0 outside the buffer.
     func at(i: long) -> int {
         if (this.bytes == null || i < 0 || i >= this.length) { return 0; }
         let byte: int = this.bytes[i];
         if (byte < 0) { return byte + 256; }
         return byte;
+    }
+    // At most count bytes from the position. Like text(), it stops at a byte 0.
+    func part(at: long, count: long) -> string {
+        var bytes: pointer<char> = this.bytes;
+        if (bytes == null || at < 0 || at >= this.length || count <= 0) { return ""; }
+        if (count > this.length - at) { count = this.length - at; }
+        // End the text here for a moment, which is faster than another copy.
+        let next: int = bytes[at + count];
+        bytes[at + count] = 0;
+        let part: string = "" + (bytes + at);
+        bytes[at + count] = next;
+        return part;
     }
     func text() -> string {
         if (this.bytes == null) { return ""; }

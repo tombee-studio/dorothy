@@ -1,0 +1,3 @@
+// The design of the output for the comparison with the C++ version. See #308 and #309.
+
+spec func addTokens(tokens: Array<Token>, out: Buffer);

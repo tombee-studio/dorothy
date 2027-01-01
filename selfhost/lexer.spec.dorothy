@@ -1,0 +1,94 @@
+// The design of the lexer. See #309.
+
+spec class Lexer {
+    uses only {
+        Buffer
+        Diagnostics
+        DoubleResult
+        LongResult
+        StringMap
+        Token
+        escaped
+        fromByte
+        isDigit
+        isLetter
+        locationOf
+        reservedWords
+        strchr
+        tkAnd
+        tkArrow
+        tkEof
+        tkEq
+        tkFloat
+        tkGe
+        tkId
+        tkImplies
+        tkInt
+        tkLe
+        tkNe
+        tkOr
+        tkRange
+        tkString
+        toDouble
+        toLong
+    }
+    writes {
+        Token.text
+        Token.number
+        Token.real
+    }
+    exposes only lex;
+
+    func lex() -> Array<Token>;
+
+    example "tokens have their position, and the last one is the end of the file" {
+        let source: Buffer = Buffer();
+        source.add("let x1: int = 12; // comment\n  x1 ==> 0.5");
+        let tokens: Array<Token> = Lexer(source, "a.dorothy", Diagnostics()).lex();
+        expect tokens.length == 11;
+        expect tokens[0].kind == kwLet();
+        expect tokens[1].kind == tkId();
+        expect tokens[1].text == "x1";
+        expect tokens[2].kind == ':';
+        expect tokens[5].number == 12;
+        expect tokens[8].kind == tkImplies();
+        expect tokens[9].location() == "a.dorothy:2:10";
+        expect tokens[9].real == 0.5;
+        expect tokens[10].kind == tkEof();
+        source.release();
+    }
+
+    example "a name can start with a reserved word, and an operator needs no space" {
+        let source: Buffer = Buffer();
+        source.add("iffy==String&&1..2");
+        let tokens: Array<Token> = Lexer(source, "a.dorothy", Diagnostics()).lex();
+        expect tokens.length == 8;
+        expect tokens[0].text == "iffy";
+        expect tokens[1].kind == tkEq();
+        expect tokens[2].kind == kwString();
+        expect tokens[3].kind == tkAnd();
+        expect tokens[4].number == 1;
+        expect tokens[5].kind == tkRange();
+        source.release();
+    }
+
+    example "a string literal can have the byte 0 and line breaks" {
+        let source: Buffer = Buffer();
+        let value: Buffer = Buffer();
+        source.add("\"a\\0b\\n\n\" 'a'");
+        let tokens: Array<Token> = Lexer(source, "a.dorothy", Diagnostics()).lex();
+        tokens[0].addValue(value);
+        expect value.length == 5;
+        expect value.at(1) == 0;
+        expect value.at(3) == 10;
+        expect value.at(4) == 10;
+        expect tokens[1].number == 'a';
+        expect tokens[1].location() == "a.dorothy:2:3";
+        source.release();
+        value.release();
+    }
+}
+
+spec func isLetter(c: int) -> int;
+spec func isDigit(c: int) -> int;
+spec func escaped(c: int) -> int;
