@@ -332,6 +332,10 @@ class Verifier {
     std::set<string> defined, considered; // considered: it is known whether they are in `defined`
     std::set<string> unsure; // those of them whose `ensures` may not hold if nothing checks the calls in their code
     map<string, std::set<string>> reached; // by reachable(), from one unit
+    // `requires` that may not hold because an integer wraps around, for calls in
+    // the code and for calls in contracts, which nothing checks. With the
+    // calculation, or 0 if that is not known.
+    std::set<pair<int, const ContractSt *>> in_code, in_contracts;
     std::set<string> visited, open; // open: units with a clause that is not proved; see relies_on()
     struct Claim { // all of these facts never hold together
         vector<Lin> le, ne;
@@ -2228,7 +2232,7 @@ class Verifier {
             if (quiet) for (auto &failing : no) stray(failing);
             if (!quiet) {
                 if (way != INDUCTION || !proved_by_induction(no, clause))
-                    for (auto &failing : no) if (!judge(inner, failing, clause, site)) stray(failing);
+                    for (auto &failing : no) if (!judge(inner, failing, clause, site, astray)) stray(failing);
                 // It may only be true for numbers without a limit.
                 int site = s.overflow;
                 for (auto list : {&yes, &no}) for (auto &state : *list) if (!site) site = state.overflow;
@@ -2249,8 +2253,8 @@ class Verifier {
         if (clause->getKind() == ContractSt::INVARIANT) found.kept_invariants.insert(type_of(clause));
     }
     static string type_of(const ContractSt *clause) { return clause->target.substr(0, clause->target.find('.')); }
-    // Returns whether it is proved.
-    bool judge(const State &before, State &failing, const ContractSt *clause, const string &site) {
+    // Returns whether it is proved. `unchecked`: nothing checks it when the program runs.
+    bool judge(const State &before, State &failing, const ContractSt *clause, const string &site, bool unchecked) {
         auto c = condition(failing);
         auto collect = [](const Lin &l, std::set<int> &ids) { for (auto &term : l.terms) ids.insert(term.first); };
         vector<pair<string, Value>> values;
@@ -2288,14 +2292,18 @@ class Verifier {
         const auto verdict = concluded(c, failing, prover.prove(c), &doubted);
         if (verdict.kind == Verdict::PROVED || never_taken(failing)) return true;
         keep(clause);
-        if (strict) { blame(c, clause, verdict.involved); return false; }
+        if (strict) {
+            blame(c, clause, verdict.involved, unchecked ? in_contracts : in_code);
+            return false;
+        }
 
         Diagnostic d = diagnostic(c.origin);
         d.blame = caller ? "caller" : "implementation";
         string subject = "'" + clause->clause + "'" + (caller ? " of " : " in ") + clause->target;
         if (verdict.kind == Verdict::UNPROVED) {
             d.severity = "warning"; d.code = "contract.unproved";
-            d.message = subject + " will be checked when the program runs, because " + verdict.reason;
+            d.message = unchecked ? subject + " is not proved for this call in a contract, because " + verdict.reason + ", and it is not checked when the program runs" :
+                                    subject + " will be checked when the program runs, because " + verdict.reason;
             if (found.reported.insert(key(d)).second) found.warnings.push_back(d);
             return false;
         }
@@ -2314,15 +2322,16 @@ class Verifier {
     }
 
     // Remembers the calculations whose results the clause depends on.
-    void blame(const Condition &c, const ContractSt *clause, const std::set<int> &involved) {
+    void blame(const Condition &c, const ContractSt *clause, const std::set<int> &involved, std::set<pair<int, const ContractSt *>> &calls) {
         auto &out = found.assumed[clause];
         std::set<int> path;
         for (auto list : {&c.known.le, &c.known.ne}) for (auto &l : *list) for (auto &term : l.terms) path.insert(term.first);
         for (auto among : std::initializer_list<const std::set<int> *>{&c.subject, &involved, &path}) {
             bool any = false;
-            for (int id : *among) if (roles[id].site) { out.insert(roles[id].site); any = true; }
+            for (int id : *among) if (roles[id].site) { out.insert(roles[id].site); calls.insert({roles[id].site, clause}); any = true; }
             if (any) return;
         }
+        calls.insert({0, clause});
     }
 
     // ----- Array indices and divisors -----
@@ -4073,13 +4082,20 @@ class Verifier {
             for (auto &v : site.values) example += (example.empty() ? "" : ", ") + v.first + " = " + v.second;
             if (site.certain) { d.values = site.values; if (!example.empty()) d.message += " when " + example; }
             else if (!site.reason.empty()) d.message += ", because " + site.reason;
-            d.message += ", so ";
-            for (size_t i = 0; i < clauses.size(); ++i) {
-                if (i < 2) d.message += (i ? " and '" : "'") + clauses[i]->clause + "' of " + clauses[i]->target;
-                d.related.push_back(clauses[i]->location);
+            vector<const ContractSt *> checked, unchecked;
+            for (auto clause : clauses) {
+                const int at = in_code.count({overflow.first, clause}) || in_contracts.count({overflow.first, clause}) ? overflow.first : 0;
+                (in_contracts.count({at, clause}) && !in_code.count({at, clause}) ? unchecked : checked).push_back(clause);
+                d.related.push_back(clause->location);
             }
-            if (clauses.size() > 2) d.message += " and " + to_string(clauses.size() - 2) + " more";
-            d.message += " will be checked when the program runs";
+            auto listed = [](const vector<const ContractSt *> &some) {
+                string text;
+                for (size_t i = 0; i < some.size() && i < 2; ++i) text += (i ? " and '" : "'") + some[i]->clause + "' of " + some[i]->target;
+                return text + (some.size() > 2 ? " and " + to_string(some.size() - 2) + " more" : "");
+            };
+            if (!checked.empty()) d.message += ", so " + listed(checked) + " will be checked when the program runs";
+            if (!unchecked.empty())
+                d.message += (checked.empty() ? ", so " : ", and ") + listed(unchecked) + " may not hold for a call in a contract, which is not checked when the program runs";
             found.risks.push_back(d);
         }
     }
@@ -4264,7 +4280,7 @@ class Verifier {
                 if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) callee = fact->type + ".constructor";
                 auto contract = in.contracts.find(callee);
                 if (contract == in.contracts.end()) continue;
-                for (auto clause : contract->second.requires_) { keep(clause); relevant = true; }
+                for (auto clause : contract->second.requires_) { keep(clause); in_code.insert({0, clause}); relevant = true; }
             }
         if (!relevant) return;
         Diagnostic d;
@@ -4377,6 +4393,8 @@ public:
             found = Outcome();
             visited.clear();
             open.clear();
+            in_code.clear();
+            in_contracts.clear();
             for (auto &body : bodies) visit(body.first);
         } while (weak.size() != known);
         for (auto &body : bodies) {

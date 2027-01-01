@@ -1866,6 +1866,41 @@ TEST(SummaryTest, CountsEachResult) {
               "1 proved, 1 unproved, 1 may overflow, 1 violated (25% proved); 1 of 4 functions without a contract");
 }
 
+// Nothing checks the `requires` for a call in a contract, so nothing says that.
+TEST(StrictTest, CallsInContracts) {
+    const string spec = "spec func s(n: int) -> double { requires n > 0; } spec func f(a: int[]) -> double { requires a.length > 0; ", s = "func s" + kThree;
+    const string in_contract = "'n > 0' of s is not proved for this call in a contract, because the value of 'a[0]' is not known, and it is not checked when the program runs";
+    const string in_code = "'n > 0' of s will be checked when the program runs, because the value of 'a[0]' is not known";
+    for (bool strict : {false, true}) {
+        const string prefix = string(strict ? "error" : "warning") + "[contract.unproved]: ";
+        auto contract = check_strict(spec + "ensures result == s(a[0]); }", s + "func f(a: int[]) -> double { return 3.0; }" + kMain, strict);
+        EXPECT_TRUE(contains(contract.out, prefix + in_contract)) << contract.out;
+        EXPECT_FALSE(contains(contract.out, "'n > 0' of s will be checked")) << contract.out;
+        EXPECT_TRUE(contains(contract.out, prefix + "'result == s(a[0])' in f will be checked")) << contract.out;
+        auto code = check_strict(spec + "}", s + "func f(a: int[]) -> double { return s(a[0]); }" + kMain, strict);
+        EXPECT_TRUE(contains(code.out, prefix + in_code)) << code.out;
+    }
+    Project project(spec + "ensures result == s(a[0]); }", s + "func f(a: int[]) -> double { return 3.0; }" + kMain);
+    CheckOptions options;
+    options.json = true;
+    options.build = [](const string &, const string &) { return false; };
+    std::ostringstream out, err;
+    run_check(project.main(), options, out, err);
+    EXPECT_TRUE(contains(out.str(), "\"message\":\"" + in_contract + "\"")) << out.str();
+}
+
+// The same if it may not hold because an integer wraps around, by calculation.
+TEST(OverflowTest, CallsInContracts) {
+    const string spec = "spec func s(n: long) -> double { requires n > 0; } spec func f(n: long) -> long { requires n > 0; ", s = "func s(n: long) -> double { return 3.0; } ";
+    const string in_contract = "so 'n > 0' of s may not hold for a call in a contract, which is not checked when the program runs", in_code = "so 'n > 0' of s will be checked when the program runs";
+    const string clause = "ensures s(n + 1) != 1.0 || result == 3; }", plain = "func f(n: long) -> long { return 3; }", calls = "func f(n: long) -> long { s(n + 2); return 3; }";
+    const string contract = verify(spec + clause, s + plain), code = verify(spec + "}", s + calls), both = verify(spec + clause, s + calls);
+    EXPECT_TRUE(contains(contract, in_contract) && !contains(contract, in_code)) << contract;
+    EXPECT_TRUE(!contains(code, in_contract) && contains(code, in_code)) << code;
+    EXPECT_TRUE(contains(both, "'n + 2' in f does not fit in long when n = 9223372036854775806, " + in_code)) << both;
+    EXPECT_TRUE(contains(both, "'n + 1' in f does not fit in long when n = 9223372036854775807, " + in_contract)) << both;
+}
+
 // A clause that needs a contract that is not proved is not proved either.
 TEST(SummaryTest, CallsInContracts) {
     const string spec = "spec func s(n: int) -> double { ensures result >= 5.0; } spec func f(n: int) -> double { ensures result == s(n); } " + kUserSpec;

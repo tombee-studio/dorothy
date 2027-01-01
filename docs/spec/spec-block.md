@@ -255,6 +255,12 @@ func f(n: int) -> double { return 3.0; }
 func g(n: int) -> int { if (f(n) >= 5.0) return 1; return 0; }
 ```
 
+条項の中の呼び出しの `requires` を証明できないときも、`contract.unproved`（桁あふれが原因なら `overflow.*`）を報告する。この `requires` は実行時に検査しないので、警告にもそう表示する。
+
+```text
+s.spec.dorothy:2:61: warning[contract.unproved]: 'n > 0' of s is not proved for this call in a contract, because the value of 'a[0]' is not known, and it is not checked when the program runs
+```
+
 条項の中の呼び出しの契約も実行時に検査する方法は採らない。契約が互いを呼ぶと検査が終わらず、証明できている条項の検査にも時間がかかるためである。
 
 ### 4.2 requires
