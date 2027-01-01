@@ -489,6 +489,22 @@ TEST(ParserTest, Implication) {
     EXPECT_EQ(statement_error("a = a == > b;"), "2:10: expected an expression on both sides of '>'");
 }
 
+// #343
+TEST(ParserTest, SymbolsNeedNoSpaces) {
+    for (string op : {"==", "!=", "<=", ">=", "&&", "||"})
+        for (string right : {"a", "1"}) EXPECT_EQ(statement_error("if (a" + op + right + ") { }"), "") << op << right;
+    // Here `>=` is the end of a type and a `=`.
+    for (string statement : {"let p: pointer<int>=null;", "let p: pointer<int>=&a;", "let xs: Array<int>=[1]; let ys: Array<int>=xs;",
+                             "let xs: Array<Array<int>>=[[1]];"})
+        EXPECT_EQ(statement_error(statement), "") << statement;
+    EXPECT_EQ(statement_error("let p: pointer<int>=;"), "2:21: expected expression after '='");
+    // A default method is read once for the trait and once for each type.
+    auto tokens = Lexer().lex("trait T { func f() -> int { let p: pointer<int>=null; if (p==null) { return 1; } return 0; } }"
+                              "class A { constructor() { } } class B { constructor() { } } impl T for A { } impl T for B { }");
+    SnippetParser parser;
+    EXPECT_NO_THROW(parser.parse(tokens));
+}
+
 // The error for a program, or "" when it is accepted.
 static string program_error(vector<Token> tokens) {
     SnippetParser parser;

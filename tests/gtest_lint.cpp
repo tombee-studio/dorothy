@@ -112,6 +112,15 @@ func main() {
 })"), "");
 }
 
+// #343: `>=` is the end of the type and a `=`.
+TEST(LintTest, AValueRightAfterAType) {
+    EXPECT_EQ(lint("unused_variable", R"(func main() {
+    let q: pointer<char> = null; let p: pointer<char>=q;
+    if (p==null) { return 1; }
+    return 0;
+})"), "");
+}
+
 TEST(LintTest, AMemberIsNotAVariable) {
     EXPECT_EQ(lint("unused_variable", R"(class Box { var value: int; }
 func main() { let box = Box(); let value = 1; return box.value; }

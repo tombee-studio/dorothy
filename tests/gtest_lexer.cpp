@@ -240,6 +240,24 @@ TEST(LexerTest, TypeKeywordNotMatchedInsideIdentifier) {
     EXPECT_EQ(tokens[0].id, "charset");
 }
 
+// #343: a symbol ends where it ends, but a keyword does not end inside a name.
+TEST(LexerTest, SymbolsRightBeforeANameOrANumber) {
+    const std::pair<string, int> symbols[] = {{"==", Token::TK_EQ}, {"!=", Token::TK_NE}, {"<=", Token::TK_LE},
+                                              {">=", Token::TK_GE}, {"&&", Token::TK_AND}, {"||", Token::TK_OR}};
+    for (auto &symbol : symbols)
+        for (string right : {"b", "Z", "if", "0", "9.5"}) {
+            auto tokens = Lexer().lex("a" + symbol.first + right);
+            ASSERT_EQ(tokens.size(), 4u) << symbol.first << right;
+            EXPECT_EQ(tokens[1].type, symbol.second) << symbol.first << right;
+            EXPECT_EQ(tokens[2].column, 4) << symbol.first << right;
+        }
+    for (string name : {"iffy", "int_x", "for1", "nullable"}) {
+        auto tokens = Lexer().lex(name);
+        ASSERT_EQ(tokens.size(), 2u) << name;
+        EXPECT_EQ(tokens[0].id, name);
+    }
+}
+
 // --- 浮動小数点リテラル ---
 
 TEST(LexerTest, LexFloatLiteral) {

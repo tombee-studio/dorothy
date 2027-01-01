@@ -1,0 +1,9 @@
+// Symbols of two characters right before a name or a number.
+func main() -> int {
+    let a: int = 1;
+    let b: int = 2;
+    if (a==b||a==1&&b!=3) {
+        if (a<=b&&b>=a&&a!=b||0) { return a==>b; }
+    }
+    return 0;
+}

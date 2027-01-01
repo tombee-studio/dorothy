@@ -1,6 +1,7 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/lexer.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 
@@ -225,13 +226,14 @@ bool Lexer::tokenize_keyword(const string &p, int* ppos, const string &keyword,
     if (p.compare(*ppos, keyword.size(), keyword) != 0) {
         return false;
     }
-    // Reject if immediately followed by a letter or underscore (part of an identifier)
+    // Reject a word if immediately followed by a letter or underscore (part of an
+    // identifier). A symbol such as `==` ends there, as in `a==b`.
     char next = p[nextIndex];
     bool is_id_char = (next >= 'A' && next <= 'Z') ||
                       (next >= 'a' && next <= 'z') ||
                       (next >= '0' && next <= '9') ||
                       next == '_';
-    if (is_id_char) return false;
+    if (is_id_char && std::isalpha((unsigned char)keyword[0])) return false;
     (*ppos) += keyword.size();
     tokens.push_back(Token::make_operator(type));
     return true;
