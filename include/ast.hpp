@@ -539,6 +539,7 @@ public:
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
   PointerArithmetic pointers;
+  string location, text; // see DivExp
   AddExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -571,6 +572,7 @@ public:
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
   PointerArithmetic pointers;
+  string location, text; // see DivExp
   SubExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -602,6 +604,7 @@ public:
   Expression *getLeft() const { return _left; }
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
+  string location, text; // see DivExp
   MulExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;

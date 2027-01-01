@@ -29,11 +29,11 @@
 |---|---|---|---|
 | `architecture.requireStereotype.class` | 真偽値 | `false` | `spec class` に `as` を必須とする |
 | `architecture.requireStereotype.struct` | 真偽値 | `false` | `spec struct` に `as` を必須とする |
-| `verify.rules.<コード>` | 文字列 | `"warning"` | 配列の添字、ゼロ除算、停止性の診断の重大度。`"off"`、`"warning"`、`"error"` のどれか |
+| `verify.rules.<コード>` | 文字列 | `"warning"` | 配列の添字、ゼロ除算、停止性、桁あふれの診断の重大度。`"off"`、`"warning"`、`"error"` のどれか |
 | `lint.rules.<規則>` | 文字列またはオブジェクト | 規則ごと | `dorothy lint` の規則の重大度と上限。[LINT 仕様書](lint.md) の4章 |
 
 - `architecture` と `requireStereotype` には、上のキーだけを書ける。綴りの誤りで規則が無効になるのを防ぐためである。
-- `verify.rules` に書けるコードは、`array.bounds`、`array.unproved`、`division.zero`、`division.unproved`、`termination.never`、`termination.unproved` である。意味は [spec 仕様書](spec-block.md) の 4.11 と 4.12 に書く。次の例では、確定した違反だけをエラーにする。
+- `verify.rules` に書けるコードは、`array.bounds`、`array.unproved`、`division.zero`、`division.unproved`、`termination.never`、`termination.unproved`、`overflow.range`、`overflow.unproved` である。意味は [spec 仕様書](spec-block.md) の 4.11 から 4.13 に書く。次の例では、確定した違反だけをエラーにする。
 
 ```json
 {
@@ -46,7 +46,7 @@
 }
 ```
 
-- `verify` の設定は、診断の対象になる式のあるファイルの場所から決める。停止性では、原因のループか再帰のあるファイルである。
+- `verify` の設定は、診断の対象になる式のあるファイルの場所から決める。停止性では、原因のループか再帰のあるファイル、桁あふれでは、計算のあるファイルである。
 - `architecture` の設定は、`spec` を書いたファイルの場所から決める。規則の内容は [spec 仕様書](spec-block.md) の 5.5 に書く。
 
 ## 4. エラー

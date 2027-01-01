@@ -19,6 +19,7 @@ static long long mul(long long a, long long b) {
     if (__builtin_mul_overflow(a, b, &r)) throw TooComplex();
     return r;
 }
+static long long negative(long long a) { return mul(a, -1); } // the smallest number has no opposite
 static long long floor_div(long long a, long long b) { // b > 0
     long long q = a / b;
     return a % b < 0 ? q - 1 : q;
@@ -68,10 +69,10 @@ static Answer solve_le(vector<Lin> rows, Model &model) {
                 continue;
             }
             long long divisor = 0;
-            for (auto &term : row.terms) divisor = std::gcd(divisor, std::abs(term.second));
+            for (auto &term : row.terms) divisor = std::gcd(divisor, term.second);
             if (divisor > 1) {
                 for (auto &term : row.terms) term.second /= divisor;
-                row.constant = -floor_div(-row.constant, divisor); // the sum is an integer
+                row.constant = negative(floor_div(negative(row.constant), divisor)); // the sum is an integer
             }
             unique.insert(row);
         }
@@ -91,7 +92,7 @@ static Answer solve_le(vector<Lin> rows, Model &model) {
         for (auto &row : rows) (row.terms.count(best) ? with : next).push_back(row);
         for (auto &a : with) for (auto &b : with) {
             long long p = a.terms.at(best), n = b.terms.at(best);
-            if (p > 0 && n < 0) next.push_back(combine(scaled(a, -n), b, p));
+            if (p > 0 && n < 0) next.push_back(combine(scaled(a, negative(n)), b, p));
         }
         eliminated.push_back({best, with});
         rows = next;
@@ -101,9 +102,9 @@ static Answer solve_le(vector<Lin> rows, Model &model) {
         for (auto row : step->second) {
             long long c = row.terms.at(step->first);
             row.terms.erase(step->first);
-            long long rest = value_in(row, model); // c * x <= -rest
-            if (c > 0) high = std::min(high, floor_div(-rest, c));
-            else low = std::max(low, -floor_div(-rest, -c));
+            const long long most = negative(value_in(row, model)); // c * x <= most
+            if (c > 0) high = std::min(high, floor_div(most, c));
+            else low = std::max(low, negative(floor_div(most, negative(c))));
         }
         if (low > high) return UNSURE; // only fractions would do
         model[step->first] = low > 0 ? low : high < 0 ? high : 0;

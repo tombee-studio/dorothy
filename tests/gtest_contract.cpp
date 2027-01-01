@@ -171,7 +171,7 @@ TEST(ContractTest, Loops) {
                      "main.dorothy:2:43 changes 'i'");
 }
 
-const string kTwice = "spec func f(n: int) -> int { requires n >= 0; ensures result == 2 * n; }";
+const string kTwice = "spec func f(n: int) -> int { requires n >= 0; requires n < 1000; ensures result == 2 * n; }";
 string counting(const string &body, const string &end = "return s;") {
     return "func f(n: int) -> int { var s: int = 0; var i: int = 0;\nwhile (i < n) { " + body + " }\n" + end + " }";
 }
@@ -182,14 +182,14 @@ TEST(ContractTest, LoopRelations) {
     proved(kTwice, counting("i = i + 1; if (i > 3) { s = s + 2; } else { s = 2 * i; }"));
     proved(kTwice, counting("i = i + 1; s = i; s = s + i;"));
     // From other first values, downwards, and with a relation without a unit factor.
-    proved("spec func f(n: int, c: int) -> int { requires n >= 0; ensures result == 3 * n + c; }",
+    proved("spec func f(n: int, c: int) -> int { requires n >= 0; requires n < 1000; requires c < 1000; ensures result == 3 * n + c; }",
            "func f(n: int, c: int) -> int { var s: int = c; var i: int = n; while (i > 0) { i = i - 1; s = s + 3; } return s; }");
-    proved("spec func f(n: int) -> int { ensures result == 0; }",
+    proved("spec func f(n: int) -> int { requires n < 1000; ensures result == 0; }",
            "func f(n: int) -> int { var x: int = 0; var y: int = 0; while (y < n) { x = x + 3; y = y + 2; } return 2 * x - 3 * y; }");
     // One loop after another.
     proved(kTwice, counting("i = i + 1; s = s + 1;", "while (i > 0) { i = i - 1; s = s + 1; } return s;"));
     // Also for what a loop calls.
-    proved("spec func g(k: int) -> int { requires k == 1; } spec func f(n: int) -> int { }",
+    proved("spec func g(k: int) -> int { requires k == 1; } spec func f(n: int) -> int { requires n < 1000; }",
            "func g(k: int) -> int { return k; }\n" + counting("g(s - 2 * i + 1); i = i + 1; s = s + 2;"));
 }
 
@@ -225,7 +225,7 @@ TEST(ContractTest, LoopsWithReturn) {
 }
 
 TEST(ContractTest, NestedLoops) {
-    const string spec = "spec func f(n: int) -> int { requires n >= 0; ensures result == 6 * n; }";
+    const string spec = "spec func f(n: int) -> int { requires n >= 0; requires n < 1000; ensures result == 6 * n; }";
     proved(spec, counting("var j: int = 0; while (j < 3) { j = j + 1; s = s + 2; } i = i + 1;"));
     proved(spec, "func f(n: int) -> int { var s: int = 0; var i: int = 0; var j: int = 0;\n"
                  "for (i = 0; i < n; i = i + 1) { for (j = 0; j < 3; j = j + 1) { s = s + 2; } } return s; }");
@@ -235,24 +235,11 @@ TEST(ContractTest, NestedLoops) {
     found(kTwice, counting("i = i + 1; var s: int = 5; s = s + 2;"), "error[contract.ensures]");
 }
 
-// The relation is proved for numbers without a limit, and what does not need it has no check.
-TEST(ContractTest, LoopRelationsKeepTheCheckForOverflow) {
-    auto active = [](const string &spec, const string &code) {
-        Project project(spec, code);
-        SnippetParser parser;
-        parser.parse_file(project.main());
-        EXPECT_TRUE(parser.getWarnings().empty());
-        return g_contracts.active;
-    };
-    EXPECT_TRUE(active(kTwice, counting("i = i + 1; s = s + 2;")));
-    EXPECT_FALSE(active("spec func f(n: int) -> int { requires n >= 0; ensures result == n; }", counting("i = i + 1; s = s + 2;", "return i;") + "func main() { return f(3); }"));
-}
-
 TEST(ContractTest, Traits) {
     const string spec = R"(
 trait Shape { func area(k: int) -> int; }
 class Square { var side: int; constructor(s: int) { this.side = s; } }
-spec trait Shape { func area(k: int) -> int { requires k > 0; ensures result >= k; } }
+spec trait Shape { func area(k: int) -> int { requires k > 0; requires k < 100; ensures result >= k; } }
 spec func use(s: any Shape) -> int { ensures result >= 3; }
 )";
     const string use = "func use(s: any Shape) -> int { return s.area(3); }";
@@ -281,7 +268,7 @@ TEST(ContractTest, StructValues) {
     const string spec = R"(
 struct P { var x: int; constructor(x: int) { this.x = x; } }
 class Body { var pos: P; constructor() { this.pos = P(1); } }
-spec class Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0; ensures this.pos.x == old(this.pos.x) + n; } writes P.x; }
+spec class Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0; requires n < 100 && this.pos.x < 100; ensures this.pos.x == old(this.pos.x) + n; } writes P.x; }
 )";
     proved(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } }");
     // A copy does not change the original.
@@ -352,15 +339,6 @@ TEST(ContractTest, PointersLeaveOtherVariablesKnown) {
     // Another function with a variable of the same name.
     proved(one, "func g() -> int { var x: int = 0; let p: pointer = &x; *p = 5; return x; } func f() -> int { var x: int = 0; x = 1; return x; }");
     found(one, "func f() -> int { var x: int = 0; var y: int = 2; let p: pointer = &x; return y; }", "error[contract.ensures]");
-}
-
-TEST(ContractTest, OverflowKeepsTheCheck) {
-    // Proved for numbers without a limit, so the check stays in the program.
-    Project project("spec func next(n: int) -> int { requires n > 0; ensures result > n; }", "func next(n: int) -> int { let m: int = n + 1; return m; }");
-    SnippetParser parser;
-    parser.parse_file(project.main());
-    EXPECT_TRUE(g_contracts.active);
-    EXPECT_TRUE(parser.getWarnings().empty());
 }
 
 TEST(ContractTest, CallsOnThisDoNotRelyOnABrokenInvariant) {
@@ -575,7 +553,7 @@ TEST(StructValueTest, FieldArgumentsNeedAConstructorForAnInvariant) {
 
 TEST(StructValueTest, MethodsOfClasses) {
     const string spec = "spec struct P { var x: int; constructor(x: int) { ensures this.x == x; } }\n"
-                        "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; ensures result.x == p.x + n; } }\n";
+                        "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; requires n < 100; requires p.x < 100; ensures result.x == p.x + n; } }\n";
     const string code = "struct P { var x: int; constructor(x: int) { this.x = x; } } class K { constructor() {} }\n";
     const string good = "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n); return q; } }\n";
     left_to_run_time(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "result.x == p.x + n");
@@ -838,5 +816,137 @@ TEST(TerminationTest, ClausesAndSettings) {
         try { parser.parse_file(project.main()); } catch (const std::exception &e) { error = e.what(); }
         EXPECT_EQ(contains(error, "error[termination.never]: the loop in f never ends"), severity == "error") << error;
         EXPECT_TRUE(parser.getWarnings().empty());
+    }
+}
+
+// ===== Integers that wrap around =====
+
+namespace {
+// The warnings without the folder, and "checked" if something is left to run time.
+string wraps(const string &spec, const string &code) {
+    Project project(spec, code + "\nfunc main() { return 0; }");
+    SnippetParser parser;
+    string text;
+    try { parser.parse_file(project.main()); } catch (const std::exception &e) { return e.what(); }
+    for (auto &warning : parser.getWarnings()) text += warning.substr(warning.find("dorothy:") + 8) + "\n";
+    return text + (g_contracts.active ? "checked" : "");
+}
+void fits(const string &spec, const string &code) { EXPECT_EQ(wraps(spec, code), "") << spec << code; }
+// One warning, and the clause is still checked.
+void may_wrap(const string &spec, const string &code, const string &text) {
+    string result = wraps(spec, code);
+    EXPECT_NE(result.find(text), string::npos) << spec << code << "\n  got: " << result;
+    EXPECT_EQ(std::count(result.begin(), result.end(), '\n'), 1) << result;
+    EXPECT_TRUE(contains(result, "\nchecked")) << result;
+}
+string inc(const string &requires_, const string &type = "int") { return "spec func f(n: " + type + ") -> " + type + " { " + requires_ + " ensures result > n; }"; }
+string dec(const string &requires_, const string &type = "int") { return "spec func f(n: " + type + ") -> " + type + " { " + requires_ + " ensures result < n; }"; }
+const string kInc = "func f(n: int) -> int { return n + 1; }", kDec = "func f(n: int) -> int { return n - 1; }";
+const string kIncLong = "func f(n: long) -> long { return n + 1; }", kDecLong = "func f(n: long) -> long { return n - 1; }";
+} // namespace
+
+TEST(OverflowTest, LimitsOfInt) {
+    may_wrap(inc(""), kInc, "2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs");
+    may_wrap(inc("requires n <= 2147483647;"), kInc, "when n = 2147483647");
+    fits(inc("requires n < 2147483647;"), kInc);
+    fits(inc("requires n != 2147483647;"), kInc);
+    may_wrap(dec(""), kDec, "'n - 1' in f does not fit in int when n = -2147483648");
+    may_wrap(dec("requires n >= -2147483648;"), kDec, "when n = -2147483648");
+    fits(dec("requires n > -2147483648;"), kDec);
+    // In an assignment, an argument, a field and a smaller type.
+    may_wrap(inc(""), "func f(n: int) -> int { let m: int = n + 1; return m; }", "2:40: warning[overflow.range]: 'n + 1' in f");
+    may_wrap("spec func g(k: int) -> int { requires k > 5; } spec func f(n: int) -> int { requires n > 5; }",
+             "func g(k: int) -> int { return 0; } func f(n: int) -> int { return g(n * 2); }", "'n * 2' in f does not fit in int when n = 1073741824, so 'k > 5' of g");
+    may_wrap("spec func f(n: int) -> char { requires n > 0; ensures result > 0; }", "func f(n: int) -> char { return n; }", "'n' in f does not fit in char when n = 128");
+    fits("spec func f(n: int) -> char { requires n > 0; requires n < 128; ensures result > 0; }", "func f(n: int) -> char { return n; }");
+    may_wrap("spec func f(n: long) -> int { ensures result == n; }", "func f(n: long) -> int { return n; }", "'n' in f does not fit in int when n = 2147483648");
+}
+
+TEST(OverflowTest, LimitsOfLong) {
+    may_wrap(inc("", "long"), kIncLong, "'n + 1' in f does not fit in long when n = 9223372036854775807");
+    may_wrap(inc("requires n <= 9223372036854775807;", "long"), kIncLong, "when n = 9223372036854775807");
+    fits(inc("requires n < 9223372036854775807;", "long"), kIncLong);
+    may_wrap(dec("", "long"), kDecLong, "'n - 1' in f does not fit in long when n = -9223372036854775808");
+    fits(dec("requires n >= -9223372036854775807;", "long"), kDecLong);
+    fits(dec("requires n > -9223372036854775807 - 1;", "long"), kDecLong);
+    // A sum of two int values always fits in a long, also in the middle of a calculation.
+    fits("spec func f(n: int) -> long { ensures result > n; }", "func f(n: int) -> long { return n + 1; }");
+    fits("spec func f(n: int) -> int { ensures result == n; }", "func f(n: int) -> int { return n * 2 - n; }");
+    fits("spec func f(n: int) -> long { ensures result > n; }", "func f(n: int) -> long { var m = n; m = m + 1; return m; }");
+    fits("spec func f(a: int, b: int) -> int { requires a <= b; ensures a <= result && result <= b; }", "func f(a: int, b: int) -> int { return (a + b) / 2; }");
+    may_wrap("spec func f(a: long, b: long) -> long { requires b > 0; ensures result > a; }", "func f(a: long, b: long) -> long { return a + b; }", "'a + b' in f ");
+    fits("spec func f(a: long, b: long) -> long { requires a < b; ensures result <= b; }", "func f(a: long, b: long) -> long { return a + 1; }");
+}
+
+// Paths that are impossible for numbers without a limit are not left out.
+TEST(OverflowTest, PathsThatNeedAnOverflow) {
+    may_wrap("spec func f(a: long) -> int { requires a > 0; requires a + 1 < a; ensures result == 3; }", "func f(a: long) -> int { return 1; }", "'a + 1' in f ");
+    may_wrap("spec func g(k: int) -> int { requires k > 0; }",
+             "func g(k: int) -> int { return 0; } func f(n: int) -> int { let m: int = n + 1; if (m <= n) { g(0); } return 0; }", "'n + 1' in f ");
+    // Large constants are numbers like any other.
+    found("spec func f(a: long, b: long) -> long { ensures result > b; }",
+          "func f(a: long, b: long) -> long { var y: long = 4611686018427387903; while (a < y) { a = a + 1; y = b; } return b; }", "error[contract.ensures]");
+}
+
+// A calculation in a clause can wrap around as well.
+TEST(OverflowTest, CalculationsInClauses) {
+    may_wrap("spec func f(n: long) -> int { ensures n + 1 > n; }", "func f(n: long) -> int { return 0; }", "'n + 1' in f does not fit in long when n = 9223372036854775807");
+    fits("spec func f(n: int) -> int { ensures n + 1 > n; }", "func f(n: int) -> int { return 0; }");
+}
+
+TEST(OverflowTest, OnlyWhatTheClauseDependsOn) {
+    fits("spec func f(n: int) -> int { ensures result == 5; }", "func f(n: int) -> int { let m: int = n + 1; return 5; }");
+    fits("spec func f(n: int) -> int { ensures result <= 9; }", "func f(n: int) -> int { let m: int = n + 1; if (m > 9) return 9; return m; }");
+    may_wrap("spec func f(n: int, k: int) -> int { ensures result > n; }", "func f(n: int, k: int) -> int { let m: int = k * 2; let r: int = n + 3; return r; }", "'n + 3' in f");
+    // The path depends on it, not the result.
+    may_wrap("spec func f(n: int) -> int { requires n > 0; ensures result == 1; }",
+             "func f(n: int) -> int { let m: int = n + 1; if (m > 0) return 1; return 0; }", "'n + 1' in f does not fit in int when n = 2147483647");
+    // Without a contract, nothing depends on it.
+    fits("", kInc);
+}
+
+TEST(OverflowTest, Loops) {
+    const string twice = "spec func f(n: int) -> int { requires n >= 0; ensures result == 2 * n; }";
+    may_wrap(twice, counting("i = i + 1; s = s + 2;"), "'s + 2' in f may not fit in int, because the loop at ");
+    fits("spec func f(n: int) -> int { requires n >= 0; requires n <= 1073741823; ensures result == 2 * n; }", counting("i = i + 1; s = s + 2;"));
+    may_wrap("spec func f(n: int) -> int { requires n >= 0; requires n <= 1073741824; ensures result == 2 * n; }", counting("i = i + 1; s = s + 2;"), "warning[overflow.unproved]");
+    fits("spec func f(n: int) -> int { requires n >= 0; ensures result == n; }", counting("i = i + 1; s = s + 2;", "return i;"));
+    fits("spec func f(n: long) -> long { requires n >= 0; ensures result == n; }",
+         "func f(n: long) -> long { var i: long = 0; while (i < n) { i = i + 1; } return i; }");
+}
+
+TEST(OverflowTest, UnknownValuesAndCalls) {
+    may_wrap("import \"stdlib.h\"; " + inc(""), "func f(n: int) -> int { var k: int = atoi(\"1\"); if (k < n) k = n; return k + 1; }", "'k + 1' in f ");
+    // It is in the code that is called, and one caller rules it out.
+    const string add = "func add(k: int) -> int { return k + 1; } ";
+    may_wrap(inc(""), add + "func f(n: int) -> int { return add(n); }", "'k + 1' in add does not fit in int when k = 2147483647, so 'result > n' of f");
+    fits(inc("requires n < 100;"), add + "func f(n: int) -> int { return add(n); }");
+    // Methods, and the fields that an invariant is about.
+    const string spec = "spec class C { invariant this.n >= 0; func up(k: int) { requires k > 0; } }";
+    const string type = "class C { var n: int; constructor() { this.n = 0; } }\n";
+    may_wrap(spec, type + "impl C { func up(k: int) { this.n = this.n + k; } }", "'this.n + k' in C.up does not fit in int when this.n = ");
+    fits(spec, type + "impl C { func up(k: int) { if (this.n < 1000 && k < 1000) this.n = this.n + k; } }");
+}
+
+TEST(OverflowTest, TheProgramStillChecks) {
+    const string code = "func f(n: int) -> int { return n + 1; } func main() { return f(";
+    EXPECT_NE(run(inc(""), code + "2147483647) < 0; }"), 0);
+    EXPECT_EQ(run(inc(""), code + "2147483646) - 2147483640; }"), 7);
+    EXPECT_EQ(run_bytecode(inc(""), code + "2147483647) < 0; }"), 1);
+    EXPECT_EQ(run_bytecode(inc(""), code + "2147483646) - 2147483640; }"), 7);
+    EXPECT_NE(run(inc("", "long"), "func f(n: long) -> long { return n + 1; } func main() { f(9223372036854775807); return 0; }"), 0);
+}
+
+TEST(OverflowTest, Severity) {
+    Project project(inc(""), kInc + " func main() { return 0; }");
+    std::filesystem::create_directories(project.dir / ".dorothy");
+    for (string severity : {"off", "error"}) {
+        std::ofstream(project.dir / ".dorothy" / "settings.json") << "{\"verify\": {\"rules\": {\"overflow.range\": \"" + severity + "\"}}}";
+        SnippetParser parser;
+        string error;
+        try { parser.parse_file(project.main()); } catch (const std::exception &e) { error = e.what(); }
+        EXPECT_EQ(contains(error, "error[overflow.range]: 'n + 1' in f does not fit in int"), severity == "error") << error;
+        EXPECT_TRUE(parser.getWarnings().empty());
+        if (severity == "off") { EXPECT_TRUE(g_contracts.active); }
     }
 }
