@@ -225,6 +225,10 @@ TEST(LintTest, PreferLetGivesCodeThatCompiles) {
     // `let` rejects each of these, also in another scope with the same name.
     for (string change : {"a = 2;", "a.x = 2;", "(a) = 2;", "{ var a = 1; a = 2; }"})
         EXPECT_EQ(lint("prefer_let", "struct P { var x: int; }\nfunc main() { var a = P(); " + change + " return a.x; }"), "") << change;
+    for (string change : {"*a = 2;", "*(a + 1) = 2;", "(a + 1)[0] = 2;", "if (*a = 2) { }"})
+        EXPECT_EQ(lint("prefer_let", "func main() { var a: int[2] = {1, 2}; " + change + " return a[0]; }"), "") << change;
+    for (string use : {"*p = a[0];", "*p = *a;", "p[a[0]] = 1;", "*(p + a[0]) = 1;"})
+        EXPECT_EQ(lint("prefer_let", "func main() { var n = 1; let p: pointer<int> = &n;\nvar a: int[2] = {1, 2}; " + use + " }"), "2:5") << use;
 }
 
 TEST(LintTest, MaxFunctionLines) {

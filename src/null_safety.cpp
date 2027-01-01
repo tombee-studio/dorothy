@@ -306,6 +306,11 @@ class NullChecker {
         if (fields) for (auto &f : *fields) if (f.name == name) return &f;
         return nullptr;
     }
+    // Only these are stored somewhere, so they can be assigned and have an address.
+    static bool has_place(const Expression *e) {
+        return dynamic_cast<const Variable *>(e) || dynamic_cast<const MemberAccess *>(e) ||
+               dynamic_cast<const ArrayIndex *>(e) || dynamic_cast<const Access *>(e);
+    }
     Value member(const MemberAccess *m, Flow &f, bool writing) {
         Value obj;
         if (constructor && dynamic_cast<ThisExpr *>(m->getObject()))
@@ -314,7 +319,10 @@ class NullChecker {
         else obj = expr(m->getObject(), f);
         demand(obj, "receiver of ." + m->getMember());
         stored_struct(m->getObject(), obj);
-        if (obj.type.base_type == VarType::ARRAY && m->getMember() == "length") return {type(VarType::LONG)};
+        if (obj.type.base_type == VarType::ARRAY && m->getMember() == "length") {
+            if (writing) type_error("assign.target", "the length of an array cannot be assigned, and has no address; 'push' and 'remove' change it");
+            return {type(VarType::LONG)};
+        }
         auto info = field(obj.type, m->getMember());
         if (!info) {
             if (obj.type.base_type == VarType::CLASS || obj.type.base_type == VarType::STRUCT)
@@ -493,6 +501,8 @@ class NullChecker {
     }
     // The type of the storage whose address is `&target`.
     TypeInfo addressed(const Expression *target, Flow &f) {
+        if (!has_place(target))
+            type_error("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
         if (auto m = dynamic_cast<const MemberAccess *>(target)) return member(m, f, true).type;
         if (auto variable = binding(target, f))
             return variable->fixed_array ? type(VarType::LONG) : variable->type;
@@ -631,6 +641,8 @@ class NullChecker {
         }
         if (auto a = dynamic_cast<const Assign *>(e)) {
             auto lhs = a->getLeftSide();
+            if (!has_place(lhs))
+                type_error("assign.target", "only a variable, a field, an element or '*p' can be assigned; use '==' to compare");
             TypeInfo target;
             string untyped;
             bool byte = false; // of a string

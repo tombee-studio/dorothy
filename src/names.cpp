@@ -14,9 +14,8 @@ class NameChecker {
     std::set<string> _functions;
     bool _has_c_header = false;
     // The variables of the function so far. Both backends can use one anywhere
-    // after its declaration, also after the block that declares it. The value
-    // tells whether it is a constant.
-    std::map<string, bool> _variables;
+    // after its declaration, also after the block that declares it.
+    std::map<string, const DeclVar *> _variables;
     string _target; // what is being checked
     vector<Diagnostic> _errors;
     // The methods that come from one default method share its positions.
@@ -38,18 +37,49 @@ class NameChecker {
         error(v->location, "undefined.variable", "undefined variable '" + v->getVarName() + "'");
     }
 
+    // The variable that an assignment to `target` changes, or null when that is not known.
+    const Variable *changed(const Expression *target) const {
+        if (auto variable = dynamic_cast<const Variable *>(target)) return variable;
+        if (auto member = dynamic_cast<const MemberAccess *>(target)) return changed(member->getObject());
+        if (auto access = dynamic_cast<const Access *>(target)) return pointed(access->children().front());
+        auto index = dynamic_cast<const ArrayIndex *>(target);
+        if (!index) return nullptr;
+        auto variable = changed(index->getPointer());
+        return variable ? variable : pointed(index->getPointer());
+    }
+
+    // The variable that `address` points into: the array in `a` and `a + 1`, and the variable in `&n`.
+    const Variable *pointed(const Expression *address) const {
+        if (auto variable = dynamic_cast<const Variable *>(address))
+            return dynamic_cast<const DeclArrayVar *>(declaration(variable)) ? variable : nullptr;
+        if (dynamic_cast<const Address *>(address)) return changed(address->children().front());
+        if (auto sum = dynamic_cast<const AddExp *>(address)) {
+            auto variable = pointed(sum->getLeft());
+            return variable ? variable : pointed(sum->getRight());
+        }
+        // The difference of two addresses is a number.
+        auto difference = dynamic_cast<const SubExp *>(address);
+        return difference && is_count(difference->getRight()) ? pointed(difference->getLeft()) : nullptr;
+    }
+
+    bool is_count(const Expression *e) const {
+        auto declared = declaration(dynamic_cast<const Variable *>(e));
+        return dynamic_cast<const IntExp *>(e) || (declared && !dynamic_cast<const DeclArrayVar *>(declared) &&
+               (declared->getType() == VarType::INT || declared->getType() == VarType::LONG || declared->getType() == VarType::CHAR));
+    }
+
+    const DeclVar *declaration(const Variable *variable) const {
+        auto it = variable ? _variables.find(variable->getVarName()) : _variables.end();
+        return it != _variables.end() ? it->second : nullptr;
+    }
+
     // A constant, its fields and its elements cannot be assigned.
     void assigned(const Expression *target) {
-        auto declared = _variables.find(target->getVarName());
-        if (declared == _variables.end() || !declared->second) return;
-        auto root = target;
-        while (!dynamic_cast<const Variable *>(root)) {
-            if (auto member = dynamic_cast<const MemberAccess *>(root)) root = member->getObject();
-            else if (auto index = dynamic_cast<const ArrayIndex *>(root)) root = index->getPointer();
-            else return;
-        }
-        error(static_cast<const Variable *>(root)->location, "constant.assign",
-              "cannot assign to " + string(root == target ? "" : "a part of ") + "constant '" + declared->first +
+        auto root = changed(target);
+        auto declared = declaration(root);
+        if (!declared || !declared->isConst()) return;
+        error(root->location, "constant.assign",
+              "cannot assign to " + string(root == target ? "" : "a part of ") + "constant '" + root->getVarName() +
               "'; declare it with 'var' to change it");
     }
 
@@ -95,7 +125,7 @@ class NameChecker {
 
     // The variables that the declarations of a block hide are visible again after it.
     void scope(const vector<Statement *> &statements) {
-        std::map<string, bool> hidden;
+        std::map<string, const DeclVar *> hidden;
         for (auto s : statements) {
             auto d = dynamic_cast<const DeclVarSt *>(s);
             auto outer = d ? _variables.find(d->getDecl()->getId()) : _variables.end();
@@ -120,7 +150,7 @@ class NameChecker {
             if (auto init = dynamic_cast<const InitializedDeclVar *>(decl)) expr(init->getInit());
             if (auto array = dynamic_cast<const InitializedDeclArrayVar *>(decl))
                 for (auto value : array->getValues()) expr(value);
-            _variables[decl->getId()] = decl->isConst();
+            _variables[decl->getId()] = decl;
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
             expr(i->getCond());
             body(i->getTrueSt());
@@ -150,7 +180,7 @@ class NameChecker {
     void unit(const string &target, const Statement *code, const vector<DeclVar *> &params) {
         _target = target;
         _variables.clear();
-        for (auto param : params) _variables[param->getId()] = param->isConst();
+        for (auto param : params) _variables[param->getId()] = param;
         stmt(code);
     }
 

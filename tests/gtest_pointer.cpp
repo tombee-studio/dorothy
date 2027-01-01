@@ -281,6 +281,21 @@ static string pointer_error(const string &source) {
     try { pointer_ir(source); } catch (const CompileError &e) { return e.what(); }
     return "";
 }
+// #349: a value that is not stored somewhere
+TEST(PointerTest, OnlyPlacesAreAssignedAndHaveAnAddress) {
+    const string start = "struct P { var x: int; } func num() -> int { return 1; }\n"
+                         "func main() -> int { var n: int = 2; var s: string = \"b\"; var xs: int[] = [1]; var p: pointer = &n;\n";
+    const std::pair<string, vector<string>> wrong[] = {
+        {"error[assign.target]", {"1 = n;", "n + 1 = 2;", "num() = 1;", "\"a\" = s;", "&n = 1;", "null = 1;", "(n == 1) = 2;", "-n = 1;", "!n = 1;",
+                                  "let t = (\"a\") = s;", "(n = 1) = 2;", "xs.size() = 2;", "xs.length = 3;", "if (1 = n) { }", "while (1 = n) { }",
+                                  "for (1 = n; n < 3; n = n + 1) { }"}},
+        {"error[address.target]", {"p = &1;", "p = &(n + 1);", "p = &num();"}}};
+    for (auto &entry : wrong)
+        for (auto &statement : entry.second)
+            EXPECT_EQ(pointer_error(start + statement + " return 0; }").compare(0, 4 + entry.first.size(), "3:1: " + entry.first, 0, 4 + entry.first.size()), 0)
+                << statement << "\n" << pointer_error(start + statement + " return 0; }");
+    EXPECT_EQ(pointer_error(start + "var v = P(x = 1); n = v.x = xs[0] = *(&n + 0) = 5; (n) = 1; if ((n = 2) == 2) { p = &v.x; } return 0; }"), "");
+}
 static void expect_no_element_address(const string &before, const string &statement) {
     string message = pointer_error(before + "\nfunc main() -> int {\n" + statement + "\nreturn 0; }");
     EXPECT_EQ(message.compare(0, 2, "3:"), 0) << statement << "\n" << message;

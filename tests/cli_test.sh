@@ -59,6 +59,7 @@ echo 'func main() -> int { let s: string = "abc; return 0; }' >"$tmp/text.doroth
 printf '%s' 'func main() -> int { let s: string = "abc\' >"$tmp/backslash.dorothy"
 echo "func main() -> int { let c: char = 'ab'; return 0; }" >"$tmp/character.dorothy"
 echo 'func main() -> int { let a: int[2] = {1, 2}; a[0] = 3; return a[0]; }' >"$tmp/elements.dorothy"
+printf 'func main() -> int { var n: int = 2;\nif (1 = n) { n = 3; } return n; }\n' >"$tmp/target.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -137,6 +138,10 @@ for call in '' --emit-llvm; do
     expect 1 '' "elements.dorothy:1:46: error[constant.assign]: cannot assign to a part of constant 'a'" $call "$tmp/elements.dorothy"
 done
 expect 1 'elements.dorothy:1:46: error[constant.assign]' '1 error' check "$tmp/elements.dorothy"
+for call in '' --emit-llvm; do
+    expect 1 '' "target.dorothy:2:1: error[assign.target]: only a variable" $call "$tmp/target.dorothy"
+done
+expect 1 'target.dorothy:2:1: error[assign.target]: only a variable' '1 error' check "$tmp/target.dorothy"
 expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
 
 # The methods of an array

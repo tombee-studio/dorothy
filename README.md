@@ -153,6 +153,9 @@ let greeting = "Hello";  // Type inferred as string
 maxUsers = 200; // Compile Error: cannot assign to constant 'maxUsers'
 ```
 
+The fields and the elements of a constant cannot be assigned either (`constant.assign`). For a fixed-size
+array this includes `*xs = 1` and `*(xs + 1) = 1`.
+
 #### Variables (`var`)
 Variables can be reassigned:
 
@@ -160,6 +163,10 @@ Variables can be reassigned:
 var count: int = 0;
 count = count + 1;
 ```
+
+Only a variable, a field, an element or `*p` can be assigned. Anything else on the left of `=`, such as
+`1 = n` or `xs.length = 3`, is a compile error (`assign.target`), and so is the address of a value that is
+not stored, such as `&(n + 1)` (`address.target`).
 
 #### Type Inference
 Type annotations can be omitted when an initializer expression is provided:

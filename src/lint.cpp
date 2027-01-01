@@ -189,6 +189,7 @@ private:
         Token name;
         bool is_parameter;
         bool can_be_let; // declared with `var` and a value
+        bool fixed_array; // declared as `T[n]`
         bool read = false, written = false;
     };
     // The function being read.
@@ -509,7 +510,8 @@ private:
             int end = find(_pos, ';'), equals = std::min(find(_pos, '='), find(_pos, Token::TK_GE));
             check_name(name, "variable", false, _body.target);
             if (equals < end) expression(equals + 1, end, false);
-            declare(name, false, is_var && equals < end);
+            bool fixed_array = is(equals - 2, Token::TK_INT) && is(equals - 1, ']');
+            declare(name, false, is_var && equals < end, fixed_array);
             _pos = end;
         } else {
             int end = find(_pos, ';');
@@ -541,9 +543,21 @@ private:
 
     // ===== Variables =====
 
-    void declare(const Token &name, bool is_parameter, bool can_be_let) {
+    void declare(const Token &name, bool is_parameter, bool can_be_let, bool fixed_array = false) {
         _body.scopes.back()[name.id] = _body.variables.size();
-        _body.variables.push_back({name, is_parameter, can_be_let});
+        _body.variables.push_back({name, is_parameter, can_be_let, fixed_array});
+    }
+
+    // Whether the value before `i` is part of an address on the left of a `=`, as `a` in `*(a + 1) = 2`.
+    bool in_target(int i, int end) const {
+        for (int depth = 0; i < end; ++i) {
+            if (is(i, '[')) i = find(i + 1, ']');
+            else if (is(i, '(')) depth++;
+            else if (is(i, ')')) depth--;
+            else if (is(i, ']') || (depth <= 0 && is(i, ','))) return false; // an index or an argument
+            else if (depth <= 0 && is(i, '=')) return true;
+        }
+        return false;
     }
 
     // Note what the tokens from `begin` to `end` do with variables. `discarded`:
@@ -575,6 +589,7 @@ private:
             if (!variable) _body.unresolved.insert(name);
             else if (assigned && discarded && left == begin) variable->written = true;
             else variable->read = true;
+            if (variable && variable->fixed_array && !is(right, '[') && in_target(right, end)) _body.reassigned.insert(name);
         }
     }
 
