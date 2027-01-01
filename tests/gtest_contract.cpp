@@ -2187,6 +2187,14 @@ TEST(RealTest, IntegersAreNeverNan) {
                      "import \"math.h\"; func f() -> double { var s = sqrt(-1.0); s = s * 2; return s; }", kReal);
 }
 
+// Only the comparison is too complex, and not the whole function (#356).
+TEST(RealTest, IntegersAtTheLimitOfALong) {
+    const string spec = "spec func f(a: long) -> int { ensures result > 0; }";
+    for (string limit : {"a + (-9223372036854775807 - 1)", "a + 9223372036854775797"})
+        proved(spec, "func f(a: long) -> int { if (a < 0 || a > 10) { return 1; } let low: long = " + limit +
+                         "; let real: double = low; if (real < 5.0) { let n: int = a + 1; return n; } return 2; }");
+}
+
 TEST(RealTest, WhatIsNotFollowedIsUnknown) {
     left_to_run_time(real_f("ensures result >= 0.0;"), real_body("var y: double = 0.0; var i: int = 0; while (i < 9) { y = x; i = i + 1; } return y;"), kReal);
     left_to_run_time(real_f("ensures result == 1.0;"), real_body("var y: double = 1.0; var p: pointer<double> = &y; *p = 2.0; return y;"), "because it depends on a pointer");

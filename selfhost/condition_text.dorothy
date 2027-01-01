@@ -1,8 +1,9 @@
 // Reads the verification conditions that `dorothy --emit-conditions` prints, and prints the
-// answers of the prover, like `dorothy --prove-conditions`. The form of both is described in
-// docs/spec/selfhost-compare.md.
+// answers of the prover, like `dorothy --prove-conditions`, or what Z3 is asked. The form of all is
+// described in docs/spec/selfhost-compare.md.
 //
 //     proveConditions(fopen("conditions.txt", "r"));
+//     askZ3(fopen("conditions.txt", "r"), processes, 60.0);
 //
 // The conditions of a large program take hundreds of megabytes, so one is read after the other.
 import "stdio.h";
@@ -12,6 +13,9 @@ import "text.dorothy";
 import "diagnostics.dorothy";
 import "condition.dorothy";
 import "linear_prover.dorothy";
+import "processes.dorothy";
+import "smt.dorothy";
+import "z3_prover.dorothy";
 import "condition_text.spec.dorothy";
 
 // The fields of a line, which are separated by spaces.
@@ -269,12 +273,14 @@ impl Question {
     }
 
     // Prints the answer. The number is the place of the question in the file, from 1.
-    func answer(prover: LinearProver, place: int) {
+    func answer(prover: LinearProver, z3: Z3Prover?, place: int) {
         if (this.isRows) { this.answerRows(place); return 0; }
         let before: long = prover.work.numbers;
-        let answer: Verdict = prover.prove(this.condition);
+        var answer: Verdict = Verdict(unproved(), "");
+        if (z3 == null) { answer = prover.prove(this.condition); } else { answer = ProverPair(prover, z3).prove(this.condition); }
         let final: Verdict = conclude(this.condition, answer);
         printf("%d %s %lld\n", place, nameOfVerdict(answer.kind), prover.work.numbers - before);
+        if (answer.isSecond) { printf("  by Z3\n"); }
         printExample(answer.example);
         printInvolved(answer.involved);
         if (answer.reason != "") { printf("  reason %s\n", quoted(answer.reason)); }
@@ -290,6 +296,22 @@ impl Question {
         if (work.isTooComplex) { name = "too-complex"; } else if (answer == possible()) { name = "possible"; } else if (answer == impossible()) { name = "impossible"; }
         printf("%d %s %lld\n", place, name, work.numbers);
         if (name == "possible") { printExample(example); }
+    }
+    // Prints what Z3 is asked.
+    func writeSmt(place: int) {
+        let ids: IdSet = IdSet();
+        var hasProducts: int = 0;
+        var i: int = 0;
+        if (this.isRows) { return 0; }
+        let script: string = toSmt(Work(), this.condition, ids, 1);
+        printf("%d atoms", place);
+        while (i < ids.size()) {
+            printf(" %d", ids.at(i));
+            if (this.atoms[ids.at(i)].isProduct()) { hasProducts = 1; }
+            i = i + 1;
+        }
+        printf("\n%s", script);
+        if (hasProducts) { printf("without limits\n%s", toSmt(Work(), this.condition, IdSet(), 0)); }
     }
 }
 
@@ -345,21 +367,45 @@ func quoted(text: string) -> string {
     return result + "\"";
 }
 
-func proveConditions(file: pointer) {
-    let line: Fields = Fields(file);
-    let prover: LinearProver = LinearProver();
-    var question: Question? = null;
-    var count: int = 0;
-    while (line.nextLine()) {
-        let isRows: int = line.takes("rows");
-        if (line.isIndented() == 0 && (isRows || line.takes("condition"))) {
-            if (question != null) { count = count + 1; question.answer(prover, count); }
-            question = Question(isRows);
-        } else if (question != null && line.isEmpty() == 0) {
-            question.read(line);
-        } else if (line.isEmpty() == 0) {
-            line.fail();
+// What to do with the questions of a file.
+class Answers {
+    var prover: LinearProver;
+    // Null if only the built-in prover answers.
+    var z3: Z3Prover?;
+    var writesSmt: int;
+    var count: int;
+
+    constructor(z3: Z3Prover?, writesSmt: int) { this.prover = LinearProver(); this.z3 = z3; this.writesSmt = writesSmt; this.count = 0; }
+}
+
+impl Answers {
+    func toAll(file: pointer) {
+        let line: Fields = Fields(file);
+        var question: Question? = null;
+        while (line.nextLine()) {
+            let isRows: int = line.takes("rows");
+            if (line.isIndented() == 0 && (isRows || line.takes("condition"))) {
+                if (question != null) { this.to(question); }
+                question = Question(isRows);
+            } else if (question != null && line.isEmpty() == 0) {
+                question.read(line);
+            } else if (line.isEmpty() == 0) {
+                line.fail();
+            }
         }
+        if (question != null) { this.to(question); }
     }
-    if (question != null) { count = count + 1; question.answer(prover, count); }
+    func to(question: Question) {
+        this.count = this.count + 1;
+        if (this.writesSmt) { question.writeSmt(this.count); } else { question.answer(this.prover, this.z3, this.count); }
+    }
+}
+
+func proveConditions(file: pointer) { Answers(null, 0).toAll(file); }
+func writeSmt(file: pointer) { Answers(null, 1).toAll(file); }
+func askZ3(file: pointer, processes: any Processes, seconds: double) {
+    let usage: Z3Usage = Z3Usage(processes);
+    usage.setSeconds(seconds);
+    Answers(Z3Prover(usage), 0).toAll(file);
+    printf("%s\n%s\n", usage.text(), usage.json());
 }

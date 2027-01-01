@@ -1,0 +1,54 @@
+// Other programs, for the compiler written in Dorothy. What differs between the systems is behind
+// the trait Processes: PosixProcesses for Linux and macOS, and WindowsProcesses. The file with
+// main() chooses one, as Dorothy has no conditional compilation.
+//
+//     let run: Run = processes.run("/usr/bin/z3", ["-in"], input, 60.0);
+//     if (run.problem == "") { ... }  // run.status is the exit code, and run.output what it wrote
+//     run.release();
+//
+// No shell is started, so nothing in the input or the arguments is a command. All paths are UTF-8,
+// also on Windows.
+import "buffer.dorothy";
+import "processes.spec.dorothy";
+
+trait Processes {
+    // Starts the program, which has to be an absolute path, and waits for its end. It is stopped
+    // after this time, or when it writes more than mostOutput(), and never outlives this call.
+    // None of the arguments may need quotes.
+    func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run;
+    // The value of an environment variable, or "".
+    func variable(name: string) -> string;
+    // Whether this is a file that run() can start.
+    func isProgram(path: string) -> int;
+    func isAbsolute(path: string) -> int;
+    // The same path from the current folder, or "" if that is not possible.
+    func absolute(path: string) -> string;
+    func pathIn(folder: string, name: string) -> string;
+    // Between the folders in PATH.
+    func separatorInPath() -> int;
+    // What the system adds to the name of a program.
+    func extension() -> string;
+}
+
+// How a program ended.
+class Run {
+    // Why there is no normal end, or "".
+    var problem: string;
+    // The exit code.
+    var status: int;
+    var output: Buffer;
+
+    constructor() { this.problem = ""; this.status = -1; this.output = Buffer(); }
+}
+
+impl Run {
+    func fail(problem: string) { this.problem = problem; }
+    func end(status: int) { this.status = status; }
+    func release() { this.output.release(); }
+}
+
+func mostOutput() -> long { return 16777216; }
+func notStarted() -> string { return "it could not be started"; }
+func notInTime() -> string { return "it did not answer in time"; }
+func outputTooLong() -> string { return "its output is too long"; }
+func crashed() -> string { return "it crashed"; }

@@ -1,0 +1,265 @@
+// Proves verification conditions with Z3, for the compiler written in Dorothy. See chapter 5 of
+// docs/spec/z3.md.
+//
+//     let usage: Z3Usage = Z3Usage(processes);  // one object for a program
+//     let prover: ProverPair = ProverPair(LinearProver(), Z3Prover(usage));
+//     prover.prove(question);  // asks Z3 what the built-in prover leaves open
+//     usage.text();            // for the user
+//
+// The answers, the counts and the texts are the same as those of src/z3_prover.cpp.
+import "string_map.dorothy";
+import "text.dorothy";
+import "buffer.dorothy";
+import "condition.dorothy";
+import "linear_prover.dorothy";
+import "real_prover.dorothy";
+import "quantifiers.dorothy";
+import "processes.dorothy";
+import "smt.dorothy";
+import "z3.dorothy";
+import "z3_prover.spec.dorothy";
+
+// For conditions on floating-point numbers. Even x * y <= 1.0 for numbers from 0 to 1 takes more
+// work than other conditions, and many calculations are hopeless.
+func realWork() -> int { return 3000000; }
+func mostCalculations() -> int { return 8; }
+// Together with solverWork(), these limit the time. They are numbers of questions, so that the
+// result does not depend on how fast the computer is. The last one is for conditions on
+// floating-point numbers.
+func mostAsked() -> int { return 1000; }
+func mostUnknown() -> int { return 20; }
+func mostRealsUnknown() -> int { return 5; }
+
+// What Z3 did for one program. Conditions that are the same count once.
+class Z3Usage {
+    var processes: any Processes;
+    // For each question.
+    var seconds: double;
+    // Null until it is needed.
+    var solver: Solver?;
+    // Conditions that came to Z3Prover, and the answers of Z3.
+    var open: int;
+    var proved: int;
+    var violated: int;
+    var unknown: int;
+    // Of the unknown ones, where there is an example that may not be real, because of a 'forall'
+    // or a floating-point number; these are quick.
+    var inconclusive: int;
+    // Of the unknown ones, where there is no answer about floating-point numbers.
+    var realsUnknown: int;
+    // Not asked because of the limits, or because Z3 failed.
+    var skipped: int;
+    // Z3 itself did not work.
+    var isFailed: int;
+
+    constructor(processes: any Processes) {
+        this.processes = processes; this.seconds = 60.0; this.solver = null; this.open = 0; this.proved = 0; this.violated = 0;
+        this.unknown = 0; this.inconclusive = 0; this.realsUnknown = 0; this.skipped = 0; this.isFailed = 0;
+    }
+}
+
+impl Z3Usage {
+    func setSeconds(seconds: double) { this.seconds = seconds; }
+    // Looks for it the first time.
+    func z3() -> Solver {
+        let known: Solver? = this.solver;
+        if (known != null) { return known; }
+        let found: Solver = findSolver(this.processes);
+        found.setSeconds(this.seconds);
+        this.solver = found;
+        return found;
+    }
+    func addOpen() { this.open = this.open + 1; }
+    // Whether the limits allow another question. Counts it if they do not.
+    func allows(isReal: int, calculations: int) -> int {
+        // Two kinds of unknown answers do not count for other conditions.
+        var unknown: int = this.unknown - this.inconclusive - this.realsUnknown;
+        var most: int = mostUnknown();
+        if (isReal) { unknown = this.realsUnknown; most = mostRealsUnknown(); }
+        if (this.isFailed || calculations > mostCalculations() || this.open - this.skipped > mostAsked() || unknown >= most) {
+            this.skipped = this.skipped + 1;
+            return 0;
+        }
+        return 1;
+    }
+    func count(reply: Reply, isCertain: int, isReal: int) {
+        if (reply.answer == unsatisfiable()) { this.proved = this.proved + 1; return 0; }
+        let isExample: int = reply.answer == satisfiable();
+        if (isExample && isCertain) { this.violated = this.violated + 1; return 0; }
+        this.unknown = this.unknown + 1;
+        if (isExample) { this.inconclusive = this.inconclusive + 1; return 0; }
+        if (isReal) { this.realsUnknown = this.realsUnknown + 1; }
+        this.isFailed = reply.gaveUp == 0;
+    }
+
+    // --- For the user ---
+
+    func text() -> string {
+        var text: string = this.z3().text();
+        var conditions: string = " conditions";
+        if (this.open == 1) { conditions = " condition"; }
+        if (this.z3().isReady() == 0) {
+            if (this.open == 0) { return text; }
+            return text + "; the built-in prover left " + fromLong(this.open) + conditions + " open";
+        }
+        if (this.open == 0) { return text + " was not needed"; }
+        text = text + " settled " + fromLong(this.proved + this.violated) + " of " + fromLong(this.open) + conditions + " that the built-in prover left open";
+        if (this.skipped == 0) { return text; }
+        text = text + "; it was not asked about " + fromLong(this.skipped);
+        if (this.isFailed) { return text + " because it stopped working"; }
+        return text + " because of the limits";
+    }
+    // One line.
+    func json() -> string {
+        let states: Array<string> = ["used", "off", "missing", "unusable"];
+        var state: string = states[this.z3().state];
+        if (this.z3().isReady() && this.open == 0) { state = "ready"; }
+        var line: string = "{\"code\":\"contract.z3\",\"severity\":\"info\",\"message\":" + jsonText(this.text()) + ",\"z3\":{\"state\":\"" + state + "\"";
+        if (this.z3().version != "") { line = line + ",\"version\":" + jsonText(this.z3().version); }
+        return line + ",\"open\":" + fromLong(this.open) + ",\"proved\":" + fromLong(this.proved) + ",\"violated\":" + fromLong(this.violated) +
+               ",\"unknown\":" + fromLong(this.unknown) + ",\"skipped\":" + fromLong(this.skipped) + "}}";
+    }
+}
+
+// Has nothing to ask when there is no Z3; then every condition is unproved().
+class Z3Prover {
+    var usage: Z3Usage;
+    // The replies that are known, and their places by script.
+    var places: StringMap;
+    var replies: Array<Reply>;
+
+    constructor(usage: Z3Usage) { this.usage = usage; this.places = StringMap(); this.replies = []; }
+}
+
+impl Z3Prover {
+    func prove(question: Condition) -> Verdict {
+        let work: Work = Work();
+        let ids: IdSet = IdSet();
+        let script: string = toSmt(work, question, ids, 1);
+        let isReal: int = isAboutReals(question);
+        // What is known about all numbers of a range may be more than Z3 is told, so that an
+        // example says nothing.
+        let isAboutUniversals: int = reachedUniversals(work, question, question.aboutAndShown(), IdSet()).length > 0;
+        var reason: string = tooComplex();
+        var calculations: int = 0;
+        var i: int = 0;
+        if (isReal) { reason = "it uses floating-point numbers"; }
+        let unsure: Verdict = Verdict(unproved(), reason);
+        unsure.involve(involvedIn(work, question));
+        if (isReal) {
+            // The built-in prover knows all about it.
+            if (hasCalculation(question.atoms, ids) == 0) { return unsure; }
+            while (i < ids.size()) {
+                if (question.atoms[ids.at(i)].kind > roundedReal()) { calculations = calculations + 1; }
+                i = i + 1;
+            }
+        }
+        if (this.places.has(script) == 0) {
+            this.usage.addOpen();
+            this.places.set(script, this.replies.length);
+            this.replies.push(this.ask(work, question, script, ids, isReal, isReal == 0 && isAboutUniversals == 0, calculations));
+        }
+        let reply: Reply = this.replies[this.places.get(script, 0)];
+        if (reply.answer == unsatisfiable()) { return Verdict(proved(), ""); }
+        // Not all is known about floating-point numbers.
+        if (reply.answer != satisfiable() || isAboutUniversals || isReal) { return unsure; }
+        return violatedBy(question, ids, reply, unsure);
+    }
+
+    // --- Internal ---
+
+    func ask(work: Work, question: Condition, script: string, ids: IdSet, isReal: int, isCertain: int, calculations: int) -> Reply {
+        let names: Array<string> = [];
+        var reply: Reply = Reply(unknownAnswer(), "");
+        var most: int = solverWork();
+        var hasProducts: int = 0;
+        var i: int = 0;
+        if (this.usage.z3().isReady() == 0) { return reply; }
+        if (this.usage.allows(isReal, calculations) == 0) { return reply; }
+        while (i < ids.size()) {
+            if (isReal == 0) { names.push("a" + fromLong(i)); }
+            if (question.atoms[ids.at(i)].isProduct()) { hasProducts = 1; }
+            i = i + 1;
+        }
+        if (hasProducts) { reply = this.usage.z3().ask(toSmt(work, question, IdSet(), 0), [], most); }
+        if (isReal) { most = realWork(); }
+        if (reply.answer != unsatisfiable()) { reply = this.usage.z3().ask(script, names, most); }
+        this.usage.count(reply, isCertain, isReal);
+        return reply;
+    }
+}
+
+// Atoms that only elements of arrays connect to the question do not matter for an example that is
+// right about the elements.
+func involvedIn(work: Work, question: Condition) -> IdSet {
+    let ids: IdSet = question.aboutAndShown();
+    question.relevant(work, ids, [], []);
+    return ids;
+}
+// Whether Z3 may know more than areImpossible(), because something is calculated or because there
+// are integers.
+func hasCalculation(atoms: Array<Atom>, ids: IdSet) -> int {
+    var i: int = 0;
+    while (i < ids.size()) {
+        let kind: int = atoms[ids.at(i)].kind;
+        if (kind != anyReal() && kind != constantReal()) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func violatedBy(question: Condition, ids: IdSet, reply: Reply, unsure: Verdict) -> Verdict {
+    let result: Verdict = Verdict(violated(), "");
+    let example: IdMap = IdMap();
+    var i: int = 0;
+    while (i < ids.size()) {
+        // A product may be too large.
+        if (question.atoms[ids.at(i)].isProduct() == 0) {
+            let value: LongResult = smtToLong(reply.values[i]);
+            if (value.error) { return unsure; }
+            example.set(ids.at(i), value.value);
+        }
+        i = i + 1;
+    }
+    result.setExample(example);
+    result.involve(unsure.involved);
+    return result;
+}
+
+// Asks Z3 what the built-in prover cannot prove or refute.
+class ProverPair {
+    var first: LinearProver;
+    var second: Z3Prover;
+
+    constructor(first: LinearProver, second: Z3Prover) { this.first = first; this.second = second; }
+}
+
+impl ProverPair {
+    func prove(question: Condition) -> Verdict {
+        let answer: Verdict = this.first.prove(question);
+        if (answer.kind != unproved()) { return answer; }
+        let other: Verdict = this.second.prove(question);
+        if (other.kind == unproved()) { return answer; }
+        other.setSecond();
+        return other;
+    }
+}
+
+// In double quotes, as JSON.
+func jsonText(text: string) -> string {
+    let result: Buffer = Buffer();
+    var part: char[8];
+    var i: long = 0;
+    result.addByte('"');
+    while (text[i] != 0) {
+        let byte: int = text[i];
+        if (byte == '"' || byte == '\') { result.addByte('\'); result.addByte(byte); }
+        else if (byte == 10) { result.add("\\n"); }
+        else if (byte < 32) { snprintf(part, 8, "\\u%04x", byte); result.add("" + part); }
+        else { result.addByte(byte); }
+        i = i + 1;
+    }
+    result.addByte('"');
+    let all: string = result.text();
+    result.release();
+    return all;
+}

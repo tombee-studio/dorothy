@@ -75,11 +75,11 @@ TEST(VmTest, ArraysLargerThanTheStackAreAnError) {
 }
 
 TEST(VmTest, AFunctionWithoutADeclarationIsAnError) {
-    try { // the check of names cannot tell when a C header may declare it
-        run("import \"stdio.h\"; func main() -> int { return g(); }");
+    try { // the check of names cannot tell when a C header that clang cannot read may declare it
+        run("import \"no.h\"; func main() -> int { return g(); }");
         ADD_FAILURE() << "no error";
     } catch (const CompileError &e) {
-        EXPECT_STREQ(e.what(), "1:47: undefined function: g");
+        EXPECT_STREQ(e.what(), "1:44: undefined function: g");
     }
 }
 

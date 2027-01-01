@@ -27,6 +27,8 @@ Options:
                       proofs   what the prover answers to the conditions of each program,
                                which are those of the reference; a file that does not end
                                with .dorothy holds the conditions themselves
+                      smt      what Z3 would be asked about the same conditions; Z3 is not run
+                      z3       the answers to the same conditions with the help of Z3
   --keep <folder>   Keep all output in this folder, and the time and peak memory of each
                     program in times.txt
   --help            Show this help
@@ -46,8 +48,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | ir | c-functions | conditions | proofs) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors, ir, c-functions, conditions or proofs" ;;
+                tokens | ast | errors | ir | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, ir, c-functions, conditions, proofs, smt or z3" ;;
             esac
             shift 2 ;;
         --keep)
@@ -130,6 +132,8 @@ run() {
             esac ;;
         conditions) set -- --emit-conditions "$program" ;;
         proofs) set -- --prove-conditions "$conditions" ;;
+        smt) set -- --emit-smt "$conditions" ;;
+        z3) set -- --ask-z3 "$conditions" ;;
         # Without the verifier, and without the checks that depend on what it proves.
         *) set -- --no-verify --no-contracts --emit-llvm "$program" ;;
     esac
@@ -223,12 +227,12 @@ for stage in $stages; do
         case $stage:$program in
             tokens:*) ;;
             *.spec.dorothy) continue ;;
-            proofs:*.dorothy)
+            proofs:*.dorothy | smt:*.dorothy | z3:*.dorothy)
                 # Most files of a folder are only imported, or have an error, and give none.
                 conditions=$work/conditions.txt
                 "$reference" --emit-conditions "$program" >"$conditions" 2>/dev/null </dev/null
                 [ -s "$conditions" ] || continue ;;
-            proofs:*) conditions=$program ;;
+            proofs:* | smt:* | z3:*) conditions=$program ;;
         esac
         run "$reference" "$work/$stage/reference/$name"
         code_a=$code

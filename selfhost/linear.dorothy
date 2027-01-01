@@ -49,6 +49,7 @@ impl IdSet {
         var i: int = 0;
         while (i < l.count()) { this.add(l.id(i)); i = i + 1; }
     }
+    func clear() { this.ids = []; }
     func copy() -> IdSet {
         let result: IdSet = IdSet();
         result.fill(this.ids);

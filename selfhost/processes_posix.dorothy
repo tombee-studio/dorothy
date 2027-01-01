@@ -1,0 +1,209 @@
+// Other programs on Linux and macOS. See processes.dorothy.
+//
+// The numbers of the C macros here are the same on both systems.
+import "fcntl.h";
+import "poll.h";
+import "signal.h";
+import "stdlib.h";
+import "string.h";
+import "sys/wait.h";
+import "time.h";
+import "unistd.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "processes.dorothy";
+import "processes_posix.spec.dorothy";
+
+class PosixProcesses {}
+
+impl Processes for PosixProcesses {
+    func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run {
+        let result: Run = Run();
+        let child: Child = Child(result);
+        let deadline: double = clockSeconds() + seconds;
+        // Writing to a program that has ended must not end this one. In the C structure sigaction,
+        // the handler comes first, and 1 is SIG_IGN. 13 is SIGPIPE. The structure is smaller than
+        // this, and signal() cannot be used because of #369.
+        var ignore: pointer<long> = calloc(32, 8);
+        let before: pointer = calloc(32, 8);
+        if (ignore == null || before == null) { outOfMemory(); return result; }
+        ignore[0] = 1;
+        sigaction(13, ignore, before);
+        child.start(program, arguments, before);
+        if (result.problem == "") { child.talk(input, deadline); child.wait(deadline); }
+        sigaction(13, before, null);
+        free(ignore);
+        free(before);
+        return result;
+    }
+    func variable(name: string) -> string {
+        let value: pointer<char> = getenv(name);
+        if (value == null) { return ""; }
+        return "" + value;
+    }
+    func isProgram(path: string) -> int {
+        // 1 is X_OK, which a folder can have too, and 0 is F_OK.
+        return access(path, 1) == 0 && access(path + "/.", 0) != 0;
+    }
+    func isAbsolute(path: string) -> int { return path[0] == '/'; }
+    func absolute(path: string) -> string {
+        let folder: pointer<char> = getcwd(null, 0);
+        if (folder == null) { return ""; }
+        let full: string = this.pathIn("" + folder, path);
+        free(folder);
+        return full;
+    }
+    func pathIn(folder: string, name: string) -> string {
+        if (endsWith(folder, "/")) { return folder + name; }
+        return folder + "/" + name;
+    }
+    func separatorInPath() -> int { return ':'; }
+    func extension() -> string { return ""; }
+}
+
+// A program that runs, and the ends of the pipes to it, which are -1 once they are closed.
+class Child {
+    var result: Run;
+    var id: int;
+    var input: int;
+    var output: int;
+
+    constructor(result: Run) { this.result = result; this.id = -1; this.input = -1; this.output = -1; }
+}
+
+impl Child {
+    func start(program: string, arguments: Array<string>, signalBefore: pointer) {
+        let values: pointer = argumentList(program, arguments);
+        let otherwise: pointer = argumentList("/bin/sh", ["-c", "exit 127"]);
+        var to: int[2];
+        var from: int[2];
+        to[0] = -1; to[1] = -1; from[0] = -1; from[1] = -1;
+        this.result.fail(notStarted());
+        if (values != null && otherwise != null && pipe(to) == 0 && pipe(from) == 0) {
+            to[0] = movedFile(to[0]); to[1] = movedFile(to[1]);
+            from[0] = movedFile(from[0]); from[1] = movedFile(from[1]);
+            if (to[0] >= 0 && to[1] >= 0 && from[0] >= 0 && from[1] >= 0) { this.id = fork(); }
+            if (this.id == 0) {
+                sigaction(13, signalBefore, null);
+                becomeProgram(program, values, otherwise, to[0], from[1]);
+            }
+        }
+        closeFile(to[0]);
+        closeFile(from[1]);
+        free(values);
+        free(otherwise);
+        if (this.id < 0) { closeFile(to[1]); closeFile(from[0]); return 0; }
+        this.input = to[1];
+        this.output = from[0];
+        this.result.fail("");
+    }
+    // Writes the input and reads the output at the same time, because a program that waits for its
+    // output to be read does not read its input.
+    func talk(input: Buffer, deadline: double) {
+        // Two of the C structure pollfd: the file, and two numbers of 16 bits, the events that are
+        // waited for and those that happened.
+        var files: pointer<int> = malloc(16);
+        let part: pointer<char> = malloc(65536);
+        let bytes: pointer<char> = input.bytes;
+        var written: long = 0;
+        if (files == null || part == null || bytes == null) { outOfMemory(); return 0; }
+        while (this.output >= 0 && this.result.problem == "") {
+            let left: int = (deadline - clockSeconds()) * 1000.0;
+            var count: int = 1;
+            if (written >= input.length) { this.closeInput(); }
+            // 1 is POLLIN, and 4 is POLLOUT.
+            files[0] = this.output; files[1] = 1; files[2] = this.input; files[3] = 4;
+            if (this.input >= 0) { count = 2; }
+            if (left <= 0) { this.result.fail(notInTime()); }
+            else if (poll(files, count, left) > 0) {
+                if (files[1] / 65536 != 0) { this.receive(part); }
+                if (count == 2 && files[3] / 65536 != 0) { written = written + this.send(bytes + written, input.length - written); }
+            }
+        }
+        this.closeInput();
+        closeFile(this.output);
+        this.output = -1;
+        free(files);
+        free(part);
+    }
+    // After poll(), neither of these two waits: a pipe that is ready takes at least 512 bytes at
+    // once, and gives what it has.
+    func send(from: pointer<char>, count: long) -> long {
+        var size: long = count;
+        if (size > 512) { size = 512; }
+        let done: long = write(this.input, from, size);
+        if (done >= 0) { return done; }
+        // It does not want the rest.
+        return count;
+    }
+    func receive(part: pointer<char>) {
+        let count: long = read(this.output, part, 65536);
+        if (count > 0) { this.result.output.addBytes(part, count); }
+        else { closeFile(this.output); this.output = -1; }
+        if (this.result.output.length > mostOutput()) { this.result.fail(outputTooLong()); }
+    }
+    func closeInput() { closeFile(this.input); this.input = -1; }
+
+    // It has closed its output, so it should end now.
+    func wait(deadline: double) {
+        var status: int[1];
+        var ended: int = 0;
+        status[0] = 0;
+        while (this.result.problem == "" && ended == 0) {
+            // 1 is WNOHANG.
+            ended = waitpid(this.id, status, 1);
+            if (ended == 0) {
+                if (clockSeconds() >= deadline) { this.result.fail(notInTime()); } else { usleep(1000); }
+            }
+        }
+        if (this.result.problem != "") {
+            // 9 is SIGKILL.
+            kill(this.id, 9);
+            waitpid(this.id, status, 0);
+            return 0;
+        }
+        // The lower 7 bits are the signal that ended it, and the next 8 the exit code.
+        if (ended < 0 || status[0] % 128 != 0) { this.result.fail(crashed()); return 0; }
+        this.result.end((status[0] / 256) % 256);
+        if (this.result.status == 127) { this.result.fail(notStarted()); }
+    }
+}
+
+// In the new process: becomes the program, or ends with the code 127.
+func becomeProgram(program: string, values: pointer, otherwise: pointer, input: int, output: int) {
+    // 1 is O_WRONLY.
+    let nowhere: int = open("/dev/null", 1);
+    dup2(input, 0);
+    dup2(output, 1);
+    if (nowhere >= 0) { dup2(nowhere, 2); }
+    execv(program, values);
+    // exit() would write what the compiler has printed so far a second time.
+    execv("/bin/sh", otherwise);
+    kill(getpid(), 9);
+}
+// For execv(): the program, its arguments and null. The strings must live longer than this.
+func argumentList(program: string, arguments: Array<string>) -> pointer {
+    var values: pointer<string?> = calloc(arguments.length + 2, 8);
+    var i: int = 0;
+    if (values == null) { return null; }
+    values[0] = program;
+    while (i < arguments.length) { values[i + 1] = arguments[i]; i = i + 1; }
+    return values;
+}
+// The same file, but not as one of the standard streams, and closed when another program starts.
+func movedFile(file: int) -> int {
+    // 0 is F_DUPFD. 2 is F_SETFD with FD_CLOEXEC, which is 1.
+    let copy: int = fcntl(file, 0, 3);
+    close(file);
+    if (copy >= 0) { fcntl(copy, 2, 1); }
+    return copy;
+}
+func closeFile(file: int) { if (file >= 0) { close(file); } }
+// A clock that nobody can set.
+func clockSeconds() -> double {
+    var parts: long[2];
+    parts[0] = 0; parts[1] = 0;
+    // 6 is CLOCK_MONOTONIC on macOS, and the same with steps of some milliseconds on Linux.
+    clock_gettime(6, parts);
+    return parts[0] + (parts[1] / 1000000000.0);
+}

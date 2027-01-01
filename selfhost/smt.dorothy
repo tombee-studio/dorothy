@@ -1,0 +1,430 @@
+// Writes verification conditions in SMT-LIB 2 for Z3, for the compiler written in Dorothy. See
+// chapter 5.2 of docs/spec/z3.md.
+//
+//     let ids: IdSet = IdSet();
+//     let script: string = toSmt(work, question, ids, 1);
+//     // ids.at(0) is a0 in the script, ids.at(1) is a1, ...
+//
+// The script can be satisfied if the condition is violated. Its text is the same as that of
+// to_smt() in src/z3_prover.cpp.
+import "math.h";
+import "stdio.h";
+import "stdlib.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "condition.dorothy";
+import "real_prover.dorothy";
+import "quantifiers.dorothy";
+import "smt.spec.dorothy";
+
+// Atoms get names in the order of ids, which are found here, so that the same condition on other
+// atoms gives the same text. Without the limits of types, which make products much harder for Z3,
+// it can be satisfied in more cases.
+func toSmt(work: Work, question: Condition, ids: IdSet, withLimits: int) -> string {
+    let writer: SmtWriter = SmtWriter(work, question, ids);
+    writer.select();
+    writer.atoms(withLimits);
+    writer.rows(withLimits);
+    writer.elements();
+    let script: string = writer.out.text();
+    writer.out.release();
+    return script;
+}
+
+class SmtWriter {
+    var work: Work;
+    var question: Condition;
+    var ids: IdSet;
+    var out: Buffer;
+    // For each atom, "" or its name. In a universal fact, this can be an expression.
+    var names: Array<string>;
+    var le: Array<Lin>;
+    var ne: Array<Lin>;
+    var reals: Array<RealFact>;
+    var accesses: Array<ElementAccess>;
+    // If there are universal facts that matter: their places, or -1 once they are written, and
+    // those of the accesses, in the condition.
+    var reached: Array<int>;
+    var positions: Array<int>;
+    // The elements of all arrays that may be the same are m0, m1, ... Every change gives a new
+    // one. For each number of a memory that was used, the name now.
+    var memories: IdMap;
+    var count: int;
+
+    constructor(work: Work, question: Condition, ids: IdSet) {
+        this.work = work; this.question = question; this.ids = ids; this.out = Buffer(); this.names = [];
+        this.le = []; this.ne = []; this.reals = []; this.accesses = []; this.reached = []; this.positions = [];
+        this.memories = IdMap(); this.count = 0;
+    }
+}
+
+impl SmtWriter {
+    // Finds what matters for the question.
+    func select() {
+        let question: Condition = this.question;
+        let all: Array<ElementAccess> = question.known.elements;
+        let used: IdSet = IdSet();
+        var i: int = 0;
+        this.ids.addAll(question.aboutAndShown());
+        this.selectFacts();
+        this.reached = reachedUniversals(this.work, question, this.ids, used);
+        if (this.reached.length == 0) {
+            this.ids.clear();
+            this.ids.addAll(question.aboutAndShown());
+            this.selectFacts();
+            this.accesses = question.relevantAccesses(this.ids);
+        }
+        while (this.reached.length > 0 && i < all.length) {
+            if (used.has(all[i].memory)) { this.accesses.push(all[i]); this.positions.push(i); }
+            i = i + 1;
+        }
+        if (this.accesses.length > 0 || this.reached.length > 0) { this.selectFacts(); }
+        // All of this is only a choice. Nothing in it can become too large.
+        this.work.recovers();
+    }
+    func selectFacts() {
+        this.le = []; this.ne = [];
+        this.reals = relevantFacts(this.work, this.question, this.ids, this.le, this.ne);
+    }
+
+    // --- Atoms ---
+
+    func atoms(withLimits: int) {
+        var i: int = 0;
+        while (this.names.length < this.question.atoms.length) { this.names.push(""); }
+        while (i < this.ids.size()) {
+            let id: int = this.ids.at(i);
+            let atom: Atom = this.question.atoms[id];
+            this.names[id] = "a" + fromLong(i);
+            if (atom.isReal()) { this.realAtom(atom, this.names[id]); }
+            else if (atom.isProduct()) { this.productAtom(atom, this.names[id]); }
+            else { this.integerAtom(atom, this.names[id], withLimits); }
+            i = i + 1;
+        }
+    }
+    func integerAtom(atom: Atom, name: string, withLimits: int) {
+        this.out.add("(declare-const " + name + " Int)\n");
+        if (withLimits == 0) { return 0; }
+        // The other limits are among the rows. With these, every value fits in a long.
+        if (atom.low <= noLow()) { this.out.add("(assert (>= " + name + " " + smtInteger(atom.least) + "))\n"); }
+        if (atom.high >= noHigh()) { this.out.add("(assert (<= " + name + " " + smtInteger(atom.greatest) + "))\n"); }
+    }
+    // The factors have smaller ids, so they have names.
+    func productAtom(atom: Atom, name: string) {
+        this.out.add("(define-fun " + name + " () Int " + this.product(atom, this.names) + ")\n");
+    }
+    func product(atom: Atom, names: Array<string>) -> string {
+        var text: string = "(*";
+        var i: int = 0;
+        while (i < atom.factors.length) { text = text + " " + names[atom.factors[i]]; i = i + 1; }
+        return text + ")";
+    }
+    func realAtom(atom: Atom, name: string) {
+        var value: string = "";
+        if (atom.kind == constantReal()) { value = smtReal(atom.value); }
+        else if (atom.kind == roundedReal()) { value = smtDouble("((_ to_fp 8 24) RNE " + this.names[atom.a] + ")"); }
+        else if (atom.kind == addReal()) { value = this.calculation(atom, "fp.add"); }
+        else if (atom.kind == subReal()) { value = this.calculation(atom, "fp.sub"); }
+        else if (atom.kind == mulReal()) { value = this.calculation(atom, "fp.mul"); }
+        else if (atom.kind == divReal()) { value = this.calculation(atom, "fp.div"); }
+        else if (atom.isSingle) {
+            this.out.add("(declare-const s" + name + " (_ FloatingPoint 8 24))\n");
+            value = smtDouble("s" + name);
+        } else {
+            this.out.add("(declare-const " + name + " (_ FloatingPoint 11 53))\n");
+            return 0;
+        }
+        this.out.add("(define-fun " + name + " () (_ FloatingPoint 11 53) " + value + ")\n");
+    }
+    func calculation(atom: Atom, op: string) -> string {
+        return "(" + op + " RNE " + this.names[atom.a] + " " + this.names[atom.b] + ")";
+    }
+
+    // --- Facts ---
+
+    func rows(withLimits: int) {
+        let range: Lin? = this.question.range;
+        var i: int = 0;
+        while (i < this.le.length) {
+            let l: Lin = this.le[i];
+            let isLimit: int = l.count() == 1 && (l.constant <= -2147483647 || l.constant >= 2147483647);
+            if (withLimits || isLimit == 0) { this.out.add("(assert (<= " + smtSum(l, this.names) + " 0))\n"); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.ne.length) { this.out.add("(assert (not (= " + smtSum(this.ne[i], this.names) + " 0)))\n"); i = i + 1; }
+        i = 0;
+        while (i < this.reals.length) { this.realFact(this.reals[i]); i = i + 1; }
+        if (this.reals.length > 0) { this.integers(); }
+        if (range != null) {
+            let value: string = smtSum(range, this.names);
+            this.out.add("(assert (or (< " + value + " " + smtInteger(this.question.low) + ") (> " + value + " " + smtInteger(this.question.high) + ")))\n");
+        }
+    }
+    func realFact(fact: RealFact) {
+        var op: string = "fp.leq";
+        if (fact.op == equalTo()) { op = "fp.eq"; } else if (fact.op == lessThan()) { op = "fp.lt"; }
+        var text: string = "(" + op + " " + this.names[fact.a] + " " + this.names[fact.b] + ")";
+        if (fact.holds == 0) { text = "(not " + text + ")"; }
+        this.out.add("(assert " + text + ")\n");
+    }
+    // What is true for integers that became floating-point numbers. Z3 can convert integers, but
+    // takes very long for it. Instead, it is told that rounding keeps the order. This is less than
+    // everything, so an example that satisfies it may not be real.
+    func integers() {
+        let atoms: Array<Atom> = this.question.atoms;
+        let integers: Array<int> = [];
+        // Integers that are compared with, and the next ones.
+        let exact: Array<long> = [0];
+        var i: int = 0;
+        while (i < this.ids.size()) {
+            let atom: Atom = atoms[this.ids.at(i)];
+            if (atom.kind == integerReal()) { integers.push(this.ids.at(i)); }
+            if (atom.kind == constantReal() && fabs(atom.value) < 8388608.0) {
+                addAround(exact, floor(atom.value));
+                addAround(exact, ceil(atom.value));
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < integers.length) {
+            let l: Lin? = atoms[integers[i]].integer;
+            if (l != null) { this.integer(integers, i, l, exact); }
+            i = i + 1;
+        }
+    }
+    func integer(integers: Array<int>, place: int, l: Lin, exact: Array<long>) {
+        let atoms: Array<Atom> = this.question.atoms;
+        let isSingle: int = atoms[integers[place]].isSingle;
+        let name: string = this.names[integers[place]];
+        let integer: string = smtSum(l, this.names);
+        let limits: Limits = this.limitsOf(l);
+        var i: int = 0;
+        if (isLess(limits.high, limits.low) == 0) {
+            this.out.add("(assert (and (fp.leq " + smtReal(toReal(limits.low.low, isSingle)) + " " + name +
+                         ") (fp.leq " + name + " " + smtReal(toReal(limits.high.low, isSingle)) + ")))\n");
+        }
+        while (i < exact.length) {
+            let value: string = smtInteger(exact[i]);
+            let same: string = smtReal(exact[i]);
+            this.out.add("(assert (and (=> (<= " + integer + " " + value + ") (fp.leq " + name + " " + same + ")) (=> (>= " +
+                         integer + " " + value + ") (fp.geq " + name + " " + same + "))))\n");
+            i = i + 1;
+        }
+        i = 0;
+        while (i < integers.length) {
+            let other: Lin? = atoms[integers[i]].integer;
+            if (i != place && other != null && atoms[integers[i]].isSingle == isSingle) {
+                this.out.add("(assert (=> (<= " + integer + " " + smtSum(other, this.names) + ") (fp.leq " + name + " " + this.names[integers[i]] + ")))\n");
+            }
+            i = i + 1;
+        }
+    }
+    // As far as the limits of the atoms tell. Both numbers fit in a long, unless the limits are
+    // impossible.
+    func limitsOf(l: Lin) -> Limits {
+        let all: Limits = Limits(wide(longLeast()), wide(longMost()));
+        var low: Wide = wide(l.constant);
+        var high: Wide = low;
+        var i: int = 0;
+        while (i < l.count()) {
+            let atom: Atom = this.question.atoms[l.id(i)];
+            let factor: long = l.factor(i);
+            if (atom.isProduct() || factor <= -1099511627776 || factor >= 1099511627776) { return all; }
+            let a: Wide = multiplyLongs(factor, atom.lowest());
+            let b: Wide = multiplyLongs(factor, atom.highest());
+            low = sumOf(low, smaller(a, b));
+            high = sumOf(high, larger(a, b));
+            i = i + 1;
+        }
+        return Limits(larger(low, all.low), smaller(high, all.high));
+    }
+
+    // --- Elements of arrays ---
+
+    func elements() {
+        var i: int = 0;
+        while (i < this.accesses.length) {
+            this.universalsBefore(i);
+            this.access(this.accesses[i]);
+            i = i + 1;
+        }
+        this.universalsBefore(i);
+    }
+    func access(access: ElementAccess) {
+        this.declare(access.memory);
+        let memory: string = this.memory(access.memory);
+        let array: string = smtSum(access.array, this.names);
+        let elements: string = "(select " + memory + " " + array + ")";
+        let index: string = smtSum(access.index, this.names);
+        let value: string = smtSum(access.value, this.names);
+        if (access.kind == readElement()) {
+            this.out.add("(assert (= (select " + elements + " " + index + ") " + value + "))\n");
+            return 0;
+        }
+        let number: string = fromLong(this.count);
+        var changed: string = "(store " + elements + " " + index + " " + value + ")";
+        if (access.kind == loseAll()) {
+            changed = "l" + number;
+            this.out.add("(declare-const " + changed + " (Array Int Int))\n");
+        }
+        this.out.add("(define-fun m" + number + " () (Array Int (Array Int Int)) (store " + memory + " " + array + " " + changed + "))\n");
+        this.memories.set(access.memory, this.count);
+        this.count = this.count + 1;
+    }
+    func memory(id: int) -> string { return "m" + fromLong(this.memories.get(id, 0)); }
+    func declare(id: int) {
+        if (this.memories.has(id)) { return 0; }
+        this.memories.set(id, this.count);
+        this.count = this.count + 1;
+        this.out.add("(declare-const " + this.memory(id) + " (Array Int (Array Int Int)))\n");
+    }
+
+    // --- Facts about all numbers of a range ---
+
+    // Those that are known before this access, and not written yet.
+    func universalsBefore(access: int) {
+        var i: int = 0;
+        while (i < this.reached.length) {
+            if (this.reached[i] >= 0) {
+                let assumption: Assumption = this.question.known.universals[this.reached[i]];
+                if (access >= this.positions.length || assumption.position <= this.positions[access]) {
+                    if (assumption.isUsable) { this.universal(assumption.fact); }
+                    this.reached[i] = -1;
+                }
+            }
+            i = i + 1;
+        }
+    }
+    // One assertion for each case. What the condition does not have is left out.
+    func universal(fact: Universal) {
+        var i: int = 0;
+        while (i < fact.never.length) {
+            let reads: Array<ElementAccess> = fact.never[i].reads;
+            var j: int = 0;
+            while (j < reads.length) { this.declare(reads[j].memory); j = j + 1; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < fact.never.length) { this.oneCase(fact, fact.never[i]); i = i + 1; }
+    }
+    func oneCase(fact: Universal, one: Case) {
+        var names: Array<string> = [];
+        let facts: Buffer = Buffer();
+        // The variables that a name was given to.
+        let variables: Buffer = Buffer();
+        var bound: int = 0;
+        var i: int = 0;
+        while (i < this.names.length) { names.push(this.names[i]); i = i + 1; }
+        i = 0;
+        while (i < fact.bound.length) { bound = this.name(fact, atomOf(fact.bound[i]), names, variables, bound); i = i + 1; }
+        i = 0;
+        while (i < one.reads.length) {
+            let read: ElementAccess = one.reads[i];
+            bound = this.name(fact, read.array, names, variables, bound);
+            bound = this.name(fact, read.index, names, variables, bound);
+            // An element is written as what it is.
+            names[read.value.id(0)] = "(select (select " + this.memory(read.memory) + " " + smtSum(read.array, names) + ") " + smtSum(read.index, names) + ")";
+            i = i + 1;
+        }
+        i = 0;
+        while (i < one.le.length) {
+            bound = this.name(fact, one.le[i], names, variables, bound);
+            facts.add(" (<= " + smtSum(one.le[i], names) + " 0)");
+            i = i + 1;
+        }
+        i = 0;
+        while (i < one.ne.length) {
+            bound = this.name(fact, one.ne[i], names, variables, bound);
+            facts.add(" (not (= " + smtSum(one.ne[i], names) + " 0))");
+            i = i + 1;
+        }
+        this.out.add("(assert (forall (" + variables.text() + ") (not (and true" + facts.text() + "))))\n");
+        variables.release();
+        facts.release();
+    }
+    // Gives a name to the atoms that belong to the fact and have none. A product is written as what
+    // it is. Returns how many variables there are then.
+    func name(fact: Universal, l: Lin, names: Array<string>, variables: Buffer, bound: int) -> int {
+        var count: int = bound;
+        var i: int = 0;
+        while (i < l.count()) {
+            let atom: Atom = this.question.atoms[l.id(i)];
+            var j: int = 0;
+            while (j < atom.factors.length) { count = this.nameOne(fact, atom.factors[j], names, variables, count); j = j + 1; }
+            count = this.nameOne(fact, l.id(i), names, variables, count);
+            i = i + 1;
+        }
+        return count;
+    }
+    func nameOne(fact: Universal, id: int, names: Array<string>, variables: Buffer, bound: int) -> int {
+        let atoms: Array<Atom> = this.question.atoms;
+        if (names[id] != "" || fact.owns(atoms, id) == 0) { return bound; }
+        if (atoms[id].isProduct()) { names[id] = this.product(atoms[id], names); return bound; }
+        names[id] = "b" + fromLong(bound);
+        variables.add("(" + names[id] + " Int)");
+        return bound + 1;
+    }
+}
+
+// Without calculating -value, which may not fit.
+func smtInteger(value: long) -> string {
+    if (value < 0) { return "(- " + rest(fromLong(value), 1) + ")"; }
+    return fromLong(value);
+}
+func smtSum(l: Lin, names: Array<string>) -> string {
+    if (l.isConstant()) { return smtInteger(l.constant); }
+    var sum: string = "(+ " + smtInteger(l.constant);
+    var i: int = 0;
+    while (i < l.count()) {
+        sum = sum + " (* " + smtInteger(l.factor(i)) + " " + names[l.id(i)] + ")";
+        i = i + 1;
+    }
+    return sum + ")";
+}
+func smtDouble(number: string) -> string { return "((_ to_fp 11 53) RNE " + number + ")"; }
+// The 64 bits of the number.
+func smtReal(value: double) -> string {
+    var text: char[40];
+    if (isNan(value)) { return "(_ NaN 11 53)"; }
+    snprintf(text, 40, "((_ to_fp 11 53) #x%016llx)", bitsOf(value));
+    return "" + text;
+}
+func bitsOf(value: double) -> long {
+    var number: pointer<double> = malloc(8);
+    let bits: pointer<long> = number;
+    var result: long = 0;
+    if (number == null || bits == null) { outOfMemory(); return 0; }
+    number[0] = value;
+    result = bits[0];
+    free(number);
+    return result;
+}
+// The nearest floating-point number, also if it is rounded to float.
+func toReal(value: long, isSingle: int) -> double {
+    if (isSingle == 0) { return value; }
+    // Exact as a double, so that it is only rounded once.
+    if (value > -9007199254740992 && value < 9007199254740992) { let exact: float = value; return exact; }
+    // Rounding to double first must not make a tie. So the lowest bits become one bit, which
+    // tells that there is something, and is too small for a float.
+    let left: long = value % 2048;
+    var upper: long = value / 2048;
+    if (left != 0 && upper % 2 == 0) { if (left < 0) { upper = upper - 1; } else { upper = upper + 1; } }
+    let rounded: float = upper;
+    return rounded * 2048.0;
+}
+// Adds the number and the ones before and after it, in ascending order.
+func addAround(to: Array<long>, value: long) {
+    var next: int = -1;
+    while (next <= 1) { addOrdered(to, value + next); next = next + 1; }
+}
+func addOrdered(to: Array<long>, value: long) {
+    var i: int = to.length;
+    while (i > 0 && to[i - 1] > value) { i = i - 1; }
+    if (i > 0) { if (to[i - 1] == value) { return 0; } }
+    let place: int = i;
+    i = to.length;
+    to.push(value);
+    while (i > place) { to[i] = to[i - 1]; i = i - 1; }
+    to[place] = value;
+}

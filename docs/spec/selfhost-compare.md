@@ -58,7 +58,7 @@ ast: 1 program, 1 different
 
 ## 2. 工程
 
-Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-c-functions`、`--emit-conditions`、`--prove-conditions` は開発用で、`--help` には載せない。
+Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-c-functions`、`--emit-conditions`、`--prove-conditions`、`--emit-smt`、`--ask-z3` は開発用で、`--help` には載せない。
 
 | `--stage` | 渡すオプション | 比べるもの | 主に使う issue |
 |---|---|---|---|
@@ -68,11 +68,14 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 | `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
 | `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
 | `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #321、#323、#324 |
-| `proofs` | `--prove-conditions` | 検証条件に対する証明器の答え | #322、#325 |
+| `proofs` | `--prove-conditions` | 検証条件に対する、内蔵の証明器の答え | #322 |
+| `smt` | `--emit-smt` | 検証条件について、Z3 に渡す文 | #325 |
+| `z3` | `--ask-z3` | 検証条件に対する、Z3 も使った答え | #325 |
 
 - 指定しなければ、`tokens`、`ast`、`ir` を比べる。`errors` で比べるものは、`ir` に含まれる。
 - `c-functions` は、プログラムではなく、指定したプログラムが `import` する C ヘッダーを 1 つずつ比べる。それぞれ、`-t` なしと、`-t linux`、`-t win`、`-t macos` の 4 回である。関数が 1 つも見つからなければ、そのヘッダーがないとみなして `SKIPPED` と表示し、失敗にはしない。`clang` が要る。
-- `proofs` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
+- `proofs`、`smt`、`z3` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
+- `smt` に Z3 は要らない。`z3` では、両方が同じ Z3 を探して使う（[Z3 の仕様書](z3.md) の 2 章）。見つからなくても失敗にはせず、どちらも内蔵の証明器だけの答えになるので、最後の行を確かめる。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
 - `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
@@ -243,6 +246,7 @@ sh selfhost/compare.sh --stage c-functions dist/dorothy dist/c_headers
 - `--emit-conditions <プログラム>` は、プログラムを検証しながら、証明器に渡した条件を順に出力する。ビルドはしない。標準エラーには、いつもと同じ警告やエラーを書く。エラーで終わっても、それまでの条件は出力に残る。
 - `--prove-conditions <ファイル>` は、その形のファイルを読んで、条件ごとの答えを出力する。
 - どちらも内蔵の証明器だけを使う。Z3 を使うと、条件がコンピュータごとに変わるためである。
+- `--emit-smt <ファイル>` と `--ask-z3 <ファイル>` も同じ形のファイルを読む。出力は 7.4 にある。
 
 ### 7.1 条件
 
@@ -311,6 +315,29 @@ sh selfhost/compare.sh --stage proofs dist/dorothy dist/prover
 DOROTHY_TEST_CONDITIONS=tests.txt dist/test_runner --gtest_filter='*Condition*:*Contract*:*Z3Prover*'
 sh selfhost/compare.sh --stage proofs dist/dorothy dist/prover tests.txt
 ```
+
+### 7.4 Z3 を使う答え
+
+`--emit-smt` は、条件ごとに、Z3 に渡す SMT-LIB の文を出力する。Z3 は起動しない。内蔵の証明器で答えが出る条件も出力する。
+
+```
+1 atoms 0 2
+(declare-const a0 Int)
+(declare-const a1 Int)
+...
+without limits
+...
+```
+
+- `atoms` の後の番号は、文の中の `a0`、`a1`、… にあたる原子である。
+- 積のある条件では、先に尋ねる、`long` の範囲を書かない文が `without limits` の後に続く。
+- `rows` の問いは Z3 に尋ねないので、番号だけを数えて何も出力しない。
+
+`--ask-z3` の出力は 7.2 と同じで、Z3 が決めた答えには、最初の行の次に `  by Z3` の行が付く。最後の 2 行は、利用者に見せる Z3 の結果の文と、その JSON である。`--z3-seconds <秒>` を後ろに付けると、止まらない Z3 を待つ時間（普段は 60 秒）を変えられる。
+
+Dorothy 版は 7.3 のプログラムを使う。Windows では `selfhost/prover_main_windows.dorothy` をビルドする（`-lm` は要らない）。
+
+`sh tests/z3_process_test.sh dist/dorothy` は、Z3 の探し方と動かし方を C++ 版と比べる。Z3 のふりをするプログラム（`tests/fake_z3.c`）が、異常終了する、途中で止まる、終わらない、といった動作をする。時間切れの後にプロセスやファイルが残らないことも調べる。本物の Z3 があれば、それでも比べる。CI では Linux（一番古い版も）、macOS、Windows で動く。
 
 ## 8. 変えるとき
 

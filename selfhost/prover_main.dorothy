@@ -1,23 +1,5 @@
-// Answers the verification conditions in a file like `dorothy --prove-conditions`, to compare
-// both versions with selfhost/compare.sh until there is one program for the whole compiler.
-//
-//     prover_main --prove-conditions conditions.txt
-import "stdio.h";
-import "string.h";
-import "condition_text.dorothy";
-import "prover_main.spec.dorothy";
+// The program that answers verification conditions, for Linux and macOS. See prover.dorothy.
+import "processes_posix.dorothy";
+import "prover.dorothy";
 
-func main(argc: int, argv: pointer<string>) -> int {
-    if (argv == null || argc != 3) { return usage(); }
-    if (strcmp(argv[1], "--prove-conditions") != 0) { return usage(); }
-    let file: pointer = fopen(argv[2], "r");
-    if (file == null) { printError("error: file not found: " + argv[2] + "\n"); return 1; }
-    proveConditions(file);
-    fclose(file);
-    return 0;
-}
-
-func usage() -> int {
-    printError("usage: prover_main --prove-conditions <file>\n");
-    return 1;
-}
+func main(argc: int, argv: pointer<string>) -> int { return runProver(argc, argv, PosixProcesses()); }

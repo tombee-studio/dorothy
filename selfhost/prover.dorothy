@@ -1,0 +1,36 @@
+// Answers the verification conditions in a file like the C++ version, to compare both with
+// selfhost/compare.sh until there is one program for the whole compiler. prover_main.dorothy and
+// prover_main_windows.dorothy start it. docs/spec/selfhost-compare.md describes the options:
+//
+//     prover_main --prove-conditions conditions.txt
+//     prover_main --emit-smt conditions.txt
+//     prover_main --ask-z3 conditions.txt
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "processes.dorothy";
+import "condition_text.dorothy";
+import "prover.spec.dorothy";
+
+func runProver(argc: int, argv: pointer<string>, processes: any Processes) -> int {
+    var seconds: double = 60.0;
+    if (argv == null || argc < 3) { return usage(); }
+    if (argc == 5) {
+        if (strcmp(argv[3], "--z3-seconds") != 0) { return usage(); }
+        seconds = atof(argv[4]);
+    } else if (argc != 3) { return usage(); }
+    let option: string = argv[1];
+    if (option != "--prove-conditions" && option != "--emit-smt" && option != "--ask-z3") { return usage(); }
+    let file: pointer = fopen(argv[2], "r");
+    if (file == null) { printError("error: file not found: " + argv[2] + "\n"); return 1; }
+    if (option == "--prove-conditions") { proveConditions(file); }
+    else if (option == "--emit-smt") { writeSmt(file); }
+    else { askZ3(file, processes, seconds); }
+    fclose(file);
+    return 0;
+}
+
+func usage() -> int {
+    printError("usage: prover_main --prove-conditions|--emit-smt|--ask-z3 <file> [--z3-seconds <seconds>]\n");
+    return 1;
+}

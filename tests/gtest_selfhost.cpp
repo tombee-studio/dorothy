@@ -616,11 +616,7 @@ class RandomConditions {
                        : kind ? proof::Real::ROUNDED : (proof::Real::Kind)pick(proof::Real::ADD, proof::Real::DIV);
       atom.real.single = pick(0, 1) && (atom.real.kind == proof::Real::ANY || atom.real.kind == proof::Real::INTEGER);
       if (atom.real.kind == proof::Real::CONSTANT) atom.real.value = constants[pick(0, 10)];
-      if (atom.real.kind == proof::Real::INTEGER) {
-        atom.real.integer = lin();
-        // Without a limit of a long, because of #356.
-        if (std::abs(atom.real.integer.constant / 2) > INT_MAX) atom.real.integer.constant = 5;
-      }
+      if (atom.real.kind == proof::Real::INTEGER) atom.real.integer = lin();
       if (atom.real.kind >= proof::Real::ROUNDED) atom.real.a = any(_reals);
       if (atom.real.kind >= proof::Real::ADD) atom.real.b = any(_reals);
       _reals.push_back(add(atom));
@@ -718,4 +714,36 @@ func main() -> int {
   EXPECT_FALSE(std::getline(got_lines, got_line)) << got_line;
   // The conditions are not all of the same kind.
   for (const char *answer : {"prov", "viol", "unpr", "impo", "poss"}) EXPECT_GT(answers[answer], 50) << answer;
+}
+
+// What Z3 is asked about them. Here Z3 does not run; tests/z3_process_test.sh compares its answers.
+TEST(SelfhostTest, SmtMatchesTheOneInCpp) {
+  RandomConditions random(322);
+  std::stringstream conditions;
+  for (int i = 0; i < 6000; ++i) random.write(conditions);
+  TemporaryFile file(conditions.str());
+  std::stringstream want;
+  proof::write_smt(conditions, want);
+  const std::string got = output_of(R"(
+import "stdio.h";
+import "selfhost/condition_text.dorothy";
+func main() -> int {
+    let file: pointer = fopen(")" + file.path() + R"(", "r");
+    if (file == null) { return 1; }
+    writeSmt(file);
+    return 0;
+}
+)");
+  std::istringstream got_lines(got);
+  std::string got_line, want_line, question;
+  while (std::getline(want, want_line)) {
+    if (want_line.find(" atoms") != std::string::npos) question = want_line;
+    ASSERT_TRUE(std::getline(got_lines, got_line));
+    ASSERT_EQ(got_line, want_line) << "question " << question;
+  }
+  EXPECT_FALSE(std::getline(got_lines, got_line)) << got_line;
+  // All kinds of atoms and facts were there.
+  for (const char *part : {"without limits", "forall", "fp.div", "to_fp", "(* a", "(not (= "}) {
+    EXPECT_NE(want.str().find(part), std::string::npos) << part;
+  }
 }

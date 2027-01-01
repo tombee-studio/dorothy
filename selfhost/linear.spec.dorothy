@@ -10,6 +10,7 @@ spec class IdSet {
     func addAll(others: IdSet);
     func addList(others: Array<int>);
     func addTerms(l: Lin);
+    func clear();
     func copy() -> IdSet { writes none; }
     func fill(ids: Array<int>);
 
