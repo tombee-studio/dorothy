@@ -88,6 +88,52 @@ public:
     }
 };
 
+// ===== Termination =====
+
+// One round of a loop or one recursive call, from the unit `from` to `to`. Each
+// of them has some measures: numbers that matter only while they are >= 0. An
+// arc (i, j) says that measure j after the step is at most measure i before it.
+struct Step {
+    string from, to;
+    map<pair<int, int>, bool> arcs; // whether it is also less, and measure i was >= 0
+    bool operator<(const Step &o) const { return std::tie(from, to, arcs) < std::tie(o.from, o.to, o.arcs); }
+};
+
+Step followed_by(const Step &a, const Step &b) {
+    Step both{a.from, b.to, {}};
+    for (auto &x : a.arcs)
+        for (auto &y : b.arcs)
+            if (x.first.second == y.first.first) {
+                bool &less = both.arcs[{x.first.first, y.first.second}];
+                less = less || x.second || y.second;
+            }
+    return both;
+}
+
+// Whether the steps cannot be taken forever, because in every endless sequence
+// of them some measure would become less again and again (the "size-change
+// principle"). Returns false if it cannot tell.
+bool must_end(const vector<Step> &steps) {
+    const size_t kMostSteps = 100;
+    std::set<Step> known(steps.begin(), steps.end());
+    vector<Step> all(known.begin(), known.end());
+    for (size_t i = 0; i < all.size(); ++i)
+        for (size_t j = 0; j <= i; ++j)
+            for (auto order : {pair<size_t, size_t>{i, j}, {j, i}}) {
+                if (all[order.first].to != all[order.second].from) continue;
+                Step both = followed_by(all[order.first], all[order.second]);
+                if (known.insert(both).second) all.push_back(both);
+                if (all.size() > kMostSteps) return false;
+            }
+    for (auto &step : all) {
+        if (step.from != step.to || followed_by(step, step) < step || step < followed_by(step, step)) continue;
+        bool less = false;
+        for (auto &arc : step.arcs) less = less || (arc.first.first == arc.first.second && arc.second);
+        if (!less) return false;
+    }
+    return true;
+}
+
 // ===== States =====
 
 const size_t kMostWork = 60000; // for one method; well under a second
@@ -126,6 +172,7 @@ struct State {
     bool uncertain = false; // in an iteration that may never happen, or behind one
     bool settled = false;   // settle() has replaced a variable
     string doubt;           // why this path may never be taken, or ""
+    std::set<string> needs; // recursive calls that have returned, by the name of the unit
     Value result;
 };
 typedef vector<State> States;
@@ -164,8 +211,24 @@ class Verifier {
         std::set<string> reported;
         std::set<const ContractSt *> kept;
         std::set<string> kept_requires, kept_invariants; // by clause location, and by type
-        vector<Diagnostic> risks; // array indices and divisors
+        vector<Diagnostic> risks; // array indices and divisors, and code that may not end
     } found;
+    // A difference of two expressions, where null is 0.
+    typedef vector<pair<const Expression *, const Expression *>> Differences;
+    typedef vector<pair<int, Lin>> Measures; // the values of some of them, by index
+    struct Ending { // what is known about whether a unit returns
+        bool complete = false;
+        map<string, bool> loops; // whether they end, by location
+        vector<Step> calls;      // the recursive ones
+        string call_site;        // of the first one
+        vector<std::set<string>> paths; // State::needs for each way to return
+        vector<Diagnostic> never;       // there is no doubt about these
+    } ending;
+    map<string, Ending> endings;
+    map<string, std::set<string>> callees; // the units that a unit calls
+    map<string, int> groups;               // recursive units; those with the same number call each other
+    map<string, Differences> unit_measures;
+    Measures measures_at_entry; // of the unit
 
     string unit, unit_type, location;
     int quiet = 0, depth = 0;
@@ -1072,6 +1135,7 @@ class Verifier {
         const auto scope = scope_for(info, args, self);
         States states{s};
         for (auto clause : info.requires_) states = demand(states, clause, scope, site);
+        for (auto &state : states) recursive_call(state, units, args, self, site);
         if (on_this && !info.entry.empty() && !weak.count(name)) {
             Evaluating clause_mode(checking, OTHER_CLAUSE);
             for (auto clause : info.entry)
@@ -1228,6 +1292,10 @@ class Verifier {
                 for (auto clause : found->second.requires_) states = demand(states, clause, scope, site);
             }
             for (auto &ready : states) {
+                if (!quiet && checking == CODE && calls_back(name)) { // nothing is known to become less
+                    ending.calls.push_back({unit, name, {}});
+                    if (ending.call_site.empty()) ending.call_site = site;
+                }
                 clear_fields(ready, object);
                 for (size_t i = 0; i < given.size(); ++i)
                     for (auto &f : *fields_of(type))
@@ -1585,6 +1653,7 @@ class Verifier {
     // Collects the assigned variables, and also ".field" for assigned fields,
     // "()name" for calls, "[]" for what may change an array, "&name" for a
     // variable that a pointer may refer to and "&name." for one of its fields.
+    // "a loop" stands for one.
     static void changed_members(const Expression *e, std::set<string> &names) {
         for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
             names.insert("." + m->getMember());
@@ -1664,6 +1733,7 @@ class Verifier {
             if (auto d = dynamic_cast<const InitializedDeclArrayVar *>(x->getDecl())) for (auto value : d->getValues()) assigned(value, names);
         }
         if (auto x = dynamic_cast<const IfSt *>(s)) { assigned(x->getCond(), names); assigned(x->getTrueSt(), names); assigned(x->getFalseSt(), names); }
+        if (dynamic_cast<const WhileSt *>(s) || dynamic_cast<const ForSt *>(s)) names.insert("a loop");
         if (auto x = dynamic_cast<const WhileSt *>(s)) { assigned(x->getCond(), names); assigned(x->getBody(), names); }
         if (auto x = dynamic_cast<const ForSt *>(s)) {
             assigned(x->getInit(), names); assigned(x->getCond(), names); assigned(x->getProceed(), names); assigned(x->getBody(), names);
@@ -1673,6 +1743,166 @@ class Verifier {
         if (auto x = dynamic_cast<const CallFuncSt *>(s)) { names.insert("()" + x->getId()); for (auto arg : x->getArgs()) assigned(arg, names); }
         if (auto x = dynamic_cast<const CallMethodSt *>(s)) assigned(x->getCall(), names);
         if (auto x = dynamic_cast<const ContractSt *>(s)) assigned(x->getCond(), names);
+    }
+
+    // ----- Termination -----
+
+    // The numbers that a condition compares, as `a - b` and `b - a`.
+    static void compared(const Expression *e, Differences &out) {
+        if (!e) return;
+        auto parts = e->children();
+        if (dynamic_cast<const LTExp *>(e) || dynamic_cast<const LEExp *>(e) || dynamic_cast<const GTExp *>(e) ||
+            dynamic_cast<const GEExp *>(e) || dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e)) {
+            out.push_back({parts[0], parts[1]});
+            out.push_back({parts[1], parts[0]});
+            return;
+        }
+        if (dynamic_cast<const Variable *>(e) || dynamic_cast<const MemberAccess *>(e)) { // as in `while (n)`
+            out.push_back({e, nullptr});
+            out.push_back({nullptr, e});
+            return;
+        }
+        if (auto call = dynamic_cast<const CallFuncExp *>(e)) parts = call->getArgs();
+        else if (!(dynamic_cast<const LogicalExp *>(e) || dynamic_cast<const MulExp *>(e) || dynamic_cast<const AddExp *>(e))) return;
+        for (auto part : parts) compared(part, out);
+    }
+    static void compared(const Statement *s, Differences &out) {
+        if (auto x = dynamic_cast<const Block *>(s)) for (auto child : x->getStatements()) compared(child, out);
+        if (auto x = dynamic_cast<const IfSt *>(s)) { compared(x->getCond(), out); compared(x->getTrueSt(), out); compared(x->getFalseSt(), out); }
+    }
+    // Whether evaluating the expression changes nothing and uses only names of the state.
+    bool steady(const Expression *e, const State &s) {
+        if (dynamic_cast<const IntExp *>(e) || dynamic_cast<const ThisExpr *>(e)) return true;
+        if (auto x = dynamic_cast<const Variable *>(e)) return s.vars.count(x->getVarName()) > 0;
+        if (auto x = dynamic_cast<const MemberAccess *>(e)) return steady(x->getObject(), s);
+        if (auto x = dynamic_cast<const CallMethodExp *>(e)) { // the length of an array
+            if (!x->getArgs().empty() || !steady(x->getObject(), s)) return false;
+            auto object = eval(x->getObject(), s);
+            return object.size() == 1 && object[0].second.base == VarType::ARRAY;
+        }
+        if (!(dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e))) return false;
+        for (auto child : e->children()) if (!steady(child, s)) return false;
+        return true;
+    }
+    bool amount(State &s, const Expression *e, Lin &out) {
+        if (!e) return true;
+        if (!steady(e, s)) return false;
+        auto r = eval(e, s);
+        if (r.size() != 1 || is_float_value(r[0].second) || is_reference(r[0].second.base) || r[0].second.base == VarType::STRUCT) return false;
+        s = r[0].first;
+        out = r[0].second.e;
+        return true;
+    }
+    Measures measured(State &s, const Differences &differences) {
+        Measures out;
+        const size_t spent = work; // this must not make the code too complex
+        quiet++;
+        for (size_t i = 0; i < differences.size(); ++i) {
+            State after = s;
+            Lin a, b;
+            try {
+                if (!amount(after, differences[i].first, a) || !amount(after, differences[i].second, b)) continue;
+            } catch (const TooComplex &) { continue; }
+            s = after;
+            out.push_back({(int)i, combine(a, b, -1)});
+        }
+        quiet--;
+        work = spent;
+        return out;
+    }
+    Step step(const string &from, const string &to, const State &s, const Measures &before, const Measures &after) const {
+        Step out{from, to, {}};
+        for (auto &old : before)
+            for (auto &now : after) {
+                if (from.empty() && old.first != now.first) continue; // a loop
+                Lin change = combine(now.second, old.second, -1);
+                if (!always_le(s, change)) continue;
+                out.arcs[{old.first, now.first}] = always_le(s, combine(change, number(1), 1)) && always_le(s, scaled(old.second, -1));
+            }
+        return out;
+    }
+    // What may become less with every recursive call: a parameter, or a
+    // difference that the function checks.
+    const Differences &measures_of(const string &name) {
+        auto known = unit_measures.find(name);
+        if (known != unit_measures.end()) return known->second;
+        Differences all, &out = unit_measures[name];
+        auto &body = bodies.at(name);
+        std::set<string> params{"this"};
+        for (auto p : body.second) {
+            params.insert(p->getId());
+            auto type = p->getType();
+            if (type == VarType::INT || type == VarType::LONG || type == VarType::CHAR) out.push_back({new Variable(p->getId()), nullptr});
+        }
+        compared(body.first, all);
+        State names;
+        for (auto &p : params) names.vars[p];
+        auto usable = [&](const Expression *e) {
+            try { return !e || steady(e, names); } catch (const TooComplex &) { return false; } // the types are not known here
+        };
+        for (auto &d : all) if (out.size() < 8 && usable(d.first) && usable(d.second)) out.push_back(d);
+        return out;
+    }
+    bool calls_back(const string &name) const {
+        auto mine = groups.find(unit), other = groups.find(name);
+        return mine != groups.end() && other != groups.end() && mine->second == other->second;
+    }
+    void recursive_call(State &s, const vector<string> &units, const vector<Value> &args, const Value *self, const string &site) {
+        if (quiet || checking != CODE) return;
+        for (auto &name : units) {
+            if (!calls_back(name) || !bodies.count(name)) continue;
+            map<string, Value> scope;
+            auto &params = bodies.at(name).second;
+            bool same = name == unit && units.size() == 1; // called again with the same values
+            for (size_t i = 0; i < params.size() && i < args.size(); ++i) {
+                scope[params[i]->getId()] = args[i];
+                same = same && always_zero(s, combine(args[i].e, s.entry.at(params[i]->getId()).e, -1));
+            }
+            if (self) {
+                scope["this"] = *self;
+                same = same && always_zero(s, combine(self->e, s.entry.at("this").e, -1));
+            }
+            State inner = s;
+            enter(inner, scope);
+            auto after = measured(inner, measures_of(name));
+            ending.calls.push_back(step(unit, name, inner, measures_at_entry, after));
+            if (ending.call_site.empty()) ending.call_site = site;
+            if (units.size() == 1) s.needs.insert(name);
+            size_t dot = name.find('.');
+            if (!same || s.overflow || !happens(s) ||
+                !in.impurity(dot == string::npos ? "" : name.substr(0, dot), name.substr(dot == string::npos ? 0 : dot + 1)).empty()) continue;
+            vector<pair<string, Value>> values;
+            for (auto p : params) values.push_back({p->getId(), s.entry.at(p->getId())});
+            never(s, site, values, "'" + name + "' never returns", ", because it calls itself with the same values");
+        }
+    }
+    // Whether the program certainly can get to this state.
+    bool happens(const State &s, Model *model = nullptr) const {
+        if (!s.vague.empty() || !s.doubt.empty()) return false;
+        std::set<int> ids;
+        for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) ids.insert(term.first);
+        return possible(s, ids, model) == POSSIBLE;
+    }
+    void never(const State &s, const string &site, const vector<pair<string, Value>> &values, const string &what, const string &why) {
+        Model model;
+        happens(s, &model);
+        Diagnostic d;
+        d.code = "termination.never"; d.location = site; d.target = label_of(unit);
+        string example;
+        for (auto &v : values) {
+            if (is_float_value(v.second) || is_reference(v.second.base) || v.second.base == VarType::STRUCT) continue;
+            d.values.push_back({v.first, to_string(value_in(v.second.e, model))});
+            example += (example.empty() ? "" : ", ") + v.first + " = " + d.values.back().second;
+        }
+        d.message = what + (example.empty() ? "" : " when " + example) + why;
+        for (auto &other : ending.never) if (key(other) == key(d)) return;
+        ending.never.push_back(d);
+    }
+    static bool is_constant(const Expression *e) {
+        if (!e || dynamic_cast<const IntExp *>(e)) return true;
+        auto parts = e->children();
+        for (auto part : parts) if (!is_constant(part)) return false;
+        return !parts.empty() && !dynamic_cast<const Address *>(e);
     }
 
     // ----- Loops -----
@@ -1723,15 +1953,25 @@ class Verifier {
         long long slack = 0;
         if (auto x = dynamic_cast<const LEExp *>(l.cond)) { low = x->getLeft(); high = x->getRight(); slack = 1; }
         if (auto x = dynamic_cast<const GEExp *>(l.cond)) { low = x->getRight(); high = x->getLeft(); slack = 1; }
-        if (low)
+        auto add_order = [&](const Expression *low, const Expression *high, long long slack, bool guess) {
             out.push_back([=](State &s, Lin &l) {
+                if (guess && !(steady(low, s) && steady(high, s))) return false;
                 vector<Value> lefts;
                 auto rights = eval_both(low, high, s, lefts);
                 if (rights.size() != 1 || is_float_value(lefts[0]) || is_float_value(rights[0].second)) return false;
+                if (guess && (is_reference(lefts[0].base) || is_reference(rights[0].second.base))) return false;
                 s = rights[0].first;
                 l = combine(combine(lefts[0].e, rights[0].second.e, -1), number(slack), -1);
                 return true;
             });
+        };
+        if (low) add_order(low, high, slack, false);
+        // `i != n` may count up or down to `n`, and so may `if (i == n) return 0;`.
+        Differences checked;
+        if (dynamic_cast<const NEExp *>(l.cond)) compared(l.cond, checked);
+        if (is_constant(l.cond)) compared(l.body, checked);
+        for (size_t i = 0; i < checked.size() && i < 8; ++i)
+            if (checked[i].first && checked[i].second) add_order(checked[i].first, checked[i].second, 0, true);
         return out;
     }
     bool bounded(State s, const Bound &bound) {
@@ -1866,12 +2106,61 @@ class Verifier {
             s.settled = true;
         }
     }
+    // Reports a loop that certainly never ends: its condition can be true where
+    // it starts, and is always true again after an iteration. Numbers that may
+    // wrap around are not known here, as that could end it.
+    void find_endless(const Loop &l, const State &start, const Invariants &known) {
+        if (known.overflow || !start.vague.empty() || !start.doubt.empty()) return;
+        // `while (1 == 1)` is written on purpose, unless there is something to do afterwards.
+        auto contract = in.contracts.find(unit);
+        if (is_constant(l.cond) && (contract == in.contracts.end() || contract->second.ensures.empty())) return;
+        const auto saved_weak = weak;
+        const size_t spent = work;
+        const bool saved_strict = strict;
+        bool endless = true;
+        States begin, unused;
+        quiet++;
+        strict = true;
+        try {
+            if (l.cond) branch(l.cond, start, begin, unused); else begin.push_back(start);
+            State s = start;
+            s.overflow = s.uncertain = false;
+            States yes, no;
+            if (some_iteration(l, s, known)) { if (l.cond) branch(l.cond, s, yes, no); else yes.push_back(s); }
+            for (auto &end : exec(l.body, yes)) {
+                endless = endless && !end.returned;
+                if (!endless) break;
+                for (auto &r : eval(l.step, end)) {
+                    States again, over;
+                    if (l.cond) branch(l.cond, r.first, again, over);
+                    endless = endless && over.empty();
+                }
+            }
+        } catch (const TooComplex &) { endless = false; }
+        quiet--;
+        strict = saved_strict;
+        weak = saved_weak;
+        work = spent;
+        if (!endless) return;
+        for (auto &s : begin) {
+            if (!happens(s)) continue;
+            Risk values{"", "", "", {}, {}};
+            if (l.cond) show(s, values, l.cond);
+            return never(s, l.location, values.values, "the loop in " + label_of(unit) + " never ends", "");
+        }
+    }
     // One iteration stands for all of them.
     States loop(Loop l, const States &states) {
         assigned(l.cond, l.names); assigned(l.step, l.names); assigned(l.body, l.names);
         loops = true;
         auto &everywhere = mentioned(unit);
         States out;
+        Differences differences;
+        if (!quiet) {
+            compared(l.cond, differences);
+            compared(l.body, differences);
+            if (differences.size() > 12) differences.resize(12);
+        }
         for (auto s : states) {
             l.numbers.clear();
             for (auto &name : l.names) {
@@ -1889,9 +2178,20 @@ class Verifier {
             if (!some_iteration(l, s, known)) continue;
             States yes, no;
             if (l.cond) branch(l.cond, s, yes, no); else yes.push_back(s);
-            for (auto &end : exec(l.body, yes)) {
-                if (end.returned) { out.push_back(end); left = true; }
-                else eval(l.step, end);
+            vector<Step> rounds;
+            for (auto &begin : yes) {
+                auto measures = measured(begin, differences);
+                for (auto &end : exec(l.body, {begin})) {
+                    if (end.returned) { out.push_back(end); left = true; continue; }
+                    for (auto &r : eval(l.step, end))
+                        if (!quiet) rounds.push_back(step("", "", r.first, measures, measured(r.first, differences)));
+                }
+                limit(out.size() + rounds.size());
+            }
+            if (!quiet) {
+                const bool ends = must_end(rounds);
+                ending.loops.insert({l.location, true}).first->second &= ends;
+                if (!ends) find_endless(l, before, known);
             }
             for (auto &end : no) {
                 if (thorough) {
@@ -1911,6 +2211,7 @@ class Verifier {
     bool follow_unit(const string &name, const string &type, bool constructor) {
         auto &body = bodies.at(name);
         unit = name; unit_type = type;
+        ending = Ending();
         work = inference = 0;
         location.clear();
         auto contract = in.contracts.find(name);
@@ -1946,7 +2247,15 @@ class Verifier {
                     ready.push_back(begin);
                 }
             }
-            for (auto &end : exec(body.first, ready)) {
+            States ends;
+            for (auto &begin : ready) {
+                if (groups.count(name)) measures_at_entry = measured(begin, measures_of(name));
+                auto more = exec(body.first, {begin});
+                ends.insert(ends.end(), more.begin(), more.end());
+                limit(ends.size());
+            }
+            for (auto &end : ends) {
+                if (groups.count(name)) ending.paths.push_back(end.needs);
                 map<string, Value> scope = end.entry;
                 for (auto p : body.second) scope[p->getId() + "$in"] = end.entry.at(p->getId());
                 scope["result$"] = end.returned ? end.result : integer(number(0));
@@ -1970,6 +2279,7 @@ class Verifier {
             complete = false;
         }
         quiet = depth = 0;
+        ending.complete = complete;
         return complete;
     }
     static string key(const Diagnostic &d) { return d.code + d.location + d.clause + d.target; }
@@ -1983,6 +2293,7 @@ class Verifier {
         loops = false;
         bool complete = follow_unit(name, type, constructor);
         const bool followed = complete;
+        endings[name] = ending;
         std::swap(first, found);
         bool relations = !(first.errors.empty() && first.warnings.empty());
         for (auto &d : first.risks) relations = relations || d.message.find(" loop") != string::npos; // in the reason
@@ -1994,6 +2305,17 @@ class Verifier {
             weak = before;
             std::swap(second, found);
             if (complete) {
+                // It ends if either way of looking at it shows that.
+                for (auto &l : ending.loops) {
+                    auto before = endings[name].loops.find(l.first);
+                    l.second = l.second || before == endings[name].loops.end() || before->second;
+                }
+                for (auto &d : endings[name].never) {
+                    bool again = false;
+                    for (auto &other : ending.never) again = again || key(other) == key(d);
+                    if (!again) ending.never.push_back(d);
+                }
+                endings[name] = ending;
                 std::set<string> open;
                 for (auto list : {&first.errors, &first.warnings}) for (auto &d : *list) open.insert(d.location + d.clause + d.target);
                 for (auto list : {&second.errors, &second.warnings})
@@ -2048,6 +2370,138 @@ class Verifier {
     }
     template <class T> static void keep_common(std::set<T> &a, const std::set<T> &b) {
         for (auto it = a.begin(); it != a.end();) it = b.count(*it) ? std::next(it) : a.erase(it);
+    }
+    // Finds the units that call each other (Tarjan's algorithm). Returns the
+    // lowest position on the `stack` that the unit can get back to.
+    size_t find_groups(const string &name, map<string, size_t> &position, vector<string> &stack) {
+        const size_t mine = position[name] = stack.size();
+        size_t lowest = mine;
+        stack.push_back(name);
+        for (auto &callee : callees[name]) {
+            auto known = position.find(callee);
+            lowest = std::min(lowest, known == position.end() ? find_groups(callee, position, stack) : known->second);
+        }
+        if (lowest < mine) return lowest;
+        const int group = (int)groups.size();
+        if (stack.size() > mine + 1 || callees[name].count(name))
+            for (size_t i = mine; i < stack.size(); ++i) groups[stack[i]] = group;
+        for (size_t i = mine; i < stack.size(); ++i) position[stack[i]] = string::npos; // finished
+        stack.resize(mine);
+        return string::npos;
+    }
+    void find_calls() {
+        for (auto &body : bodies) {
+            auto &out = callees[body.first];
+            auto it = facts.find(label_of(body.first));
+            if (it == facts.end()) continue;
+            for (auto fact : it->second) {
+                vector<string> units;
+                if (fact->kind == CodeFact::USE_FUNCTION) units = {fact->name};
+                if (fact->kind == CodeFact::CALL_METHOD) units = units_behind(fact->type, fact->name);
+                if (fact->kind == CodeFact::USE_TYPE && constructs(body.first, fact->type)) units = {fact->type + ".constructor"};
+                for (auto &name : units) if (bodies.count(name)) out.insert(name);
+            }
+        }
+        map<string, size_t> position;
+        vector<string> stack;
+        for (auto &body : bodies) if (!position.count(body.first)) find_groups(body.first, position, stack);
+    }
+    bool may_repeat(const string &name) { return groups.count(name) || mentioned(name).count("a loop"); }
+    // The functions that a clause may call; a method counts for every type that has it.
+    std::set<string> called_by(const vector<ContractSt *> &clauses) {
+        std::set<string> names, out;
+        for (auto clause : clauses) assigned(clause->getCond(), names);
+        for (auto &body : bodies) {
+            const string &name = body.first;
+            if (names.count("()" + name.substr(name.find('.') == string::npos ? 0 : name.find('.') + 1))) out.insert(name);
+        }
+        return out;
+    }
+    // Reports the units that do not return, or whose `ensures` only holds if they do.
+    void report_endings() {
+        struct Reason { string text, location; };
+        map<string, Reason> why; // units that may not return
+        auto at = [](const string &location) { return (location.empty() ? "" : " at " + location) + " may never end"; };
+        std::set<string> stuck;  // recursive units that cannot return: each way to do so needs another one that does
+        for (auto &body : bodies) {
+            const string &name = body.first;
+            if (!may_repeat(name)) continue;
+            auto &end = endings[name];
+            if (!end.complete) { why[name] = {"'" + label_of(name) + "' is too complex to follow", place_of(name)}; continue; }
+            for (auto &l : end.loops) if (!l.second && !why.count(name)) why[name] = {"the loop" + at(l.first), l.first};
+            if (groups.count(name)) stuck.insert(name);
+        }
+        for (auto &group : groups) {
+            if (why.count(group.first)) continue;
+            vector<Step> steps;
+            bool complete = true;
+            for (auto &other : groups) {
+                if (other.second != group.second) continue;
+                auto &end = endings[other.first];
+                complete = complete && end.complete;
+                steps.insert(steps.end(), end.calls.begin(), end.calls.end());
+            }
+            const string &site = endings[group.first].call_site;
+            if (!complete || !must_end(steps)) why[group.first] = {"the recursion" + at(site), site};
+        }
+        for (bool more = true; more;) {
+            more = false;
+            for (auto it = stuck.begin(); it != stuck.end();) {
+                bool returns = false;
+                for (auto &path : endings[*it].paths) {
+                    bool needs = false;
+                    for (auto &name : path) needs = needs || stuck.count(name);
+                    returns = returns || !needs;
+                }
+                more = more || returns;
+                it = returns ? stuck.erase(it) : std::next(it);
+            }
+        }
+        for (auto &name : stuck) {
+            auto &end = endings[name];
+            if (end.paths.empty()) continue;
+            string callee;
+            for (auto &other : end.paths[0]) if (stuck.count(other) && callee != name) callee = other;
+            Diagnostic d;
+            d.code = "termination.never"; d.location = end.call_site; d.target = name;
+            d.message = "'" + name + "' never returns, because it always calls " + (callee == name ? "itself" : "'" + callee + "'");
+            end.never = {d}; // for all values, not only for some
+        }
+        for (auto &body : bodies) {
+            auto contract = in.contracts.find(body.first);
+            if (contract == in.contracts.end() || contract->second.ensures.empty()) continue;
+            auto called = called_by(contract->second.ensures);
+            called.erase(body.first);
+            callees[body.first].insert(called.begin(), called.end());
+        }
+        for (bool more = true; more;) {
+            more = false;
+            for (auto &caller : callees)
+                for (auto &name : caller.second) {
+                    if (why.count(caller.first) || !why.count(name)) continue;
+                    Reason reason = why.at(name);
+                    if (reason.text.compare(0, 9, "it calls ")) reason.text = "it calls '" + name + "', and " + reason.text;
+                    why[caller.first] = reason;
+                    more = true;
+                }
+        }
+        for (auto &body : bodies) {
+            const string &name = body.first;
+            auto end = endings.find(name);
+            if (end != endings.end() && !end->second.never.empty()) {
+                found.risks.insert(found.risks.end(), end->second.never.begin(), end->second.never.end());
+                continue;
+            }
+            auto contract = in.contracts.find(name);
+            if (!why.count(name) || contract == in.contracts.end() || contract->second.ensures.empty()) continue;
+            Diagnostic d;
+            d.code = "termination.unproved"; d.target = name;
+            // At the cause, so that the settings for that file apply.
+            d.location = why.at(name).location;
+            d.related = {place_of(name), contract->second.ensures[0]->location};
+            d.message = "'" + name + "' may not return, because " + why.at(name).text + ", and its 'ensures' only holds when it returns";
+            found.risks.push_back(d);
+        }
     }
     string severity_of(const Diagnostic &d) const {
         // "file:line:column", where the file may start with "C:"
@@ -2118,6 +2572,7 @@ public:
         if (constructor && constructor->body) bodies[type + ".constructor"] = {constructor->body, constructor->param_decls};
     }
     void run() {
+        find_calls();
         size_t known;
         do { // what a method can rely on depends on how others call it
             known = weak.size();
@@ -2132,12 +2587,13 @@ public:
         } while (weak.size() != known);
         for (auto &body : bodies) {
             const string &name = body.first;
-            if (concerned(label_of(name)) || !(mentioned(name).count("[i]") || may_divide(name))) continue;
+            if (concerned(label_of(name)) || !(mentioned(name).count("[i]") || may_divide(name) || may_repeat(name))) continue;
             size_t dot = name.find('.');
             const auto before = weak;
             check_unit(name, dot == string::npos ? "" : name.substr(0, dot), dot != string::npos && name.substr(dot + 1) == "constructor", true);
             weak = before;
         }
+        report_endings();
 
         for (auto &contract : in.contracts) {
             auto &c = contract.second;
@@ -2161,7 +2617,7 @@ public:
 
 map<string, string> verify_rules(const Settings &settings) {
     map<string, string> rules;
-    for (string code : {"array.bounds", "array.unproved", "division.zero", "division.unproved"}) rules[code] = "warning";
+    for (string code : {"array.bounds", "array.unproved", "division.zero", "division.unproved", "termination.never", "termination.unproved"}) rules[code] = "warning";
     auto verify = settings.root.get("verify", JsonValue::OBJECT, "verify");
     if (!verify) return rules;
     verify->allow_only({"rules"}, "verify");

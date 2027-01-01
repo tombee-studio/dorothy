@@ -22,13 +22,14 @@ struct VerifyInput {
 };
 
 // The severity ("off", "warning" or "error") of what is found about array
-// indices and divisors, by diagnostic code, from `verify.rules`. Throws
-// SpecError. See chapter 4.11 of docs/spec/spec-block.md.
+// indices, divisors and termination, by diagnostic code, from `verify.rules`.
+// Throws SpecError. See chapters 4.11 and 4.12 of docs/spec/spec-block.md.
 map<string, string> verify_rules(const Settings &);
 
 // Clears ContractSt::needed for each clause that always holds, and throws a
 // SpecError for those with a counterexample. The rest depend on something that
 // cannot be known at compile time: they give a warning and are checked when
 // the program runs.
-// Also reports the array indices and divisors that may be wrong, in all code.
+// Also reports the array indices and divisors that may be wrong, in all code,
+// and the loops and recursive calls that may never end.
 void verify_contracts(const VerifyInput &);
