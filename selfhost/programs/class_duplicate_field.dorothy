@@ -1,0 +1,2 @@
+class A { var n: int; var n: long; }
+func main() -> int { return 0; }

@@ -2,6 +2,9 @@
 # and the shell scripts also run from a Windows checkout in a Linux container.
 * text=auto eol=lf
 
+# This one is there for its CRLF
+selfhost/programs/lexer_crlf.dorothy -text
+
 *.png  binary
 *.jpg  binary
 *.jpeg binary

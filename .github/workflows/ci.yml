@@ -92,6 +92,11 @@ jobs:
           DOROTHY_TEST_Z3: ${{ matrix.oldest || env.Z3_VERSION }}
         run: make test-z3
 
+      # Without a compiler: this takes seconds, and is the only run of the script on macOS.
+      - name: Test the script that compares two compilers (macOS)
+        if: runner.os == 'macOS'
+        run: sh tests/compare_test.sh
+
   # ------------------------------------------------------------------ #
   # The VS Code extension. Its tests need only Node.js, and also read    #
   # the specs of example/ and frameworks/.                               #
@@ -153,6 +158,9 @@ jobs:
 
       - name: Test the command line
         run: sh tests/cli_test.sh dist/dorothy.exe
+
+      - name: Test the comparison of two compilers
+        run: sh tests/compare_test.sh dist/dorothy.exe
 
       # The exit code is what main() returns: 0 when all checks of the sample pass.
       - name: Run a sample on the VM

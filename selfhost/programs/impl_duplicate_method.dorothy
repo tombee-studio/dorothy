@@ -1,0 +1,4 @@
+class A { var n: int; }
+impl A { func f() -> int { return 0; } }
+impl A { func f() -> int { return 1; } }
+func main() -> int { return 0; }

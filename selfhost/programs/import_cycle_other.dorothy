@@ -1,0 +1,3 @@
+import "import_cycle.dorothy";
+import "./import_cycle_other.dorothy";
+import "../programs/import_cycle.dorothy";

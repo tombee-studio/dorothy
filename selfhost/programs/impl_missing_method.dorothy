@@ -1,0 +1,4 @@
+trait T { func f() -> int; func g(names: Array<string>, other: any T?) -> long; }
+class A { var n: int; }
+impl T for A { }
+func main() -> int { return 0; }

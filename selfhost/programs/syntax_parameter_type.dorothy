@@ -1,0 +1,3 @@
+func main(argc) -> int {
+    return 0;
+}

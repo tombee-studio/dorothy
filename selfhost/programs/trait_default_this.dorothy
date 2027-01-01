@@ -1,0 +1,2 @@
+trait A { func f() -> int { return this.n; } }
+func main() -> int { return 0; }

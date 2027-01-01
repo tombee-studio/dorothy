@@ -1,0 +1,466 @@
+#!/bin/sh
+# Checks selfhost/compare.sh, and the output of --emit-tokens and --emit-ast that it compares.
+# Run from the repository root:
+#   sh tests/compare_test.sh dist/dorothy
+# Without a compiler, only the script is checked, with small scripts in place of compilers.
+dorothy=$1
+tmp=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp"' EXIT
+passed=0
+failed=0
+
+pass() { passed=$((passed + 1)); }
+fail() {
+    failed=$((failed + 1))
+    echo "FAILED: $1"
+    [ $# -lt 2 ] || sed 's/^/  /' "$2" | head -n 20
+}
+
+# compares <exit code> <arguments>...: the output is in $tmp/log
+compares() {
+    want=$1
+    shift
+    sh selfhost/compare.sh "$@" >"$tmp/log" 2>&1
+    code=$?
+    if [ "$code" -eq "$want" ]; then pass; else fail "compare.sh $* (exit code $code, expected $want)" "$tmp/log"; fi
+}
+
+# shows <text>: a whole line of the output of the last call
+shows() {
+    if grep -qxF -e "$1" "$tmp/log"; then pass; else fail "the output has no line '$1'" "$tmp/log"; fi
+}
+
+# compiler <name>: makes a stand-in for a compiler from the shell code in the standard input.
+# It gets the program in $file.
+compiler() {
+    { printf '#!/bin/sh\nfor file in "$@"; do :; done\n'; cat; } >"$tmp/$1"
+    chmod +x "$tmp/$1"
+}
+
+# ===== The script =====
+
+mkdir -p "$tmp/programs/sub folder"
+programs=$tmp/programs
+printf 'one\n10\nthree\n' >"$programs/good.dorothy"
+printf 'wrong\n' >"$programs/sub folder/bad.dorothy"
+printf 'spec\n' >"$programs/good.spec.dorothy"
+
+compiler same <<'END'
+echo "$*" >>"$0.calls"
+if grep -q wrong "$file"; then echo "error: wrong" >&2; exit 1; fi
+echo "start"
+cat "$file"
+END
+same=$tmp/same
+
+compares 0 "$same" "$same" "$programs"
+shows 'tokens: 3 programs, 0 different'
+shows 'ast: 2 programs, 0 different'
+shows 'ir: 2 programs, 0 different'
+for call in "--emit-tokens $programs/good.dorothy" "--emit-tokens $programs/good.spec.dorothy" "--emit-ast $programs/good.dorothy" \
+            "--no-verify --no-contracts --emit-llvm $programs/sub folder/bad.dorothy"; do
+    if grep -qxF -e "$call" "$same.calls"; then pass; else fail "the compiler was not called with $call" "$same.calls"; fi
+done
+if grep -q -e '--emit-ast .*[.]spec[.]dorothy' "$same.calls"; then fail 'the stage ast reads a .spec.dorothy file'; else pass; fi
+
+compares 0 --stage errors "$same" "$same" "$programs/good.dorothy"
+shows 'errors: 1 program, 0 different'
+
+# The first line that differs
+compiler changed <<'END'
+"${0%/*}/same" "$@" | sed 's/three/four/'
+[ "$file" != "${file%bad.dorothy}" ] && exit 1
+exit 0
+END
+compares 1 --stage tokens --stage ir "$same" "$tmp/changed" "$programs"
+shows "DIFFERENT: tokens $programs/good.dorothy"
+shows "DIFFERENT: ir $programs/good.dorothy"
+shows '  standard output:'
+shows '  line 4'
+shows '    reference: three'
+shows '    other:     four'
+shows 'tokens: 3 programs, 1 different'
+compares 0 --stage errors "$same" "$tmp/changed" "$programs"
+
+# As numbers, both lines would be equal
+compiler number <<'END'
+"${0%/*}/same" "$@" | sed 's/^10$/1e1/'
+END
+compares 1 --stage ast "$same" "$tmp/number" "$programs/good.dorothy"
+shows '    reference: 10'
+shows '    other:     1e1'
+
+compiler short <<'END'
+"${0%/*}/same" "$@" | sed '$d'
+[ "$file" = "${file%probe.dorothy}" ] || echo probe
+END
+compares 1 --stage ast "$same" "$tmp/short" "$programs/good.dorothy"
+shows '  line 4'
+shows '    other:     (no more lines)'
+compares 1 --stage ast "$tmp/short" "$same" "$programs/good.dorothy"
+shows '    reference: (no more lines)'
+
+compiler unended <<'END'
+printf '%s' "$("${0%/*}/same" "$@")"
+END
+compares 1 --stage ast "$same" "$tmp/unended" "$programs/good.dorothy"
+shows '  only line breaks differ'
+
+# The errors and the exit code
+compiler message <<'END'
+"${0%/*}/same" "$@" 2>/dev/null && exit 0
+echo 'error: bad' >&2
+exit 1
+END
+compares 1 --stage errors "$same" "$tmp/message" "$programs"
+shows "DIFFERENT: errors $programs/sub folder/bad.dorothy"
+shows '  standard error:'
+shows '    reference: error: wrong'
+shows '    other:     error: bad'
+
+compiler success <<'END'
+"${0%/*}/same" "$@"
+exit 0
+END
+compares 1 --stage tokens "$same" "$tmp/success" "$programs"
+shows '  exit code: reference 1, other 0'
+
+compiler crash <<'END'
+"${0%/*}/same" "$@" || exit 139
+END
+compares 1 --stage tokens "$tmp/crash" "$tmp/crash" "$programs"
+shows '  exit code: both 139, so both crashed'
+
+# A compiler without the stage
+compiler old <<'END'
+echo "error: unknown option '$1'" >&2
+exit 1
+END
+compares 2 --stage ast "$tmp/old" "$tmp/old" "$programs"
+shows "error: unknown option '--emit-ast'"
+compiler silent </dev/null
+compares 2 --stage ast "$same" "$tmp/silent" "$programs"
+
+# The files that are kept, and the time and memory
+compares 0 --keep "$tmp/kept folder" --stage tokens --stage ast "$same" "$same" "$programs/good.dorothy" "$programs/sub folder"
+for stage in tokens ast; do
+    for version in reference other; do
+        kept=$(find "$tmp/kept folder/$stage" -name "*programs_good.dorothy.$version.out")
+        if [ -n "$kept" ] && [ "$(sed -n 2p "$kept")" = one ]; then pass; else fail "--keep has no output of the $version for $stage"; fi
+    done
+done
+tab='	'
+number='[0-9][0-9]*'
+time="$number[.]$number"
+case $(uname) in
+    Darwin) measured="$time$tab$number" ;;
+    MINGW* | MSYS* | CYGWIN*) measured="$time$tab-" ;;
+    *) if /usr/bin/time -f %M true >/dev/null 2>&1; then measured="$time$tab$number"; else measured=".*$tab-"; fi ;;
+esac
+for program in good.dorothy 'sub folder/bad.dorothy'; do
+    if grep -qx "ast$tab$programs/$program$tab$measured$tab$measured" "$tmp/kept folder/times.txt"; then pass; else
+        fail "times.txt has no time of $program" "$tmp/kept folder/times.txt"
+    fi
+done
+
+# Mistakes in the call
+compares 2
+compares 2 "$same"
+compares 2 --unknown "$same" "$same"
+compares 2 --stage
+compares 2 --stage unknown "$same" "$same"
+compares 2 --keep
+compares 2 "$same" "$tmp/missing"
+compares 2 "$same" "$same" "$tmp/missing"
+compares 2 --stage ast "$same" "$same" "$programs/good.spec.dorothy"
+compares 0 --help
+
+# ===== The compiler =====
+
+# prints <name> <arguments>...: writes exactly the text in the standard input
+prints() {
+    name=$1
+    shift
+    cat >"$tmp/want"
+    "$dorothy" "$@" 2>&1 | tr -d '\r' >"$tmp/log"
+    if cmp -s "$tmp/want" "$tmp/log"; then pass; else
+        fail "$name" /dev/null
+        diff "$tmp/want" "$tmp/log" | head -n 20
+    fi
+}
+
+if [ -n "$dorothy" ]; then
+    root=$(pwd)
+    case $dorothy in */*) dorothy=$(cd "$(dirname "$dorothy")" && pwd)/$(basename "$dorothy") ;; esac
+    cat >"$tmp/a.dorothy" <<'END'
+import "stdio.h";
+// あ
+class Box { var size: int; weak var next: Box?; constructor(size: int) { this.size = size; } }
+trait Sized { func area(scale: double) -> int; func twice() { return this.area(2.0); } }
+impl Sized for Box { func area(scale: double) -> int { return this.size; } }
+func main() -> int {
+    let text: string = "\0 \"あ\\";
+    let box = Box(-3);
+    var list: int[2] = {1, 2};
+    if (list[0] >= 1 && text != null) { box.twice(); } else return 1;
+}
+END
+    cd "$tmp" || exit 1
+    prints 'the tokens' --emit-tokens a.dorothy <<'END'
+1:1 import
+1:8 STRING "stdio.h"
+1:17 ;
+3:1 class
+3:7 ID Box
+3:11 {
+3:13 var
+3:17 ID size
+3:21 :
+3:23 int
+3:26 ;
+3:28 weak
+3:33 var
+3:37 ID next
+3:41 :
+3:43 ID Box
+3:46 ?
+3:47 ;
+3:49 constructor
+3:60 (
+3:61 ID size
+3:65 :
+3:67 int
+3:70 )
+3:72 {
+3:74 this
+3:78 .
+3:79 ID size
+3:84 =
+3:86 ID size
+3:90 ;
+3:92 }
+3:94 }
+4:1 trait
+4:7 ID Sized
+4:13 {
+4:15 func
+4:20 ID area
+4:24 (
+4:25 ID scale
+4:30 :
+4:32 double
+4:38 )
+4:40 ->
+4:43 int
+4:46 ;
+4:48 func
+4:53 ID twice
+4:58 (
+4:59 )
+4:61 {
+4:63 return
+4:70 this
+4:74 .
+4:75 ID area
+4:79 (
+4:80 FLOAT 2
+4:83 )
+4:84 ;
+4:86 }
+4:88 }
+5:1 impl
+5:6 ID Sized
+5:12 for
+5:16 ID Box
+5:20 {
+5:22 func
+5:27 ID area
+5:31 (
+5:32 ID scale
+5:37 :
+5:39 double
+5:45 )
+5:47 ->
+5:50 int
+5:54 {
+5:56 return
+5:63 this
+5:67 .
+5:68 ID size
+5:72 ;
+5:74 }
+5:76 }
+6:1 func
+6:6 ID main
+6:10 (
+6:11 )
+6:13 ->
+6:16 int
+6:20 {
+7:5 let
+7:9 ID text
+7:13 :
+7:15 string
+7:22 =
+7:24 STRING "\00 \22\E3\81\82\5C"
+7:36 ;
+8:5 let
+8:9 ID box
+8:13 =
+8:15 ID Box
+8:18 (
+8:19 -
+8:20 INT 3
+8:21 )
+8:22 ;
+9:5 var
+9:9 ID list
+9:13 :
+9:15 int
+9:18 [
+9:19 INT 2
+9:20 ]
+9:22 =
+9:24 {
+9:25 INT 1
+9:26 ,
+9:28 INT 2
+9:29 }
+9:30 ;
+10:5 if
+10:8 (
+10:9 ID list
+10:13 [
+10:14 INT 0
+10:15 ]
+10:17 >=
+10:20 INT 1
+10:22 &&
+10:25 ID text
+10:30 !=
+10:33 null
+10:37 )
+10:39 {
+10:41 ID box
+10:44 .
+10:45 ID twice
+10:50 (
+10:51 )
+10:52 ;
+10:54 }
+10:56 else
+10:61 return
+10:68 INT 1
+10:69 ;
+11:1 }
+12:1 EOF
+END
+    prints 'the syntax tree' --emit-ast a.dorothy <<'END'
+class a.dorothy:3:7 Box
+  impl a.dorothy:5:6 Sized
+  field - size int
+  weak-field - next Box?
+  constructor -
+    param - size int
+    block -
+      expr 3:74
+        assign -
+          member - size
+            this -
+          name 3:86 size
+  method a.dorothy:5:22 area Sized int
+    param - scale double
+    block -
+      return 5:56
+        member - size
+          this -
+  method a.dorothy:4:48 twice Sized -
+    block -
+      return 4:63
+        call-method 4:75 area
+          this -
+          float - 2
+trait a.dorothy:4:7 Sized
+  method a.dorothy:4:15 area - int
+    param - scale double
+  method a.dorothy:4:48 twice - -
+  default a.dorothy:4:48 twice - -
+    block -
+      return 4:63
+        call-method 4:75 area
+          this -
+          float - 2
+include - "stdio.h"
+func a.dorothy:6:6 main int
+  block -
+    let 7:5 text string
+      string - "\00 \22\E3\81\82\5C"
+    let 8:5 box Box
+      new-class 8:15 Box
+        sub 8:19
+          int - 0
+          int - 3
+    var 9:5 list int[2]
+      values -
+        int - 1
+        int - 2
+    if 10:5
+      and -
+        ge -
+          index 10:13
+            name 10:9 list
+            int - 0
+          int - 1
+        ne -
+          name 10:25 text
+          null -
+      block 10:39
+        expr 10:41
+          call-method 10:45 twice
+            name 10:41 box
+      return 10:61
+        int - 1
+END
+    # An error leaves no output but the message
+    printf 'func main() -> int { return 1; }\n#\n' >lexer.dorothy
+    printf 'func main() -> int { return 1 }\n' >syntax.dorothy
+    for option in --emit-tokens --emit-ast; do
+        prints "$option of an unknown character" $option lexer.dorothy <<'END'
+error: lexer.dorothy:2:1: undefined token: #
+END
+        prints "$option of a missing file" $option missing.dorothy <<'END'
+error: file not found: missing.dorothy
+END
+    done
+    prints 'the syntax tree of a wrong program' --emit-ast syntax.dorothy <<'END'
+error: syntax.dorothy:1:31: expected ';'
+END
+    cd "$root" || exit 1
+
+    "$dorothy" --help >"$tmp/log"
+    if grep -q -e '--emit-tokens' -e '--emit-ast' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
+
+    # Each program of the repository has tokens and a tree
+    find example frameworks selfhost/*.dorothy -type f -name '*.dorothy' >"$tmp/files"
+    while read -r file; do
+        for option in --emit-tokens --emit-ast; do
+            case $option$file in --emit-ast*.spec.dorothy) continue ;; esac
+            if "$dorothy" $option "$file" >"$tmp/out" 2>"$tmp/log" </dev/null && [ -s "$tmp/out" ]; then pass; else
+                fail "$option $file" "$tmp/log"
+            fi
+        done
+    done <"$tmp/files"
+
+    compares 0 "$dorothy" "$dorothy" selfhost example/hello.dorothy example/trait_demo.dorothy
+    compiler other <<END
+"$dorothy" "\$@" >"\$0.out" || exit
+sed 's/^\\( *\\)gt -/\\1ge -/' "\$0.out"
+END
+    compares 1 --stage ast "$dorothy" "$tmp/other" example/trait_demo.dorothy
+    shows 'DIFFERENT: ast example/trait_demo.dorothy'
+    shows '    reference:         gt -'
+    shows '    other:             ge -'
+fi
+
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]

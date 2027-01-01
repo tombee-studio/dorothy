@@ -1,0 +1,2 @@
+trait T { func f() -> int; }
+func main() -> int { var n: int = 0; n as T; return 0; }

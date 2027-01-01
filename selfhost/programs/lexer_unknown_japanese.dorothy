@@ -1,0 +1,4 @@
+func main() -> int {
+    let 数: int = 1;
+    return 0;
+}

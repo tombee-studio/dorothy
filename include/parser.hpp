@@ -104,6 +104,12 @@ class Parser {
 public:
   vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
   vector<Function *> parse_file(const string &filepath);
+  // The program without any check, and without its specs and examples.
+  const vector<Function *> &parse_syntax(const string &filepath) {
+    load_file(filepath);
+    resolve_impls();
+    return _functions;
+  }
   // The specs of a program, without checking that the program follows them.
   const vector<SpecDef> &parse_specs(const string &filepath);
   const vector<FlowDef> &getFlows() const { return _flows; }

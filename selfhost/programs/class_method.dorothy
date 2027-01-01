@@ -1,0 +1,5 @@
+class A {
+    var n: int;
+    func get() -> int { return this.n; }
+}
+func main() -> int { return 0; }

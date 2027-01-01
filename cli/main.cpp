@@ -21,6 +21,7 @@
 #include "../include/lint.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "../include/syntax_dump.hpp"
 
 using std::cerr;
 using std::cin;
@@ -529,6 +530,9 @@ int main(int argc, char **argv) {
     if (argc > 1 && string(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
     bool emit_llvm = false;
+    // For the development of the compiler, and so not in the help: `--emit-tokens` and
+    // `--emit-ast`. See syntax_dump.hpp.
+    void (*emit_syntax)(const string &, std::ostream &) = nullptr;
     Target target = Target::NONE;
     const char *input_file = nullptr;
     bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true, verify = true;
@@ -556,6 +560,10 @@ int main(int argc, char **argv) {
             verify = false;
         } else if (arg == "--emit-llvm") {
             emit_llvm = true;
+        } else if (arg == "--emit-tokens") {
+            emit_syntax = print_tokens;
+        } else if (arg == "--emit-ast") {
+            emit_syntax = print_syntax_tree;
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) return usage_error("--target requires an argument (win|linux|macos)");
             target = parse_target(argv[++i]);
@@ -578,6 +586,17 @@ int main(int argc, char **argv) {
             return compile_unix(ir_file, exe, Target::NONE) == 0;
         };
         return run_check(input_file, options, cout, cerr);
+    }
+
+    if (emit_syntax) {
+        std::ostringstream text; // so that an error leaves no partial output
+        try {
+            emit_syntax(input_file, text);
+        } catch (const std::exception &e) {
+            return compile_error(e);
+        }
+        cout << text.str();
+        return 0;
     }
 
     Parser parser;

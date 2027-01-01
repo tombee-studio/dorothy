@@ -1,0 +1,5 @@
+class A {
+    var n: int;
+    func constructor() { this.n = 0; }
+}
+func main() -> int { return 0; }

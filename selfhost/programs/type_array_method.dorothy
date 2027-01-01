@@ -1,0 +1,5 @@
+func main() -> int {
+    let a: int[] = [1];
+    a.pop();
+    return 0;
+}
