@@ -135,6 +135,18 @@ for call in '' --emit-llvm; do
 done
 expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
 
+# The methods of an array
+for call in 'push():takes 1 argument, not 0' 'push(1, 2):takes 1 argument, not 2' 'remove():takes 1 argument, not 0' \
+            'remove(1, 2):takes 1 argument, not 2' 'size(5):takes no arguments, not 1' 'length(5):takes no arguments, not 1' \
+            "pop():an array has no method 'pop'"; do
+    echo "func main() -> int { let a: int[] = [1]; a.${call%%:*}; return 0; }" >"$tmp/method.dorothy"
+    expect 1 'method.dorothy:1:44: error[array.method]: ' '1 error' check "$tmp/method.dorothy"
+    expect 1 "${call#*:}" '1 error' check "$tmp/method.dorothy"
+    expect 1 '' "method.dorothy:1:44: error[array.method]" --emit-llvm "$tmp/method.dorothy"
+done
+echo 'func main() -> int { let a: int[] = [1]; a.push(2); a.remove(1); return a.size() + a.length() + a.length; }' >"$tmp/method.dorothy"
+expect 0 '' '0 errors' check "$tmp/method.dorothy"
+
 # The VM calls a function that is declared later, also in the file that imports the caller
 expect 5 '' '' "$tmp/later/main.dorothy"
 
@@ -239,6 +251,12 @@ if command -v clang >/dev/null 2>&1; then
     expect 0 '' '1 of 1 example passed' check "$tmp/example.dorothy"
     expect 0 '{"code":"contract.summary","severity":"info",' '' check --json "$tmp/example.dorothy"
     expect 0 '{"code":"contract.summary","severity":"info",' '' check "$tmp/example.dorothy" --json
+    # Functions of the program with the names of C functions. The contract checks use write and snprintf.
+    echo 'spec func abs(n: int) -> int; spec func write(n: int) -> int { ensures result * result < 100; }' >"$tmp/same.spec.dorothy"
+    echo 'import "stdlib.h"; import "same.spec.dorothy"; func abs(n: int) -> int { return n; } func write(n: int) -> int { return n; } example "one" { expect abs(-3) == -3; expect write(3) == 3; }' >"$tmp/same.dorothy"
+    echo 'import "same.dorothy"; example "two" { expect write(10) == 10; }' >"$tmp/broken.dorothy"
+    expect 0 'contract.unproved' '1 of 1 example passed' check "$tmp/same.dorothy"
+    expect 1 "'result * result < 100' of write does not hold" '1 error' check "$tmp/broken.dorothy"
 else
     echo 'clang not found: skipped dorothy check'
 fi

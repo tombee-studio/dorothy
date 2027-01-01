@@ -1153,6 +1153,8 @@ example "Player は位置を持つ" {
 | `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
 | `undefined.variable` | 宣言のない変数を使った（5.6） |
 | `undefined.function` | 宣言のない関数を呼んだ。C ヘッダーを import したプログラムでは報告しない（5.6） |
+| `function.duplicate` | `import 名前;` で C 関数として宣言した名前の関数を、プログラムでも定義した |
+| `array.method` | 動的配列にないメソッドを呼んだ。または引数の個数が違う |
 | `constant.assign` | `let` の変数か、そのフィールドや要素に代入した（5.6） |
 | `unsupported.statement` | 実装していない `break` か `continue` を書いた（5.6） |
 | `example.no_expect` | `example` に `expect` がない |

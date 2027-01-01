@@ -223,7 +223,7 @@ TEST(CodegenRegressionTest, MethodLoopLocalsAreHoistedAndReinitialized) {
 TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
     Lexer lexer;
     SnippetParser parser;
-    auto tokens = lexer.lex("func main() -> int { let a: int[] = [1]; a.push(); return 0; }");
+    auto tokens = lexer.lex("import \"stdlib.h\"; func main() -> int { abs(); return 0; }");
     auto program = parser.parse(tokens);
     std::ostringstream out;
     LLVMGenCtx ctx(out);
@@ -433,5 +433,36 @@ TEST(CHeaderTargetTest, ImportsByNameDoNotRepeatADeclaration) {
         string ir = emit_ir(imports + main);
         EXPECT_NE(ir.find("declare i32 @puts(ptr)"), string::npos) << imports;
         EXPECT_EQ(ir.find("declare i32 @abs(i32)") != string::npos, imports.find("stdlib.h") != string::npos) << imports;
+    }
+}
+
+// #276: a function of the program comes before the C function with its name.
+TEST(CHeaderTargetTest, TheProgramCanDefineAFunctionOfAHeader) {
+    const string header = "import \"stdlib.h\";\nimport \"math.h\";\n";
+    const string abs = "func abs(n: int) -> int { return n + 45; }\n", main = "func main() -> int { return abs(-3); }\n";
+    EXPECT_EQ(run_native(header + abs + main), 42);
+    EXPECT_EQ(run_native(header + main + abs), 42);
+    EXPECT_EQ(run_native(abs + main + header), 42);
+    EXPECT_EQ(run_native(abs + main), 42);
+    EXPECT_NE(emit_ir(abs + main).find("define i64 @abs("), string::npos); // the name changes only when it has to
+    // The types of the program's function count, not those of the header.
+    EXPECT_EQ(run_native(header + "func sqrt(x: int) -> int { return x; }\n"
+                                  "func main() -> int { var a = sqrt(85); sqrt(1); return a / 2; }\n"), 42);
+    EXPECT_EQ(run_native(header + "func abs(x: double) -> double { return x * 2.0; }\n"
+                                  "func main() -> int { return abs(1.5) * 14; }\n"), 42);
+    EXPECT_EQ(run_native(header + "func getenv(s: string) -> string { return s + \"b\"; }\n"
+                                  "func main() -> int { if (getenv(\"a\") == \"ab\") { return 42; } return 1; }\n"), 42);
+    EXPECT_EQ(run_native(header + "struct P { var x: int; }\nfunc div(n: int) -> P { return P(x=n); }\n"
+                                  "func main() -> int { var p: P = div(42); return p.x; }\n"), 42);
+}
+
+// #276: the runtime uses these C functions itself.
+TEST(CHeaderTargetTest, TheProgramCanDefineAFunctionOfTheRuntime) {
+    for (const string name : {"malloc", "realloc", "free", "strlen", "strcpy", "strcat", "strcmp", "puts", "printf", "exit", "write", "snprintf"}) {
+        const string program = "func " + name + "(n: int) -> int { return n + 1; }\n"
+                               "func main() -> int { var a: string[] = [\"a\"]; a.push(a[0] + \"b\");\n"
+                               "if (a[1] == \"ab\" && " + name + "(1) == 2) { return 40 + " + name + "(1); } return 1; }\n";
+        EXPECT_EQ(run_native(program), 42) << name;
+        EXPECT_EQ(run_native("import \"stdlib.h\";\nimport \"string.h\";\nimport \"stdio.h\";\n" + program), 42) << name;
     }
 }

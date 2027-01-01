@@ -1048,7 +1048,9 @@ Function *Parser::parse_function(vector<Token> &tokens) {
             if (id_token.type == Token::NONE)
                 throw ParseError("expected ID or header string", tokens[_pos]);
             if (consume(tokens, (Token::Type)';').type != Token::NONE) {
-                return new ImportFunction(id_token.id, args);
+                auto function = new ImportFunction(id_token.id, args);
+                function->location = id_token.location();
+                return function;
             } else {
                 throw ParseError("expected ';'", tokens[_pos]);
             }

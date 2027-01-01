@@ -329,6 +329,11 @@ assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `floa
 `long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
 or a real number for an address, is a compile error in the LLVM backend.
 
+A program can define a function with the name of a C function, such as its own `abs` together with
+`import "stdlib.h";`. The calls in the program then use that function, whatever the header declares.
+The C library and Dorothy's own runtime keep using the C function. After `import name;`, which names one
+C function, defining `name` is a compile error (`function.duplicate`).
+
 An unsigned result of up to 32 bits is never negative: an `unsigned int` function that returns
 `4294967295` gives that number, not `-1`. To compare an error value written as `-1` in C, store the
 result in an `int` first, which keeps the 32 bits. An `unsigned long` result of 64 bits does not fit
@@ -651,6 +656,7 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     variable and write it back, or use a fixed-size array (`var xs: int[3];`), whose elements never move.
     The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+  - Any other method, or a wrong number of arguments, is a compile error (`array.method`).
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as

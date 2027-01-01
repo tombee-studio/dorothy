@@ -284,6 +284,20 @@ class NullChecker {
             } else expr(args[i], f);
         }
     }
+    // The name of a method of a dynamic array, and the number of its arguments.
+    void array_method(const CallMethodExp *call) {
+        const string &name = call->getMethodName();
+        const bool takes_element = name == "push" || name == "remove";
+        const size_t wanted = takes_element ? 1 : 0, given = call->getArgs().size();
+        string message;
+        if (!takes_element && name != "size" && name != "length")
+            message = "an array has no method '" + name + "'; it has 'push', 'remove' and 'size'";
+        else if (given != wanted)
+            message = "'" + name + "' of an array takes " + (wanted ? "1 argument" : "no arguments") + ", not " + std::to_string(given);
+        if (message.empty()) return;
+        if (!call->location.empty()) location = call->location;
+        type_error("array.method", message);
+    }
     void ctor_arguments(const vector<Expression *> &args, ConstructorInfo *ctor,
                         Flow &f, const string &callee) {
         if (ctor) arguments(args, ctor->param_decls, f, callee);
@@ -601,6 +615,7 @@ class NullChecker {
             if (record_ && !unit.empty() && is_this(c->getObject()))
                 record_->self_calls.push_back({owner, const_cast<CallMethodExp *>(c)});
             if (obj.type.base_type == VarType::ARRAY) {
+                array_method(c);
                 auto element = obj.type.get_element_type();
                 if (c->getMethodName() == "push" || c->getMethodName() == "remove") {
                     record_write(c->getObject(), f);

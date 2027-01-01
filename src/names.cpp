@@ -160,6 +160,16 @@ public:
             if (dynamic_cast<ImportCHeader *>(f)) _has_c_header = true;
             else _functions.insert(f->getName());
         }
+        // `import name;` declares a C function, so the program cannot define it too.
+        std::set<string> defined;
+        for (auto f : program)
+            if (!f->isImport()) defined.insert(f->getName());
+        for (auto f : program) {
+            if (!f->isImport() || !defined.count(f->getName())) continue;
+            _target = f->getName();
+            error(f->location, "function.duplicate",
+                  "'import " + _target + ";' declares a C function, but the program defines a function '" + _target + "'");
+        }
         for (auto &entry : g_class_defs) {
             auto &c = entry.second;
             if (c.constructor) unit(c.name + ".constructor", c.constructor->body, c.constructor->param_decls);
