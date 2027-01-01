@@ -152,11 +152,14 @@ done
 tab='	'
 number='[0-9][0-9]*'
 time="$number[.]$number"
-case $(uname) in
-    Darwin) measured="$time$tab$number" ;;
-    MINGW* | MSYS* | CYGWIN*) measured="$time$tab-" ;;
-    *) if /usr/bin/time -f %M true >/dev/null 2>&1; then measured="$time$tab$number"; else measured=".*$tab-"; fi ;;
-esac
+if [ "$(uname)" = Darwin ] || /usr/bin/time -f %M true >/dev/null 2>&1; then
+    measured="$time$tab$number" # also on Windows, when MSYS2 has the package `time`
+else
+    case $(uname) in
+        MINGW* | MSYS* | CYGWIN*) measured="$time$tab-" ;;
+        *) measured=".*$tab-" ;;
+    esac
+fi
 for program in good.dorothy 'sub folder/bad.dorothy'; do
     if grep -qx "ast$tab$programs/$program$tab$measured$tab$measured" "$tmp/kept folder/times.txt"; then pass; else
         fail "times.txt has no time of $program" "$tmp/kept folder/times.txt"
