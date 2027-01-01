@@ -75,9 +75,25 @@ static bool is_unsigned_c_type(const string& t, const CTypeMap& target_types) {
     return false;
 }
 
-// Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}
+// Whether a C type string is `char *`, such as "const char *restrict". A typedef is not,
+// as Windows has names for it, such as LPCSTR, that stand for a number too.
+static bool is_c_text(const string& t) {
+    size_t star = t.find('*');
+    if (star == string::npos || t.find_first_of("*[(", star + 1) != string::npos) return false;
+    std::istringstream words(t.substr(0, star));
+    bool text = false;
+    for (string word; words >> word;) {
+        if (word == "char") text = true;
+        else if (word != "const" && word != "volatile") return false;
+    }
+    return text;
+}
+
+// Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}, and the
+// parameters that are texts.
 static std::pair<string, vector<string>> parse_c_func_type(const string& type_str,
-                                                        const CTypeMap& target_types) {
+                                                        const CTypeMap& target_types,
+                                                        std::set<size_t>& texts) {
     size_t lp = type_str.find('(');
     if (lp == string::npos) return {"i64", {}};
     string ret_c = trim_str(type_str.substr(0, lp));
@@ -101,21 +117,19 @@ static std::pair<string, vector<string>> parse_c_func_type(const string& type_st
 
     int depth = 0;
     string cur;
+    auto add = [&] {
+        string p = trim_str(cur);
+        if (is_c_text(p)) texts.insert(params.size());
+        params.push_back(p == "..." ? "..." : c_type_to_llvm(p, target_types));
+        cur.clear();
+    };
     for (char c : params_str) {
         if (c == '(' || c == '<') { depth++; cur += c; }
         else if (c == ')' || c == '>') { depth--; cur += c; }
-        else if (c == ',' && depth == 0) {
-            string p = trim_str(cur);
-            params.push_back(p == "..." ? "..." : c_type_to_llvm(p, target_types));
-            cur.clear();
-        } else {
-            cur += c;
-        }
+        else if (c == ',' && depth == 0) add();
+        else cur += c;
     }
-    if (!cur.empty()) {
-        string p = trim_str(cur);
-        params.push_back(p == "..." ? "..." : c_type_to_llvm(p, target_types));
-    }
+    if (!cur.empty()) add();
     return {ret_llvm, params};
 }
 
@@ -169,6 +183,16 @@ static VarType type_of_elem_kind(int kind) {
 // True for the types whose values are references the holder owns.
 static bool is_owned_ref_type(VarType type) {
     return elem_kind_of(type) != kElemOther;
+}
+
+static const std::map<string, CImportedFunc>& runtime_c_functions() {
+    static const std::map<string, CImportedFunc> functions = {
+        {"malloc", {"ptr", {"i64"}, false}},          {"realloc", {"ptr", {"ptr", "i64"}, false}},
+        {"free", {"void", {"ptr"}, false}},           {"strlen", {"i64", {"ptr"}, false, false, {0}}},
+        {"strcpy", {"ptr", {"ptr", "ptr"}, false, false, {0, 1}}}, {"strcat", {"ptr", {"ptr", "ptr"}, false, false, {0, 1}}},
+        {"strcmp", {"i32", {"ptr", "ptr"}, false, false, {0, 1}}}, {"puts", {"i32", {"ptr"}, false, false, {0}}},
+        {"printf", {"i32", {"ptr"}, true, false, {0}}}, {"exit", {"void", {"i32"}, false}}};
+    return functions;
 }
 
 // The C function that a call of `id` runs, or nullptr. A function of the program
@@ -683,12 +707,16 @@ static string long_double_type(int digits) {
     return digits == 64 ? "x86_fp80" : digits == 113 ? "fp128" : digits == 106 ? "ppc_fp128" : "double";
 }
 
-// Run `clang -Xclang -ast-dump -fsyntax-only` on a C header and return
-// a map of public function name → CImportedFunc. The header is read for
+struct CHeader {
+    std::map<string, CImportedFunc> funcs; // the public ones
+    bool complete = false;                 // clang could read all of it
+};
+
+// Run `clang -Xclang -ast-dump -fsyntax-only` on a C header. The header is read for
 // `target_triple`, or for clang's default target (the host) when it is empty.
-static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header_path,
-                                                            const string& target_triple) {
-    std::map<string, CImportedFunc> result;
+static CHeader parse_c_header(const string& header_path, const string& target_triple) {
+    CHeader header;
+    auto& result = header.funcs;
     CTypeMap target_types;
 
     // Write a small C file that includes the header. The name is unique so
@@ -702,15 +730,15 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
     const char* null_dev = "NUL";
     {
         FILE* f = fopen(tmp_c, "w");
-        if (!f) return result;
+        if (!f) return header;
 #else
     char tmp_c[] = "/tmp/_dorothy_hdr_import_XXXXXX.c";
     const char* null_dev = "/dev/null";
     {
         int fd = mkstemps(tmp_c, 2);
-        if (fd < 0) return result;
+        if (fd < 0) return header;
         FILE* f = fdopen(fd, "w");
-        if (!f) { close(fd); remove(tmp_c); return result; }
+        if (!f) { close(fd); remove(tmp_c); return header; }
 #endif
         // Dumped as 'char[4]' or 'char[8]': the size of long on the target.
         fprintf(f, "typedef char %s[sizeof(long)];\n", kLongSizeProbe);
@@ -742,7 +770,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         cmd += string(dir_flag) + dir;
     cmd += " \"" + string(tmp_c) + "\" 2>" + null_dev;
     FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) { remove(tmp_c); return result; }
+    if (!pipe) { remove(tmp_c); return header; }
 
     char buf[8192];
     while (fgets(buf, sizeof(buf), pipe)) {
@@ -797,8 +825,8 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         // Only add the first (most general) declaration for each name
         if (result.count(func_name)) continue;
 
-        auto parsed_sig = parse_c_func_type(type_str, target_types);
         CImportedFunc info;
+        auto parsed_sig = parse_c_func_type(type_str, target_types, info.texts);
         info.ret_type = parsed_sig.first;
         info.ret_unsigned = is_unsigned_c_type(type_str.substr(0, type_str.find('(')), target_types);
         info.is_variadic = false;
@@ -814,20 +842,45 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
     if (status != 0 && !target_triple.empty())
         std::cerr << "warning: clang could not read all of '" << header_path << "' for target "
                   << target_triple << "; are the C headers of that target installed?" << std::endl;
-    return result;
+    header.complete = status == 0;
+    return header;
 }
 
-// The null-safety pass and the code generator may both need a header.
-static const std::map<string, CImportedFunc>& c_header_funcs(const string& header_path, const string& target_triple) {
-    static std::map<std::pair<string, string>, std::map<string, CImportedFunc>> headers;
+// The checks and the code generator may both need a header.
+static const CHeader& c_header(const string& header_path, const string& target_triple) {
+    static std::map<std::pair<string, string>, CHeader> headers;
     auto key = std::make_pair(header_path, target_triple);
     auto it = headers.find(key);
-    if (it == headers.end()) it = headers.emplace(key, parse_c_header_funcs(header_path, target_triple)).first;
+    if (it == headers.end()) it = headers.emplace(key, parse_c_header(header_path, target_triple)).first;
     return it->second;
 }
 
+static const std::map<string, CImportedFunc>& c_header_funcs(const string& header_path, const string& target_triple) {
+    return c_header(header_path, target_triple).funcs;
+}
+
+static string g_c_target;
+void set_c_target(const string& target_triple) { g_c_target = target_triple; }
+
+const CImportedFunc* c_function(const vector<string>& header_paths, const string& name) {
+    auto runtime = runtime_c_functions().find(name);
+    if (runtime != runtime_c_functions().end()) return &runtime->second;
+    for (auto& path : header_paths) {
+        const auto& funcs = c_header_funcs(path, g_c_target);
+        auto it = funcs.find(name);
+        if (it != funcs.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+bool c_headers_are_known(const vector<string>& header_paths) {
+    for (auto& path : header_paths)
+        if (!c_header(path, g_c_target).complete) return false;
+    return true;
+}
+
 bool c_function_returns_real(const string& header_path, const string& name) {
-    const auto& funcs = c_header_funcs(header_path, "");
+    const auto& funcs = c_header_funcs(header_path, g_c_target);
     auto it = funcs.find(name);
     return it != funcs.end() && is_real_llvm_type(it->second.ret_type);
 }
@@ -836,7 +889,7 @@ CResult c_function_result(const vector<string>& header_paths, const string& name
     static const std::set<string> addresses = {"malloc", "realloc", "strcpy", "strcat"};
     if (is_runtime_c_function(name)) return addresses.count(name) ? CResult::ADDRESS : CResult::OTHER;
     for (auto& path : header_paths) {
-        const auto& funcs = c_header_funcs(path, "");
+        const auto& funcs = c_header_funcs(path, g_c_target);
         auto it = funcs.find(name);
         if (it == funcs.end()) continue;
         const string& type = it->second.ret_type;
@@ -3263,11 +3316,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
 }
 
 // The functions that the parts of the runtime declare.
-bool is_runtime_c_function(const string& name) {
-    static const std::set<string> names = {"malloc", "realloc", "free", "strlen", "strcpy",
-                                           "strcat", "strcmp", "puts", "printf", "exit"};
-    return names.count(name) > 0;
-}
+bool is_runtime_c_function(const string& name) { return runtime_c_functions().count(name) > 0; }
 
 // ===== ImportCHeader =====
 

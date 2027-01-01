@@ -368,8 +368,19 @@ func main() {
 A function from a C header, such as `sqrt` after `import "math.h";`, takes and returns numbers of
 the types in the header. An argument is converted to the type of the parameter, as in an
 assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `float`, `double` or
-`long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
-or a real number for an address, is a compile error in the LLVM backend.
+`long double` result is a `double`, also in `var root = sqrt(2.0);`.
+
+The compiler reads the headers with clang, also in `dorothy check`, and reports these errors:
+
+- a function that no imported header declares (`undefined.function`), such as `toupper` without
+  `import "ctype.h";`. A C macro is not a function. Nothing is reported if clang cannot read one of the headers.
+- a wrong number of arguments (`argument.count`)
+- a string, a dynamic array or an object for a number, and a real number for an address
+  (`operand.type`, `array.type`)
+- for a `char *`, an integer constant other than `0`, and an `int` or `char` value, such as `puts(65)` or
+  `strcmp(s[0], "a")` (`operand.type`). A `long` is allowed, as it can hold an address from C. Other
+  addresses, such as a `void *`, take any integer, because C uses numbers there too, such as an offset in
+  OpenGL or `-1` for a handle that is not valid.
 
 A program can define a function with the name of a C function, such as its own `abs` together with
 `import "stdlib.h";`. The calls in the program then use that function, whatever the header declares.

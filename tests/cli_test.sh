@@ -312,8 +312,14 @@ for error in "variable:1:29: error[undefined.variable]: undefined variable 'miss
     expect 1 '' "$file:${error#*:}" "$tmp/$file"
     expect 1 '' "$file:${error#*:}" --emit-llvm "$tmp/$file"
 done
-# The VM has no C functions; this is only found when code is generated
-expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.dorothy"
+# A header is read with clang. Without it, the VM finds this when it generates code: it has no C functions
+if command -v clang >/dev/null 2>&1; then
+    header="header.dorothy:1:47: error[undefined.function]: undefined function 'missing'"
+    expect 1 "$header" '1 error' check "$tmp/header.dorothy"
+    for call in '' --emit-llvm '-t linux'; do expect 1 '' "$header" $call "$tmp/header.dorothy"; done
+else
+    expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.dorothy"
+fi
 
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then

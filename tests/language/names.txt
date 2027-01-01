@@ -113,16 +113,27 @@ var a: A = A();
 return 0; }
 
 === a header may declare functions but not variables
-import "stdio.h";
+import "stdio.h"; import "ctype.h";
 func main() -> int {
     @
     return 0;
 }
---- @ puts("a"); f();
---- not run
+--- @ puts("a"); putchar(toupper(98)); putchar(10);
+--- output
+a
+B
+--- @ f(1); return 1 + sqrt(4);
+--- error
+3:5: error[undefined.function]: undefined function 'f'; no C header that the program imports declares it, and a C macro cannot be called
+3:22: error[undefined.function]: undefined function 'sqrt'; no C header that the program imports declares it, and a C macro cannot be called
 --- @ return EOF;
 --- error
 3:12: error[undefined.variable]: undefined variable 'EOF'
+
+=== a header that clang cannot read may declare any function
+import "stdio.h"; import "no_such_header.h";
+func main() -> int { return f(); }
+--- not run
 
 ### #276
 === a function imported by name cannot be defined

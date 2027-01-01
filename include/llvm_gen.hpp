@@ -21,12 +21,21 @@ struct CImportedFunc {
     std::vector<std::string> param_types;  // LLVM types for known (non-variadic) params
     bool is_variadic;
     bool ret_unsigned = false;       // widen the returned integer without a sign
+    std::set<size_t> texts = {};     // the parameters declared as `char *`, from 0
 };
 
 // C functions that the generated code declares itself, so that a program can
 // call them without importing their header.
 bool is_runtime_c_function(const std::string &name);
 
+// The target whose headers the functions below read, as for LLVMGenCtx. Set it before
+// a program is parsed; the default is the host.
+void set_c_target(const std::string &target_triple);
+// The C function that a program with these headers calls, which a header or the runtime
+// declares. Null if none of them does, as far as clang can tell.
+const CImportedFunc *c_function(const std::vector<std::string> &header_paths, const std::string &name);
+// Whether clang could read all of the headers, so that they have no other functions.
+bool c_headers_are_known(const std::vector<std::string> &header_paths);
 // Whether a C function that the header declares returns a real number. Reads the
 // header with clang, once; false when clang or the header is missing.
 bool c_function_returns_real(const std::string &header_path, const std::string &name);

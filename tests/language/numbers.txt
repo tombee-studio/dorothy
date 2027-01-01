@@ -727,13 +727,72 @@ func main() -> int {
 5:5: error[pointer.arithmetic]: only an integer can be added to or subtracted from a pointer, and a pointer can be subtracted from a pointer (in main)
 --- @ free(1.5);
 --- error
-5:5: argument 1 of the C function 'free' is an address, not a real number
+5:5: error[operand.type]: argument 1 of the C function 'free' is an address, not a real number (in main)
 --- @ return sqrt();
 --- error
-5:12: the C function 'sqrt' takes 1 argument, not 0
+5:12: error[argument.count]: the C function 'sqrt' takes 1 argument, not 0 (in main)
 --- @ return sqrt(1.0, 2.0);
 --- error
-5:12: the C function 'sqrt' takes 1 argument, not 2
+5:12: error[argument.count]: the C function 'sqrt' takes 1 argument, not 2 (in main)
+
+### #346: the types come from the header, or from the runtime for functions such as 'strlen'.
+=== C functions: arguments of a wrong type
+import "stdlib.h"; import "math.h";
+class C { var x: int; }
+func main() -> int {
+    let s: string = "x"; let c = C(); let a = [1]; let n: int = 5; let p = &n; var b: char[4] = "ab";
+    return 1 +
+        @;
+}
+--- @F abs labs exit malloc sqrt
+--- @ @F(s)
+--- error
+6:9: error[operand.type]: a string cannot be used as argument 1 of the C function '@F', which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ @F(c)
+--- error
+6:9: error[operand.type]: an instance of class 'C' cannot be used as argument 1 of the C function '@F', which is a number (in main)
+--- @ @F(a)
+--- error
+6:9: error[array.type]: a dynamic array cannot be used as argument 1 of the C function '@F', which is a number (in main)
+--- @ sqrt(p)
+--- error
+6:9: error[operand.type]: argument 1 of the C function 'sqrt' is a real number, not an address (in main)
+--- @ strlen(5)
+--- @ strlen(1 + 1)
+--- error
+6:9: error[operand.type]: argument 1 of the C function 'strlen' is the address of a text, not an integer (in main)
+--- @ strlen(n)
+--- error
+6:9: error[operand.type]: argument 1 of the C function 'strlen' is the address of a text, not an 'int'; keep an address in a 'pointer' or a 'long', which have room for it (in main)
+--- @ strcmp(s, b[0])
+--- @ strcmp(s, s[0])
+--- error
+6:9: error[operand.type]: argument 2 of the C function 'strcmp' is the address of a text, not one character; write the character to a 'char[2]', with a 0 after it (in main)
+
+### A `long` can hold an address from C, and C also uses numbers for the addresses of anything but a text.
+=== C functions: numbers and addresses that are allowed
+import "stdlib.h"; import "math.h"; import "string.h";
+func main() -> int {
+    let s: string = "abc"; var b: char[4] = "ab"; let p: pointer<char> = b; let h: long = strstr(s, "b");
+    let n: int = 0;
+    return @;
+}
+--- @ strlen(s)
+--- @ strlen(b) + 1
+--- @ strlen(p + 1) + 2
+--- @ strlen(h) + 1
+--- @ strlen(strstr(s, "c")) + 2
+--- @ abs(s[0]) - 94
+--- @ sqrt(n + 9)
+--- exit 3
+--- @ strtok(0, "a")
+--- @ strtok(null, s)
+--- @ free(0)
+--- @ free(n)
+--- @ free(5)
+--- @ labs(p)
+--- @ printf(s, s, n, 1.5)
+--- not run
 
 ### An element of a fixed-size array is passed, not the whole array.
 === C functions: addresses in an argument
