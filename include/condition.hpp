@@ -16,6 +16,7 @@
 
 #include "./linear.hpp"
 #include "./real.hpp"
+#include "./shared.hpp"
 
 namespace proof {
 
@@ -94,7 +95,7 @@ struct Assumption {
 
 // Facts that hold together. The atoms are indices of Condition::atoms.
 struct Facts {
-    vector<Lin> le, ne; // each <= 0, and each != 0
+    Shared<vector<Lin>> le, ne; // each <= 0, and each != 0. See State in verify.cpp for `Shared`
     vector<RealFact> reals; // only in `known`; their atoms are in `subject` if the question is about them
     // In the order of the program, for all arrays together. Null if there are
     // none. Shared, as states are copied much more often than this changes.
