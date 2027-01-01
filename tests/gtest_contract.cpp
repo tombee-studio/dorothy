@@ -4,6 +4,7 @@
 #include "../include/cpu.hpp"
 #include <algorithm>
 #include <filesystem>
+#include <random>
 #include <sstream>
 
 namespace {
@@ -591,8 +592,11 @@ TEST(ContractTest, Bytecode) {
                         "func fact(n: int) -> int { if (n == 0) return 1; return fact(n - 1) * n; }";
     EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
     EXPECT_EQ(run(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
-    EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(fact(1)); return 9; }"), 1);
-    // What a loop leaves behind is known here, so the call is an error.
+    // That `one` ends is not proved, so its result is only known to be at least 1.
+    const string one = "func one(n: int) -> int { if (n == 1) return 1; if (n % 2 == 0) return one(n / 2); return one(3 * n + 1); }";
+    EXPECT_EQ(run_bytecode(spec + "spec func one(n: int) -> int { ensures result >= 1; }", code + one + "func main() { let s: S = S(3); s.add(one(3)); return 9; }"), 1);
+    // What a loop leaves behind and the result of a recursive function are known here, so the call is an error.
+    found(spec, code + "func main() { let s: S = S(3); s.add(fact(1)); return 9; }", "error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1");
     found(spec, code + "func main() { var i: int = 0; while (i < 1) { i = i + 1; } let s: S = S(3); s.add(i); return 9; }",
           "error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1");
 }
@@ -1239,6 +1243,169 @@ string dec(const string &requires_, const string &type = "int") { return "spec f
 const string kInc = "func f(n: int) -> int { return n + 1; }", kDec = "func f(n: int) -> int { return n - 1; }";
 const string kIncLong = "func f(n: long) -> long { return n + 1; }", kDecLong = "func f(n: long) -> long { return n - 1; }";
 } // namespace
+
+// Recursive functions. The code of these does not fit in the contracts.
+const string kSum = "func sum(n: long) -> long { if (n <= 0) return 0; return n + sum(n - 1); } ";
+const string kSumSpec = "spec func sum(n: long) -> long { requires n >= 0 && n <= 1000; ensures result >= 0 && result <= 1000 * n; } ";
+const string kFib = "func fib(n: int) -> int { if (n <= 2) return 1; return fib(n - 1) + fib(n - 2); } ";
+string for_n(const string &clauses, const string &type = "long") { return "spec func f(n: " + type + ") -> " + type + " { requires n >= 0 && n <= 1000; " + clauses + " }"; }
+
+TEST(RecursionTest, FollowsTheDefinition) {
+    const string code = kSum + kFib + "func f() -> long { return sum(5) + fib(10); }";
+    proved("spec func f() -> long { ensures result == 70; }", code);
+    found("spec func f() -> long { ensures result == 71; }", code, "error[contract.ensures]: 'result == 71' in f does not hold when result = 70");
+    // The same function written in two ways, and a step of the recursion.
+    proved(kSumSpec + for_n("ensures result == sum(n);"), kSum + "func f(n: long) -> long { if (n < 1) return 0; return f(n - 1) + n; }");
+    proved(kSumSpec + for_n("ensures n < 2 || result == n + (n - 1) + sum(n - 2);"), kSum + "func f(n: long) -> long { return sum(n); }");
+    // A requirement of another function, and a divisor.
+    proved("spec func need(n: int) { requires n == 55; }", kFib + "func need(n: int) { return 0; } func f() { return need(fib(10)); }");
+    found("spec func need(n: int) { requires n == 54; }", kFib + "func need(n: int) { return 0; } func f() { return need(fib(10)); }", "error[contract.requires]");
+    proved("", kFib + "func f() -> int { return 100 / (fib(5) - 4); }");
+    found("", kFib + "func f() -> int { return 100 / (fib(5) - 5); }", "division.zero");
+}
+
+TEST(RecursionTest, TriesInduction) {
+    const string calls_sum = kSum + "func f(n: long) -> long { return sum(n); }";
+    proved(kSumSpec + for_n("ensures 2 * result == n * (n + 1);"), calls_sum);
+    proved(kSumSpec + for_n("ensures result >= n;"), calls_sum);
+    found(kSumSpec + for_n("ensures result >= 2 * n;"), calls_sum, "error[contract.ensures]: 'result >= 2 * n' in f does not hold when result = 1, n = 1");
+    // True, but it does not follow from the same about sum(n - 1).
+    left_to_run_time(kSumSpec + for_n("ensures result != 50;"), calls_sum, "the contract of 'sum' does not say enough about its result");
+    const string twice = "func twice(n: long) -> long { if (n <= 0) return 0; return twice(n - 1) + 2; } ";
+    proved(for_n("ensures result == 2 * n; ensures result % 2 == 0;"), twice + "func f(n: long) -> long { return twice(n); }");
+    // It starts at another number, and there are two calls.
+    proved(kSumSpec + "spec func f(n: long) -> long { requires n >= 0 && n < 1000; ensures result == n + 1; }", kSum + "func f(n: long) -> long { return sum(n + 1) - sum(n); }");
+    // That it is not 0 follows from the same about the recursive calls only if it is not negative either.
+    proved("spec func f(n: int) -> int { requires n <= 20; }", kFib + "func f(n: int) -> int { return 100 / fib(n); }");
+    found("spec func f(n: int) -> int { requires n <= 20; }", kFib + "func f(n: int) -> int { return 100 / (fib(n) - 8); }", "division.unproved");
+}
+
+TEST(RecursionTest, FunctionsThatCallEachOther) {
+    const string code = "func even(n: long) -> long { if (n == 0) return 1; return odd(n - 1); } func odd(n: long) -> long { if (n == 0) return 0; return even(n - 1); } "
+                        "func f(n: long) -> long { return even(n); }";
+    const string spec = "spec func even(n: long) -> long { requires n >= 0; } spec func odd(n: long) -> long { requires n >= 0; } ";
+    proved(spec + for_n("ensures result == 1 - n % 2;"), code);
+    found(spec + for_n("ensures result == n % 2;"), code, "error[contract.ensures]: 'result == n % 2' in f does not hold when result = 1, n = 0");
+    left_to_run_time(for_n("ensures result == 1 - n % 2;"), code, "the contract of 'even'"); // even(-1) never ends
+}
+
+// What holds if a call returns says nothing if it does not.
+TEST(RecursionTest, OnlyFunctionsThatEnd) {
+    const string spec = "spec func f(n: long) -> long { requires n >= 1; ensures result == 1; }";
+    left_to_run_time(spec, "func c(n: long) -> long { if (n == 1) return 1; if (n % 2 == 0) return c(n / 2); return c(3 * n + 1); } func f(n: long) -> long { return c(n); }",
+                     "the contract of 'c' does not say enough");
+    left_to_run_time(spec, "func c(n: long) -> long { if (n == 7) return 1; return c(n + 1); } func f(n: long) -> long { return c(5); }", "the contract of 'c'");
+}
+
+// The result has to depend on nothing but the arguments.
+TEST(RecursionTest, OnlyCalculations) {
+    const string counts = "class C { var k: long; constructor() { this.k = 0; } } ", count_spec = "spec class C { var k: long; } ";
+    left_to_run_time(count_spec + "spec func p(c: C, n: long) -> long { writes C.k; } spec func f(c: C) -> long { writes C.k; ensures result == 0; }",
+                     counts + "func p(c: C, n: long) -> long { if (n <= 0) return 0; c.k = c.k + 1; return p(c, n - 1); } func f(c: C) -> long { return p(c, 9); }",
+                     "the contract of 'p'");
+    left_to_run_time(count_spec + "spec func f(c: C) -> long { ensures result == 0; }",
+                     counts + "func p(c: C, n: long) -> long { if (n <= 0) return 0; return p(c, n - 1); } func f(c: C) -> long { return p(c, 9); }", "the contract of 'p'");
+    left_to_run_time("spec func f() -> long { ensures result == 0; }",
+                     "import \"stdlib.h\"; func p(n: long) -> long { if (n <= 0) return 0; if (rand() == 1) return 1; return p(n - 1); } func f() -> long { return p(9); }", "the contract of 'p'");
+}
+
+TEST(RecursionTest, IntegersMayWrapAround) {
+    const string spec = "spec func f(n: long) -> long { requires n >= 0; ensures result >= 0; }", code = kSum + "func f(n: long) -> long { return sum(n); }";
+    found(spec, code, "warning[overflow.unproved]: 'n + sum(n - 1)' in sum may not fit in long");
+    found("spec func f() -> int { ensures result > 2; }", "func p(n: int) -> int { if (n <= 0) return 2147483647; return p(n - 1) + n; } func f() -> int { return p(1); }",
+          "'p(n - 1) + n' in p does not fit in int when n = 1");
+}
+
+// A function with a contract can be used as a lemma.
+TEST(RecursionTest, Lemmas) {
+    const string spec = kSumSpec + "spec func add(n: long, a: long) -> long { requires n >= 0 && n <= 1000 && a >= 0 && a <= 1000000 - 1000 * n; } "
+                        "spec func add_is_sum(n: long, a: long) -> int { requires n >= 0 && n <= 1000 && a >= 0 && a <= 1000000 - 1000 * n; ensures add(n, a) == a + sum(n); } " +
+                        for_n("ensures result == sum(n);");
+    const string code = kSum + "func add(n: long, a: long) -> long { if (n <= 0) return a; return add(n - 1, a + n); } "
+                        "func add_is_sum(n: long, a: long) -> int { if (n <= 0) return 0; return add_is_sum(n - 1, a + n); } ";
+    left_to_run_time(spec, code + "func f(n: long) -> long { return add(n, 0); }", "the contract of 'add'");
+    proved(spec, code + "func f(n: long) -> long { add_is_sum(n, 0); return add(n, 0); }");
+}
+
+// A contract that is not proved is only checked for calls that happen. `f` is the
+// same as `s`, but never calls it.
+TEST(RecursionTest, ContractsThatAreNotProvedSayNothingAboutOtherCalls) {
+    const string spec = "spec func s(n: long) -> long { ensures n < 5 || result >= 5; } spec func f(n: long) -> long { ensures result == s(n); } "
+                        "spec func g(n: long) -> long { requires n >= 5; ensures result >= 5; }";
+    const string code = "func s(n: long) -> long { if (n <= 0) return 3; return s(n - 1); } func f(n: long) -> long { if (n <= 0) return 3; return f(n - 1); } "
+                        "func g(n: long) -> long { return f(n); }";
+    left_to_run_time(spec, code, "'result >= 5' in g will be checked");
+}
+
+// Random functions: what is proved holds for all arguments, and what is reported
+// as wrong does not.
+TEST(RecursionTest, AgreesWithRunningIt) {
+    std::mt19937 random(191);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    auto text = [](long long n) { return n < 0 ? "(0 - " + to_string(-n) + ")" : to_string(n); };
+    struct Function {
+        bool narrow;
+        int base, a, b, step, times, c, d;
+        long long fit(long long n) const { return narrow ? (int)n : n; }
+        // Sets `wraps` if a number does not fit.
+        long long run(long long n, bool &wraps) const {
+            unsigned long long now = 0;
+            // From the last call to the first one.
+            long long last = n;
+            while (last > base) last -= step;
+            now = fit((long long)((unsigned long long)a * last + b));
+            for (long long i = last + step; i <= n; i += step) {
+                const __int128 exact = (__int128)(long long)now * times + (__int128)c * i + d;
+                now = fit((long long)(now * times + (unsigned long long)c * i + d));
+                wraps = wraps || exact != (long long)now;
+            }
+            return (long long)now;
+        }
+    };
+    int proofs = 0, limited = 0, violations = 0;
+    for (int round = 0; round < 250; ++round) {
+        Function f[2];
+        for (auto &one : f) one = {pick(0, 2) == 0, pick(-1, 3), pick(0, 1), pick(-2, 3), pick(1, 2), pick(0, 5) ? 1 : pick(-2, 3), pick(0, 1) * pick(-1, 2), pick(-2, 3)};
+        if (pick(0, 2)) { f[1] = f[0]; if (pick(0, 1)) f[1].base++; }
+        string code;
+        for (int i : {0, 1}) {
+            const string type = f[i].narrow ? "int" : "long", name = i ? "q" : "p";
+            code += "func " + name + "(n: long) -> " + type + " { if (n <= " + text(f[i].base) + ") return " + text(f[i].a) + " * n + " + text(f[i].b) + "; return " + name +
+                    "(n - " + text(f[i].step) + ") * " + text(f[i].times) + " + " + text(f[i].c) + " * n + " + text(f[i].d) + "; }\n";
+        }
+        code += "func h(n: long) -> long { return p(n); }";
+        const int low = pick(-2, 4), high = pick(0, 3) ? pick(5, 300) : 100000;
+        // Claims that are right for a few numbers.
+        bool unused = false;
+        const long long x = f[0].run(low + 3, unused), slope = f[0].run(low + 4, unused) - x;
+        const int kind = pick(0, 4);
+        const string line = text(slope) + " * n + " + text(x - slope * (low + 3));
+        const string clause = kind == 0 ? "result == " + line : kind == 1 ? "result >= " + line : kind == 2 ? "result >= " + text(x - 3 * std::abs(slope)) :
+                              kind == 3 ? "result % 2 == " + text(x % 2) : "result == q(n)";
+        auto holds = [&](long long n, bool &wraps) {
+            const long long r = f[0].run(n, wraps), y = slope * n + (x - slope * (low + 3));
+            return kind == 0 ? r == y : kind == 1 ? r >= y : kind == 2 ? r >= x - 3 * std::abs(slope) : kind == 3 ? r % 2 == x % 2 : r == f[1].run(n, wraps);
+        };
+        bool all = true, without_limits = true; // for numbers that do not fit, nothing matters for the second one
+        auto check = [&](long long n) {
+            bool wraps = false;
+            const bool right = holds(n, wraps);
+            all = all && right;
+            without_limits = without_limits && (right || wraps);
+        };
+        for (long long n = low; n <= std::min(high, 300); ++n) check(n);
+        check(high);
+        const string spec = "spec func h(n: long) -> long { requires n >= " + text(low) + " && n <= " + to_string(high) + "; ensures " + clause + "; }";
+        const string result = verify(spec, code);
+        ASSERT_EQ(result.find("error[parse"), string::npos) << result;
+        if (result.empty()) { proofs++; EXPECT_TRUE(all) << spec << "\n" << code; }
+        else if (!contains(result, "error[") && !contains(result, "unproved]: '" + clause)) { limited++; EXPECT_TRUE(without_limits) << spec << "\n" << code << result; }
+        if (contains(result, "error[contract.ensures]")) { violations++; EXPECT_FALSE(all) << spec << "\n" << code << result; }
+    }
+    EXPECT_GT(proofs, 5);
+    EXPECT_GT(limited, 20); // if no integer wraps around
+    EXPECT_GT(violations, 20);
+}
 
 TEST(OverflowTest, LimitsOfInt) {
     may_wrap(inc(""), kInc, "2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs");
