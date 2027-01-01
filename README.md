@@ -201,11 +201,31 @@ fields or `Array<pointer>`, and passed to imported C functions. Inferred
 `var ptr = pointer.null;` also has type `pointer`. The LLVM backend uses native
 `ptr` storage, parameters, and return values; the VM uses its own memory addresses.
 
-An unchecked nullable pointer dereference is rejected by static null analysis.
-`*ptr` uses the existing raw `long`-sized read/write operation, so use a `long`
-pointee for this operation. Pointee types, bounds, lifetime, and memory ownership
-are not tracked: pointers do not retain class instances or automatically free
-foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
+`pointer<T>` also says what it points to. `*ptr` and `ptr[i]` read and write a value
+of type `T`, and `i` counts values of that size. An inferred `var ptr = &value;`
+takes `T` from `value`:
+
+```dorothy
+var small: int = 3;
+var typed: pointer<int> = &small;
+*typed = 9;                    // writes the 4 bytes of an int
+var inferred = &small;         // pointer<int>
+```
+
+A plain `pointer` does not say what it points to, so `*ptr` and `ptr[i]` read and
+write a `long` (8 bytes in the LLVM backend). Use it only for `long` values or as an
+opaque handle: writing through a plain `pointer` to a smaller variable changes the
+memory next to it. Dorothy does not check that an address fits the `T` of the pointer
+it is stored in.
+
+Writing a class, string, or array through a `pointer<T>` releases the old value, as
+an assignment to the variable does, so memory from C must be zeroed first. A pointer
+to a struct cannot be dereferenced; point to one of its fields.
+
+An unchecked nullable pointer dereference is rejected by static null analysis, but a
+pointer that is itself read through a pointer (`**ptr`) counts as checked.
+Bounds, lifetime, and memory ownership are not tracked: pointers do not retain class
+instances or automatically free foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
 or a C pointer-returning function to obtain an address.
 
 See [example/pointer_demo.dorothy](example/pointer_demo.dorothy) for a sample that
@@ -761,8 +781,8 @@ SDL window and renderer handles use `pointer`, and components draw in
 `render(owner: Entity, ren: pointer)`. Check handles against `pointer.null`; Glinda
 explicitly destroys SDL resources and resets the handles during cleanup.
 Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
-and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
-indexing reads `long`-sized values and should not be used for SDL's byte array.
+and use `glinda_key_down(state, scancode)` to read individual bytes. Indexing a plain
+`pointer` reads `long`-sized values and should not be used for SDL's byte array.
 
 ### Ending an App
 

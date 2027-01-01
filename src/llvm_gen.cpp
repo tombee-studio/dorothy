@@ -1214,7 +1214,9 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         }
         throw CompileError(("cannot access field '" + member->getMember() + "' on a primitive receiver").c_str());
     }
+    if (auto access = dynamic_cast<const Access *>(expr)) return access->getPointee();
     if (auto index = dynamic_cast<const ArrayIndex *>(expr)) {
+        if (index->getPointee()) return *index->getPointee();
         auto array = resolve_expr_type(ctx, index->getPointer());
         if (array.base_type == VarType::ARRAY) return array.get_element_type();
     }
@@ -1398,7 +1400,8 @@ static bool is_string_valued(LLVMGenCtx &ctx, Expression *expr) {
     try {
         if (dynamic_cast<AddExp *>(expr)) return expr->llvm_etype(ctx) == VarType::STRING;
         if (dynamic_cast<Variable *>(expr) || dynamic_cast<MemberAccess *>(expr) ||
-            dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr))
+            dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr) ||
+            dynamic_cast<Access *>(expr))
             return expr->llvm_declared_type(ctx) == VarType::STRING;
     } catch (const CompileError &) {
     }
@@ -1414,7 +1417,8 @@ static bool is_array_valued(LLVMGenCtx &ctx, Expression *expr) {
         return !ctx.c_imported_funcs.count(call->getId()) && ctx.func_return_array.count(call->getId());
     try {
         if (dynamic_cast<Variable *>(expr) || dynamic_cast<MemberAccess *>(expr) ||
-            dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr))
+            dynamic_cast<ArrayIndex *>(expr) || dynamic_cast<CallMethodExp *>(expr) ||
+            dynamic_cast<Access *>(expr))
             return expr->llvm_declared_type(ctx) == VarType::ARRAY;
     } catch (const CompileError &) {
     }
@@ -3128,13 +3132,15 @@ string Assign::llvm_rval(LLVMGenCtx& ctx) {
         return val;
     }
     if (tgt_declared == VarType::STRING || tgt_declared == VarType::ARRAY) {
-        // Variables, class fields and struct fields own their value. Any
-        // other slot is untracked, so its value is pinned.
+        // Variables, class fields and struct fields own their value, also when
+        // they are written through a pointer to that type. Any other slot is
+        // untracked, so its value is pinned.
         auto variable = dynamic_cast<Variable *>(_leftside);
         bool owned = (variable && ctx.vars.count(varname) && ctx.var_types.count(varname) &&
                       ctx.var_types[varname] == tgt_declared) ||
                      (member && (receiver.base_type == VarType::CLASS ||
-                                 receiver.base_type == VarType::STRUCT));
+                                 receiver.base_type == VarType::STRUCT)) ||
+                     dynamic_cast<Access *>(_leftside) || (ai && ai->getPointee());
         string ptr_val = ctx.fresh(tgt_declared == VarType::STRING ? "assign.str" : "assign.arr");
         ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
         emit_ref_retain(ctx, tgt_declared, ptr_val);
@@ -3539,6 +3545,7 @@ string Variable::llvm_lval(LLVMGenCtx& ctx) {
 // ===== ArrayIndex =====
 
 VarType ArrayIndex::llvm_declared_type(LLVMGenCtx& ctx) const {
+    if (_has_pointee) return _pointee.base_type;
     if (_pointer->llvm_declared_type(ctx) == VarType::POINTER) return VarType::LONG;
     auto indexed = resolve_expr_type(ctx, _pointer);
     if (indexed.base_type == VarType::ARRAY) return indexed.get_element_type().base_type;
@@ -3605,6 +3612,7 @@ string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
             << ", i64 " << idx << "\n";
     string loaded = ctx.fresh();
     ctx.out << "  " << loaded << " = load " << tstr << ", ptr " << elem_ptr << "\n";
+    if (_has_pointee) return llvm_to_canonical(ctx, loaded, elem_type);
     if (is_float_type(elem_type)) {
         if (elem_type == VarType::FLOAT) {
             return llvm_promote_to_double(ctx, loaded, VarType::FLOAT);
@@ -3664,8 +3672,8 @@ string Access::llvm_rval(LLVMGenCtx& ctx) {
     string ptr = ctx.fresh("ptr");
     string reg = ctx.fresh();
     ctx.out << "  " << ptr << " = inttoptr i64 " << addr << " to ptr\n";
-    ctx.out << "  " << reg << " = load i64, ptr " << ptr << "\n";
-    return reg;
+    ctx.out << "  " << reg << " = load " << llvm_type_str(_pointee.base_type) << ", ptr " << ptr << "\n";
+    return llvm_to_canonical(ctx, reg, _pointee.base_type);
 }
 
 string Access::llvm_lval(LLVMGenCtx& ctx) {

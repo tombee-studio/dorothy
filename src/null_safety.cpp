@@ -43,7 +43,13 @@ struct Value {
     bool nonnull = true;
     bool null_literal = false;
 };
-struct Binding { TypeInfo type; bool nonnull; };
+struct Binding {
+    TypeInfo type; // of an element when the variable is a fixed-size array
+    bool nonnull;
+    bool fixed_array = false;
+    // The storage of references in a fixed-size array is not tracked.
+    TypeInfo element() const { return reference(type.base_type) ? TypeInfo{} : type; }
+};
 struct Flow {
     map<string, Binding> vars;
     std::set<string> fields; // stable field paths proven non-null since last mutation/call
@@ -232,17 +238,59 @@ class NullChecker {
         if (ctor) arguments(args, ctor->param_decls, f, callee);
         else for (auto arg : args) expr(arg, f);
     }
+    static const Binding *binding(const Expression *e, const Flow &f) {
+        auto variable = dynamic_cast<const Variable *>(e);
+        auto it = variable ? f.vars.find(variable->getVarName()) : f.vars.end();
+        return it == f.vars.end() ? nullptr : &it->second;
+    }
+    // What the address `e`, whose value is `v`, points to. An address that does
+    // not say so (`pointer`, a C result, a number) is used as one of a `long`.
+    TypeInfo pointee(const Expression *e, const Value &v, const Flow &f) const {
+        auto result = type(VarType::LONG);
+        if (v.type.base_type == VarType::POINTER) result = v.type.get_element_type();
+        else if (auto variable = binding(e, f)) {
+            if (variable->fixed_array) result = variable->element();
+        }
+        if (result.base_type == VarType::STRUCT)
+            error("a pointer to struct " + result.type_name + " cannot be dereferenced; point to one of its fields");
+        return result;
+    }
+    // The type of the storage whose address is `&target`.
+    TypeInfo addressed(const Expression *target, Flow &f) {
+        if (auto m = dynamic_cast<const MemberAccess *>(target)) return member(m, f, true).type;
+        if (auto variable = binding(target, f))
+            return variable->fixed_array ? type(VarType::LONG) : variable->type;
+        if (dynamic_cast<const Variable *>(target)) return type(VarType::LONG);
+        return expr(target, f).type;
+    }
+    // A value read through a pointer. Memory is not tracked, so a pointer found
+    // there counts as checked.
+    static Value loaded(const TypeInfo &t) {
+        return {t, !t.is_nullable || t.base_type == VarType::POINTER};
+    }
+    static bool arithmetic(const Expression *e) {
+        return dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e) ||
+               dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e);
+    }
     Value expr(const Expression *e, Flow &f, const TypeInfo *expected = nullptr) {
         if (!e) return {type(VarType::LONG)};
         if (auto n = dynamic_cast<const NullExp *>(e)) return {type(n->getNullType(), "", true), false, true};
         if (auto address = dynamic_cast<const Address *>(e)) {
-            auto target = address->children().front();
             record(CodeFact::IMPURE, "", "uses a pointer");
-            if (auto member_expr = dynamic_cast<MemberAccess *>(target)) member(member_expr, f, true);
-            else if (!dynamic_cast<Variable *>(target)) expr(target, f);
-            return {type(VarType::POINTER), true};
+            auto t = type(VarType::POINTER);
+            t.generic_args.push_back(addressed(address->children().front(), f));
+            return {t, true};
         }
-        if (dynamic_cast<const Access *>(e)) record(CodeFact::IMPURE, "", "uses a pointer");
+        if (auto access = dynamic_cast<const Access *>(e)) {
+            record(CodeFact::IMPURE, "", "uses a pointer");
+            auto address = access->children().front();
+            auto value = expr(address, f);
+            if (value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
+            if (reference(value.type.base_type)) demand(value, "operand");
+            auto t = pointee(address, value, f);
+            const_cast<Access *>(access)->setPointee(t);
+            return loaded(t);
+        }
         if (dynamic_cast<const ThisExpr *>(e)) {
             if (constructor) {
                 initialized(f);
@@ -284,10 +332,17 @@ class NullChecker {
                 auto arr = expr(index->getPointer(), f);
                 demand(arr, "array receiver"); expr(index->getIndex(), f);
                 target = arr.type.get_element_type();
+                if (arr.type.base_type == VarType::POINTER) {
+                    target = pointee(index->getPointer(), arr, f);
+                    index->setPointee(target);
+                }
             } else if (auto var = dynamic_cast<Variable *>(lhs)) {
                 auto it = f.vars.find(var->getVarName());
                 if (it != f.vars.end()) target = it->second.type;
-            } else expr(lhs, f);
+            } else {
+                auto slot = expr(lhs, f);
+                if (dynamic_cast<Access *>(lhs)) target = slot.type;
+            }
             record_write(lhs, f);
             if (!dynamic_cast<const Variable *>(lhs)) record(CodeFact::IMPURE, "", "changes a field or an array");
             auto value = expr(a->getExpr(), f, &target);
@@ -417,7 +472,14 @@ class NullChecker {
         if (auto a = dynamic_cast<const ArrayIndex *>(e)) {
             auto array = expr(a->getPointer(), f);
             demand(array, "array receiver"); expr(a->getIndex(), f);
-            auto t = array.type.base_type == VarType::ARRAY ? array.type.get_element_type() : type(VarType::LONG);
+            if (array.type.base_type == VarType::POINTER) {
+                auto t = pointee(a->getPointer(), array, f);
+                const_cast<ArrayIndex *>(a)->setPointee(t);
+                return loaded(t);
+            }
+            auto variable = binding(a->getPointer(), f);
+            auto t = array.type.base_type == VarType::ARRAY ? array.type.get_element_type() :
+                     variable && variable->fixed_array ? variable->element() : type(VarType::CHAR);
             return {t, !t.is_nullable};
         }
         if (auto logical = dynamic_cast<const LogicalExp *>(e)) {
@@ -438,25 +500,26 @@ class NullChecker {
         auto children = e->children();
         bool comparison = dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e);
         Value left{type(VarType::LONG)};
+        bool real = false;
         for (size_t i = 0; i < children.size(); ++i) {
             auto value = expr(children[i], f);
             if (comparison && i && is_any(value.type)) check_any(left, value.type, "comparison");
             else if (comparison && i && is_any(left.type)) check_any(value, left.type, "comparison");
             if (!comparison && reference(value.type.base_type)) demand(value, "operand");
             if (!comparison && value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
+            real = real || is_float(value.type.base_type);
             if (!i) left = value;
         }
         if ((dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e)) &&
             left.type.base_type == VarType::POINTER) return left;
         if (dynamic_cast<const StringExp *>(e)) return {type(VarType::STRING)};
         if (dynamic_cast<const AddExp *>(e) && left.type.base_type == VarType::STRING) return left;
-        if (dynamic_cast<const FloatExp *>(e)) return {type(VarType::DOUBLE)};
+        if (dynamic_cast<const FloatExp *>(e) || (real && arithmetic(e))) return {type(VarType::DOUBLE)};
         return {type(VarType::LONG)};
     }
     static bool is_float(VarType t) { return t == VarType::FLOAT || t == VarType::DOUBLE; }
     bool floating(const Expression *e, Flow &f) {
-        if (dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e) ||
-            dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e)) {
+        if (arithmetic(e)) {
             for (auto child : e->children()) if (floating(child, f)) return true;
             return false;
         }
@@ -652,6 +715,8 @@ class NullChecker {
                     if (v.null_literal && v.type.base_type != VarType::POINTER)
                         error("cannot infer a type from null; declare an explicit nullable type");
                     t = v.type;
+                    // The variable is as wide as the value computed for it.
+                    if (!reference(t.base_type) && t.base_type != VarType::STRUCT) t.base_type = canonical_type(t.base_type);
                     t.is_nullable = !v.nonnull;
                     auto previous = inferred.find(decl);
                     if (previous != inferred.end()) t.is_nullable = t.is_nullable || previous->second.is_nullable;
@@ -666,7 +731,7 @@ class NullChecker {
             }
             for (auto it = f.fields.begin(); it != f.fields.end();)
                 if (it->substr(0, it->find('.')) == decl->getId()) it = f.fields.erase(it); else ++it;
-            f.vars[decl->getId()] = {t, nonnull};
+            f.vars[decl->getId()] = {t, nonnull, dynamic_cast<DeclArrayVar *>(decl) != nullptr};
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
             expr(i->getCond(), f);
             auto yes = f, no = f;

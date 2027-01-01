@@ -28,5 +28,15 @@ func main() -> int {
     if (ptr != null) { return 6; }
     // Resetting ptr does not change value or alias. Pointers do not own memory.
     if (*alias != 42) { return 7; }
+
+    // pointer<T> reads and writes a T, so the variables next to it stay the same.
+    var before: int = 1;
+    var number: int = 2;
+    var after: int = 3;
+    var typed: pointer<int> = &number;
+    *typed = -*typed;
+    if (number != -2) { return 8; }
+    if (before != 1) { return 9; }
+    if (after != 3) { return 10; }
     return 0;
 }
