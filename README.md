@@ -732,6 +732,16 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+To accept only contracts that are proved, use Strict Contracts mode: `dorothy check --strict <file>`, or `{"verify": {"strict": true}}` in `.dorothy/settings.json`, which applies to builds too. Then `contract.unproved`, `flow.unproved`, `overflow.range` and `overflow.unproved` are errors, so the exit code is not 0. Files that follow other settings, such as those of a library, keep the warnings, which say why they are not errors.
+
+`dorothy check` ends with the share of the clauses that is proved. What may only fail because a number is too large counts apart, and the last part shows how much has no contract at all:
+
+```text
+contracts: 8 proved, 1 unproved, 0 may overflow, 0 violated (88% proved); 6 of 13 functions without a contract
+```
+
+`--stats` shows the same for each type and function. With `--json`, both are in a last line with the code `contract.summary`.
+
 The compiler also checks that the index of an array is in range and that an integer is not divided by zero, in code with or without a contract:
 
 ```text
@@ -763,7 +773,7 @@ To require a stereotype too, put this in `.dorothy/settings.json` at the root of
 { "architecture": { "requireStereotype": { "class": true, "struct": false } } }
 ```
 
-An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
+An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json] [--strict] [--stats]` reports every problem and runs each example in its own process.
 
 `dorothy graph <file> [--focus <name>]` prints a [Mermaid](https://mermaid.js.org/) flowchart of the specs, which GitHub draws in a `mermaid` code block. A solid arrow is what `uses only` allows, a dotted arrow is the fields that `writes` allows, and a dashed border marks a type or function without `uses only`. `--focus` keeps one type or function and its direct neighbors; repeat it for more.
 

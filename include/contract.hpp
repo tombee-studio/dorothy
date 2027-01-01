@@ -102,5 +102,26 @@ struct ContractInfo {
   vector<Statement *> olds;         // declare the values `ensures` needs from before the call
 };
 
+// What is known about a clause at compile time. The worst one counts when several
+// types or calls have to satisfy it.
+enum class Proof { PROVED, OVERFLOW_, UNPROVED, VIOLATED };
+
+struct ContractCounts {
+  int proved = 0, overflow = 0, unproved = 0, violated = 0; // clauses
+  int functions = 0, without = 0; // functions, methods and constructors; those with no contract
+  int clauses() const { return proved + overflow + unproved + violated; }
+  int percent() const { return clauses() ? (int)(100LL * proved / clauses()) : 0; } // 100 only if all are proved
+  void add(const ContractCounts &);
+  string text() const;
+  string json() const; // the members of an object
+};
+// The result of the verification, for `dorothy check`.
+struct ContractSummary {
+  bool verified = false; // false when an earlier error ended the compilation
+  ContractCounts total;
+  map<string, ContractCounts> units; // types and functions
+  string json() const; // one line
+};
+
 // Remember where a call is, for the report of a `requires`.
 void compile_call_site(vector<Code> &, const string &callee, const string &location);

@@ -1,7 +1,7 @@
 GTEST_CFLAGS = $(shell pkg-config --cflags gtest)
 GTEST_LIBS   = $(shell pkg-config --libs gtest_main) -lpthread
 
-.PHONY: default setup lib cli test vscode clean
+.PHONY: default setup lib cli test test-z3 vscode clean
 
 default: lib
 	sh install.sh
@@ -40,7 +40,10 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/relation.cpp -o obj/relation.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/cases.cpp -o obj/cases.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/linear.cpp -o obj/linear.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/condition.cpp -o obj/condition.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/linear_prover.cpp -o obj/linear_prover.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/lint.cpp -o obj/lint.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/z3.cpp -o obj/z3.o
 		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
@@ -50,7 +53,7 @@ test: | obj dist
 			tests/gtest_struct.cpp \
 			tests/gtest_recursive_methods.cpp \
 			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
-			tests/gtest_contract.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp tests/gtest_flow.cpp tests/gtest_relation.cpp tests/gtest_cases.cpp \
+			tests/gtest_contract.cpp tests/gtest_condition.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp tests/gtest_flow.cpp tests/gtest_relation.cpp tests/gtest_cases.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \
@@ -65,10 +68,16 @@ test: | obj dist
 			tests/gtest_codegen_regressions.cpp \
 			tests/gtest_arc.cpp \
 			tests/gtest_array_ownership.cpp \
+			tests/gtest_z3.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
 		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
 		sh tests/cli_test.sh dist/dorothy
+
+# Only the part that runs Z3. Unlike the other tests, these also run on Windows.
+test-z3: | dist
+		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) src/z3.cpp tests/gtest_z3.cpp $(GTEST_LIBS) -o dist/z3_test_runner
+		./dist/z3_test_runner
 
 lib: | obj Lib
 		g++ -c --std=c++17 src/code.cpp -o obj/code.o
@@ -91,7 +100,10 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/relation.cpp -o obj/relation.o
 		g++ -c --std=c++17 src/cases.cpp -o obj/cases.o
 		g++ -c --std=c++17 src/linear.cpp -o obj/linear.o
+		g++ -c --std=c++17 src/condition.cpp -o obj/condition.o
+		g++ -c --std=c++17 src/linear_prover.cpp -o obj/linear_prover.o
 		g++ -c --std=c++17 src/lint.cpp -o obj/lint.o
+		g++ -c --std=c++17 src/z3.cpp -o obj/z3.o
 		ar -rcs Lib/libdorothy.a obj/*.o
 obj dist Lib:
 		mkdir -p $@

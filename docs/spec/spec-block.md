@@ -623,6 +623,90 @@ main.dorothy:2:36: warning[overflow.range]: 'n + 1' in inc does not fit in int w
 
 配列の長さは、メモリーの上限から、`int` の範囲に収まるとみなす。`-9223372036854775808 / -1` は検査しない（4.11）。
 
+### 4.14 Strict Contracts モード
+
+証明できない契約を、警告ではなくエラーにする。「すべての契約が静的に証明されていること」を CI の条件にするためのモードで、既定では無効である。次のどちらでも有効にできる。
+
+| 指定 | 対象 |
+|---|---|
+| `.dorothy/settings.json` の `verify.strict` を `true` にする | その設定が適用されるファイル。通常のビルドと `dorothy check` の両方 |
+| `dorothy check --strict` | 検査するファイルと同じ設定が適用されるファイル。どちらにも設定がない場合も、同じとみなす |
+
+`--strict` は、検査するファイルの設定に `verify.strict` を加えるのと同じである。そのため、`verify.strict` が `false` でも有効になる。
+
+**エラーになるもの**
+
+| コード | 位置（適用する設定を決めるファイル） |
+|---|---|
+| `contract.unproved` | 条項。`requires` では呼び出し |
+| `flow.unproved` | 操作の契約か、フローの遷移（[spec flow 仕様書](spec-flow.md)） |
+| `overflow.range`、`overflow.unproved` | 計算。`verify.rules` の重大度より優先し、`"off"` でもエラーにする |
+
+- 診断コードは変わらない。仕様違反（`contract.requires`、`contract.ensures`、`contract.invariant`）とは、コードで区別できる。
+- 通常は警告なしに実行時の検査が残る、次の条項も `contract.unproved` のエラーにする。これにより、対象のファイルには実行時の検査が必要な条項が残らない。
+  - `main` の `requires`。プログラムの中に呼び出しがないので、証明できない
+  - 配列の `length` を使う `invariant`。配列を共有する他のコードが長さを変えうるので、メソッドの開始時に検査が残る
+- `array.unproved`、`division.unproved`、`termination.unproved` は契約の条項ではないので、対象にしない。エラーにするには `verify.rules` に書く。`contract.undecided` と `relation.unproved` も対象にしない。
+
+**例外**: 自分の設定を持つライブラリのように、モードの対象にならないファイルでは、警告のままにする。検査するファイルがモードの対象なら、例外があることを必ず示す。警告に例外の理由を加え、`verify.rules` で `"off"` にした桁あふれも警告として表示する。
+
+```text
+lib/l.spec.dorothy:1:55: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the elements of arrays are not followed; not an error, because lib/.dorothy/settings.json does not set 'verify.strict'
+```
+
+型や関数ごとに例外を認める構文はない。
+
+### 4.15 証明できた割合
+
+`dorothy check` は、契約の検証結果の集計を最後に表示する。警告のない契約が、証明できたのか、そもそも書かれていないのかを区別するためである。
+
+```text
+contracts: 8 proved, 1 unproved, 0 may overflow, 0 violated (88% proved); 6 of 13 functions without a contract
+```
+
+| 表示 | 意味 |
+|---|---|
+| `proved` | すべての入力で成り立つ |
+| `unproved` | 証明できない。実行時に検査する |
+| `may overflow` | 桁あふれのため、実行時の検査が残る（4.13） |
+| `violated` | 仕様違反 |
+| `functions without a contract` | 実行時に検査しうる条項が1つもない関数、メソッド、コンストラクタ。`main`、C 関数、`example` は数えない |
+
+**数え方**
+
+- ソースに書いた条項1つを1と数える。`invariant` が関わるメソッドや、`requires` を満たすべき呼び出しがいくつあっても、1つである。結果が分かれる場合は、`violated`、`unproved`、`may overflow`、`proved` の順に、先に当てはまるものとする。
+- `spec trait` の条項も1つと数え、実装するすべての型で成り立つときだけ `proved` とする。実装する型がなければ、`ensures` は数えない。
+- 呼び出しが1つもない `requires` は、違反しようがないので `proved` とする。
+- `main` の `requires` と、配列の `length` を使う `invariant` は、警告がなくても実行時の検査が残るので `unproved` とする（4.14）。
+- `verify.rules` で `"off"` にした桁あふれも数える。
+- import したファイルも含め、読み込んだすべての条項を数える。場合分けの検査（4.10）と `spec flow` の結果は含めない。
+- 割合は、全体に対する `proved` の割合で、端数は切り捨てる。100% になるのは、すべて証明できたときだけである。
+
+条項が1つもなければ、割合の代わりに `contracts: none` と表示する。検証の前の段階でエラーになれば、`contracts: not verified because of the errors above` と表示する。
+
+`--stats` を付けると、型と関数ごとの内訳を標準出力に示す。メソッドと `invariant` は型にまとめる。
+
+```text
+Order: 5 proved, 1 unproved, 0 may overflow, 0 violated (83% proved); 0 of 4 functions without a contract
+Payment: none; 1 of 1 function without a contract
+```
+
+`--json` では、`code` が `contract.summary`、`severity` が `info` の1行を最後に加える。問題の報告ではないので、終了コードには影響しない。`contracts` に件数を、その中の `units` に型と関数ごとの内訳を示す。条項がなければ `percent` を省く。検証できなかった場合は、この行を書かない。
+
+```json
+{
+  "code": "contract.summary",
+  "severity": "info",
+  "message": "contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 1 function without a contract",
+  "contracts": {
+    "proved": 1, "unproved": 1, "overflow": 0, "violated": 0, "percent": 50, "functions": 1, "withoutContract": 0,
+    "units": [
+      { "name": "f", "proved": 1, "unproved": 1, "overflow": 0, "violated": 0, "percent": 50, "functions": 1, "withoutContract": 0 }
+    ]
+  }
+}
+```
+
 ## 5. 静的な制約
 
 ### 5.1 uses only
@@ -880,6 +964,7 @@ example "Player は位置を持つ" {
 | `termination.unproved` | `ensures` のある関数が必ず終わると証明できない（同上） |
 | `overflow.range` | 契約の証明に必要な計算が、型の範囲を超える値がある（警告。設定で変更できる、4.13） |
 | `overflow.unproved` | 契約の証明に必要な計算が、型の範囲に収まると証明できない（同上） |
+| `contract.summary` | 契約の検証結果の集計。`--json` の最後の行で、問題の報告ではない（4.15） |
 | `contract.old` | `old` の式が数値でも `string` でもない |
 | `contract.trait_field` | `spec trait` でフィールドを使った |
 | `invariant.expression` | `invariant` で許可されない式を使った |
@@ -941,7 +1026,7 @@ example "Player は位置を持つ" {
 | 項目 | 内容 |
 |---|---|
 | `code` | 7章のコード。コードのないエラーは `compile` |
-| `severity` | `error`、`warning`、`unimplemented` のいずれか |
+| `severity` | `error`、`warning`、`unimplemented` のいずれか。最後の集計の行だけは `info`（4.15） |
 | `target` | 対象の型、メソッド、関数、`example` の名前 |
 | `message` | 人が読むための説明 |
 | `location` | 違反した条項か、違反しているコードの位置。`contract.requires` では呼び出しの位置 |
@@ -956,14 +1041,14 @@ example "Player は位置を持つ" {
 ## 9. コマンド
 
 ```text
-dorothy check <file> [--json]
+dorothy check <file> [--json] [--strict] [--stats]
 ```
 
 1. ファイルと、そこから import されるすべてのファイルを読み込む。
 2. 静的な検査を行い、未実装を一覧にする。
 3. エラーも未実装もなければ、`example` を実行する。
 
-終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。
+終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。`--strict` を付けると、証明できない契約もエラーにする（4.14）。
 
 `--no-contracts` は、実行ファイルや LLVM IR を作るときのオプションで、`check` には使えない。
 
@@ -1011,7 +1096,7 @@ dorothy graph <file> --relation <名前>
 
 検査は通常のコンパイルでも行う。宣言と実装の照合、未定義の名前の検査（5.6）、コードの検査、契約の検証の順に進み、問題のあった段階で、見つかったものをまとめて報告する。
 
-契約の検証（`src/verify.cpp`）と場合分けの検査（`src/cases.cpp`）に、外部の証明器は使わない。どちらも整数の一次式の範囲で、反例があるかどうかを判定する（`src/linear.cpp`）。場合分けの検査は、宣言と実装の照合より先に行う。
+契約の検証（`src/verify.cpp`）と場合分けの検査（`src/cases.cpp`）に、外部の証明器は使わない。どちらも整数の一次式の範囲で、反例があるかどうかを判定する（`src/linear.cpp`）。契約の検証は、証明すべき条件を作る処理と証明器に分かれている（[検証条件の仕様](verification-conditions.md)）。場合分けの検査は、宣言と実装の照合より先に行う。
 
 Glinda と Munchkin では、`array.unproved` と `division.unproved` を `frameworks/.dorothy/settings.json` で無効にしている。長さの等しい配列を並べて使う所など、証明できない添字が約100か所あり、利用者には対応できないためである。動的な配列の添字は、実行時に検査される。確定した違反は、ここでも警告になる。
 

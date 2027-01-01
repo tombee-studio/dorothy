@@ -57,7 +57,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
+                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -136,6 +136,26 @@ expect 1 'error[array.unproved]' '1 error' check "$tmp/verify/index.dorothy"
 echo '{"verify": {"rules": {"array.bound": "error"}}}' >"$tmp/verify/.dorothy/settings.json"
 expect 1 "has no key 'array.bound'" '1 error' check "$tmp/verify/index.dorothy"
 
+# A contract that is not proved is an error in Strict Contracts mode
+echo 'spec func f(a: int[]) -> int { requires a.length > 0; ensures result > 0; }' >"$tmp/unproved.spec.dorothy"
+echo 'import "unproved.spec.dorothy"; func f(a: int[]) -> int { return a[0]; } func main() -> int { return f([0]); }' >"$tmp/unproved.dorothy"
+cp "$tmp/unproved.dorothy" "$tmp/unproved.spec.dorothy" "$tmp/verify/"
+echo '{"verify": {"strict": true}}' >"$tmp/verify/.dorothy/settings.json"
+expect 0 'warning[contract.unproved]' '0 errors' check "$tmp/unproved.dorothy"
+expect 1 'error[contract.unproved]' '1 error' check --strict "$tmp/unproved.dorothy"
+expect 1 '{"code":"contract.unproved","severity":"error",' '1 error' check "$tmp/unproved.dorothy" --strict --json
+expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.dorothy"
+expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"
+expect 0 'define' 'warning[contract.unproved]' --emit-llvm "$tmp/unproved.dorothy"
+expect 1 '' "unknown option '--strict'" --strict "$a"
+
+# The proved share of the contracts comes last
+expect 0 '' 'contracts: none' check "$a"
+expect 0 'warning[contract.unproved]' 'contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 1 function without a contract' check "$tmp/unproved.dorothy"
+expect 0 'f: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved)' '0 errors' check --stats "$tmp/unproved.dorothy"
+expect 0 '"contracts":{"proved":1,"unproved":1,"overflow":0,"violated":0,"percent":50,' '' check --json "$tmp/unproved.dorothy"
+expect 1 '' "unknown option '--stats'" --stats "$a"
+
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do
     echo "func main() -> int { var a: int = 3; return a $op ; }" >"$tmp/operand.dorothy"
@@ -179,8 +199,8 @@ expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.doro
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then
     expect 0 '' '1 of 1 example passed' check "$tmp/example.dorothy"
-    expect 0 '' '' check --json "$tmp/example.dorothy"
-    expect 0 '' '' check "$tmp/example.dorothy" --json
+    expect 0 '{"code":"contract.summary","severity":"info",' '' check --json "$tmp/example.dorothy"
+    expect 0 '{"code":"contract.summary","severity":"info",' '' check "$tmp/example.dorothy" --json
 else
     echo 'clang not found: skipped dorothy check'
 fi

@@ -417,7 +417,8 @@ struct Project {
             options.json = as_json;
             std::ostringstream out, err;
             EXPECT_EQ(run_check(file, options, out, err), found.empty() ? 0 : 1);
-            EXPECT_EQ(out.str(), as_json ? json : text);
+            const string shown = out.str(); // the summary of the contracts is no finding
+            EXPECT_EQ(shown.substr(0, shown.find("{\"code\":\"contract.summary\"")), as_json ? json : text);
         }
         return message;
     }

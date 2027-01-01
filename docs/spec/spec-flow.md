@@ -174,7 +174,7 @@ FlowItem       = "initial" ID ";" | "terminal" ID ";" | ID "->" ID ";" ;
 
 `dorothy check` と通常のコンパイルの両方で検査する。フローの検査は実装との照合より先に行い、未実装があっても、その一覧と一緒に報告する。
 
-`--json` の形式は [spec 仕様書](spec-block.md)の8章と同じである。`target` は操作かフローの名前、操作についての報告の `related` はフローの位置である。仕様違反と設計漏れは `severity` が `error`、証明不能は `warning` になる。警告だけなら終了コードは0である。
+`--json` の形式は [spec 仕様書](spec-block.md)の8章と同じである。`target` は操作かフローの名前、操作についての報告の `related` はフローの位置である。仕様違反と設計漏れは `severity` が `error`、証明不能は `warning` になる。警告だけなら終了コードは0である。Strict Contracts モードでは、証明不能もエラーになる（[spec 仕様書](spec-block.md)の 4.14）。
 
 ### 6.2 dorothy graph
 

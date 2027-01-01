@@ -1,0 +1,102 @@
+/* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
+// Verification conditions: what verify.cpp asks, and what a prover answers.
+// See docs/spec/verification-conditions.md.
+//
+// verify.cpp turns code and contracts into conditions, and does not know how
+// they are proved. A prover sees nothing but the condition.
+#pragma once
+
+#include <climits>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "./linear.hpp"
+
+namespace proof {
+
+using linear::Lin;
+using linear::Model;
+using std::string;
+using std::vector;
+
+typedef __int128 Wide; // for sums of any numbers
+const long long kNoLow = LLONG_MIN / 4, kNoHigh = LLONG_MAX / 4; // an atom without a limit
+
+// An integer that is not known: a number, or the id of an object, where null is 0.
+struct Atom {
+    string tag; // why this analysis does not know it, or "" if it can really be anything
+    long long low, high;
+    // What is known without `low` and `high`. A prover may ignore these.
+    long long least = LLONG_MIN, greatest = LLONG_MAX;
+    Wide lowest() const { return low > kNoLow ? low : least; }
+    Wide highest() const { return high < kNoHigh ? high : greatest; }
+};
+
+// Facts that hold together. The atoms are indices of Condition::atoms.
+struct Facts {
+    vector<Lin> le, ne; // each <= 0, and each != 0
+};
+
+// Whether a number without a limit is from `low` to `high`.
+struct Range {
+    Lin e;
+    long long low, high;
+};
+
+// What a condition comes from, for its diagnostic.
+struct Origin {
+    string location, target, text;
+    vector<string> related = {}; // other locations
+};
+
+// The question whether `known` proves something. That is given by its opposite:
+// it is proved when `known`, `against` and, if there is a `range`, a number
+// outside of it are impossible together. Without `against` and `range`, the
+// question is whether `known` is impossible.
+struct Condition {
+    const vector<Atom> &atoms;
+    const Facts &known;
+    Facts against;
+    std::optional<Range> range;
+    std::set<int> subject; // other atoms that the question is about
+    std::set<int> shown;   // atoms that only the counterexample needs
+
+    // Why a counterexample may not be real. See conclude().
+    string vague;                             // why `known` is not exact, or ""
+    string doubt;                             // why `known` may never happen, or ""
+    const std::set<int> *replaced = nullptr;  // atoms that are written as others, whose tags do not matter
+
+    Origin origin;
+
+    Condition(const vector<Atom> &atoms, const Facts &known) : atoms(atoms), known(known) {}
+};
+
+struct Verdict {
+    enum Kind { PROVED, VIOLATED, UNPROVED } kind = UNPROVED;
+    Model example;          // VIOLATED: a counterexample
+    string reason;          // UNPROVED: why
+    std::set<int> involved; // unless PROVED: the atoms that the answer depends on
+};
+
+class Prover {
+public:
+    virtual ~Prover() {}
+    // VIOLATED if the numbers of the example satisfy the condition, even if the
+    // condition itself is not exact. Always gives the same answer for the same
+    // condition, and throws nothing.
+    virtual Verdict prove(const Condition &) const = 0;
+};
+
+// What the answer of a prover means for the program: a counterexample that
+// depends on something unknown may be impossible, so nothing is proved by it.
+Verdict conclude(const Condition &, Verdict);
+
+// The atoms of `against`, `range` and `subject`.
+std::set<int> atoms_about(const Condition &);
+// Selects the facts of `known` and `against` that have something to do with the
+// atoms in `ids`, and adds their atoms to it.
+void relevant(const Condition &, std::set<int> &ids, vector<Lin> &rows, vector<Lin> &different);
+
+} // namespace proof

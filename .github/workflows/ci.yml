@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  Z3_VERSION: 4.16.0 # what .github/install-z3.sh installs
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
@@ -38,18 +41,60 @@ jobs:
             libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core \
             libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri
 
+      - name: Install Z3
+        run: sh .github/install-z3.sh "$RUNNER_TEMP/z3"
+
       # The tests spend nearly all of their time in the compiler, which is about ten
       # times slower without optimization. GoogleTest reads these variables and
-      # runs a different quarter of the tests in each job.
+      # runs a different quarter of the tests in each job. With DOROTHY_TEST_Z3, the
+      # tests that need Z3 fail instead of being skipped when it is missing.
       - name: Run the tests
         env:
+          DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
           GTEST_TOTAL_SHARDS: 4
           GTEST_SHARD_INDEX: ${{ strategy.job-index }}
         run: make test CXXFLAGS=-O1
 
   # ------------------------------------------------------------------ #
+  # The part that runs Z3: on macOS, and with the oldest Z3 that is      #
+  # supported, which is also the one that Ubuntu 24.04 has               #
+  # ------------------------------------------------------------------ #
+  z3:
+    name: Z3 (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-15
+          - name: Linux, oldest version
+            os: ubuntu-24.04
+            oldest: 4.8.12
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GoogleTest and Z3 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install googletest pkgconf
+          sh .github/install-z3.sh "$RUNNER_TEMP/z3"
+
+      - name: Install GoogleTest and Z3 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libgtest-dev z3
+
+      - name: Run the tests
+        env:
+          DOROTHY_TEST_Z3: ${{ matrix.oldest || env.Z3_VERSION }}
+        run: make test-z3
+
+  # ------------------------------------------------------------------ #
   # The CLI on Windows. The test suite itself needs POSIX (sys/wait.h,   #
-  # mkstemp), so this checks the basic commands only.                    #
+  # mkstemp), so this checks the basic commands and the Z3 part only.    #
   # ------------------------------------------------------------------ #
   windows:
     name: Windows (CLI)
@@ -67,6 +112,18 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-gtest
+            mingw-w64-ucrt-x86_64-pkgconf
+            make
+
+      - name: Install Z3
+        shell: bash
+        run: sh .github/install-z3.sh "$RUNNER_TEMP/z3"
+
+      - name: Run the tests of the Z3 part
+        env:
+          DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
+        run: make test-z3
 
       # The same flags as the Windows binary of release.yml.
       - name: Build the CLI
