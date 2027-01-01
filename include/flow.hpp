@@ -65,7 +65,14 @@ struct FlowOperation {
 
   string target() const;
   string location() const;
+  TypeInfo type_of(const string &parameter) const;
+  // Visits an expression of the contract and everything in it. The second
+  // argument tells whether it has the value from before the call.
+  void walk(const Expression *, bool old, const std::function<void(const Expression *, bool)> &visit) const;
 };
+
+// this.a.b or parameter.a.b, or "" for anything else.
+string path_of(const Expression *);
 
 // Returns the errors. What cannot be decided becomes a warning.
 vector<Diagnostic> check_flows(const vector<FlowDef> &, const vector<SpecDef> &, const vector<FlowOperation> &,

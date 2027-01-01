@@ -168,6 +168,11 @@ void Parser::collect_spec_fields() {
 
 vector<Diagnostic> Parser::check_flow_specs() {
     if (_flows.empty()) return {};
+    return check_flows(_flows, _specs, spec_operations(), _spec_fields, _warnings);
+}
+
+// Every method, constructor and function in the specs, with its contract.
+vector<FlowOperation> Parser::spec_operations() {
     map<string, const SpecDef *> types;
     for (auto &spec : _specs) if (spec.kind == SpecDef::TYPE) types.insert({spec.name, &spec});
     vector<FlowOperation> operations;
@@ -202,7 +207,7 @@ vector<Diagnostic> Parser::check_flow_specs() {
         if (spec.kind == SpecDef::TYPE) add(spec, spec.constructor.signature ? &spec.constructor : nullptr);
         for (auto &method : spec.methods) add(spec, &method);
     }
-    return check_flows(_flows, _specs, operations, _spec_fields, _warnings);
+    return operations;
 }
 
 // ===== Expressions =====
@@ -237,7 +242,27 @@ string FlowOperation::target() const {
 
 string FlowOperation::location() const { return method ? method->signature->location : spec->location; }
 
-namespace {
+TypeInfo FlowOperation::type_of(const string &name) const {
+    if (method)
+        for (auto param : method->signature->params) if (param->getId() == name) return param->getTypeInfo();
+    return TypeInfo();
+}
+
+void FlowOperation::walk(const Expression *exp, bool old, const std::function<void(const Expression *, bool)> &visit) const {
+    if (!exp) return;
+    visit(exp, old);
+    if (auto variable = dynamic_cast<const Variable *>(exp)) {
+        auto saved = olds.find(variable->getVarName());
+        if (saved != olds.end()) walk(saved->second, true, visit);
+    }
+    if (auto member = dynamic_cast<const MemberAccess *>(exp)) walk(member->getObject(), old, visit);
+    if (auto call = dynamic_cast<const CallFuncExp *>(exp)) for (auto arg : call->getArgs()) walk(arg, old, visit);
+    if (auto call = dynamic_cast<const CallMethodExp *>(exp)) {
+        walk(call->getObject(), old, visit);
+        for (auto arg : call->getArgs()) walk(arg, old, visit);
+    }
+    for (auto child : exp->children()) walk(child, old, visit);
+}
 
 // this.a.b or parameter.a.b, or "" for anything else.
 string path_of(const Expression *exp) {
@@ -247,6 +272,8 @@ string path_of(const Expression *exp) {
     string object = member ? path_of(member->getObject()) : "";
     return object.empty() ? "" : object + "." + member->getMember();
 }
+
+namespace {
 
 // Somewhere that an operation reads or changes the state of a flow.
 struct Slot {
@@ -349,25 +376,9 @@ class FlowChecker {
 
     // ----- Contracts -----
 
-    template <class Visit> static void walk(const FlowOperation &operation, const Expression *exp, bool old, const Visit &visit) {
-        if (!exp) return;
-        visit(exp, old);
-        if (auto variable = dynamic_cast<const Variable *>(exp)) {
-            auto saved = operation.olds.find(variable->getVarName());
-            if (saved != operation.olds.end()) walk(operation, saved->second, true, visit);
-        }
-        if (auto member = dynamic_cast<const MemberAccess *>(exp)) walk(operation, member->getObject(), old, visit);
-        if (auto call = dynamic_cast<const CallFuncExp *>(exp)) for (auto arg : call->getArgs()) walk(operation, arg, old, visit);
-        if (auto call = dynamic_cast<const CallMethodExp *>(exp)) {
-            walk(operation, call->getObject(), old, visit);
-            for (auto arg : call->getArgs()) walk(operation, arg, old, visit);
-        }
-        for (auto child : exp->children()) walk(operation, child, old, visit);
-    }
-
     static bool mentions(const FlowOperation &operation, const Expression *exp, const Slot &slot, bool old, bool in_old) {
         bool found = false;
-        walk(operation, exp, old, [&](const Expression *e, bool is_old) { found = found || (is_old == in_old && path_of(e) == slot.path); });
+        operation.walk(exp, old, [&](const Expression *e, bool is_old) { found = found || (is_old == in_old && path_of(e) == slot.path); });
         return found;
     }
 
@@ -532,14 +543,10 @@ class FlowChecker {
     void check_operation(const FlowOperation &operation) {
         map<string, Slot> slots;
         auto self = operation.type ? operation.type->name : "";
-        auto variable = [&](const string &name) {
-            if (operation.method)
-                for (auto param : operation.method->signature->params) if (param->getId() == name) return param->getTypeInfo();
-            return TypeInfo();
-        };
+        auto variable = [&](const string &name) { return operation.type_of(name); };
         for (auto clauses : {&operation.requires_, &operation.ensures})
             for (auto clause : *clauses)
-                walk(operation, clause, false, [&](const Expression *exp, bool) {
+                operation.walk(clause, false, [&](const Expression *exp, bool) {
                     auto member = dynamic_cast<const MemberAccess *>(exp);
                     if (!member || path_of(exp).empty()) return;
                     string owner = clause_type_of(member->getObject(), self, fields, variable).type_name;

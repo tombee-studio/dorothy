@@ -1,0 +1,82 @@
+// The data of a shop: how many objects belong together, and what is unique.
+spec relation ShopData {
+    Customer 1 -> 0..* Order;
+    Order 1 -> 1..* OrderItem;
+    Order 1 -> 0..1 Payment;
+    Product 1 -> 0..* OrderItem;
+
+    invariant unique Customer.email in Shop.customers;
+}
+
+spec class Customer {
+    var email: string;
+    constructor(email: string) {}
+}
+
+spec class Product {
+    var price: int;
+    constructor(price: int) { ensures this.price == price; }
+    func changePrice(price: int) { ensures this.price == price; }
+}
+
+spec class OrderItem {
+    var product: Product;
+    var price: int; // when it was ordered; the price of the product can change
+    constructor(product: Product) { ensures this.price == product.price; }
+}
+
+spec class Order {
+    var customer: Customer;
+    var items: OrderItem[];
+    var payment: Payment?;
+
+    invariant this.items.length >= 1; // the array type alone allows no items
+
+    constructor(customer: Customer, product: Product) { ensures this.items.length == 1; }
+
+    func add(product: Product) { ensures this.items.length == old(this.items.length) + 1; }
+
+    // An order without items is not possible, so the first one stays.
+    func reduce() { ensures this.items.length == 1; }
+
+    func pay(payment: Payment) { requires this.payment == null; ensures this.payment == payment; }
+}
+
+spec class Payment {
+    var amount: int;
+    constructor(amount: int) {}
+}
+
+spec class Shop {
+    var customers: Customer[];
+    var products: Product[];
+
+    constructor() {}
+    func register(customer: Customer);
+    func sell(product: Product);
+    func discontinue(product: Product);
+}
+
+// Removing a product from the shop does not remove it from earlier orders.
+example "an order keeps a product that is no longer sold" {
+    let shop: Shop = Shop();
+    let pen: Product = Product(120);
+    shop.sell(pen);
+    let order: Order = Order(Customer("a@example.com"), pen);
+    shop.discontinue(pen);
+    pen.changePrice(150);
+    expect shop.products.length == 0;
+    let item: OrderItem = order.items[0];
+    expect item.product.price == 150;
+    expect item.price == 120;
+}
+
+example "an order is paid and changed" {
+    let pen: Product = Product(120);
+    let order: Order = Order(Customer("a@example.com"), pen);
+    order.add(pen);
+    order.reduce();
+    expect order.items.length == 1;
+    order.pay(Payment(120));
+    expect order.payment != null;
+}

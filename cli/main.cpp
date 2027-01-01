@@ -218,6 +218,7 @@ static const char kUsage[] =
   dorothy lint [--json] <file>              Report code that breaks the style rules
   dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart
   dorothy graph --flow <name> <file>        Print a flow as a Mermaid state diagram
+  dorothy graph --relation <name> <file>    Print a relation as a Mermaid ER diagram
 
 Options:
   -h, --help             Show this help
@@ -233,6 +234,7 @@ Options for graph:
   --focus <name>         Show only this type or function and its direct
                          neighbors; repeat it for more
   --flow <name>          Draw this 'spec flow' instead of the types and functions
+  --relation <name>      Draw this 'spec relation' instead
 )";
 
 static bool is_help(const string &arg) { return arg == "--help" || arg == "-h"; }
@@ -289,12 +291,18 @@ static int graph_command(int argc, char **argv) {
             if (i + 1 >= argc) return usage_error("--flow requires the name of a flow");
             if (!options.flow.empty()) return usage_error("--flow can only be used once");
             options.flow = argv[++i];
+        } else if (arg == "--relation") {
+            if (i + 1 >= argc) return usage_error("--relation requires the name of a relation");
+            if (!options.relation.empty()) return usage_error("--relation can only be used once");
+            options.relation = argv[++i];
         } else if (!take_input_file(argv[i], "graph", input_file)) {
             return 1;
         }
     }
     if (input_file == nullptr) return usage_error("graph requires a file");
     if (!options.flow.empty() && !options.focus.empty()) return usage_error("--flow and --focus cannot be used together");
+    if (!options.relation.empty() && !(options.flow.empty() && options.focus.empty()))
+        return usage_error("--relation cannot be used together with --flow or --focus");
     return run_graph(input_file, options, cout, cerr);
 }
 

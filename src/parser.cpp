@@ -119,6 +119,8 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
         } else if (at_word(tokens, "spec") && tokens[_pos + 1].type == Token::TK_ID && tokens[_pos + 1].id == "flow") {
             bool has_body;
             take_method(tokens, has_body); // already parsed
+        } else if (at_word(tokens, "spec") && tokens[_pos + 1].type == Token::TK_ID && tokens[_pos + 1].id == "relation") {
+            parse_relation(tokens);
         } else if (at_word(tokens, "spec") || at_word(tokens, "stereotype")) {
             take_spec(tokens);
         } else if (at_word(tokens, "example")) {
@@ -210,6 +212,7 @@ void Parser::reset() {
     _spec_tokens.clear();
     _specs.clear();
     _flows.clear();
+    _relations.clear();
     _spec_fields.clear();
     _warnings.clear();
     _settings = SettingsFinder();
@@ -245,14 +248,16 @@ void Parser::check_program() {
         parse_example(tokens);
     }
     SpecChecker checker(_specs, _functions, _warnings, _settings);
-    // A design can be compared with its flows before it is implemented.
-    auto flow_errors = check_flow_specs();
+    // A design can be compared with its flows and relations before it is implemented.
+    auto design_errors = check_flow_specs();
+    if (!_relations.empty())
+        for (auto &found : check_relations(_relations, _specs, spec_operations(), _warnings)) design_errors.push_back(found);
     try {
         checker.check_declarations(_require_spec);
     } catch (const SpecError &e) {
-        flow_errors.insert(flow_errors.end(), e.diagnostics.begin(), e.diagnostics.end());
+        design_errors.insert(design_errors.end(), e.diagnostics.begin(), e.diagnostics.end());
     }
-    if (!flow_errors.empty()) throw SpecError(flow_errors);
+    if (!design_errors.empty()) throw SpecError(design_errors);
     weave_contracts();
     auto checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());

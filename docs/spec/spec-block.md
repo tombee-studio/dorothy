@@ -1,6 +1,6 @@
 # spec 仕様書
 
-- 状態: 草案。9つの構文、プロジェクト設定による `stereotype` の必須化（5.5）、JSON 診断（8章）、`dorothy check`（9章）を実装済み
+- 状態: 草案。10の構文、プロジェクト設定による `stereotype` の必須化（5.5）、JSON 診断（8章）、`dorothy check`（9章）を実装済み
 - 対象: Dorothy 言語コア
 - 前提: [class・impl・trait 仕様書](class-impl-trait.md)
 
@@ -10,7 +10,7 @@
 
 人が `trait` と `spec` を承認し、AI または人が `class`、`struct`、`impl`、関数を書く、という分担を想定する。型のプロパティのうち、外部から参照されうるものだけを `spec` に書き、残りは実装に任せる。
 
-### 1.1 9つの構文
+### 1.1 10の構文
 
 | 構文 | 役割 | 検査 |
 |---|---|---|
@@ -23,6 +23,7 @@
 | `stereotype` | 静的な制約に名前を付けて再利用する | 静的 |
 | `example` | 具体例で動作を確かめる | テスト実行 |
 | `spec flow` | 業務フローの状態と、許可する遷移を定める。[spec flow 仕様書](spec-flow.md)を参照 | 静的 |
+| `spec relation` | 型の間の多重度と、重複しないプロパティを定める。[spec relation 仕様書](spec-relation.md)を参照 | 静的 |
 
 設計の説明や責務はコメントに書く。検査できないものは構文にしない。
 
@@ -100,7 +101,9 @@ impl Account {
 
 ```ebnf
 TopLevel       = ... | SpecType | SpecTrait | SpecImpl | SpecFunc
-               | Stereotype | Example | SpecFlow ;   (* SpecFlow は spec-flow.md *)
+               | Stereotype | Example
+               | SpecFlow       (* spec-flow.md *)
+               | SpecRelation ; (* spec-relation.md *)
 
 SpecType       = "spec" ( "class" | "struct" ) ID [ "as" ID ] "{" { TypeItem } "}" ;
 TypeItem       = Property | Uses | Writes | Exposes | Invariant
@@ -576,7 +579,7 @@ example "Player は位置を持つ" {
 | `example.no_expect` | `example` に `expect` がない |
 | `example.duplicate` | 同じファイルに同名の `example` がある |
 
-`flow.` で始まるコードは、[spec flow 仕様書](spec-flow.md)の7章に示す。
+`flow.` で始まるコードは [spec flow 仕様書](spec-flow.md)の7章に、`relation.` で始まるコードは [spec relation 仕様書](spec-relation.md)の8章に示す。
 
 `requires` の `spec impl` への記述のように、3章の文法が許さないものは構文エラーとする。
 
@@ -646,6 +649,7 @@ dorothy check <file> [--json]
 ```text
 dorothy graph <file> [--focus <名前>]...
 dorothy graph <file> --flow <名前>
+dorothy graph <file> --relation <名前>
 ```
 
 `spec` が許可している依存と書き込みを、Mermaid のフローチャートとして標準出力に書く。
@@ -663,6 +667,7 @@ dorothy graph <file> --flow <名前>
 - C 関数、`exposes only` に書いた trait、自分自身のフィールドへの書き込みは示さない。
 - `--focus` を付けると、その型や関数と、直接つながる相手だけを示す。何度でも書ける。
 - `--flow` を付けると、フローチャートの代わりに、その `spec flow` の状態遷移図を書く（[spec flow 仕様書](spec-flow.md)の6.2）。`--focus` と同時には使えない。
+- `--relation` を付けると、その `spec relation` の ER 図を書く（[spec relation 仕様書](spec-relation.md)の7.2）。`--focus`、`--flow` と同時には使えない。
 - 静的な検査は行わないので、未実装や違反があっても出力できる。構文エラーがある場合や、使う型の宣言も `spec` も読み込めない場合は出力できない。
 
 ## 10. 保証の範囲

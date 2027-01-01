@@ -128,6 +128,15 @@ int run_graph(const string &file, const GraphOptions &options, std::ostream &out
             err << "error: '" << options.flow << "' is not a flow" << std::endl;
             return 1;
         }
+        if (!options.relation.empty()) {
+            for (auto &relation : parser.getRelations()) {
+                if (relation.name != options.relation) continue;
+                print_relation(relation, specs, out);
+                return 0;
+            }
+            err << "error: '" << options.relation << "' is not a relation" << std::endl;
+            return 1;
+        }
         graph = build_graph(specs);
     } catch (const std::exception &e) {
         err << "error: " << e.what() << std::endl;
