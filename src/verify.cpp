@@ -1550,10 +1550,14 @@ class Verifier {
         if (!is_reference(v.base)) return n;
         return n == "0" ? "null" : "";
     }
+    // Whether this unit does not assume the invariants, so that what goes wrong
+    // may only do so in an object that never exists. confirm() assumes them.
+    bool without_invariants() const { return !exact && weak.count(unit); }
     // Why a counterexample on this path may not be real.
-    static void describe(Condition &c, const State &s) {
+    void describe(Condition &c, const State &s) const {
         c.vague = s.vague;
         c.doubt = s.doubt; // the path itself may be impossible
+        if (c.doubt.empty() && without_invariants()) c.doubt = "an invariant of " + unit_type + " may not hold when '" + unit + "' is called";
         c.replaced = &s.replaced_;
     }
     // What the answer `v` means where the facts are those of `s`. A prover only
@@ -1634,11 +1638,10 @@ class Verifier {
             for (auto &l : *list) {
                 if (!known.count(l)) collect(l, c.subject);
             }
+        describe(c, before);
         c.vague = failing.vague;
-        // What the clause itself assumed about an unknown value is no knowledge.
-        c.replaced = &before.replaced_;
-        c.doubt = before.doubt;
-        if (c.doubt.empty() && clause->getKind() == ContractSt::INVARIANT && weak.count(unit)) c.doubt = "it may not hold when '" + unit + "' is called";
+        // What the clause itself assumed about an unknown value is no knowledge, so `replaced` is of `before`.
+        if (before.doubt.empty() && clause->getKind() == ContractSt::INVARIANT && without_invariants()) c.doubt = "it may not hold when '" + unit + "' is called";
         const bool caller = clause->getKind() == ContractSt::REQUIRES;
         c.origin = {caller ? site : clause->location, clause->target, clause->clause};
         const string related = caller ? clause->location : clause->related;
@@ -1722,7 +1725,7 @@ class Verifier {
             c.against = failure;
             c.origin = risk.origin;
             describe(c, s);
-            const auto verdict = concluded(c, s, prover.prove(c));
+            const auto verdict = concluded(c, s, prover.prove(c), without_invariants() ? &doubted : nullptr);
             if (verdict.kind == Verdict::PROVED) continue;
             any = true;
             const bool certain = verdict.kind == Verdict::VIOLATED;
@@ -2132,7 +2135,7 @@ class Verifier {
     }
     // Whether the program certainly can get to this state.
     bool happens(const State &s, Model *model = nullptr) const {
-        if (!s.vague.empty() || !s.doubt.empty()) return false;
+        if (!s.vague.empty() || !s.doubt.empty() || without_invariants()) return false;
         auto c = condition(s);
         for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) c.subject.insert(term.first);
         const auto verdict = quick.prove(c);
@@ -2513,7 +2516,7 @@ class Verifier {
                 s.vars[p->getId()] = s.entry[p->getId()] = v;
             }
             States states{s};
-            if (!weak.count(name)) states = assuming(states, info.entry, s.vars, OWN_CLAUSE);
+            if (!without_invariants()) states = assuming(states, info.entry, s.vars, OWN_CLAUSE);
             states = assuming(states, info.requires_, s.vars, OWN_CLAUSE);
             // The values for `old`, which the body cannot change.
             States ready;
@@ -2632,8 +2635,9 @@ class Verifier {
         found.kept_invariants.insert(first.kept_invariants.begin(), first.kept_invariants.end());
     }
     // A clause may not hold on a path that the program may never take, such as
-    // after a loop that always returns. Follows the unit again, but only for a
-    // few iterations of each loop. What is found in this way is certain, even if
+    // after a loop that always returns, or only if an invariant does not hold.
+    // Follows the unit again, where the invariants hold, but only for a few
+    // iterations of each loop. What is found in this way is certain, even if
     // the unit is too complex to be followed to its end.
     void confirm(const string &name, const string &type, bool constructor, Outcome &first) {
         const auto before = weak;
@@ -2652,6 +2656,10 @@ class Verifier {
             first.warnings.erase(same, first.warnings.end());
             first.errors.push_back(d);
         }
+        if (!weak.count(name)) return;
+        for (auto &d : found.risks)
+            for (auto &open : first.risks)
+                if (d.code.find(".unproved") == string::npos && open.location == d.location && open.clause == d.clause) open = d;
     }
     // Integers were treated as if they had no limit. Follows the unit again,
     // where the result of a calculation that may wrap around is not known, and
@@ -2898,13 +2906,14 @@ class Verifier {
                 string callee;
                 if (fact->kind == CodeFact::USE_FUNCTION) callee = fact->name;
                 if (fact->kind == CodeFact::CALL_METHOD) callee = fact->type + "." + fact->name;
+                // An invariant may not hold in the middle of this unit.
+                if (fact->kind == CodeFact::CALL_METHOD && fact->on_this && fact->type == unit_type && in.contracts.count(callee) &&
+                    !in.contracts.at(callee).entry.empty()) weak.insert(callee);
                 if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) callee = fact->type + ".constructor";
                 auto contract = in.contracts.find(callee);
                 if (contract == in.contracts.end()) continue;
                 for (auto clause : contract->second.requires_) { keep(clause); relevant = true; }
             }
-        for (auto &contract : in.contracts)
-            if (unit_type == contract.second.self && !contract.second.entry.empty()) weak.insert(contract.first);
         if (!relevant) return;
         Diagnostic d;
         d.severity = "warning"; d.code = "contract.unproved"; d.target = name;

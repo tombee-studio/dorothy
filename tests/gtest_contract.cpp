@@ -321,6 +321,46 @@ TEST(PathTest, IsTakenForSure) {
           "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
 }
 
+// ===== Methods that are too complex to follow =====
+
+namespace {
+const string kLamp = "class Lamp { var on: int; constructor() { this.on = 0; } }\n"
+                     "spec class Lamp { var on: int; invariant this.on == 0 || this.on == 1; constructor() { ensures this.on == 0; }\n"
+                     "func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; } func again(); func busy(a: int[]) -> int; }";
+// `busy` has too many paths; `rest` is the end of it.
+string lamp(const string &again, const string &rest = "") {
+    string body;
+    for (int i = 0; i < 9; ++i) body += "if (a[" + std::to_string(i) + "] > 0) { n = n + a[" + std::to_string(i) + "]; } ";
+    return "impl Lamp { func set(on: int) { this.on = on; } func again() { " + again + " }\n"
+           "func busy(a: int[]) -> int { var n: int = 0; " + body + rest + " return n; } }";
+}
+}
+
+TEST(TooComplexTest, DoesNotChangeOtherMethods) {
+    const string result = verify(kLamp, lamp("this.set(this.on);"));
+    EXPECT_TRUE(contains(result, "'Lamp.busy' is too complex to follow")) << result;
+    EXPECT_FALSE(contains(result, "error[")) << result;
+    EXPECT_FALSE(contains(result, "on == 0 || on == 1")) << result;
+    found(kLamp, lamp("this.set(5);"), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5");
+    found(kLamp, lamp("this.set(this.on + 1);"), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2");
+}
+
+// An invariant may not hold where it calls a method.
+TEST(TooComplexTest, TheMethodsThatItCallsDoNotAssumeTheInvariants) {
+    const string rest = "this.on = 7; this.again(); this.on = 0;";
+    left_to_run_time(kLamp, lamp("this.set(this.on);", rest), "'on == 0 || on == 1' of Lamp.set will be checked when the program runs, because "
+                                                              "an invariant of Lamp may not hold when 'Lamp.again' is called");
+    found(kLamp, lamp("this.set(5);", rest), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5");
+    found(kLamp, lamp("this.set(this.on + 1);", rest), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2");
+    // Through another method, and on another object, where the invariants do hold.
+    string more = kLamp;
+    more.insert(more.find("func again();"), "func more(); ");
+    left_to_run_time(more, lamp("this.more();", rest) + " impl Lamp { func more() { this.set(this.on); } }",
+                     "an invariant of Lamp may not hold when 'Lamp.more' is called");
+    const string other = verify(kLamp, lamp("this.set(this.on);", "let l: Lamp = Lamp(); l.again();"));
+    EXPECT_FALSE(contains(other, "on == 0 || on == 1")) << other;
+}
+
 // ===== Products of values that are not constant =====
 
 namespace {
