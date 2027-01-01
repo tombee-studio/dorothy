@@ -1,8 +1,10 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include "../include/contract.hpp"
 #include "../include/cpu.hpp"
+#include "../include/vartype.hpp"
 
 void CPU::set(vector<Code>& codes) { _codes = codes; }
 
@@ -15,7 +17,23 @@ void CPU::run() {
     }
 }
 
-void CPU::add(int (*func)(int, int*)) { funcs.push_back(func); }
+void CPU::add(int (*func)(int, Cell*)) { funcs.push_back(func); }
+
+// The value of a cell that holds a real number.
+static double real(Cell bits) {
+    double value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static Cell cell(double value) {
+    Cell bits;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+// Integers wrap around when they overflow, like those of the LLVM backend.
+static uint64_t wrap(Cell value) { return (uint64_t)value; }
 
 // Ends the program like the checks of the LLVM backend do.
 void CPU::stop(const std::string& message) {
@@ -25,7 +43,7 @@ void CPU::stop(const std::string& message) {
 }
 
 void CPU::contract(Code code) {
-    int *sp = &reg[SP_INDEX];
+    Cell *sp = &reg[SP_INDEX];
     switch (code.op1) {
         case Code::LEAVE:
         case Code::ENTER:
@@ -46,9 +64,7 @@ void CPU::contract(Code code) {
                 } else if (piece.kind == ContractPiece::CALL_SITE) {
                     std::cerr << g_contracts.call_sites.at(_call_site);
                 } else if (piece.value->type == VarType::DOUBLE) {
-                    float number;
-                    memcpy(&number, &_memory[--value], sizeof(float));
-                    std::cerr << number;
+                    std::cerr << real(_memory[--value]);
                 } else {
                     std::cerr << _memory[--value];
                 }
@@ -60,13 +76,6 @@ void CPU::contract(Code code) {
     }
 }
 
-// The value of a register that holds a real number.
-static float real(int bits) {
-    float value;
-    memcpy(&value, &bits, sizeof(float));
-    return value;
-}
-
 void CPU::run(Code code) {
     switch (code.mnemonic) {
         case Code::PUSHI:
@@ -75,7 +84,7 @@ void CPU::run(Code code) {
             break;
         case Code::PUSHR:
             if (code.op1 < REG_SIZE) {
-                int value = reg[code.op1];
+                Cell value = reg[code.op1];
                 reg[SP_INDEX]--;
                 _memory[reg[SP_INDEX]] = value;
             } else {
@@ -93,18 +102,18 @@ void CPU::run(Code code) {
             }
             break;
         case Code::ADD:
-            reg[2] = reg[2] + reg[3];
+            reg[2] = wrap(reg[2]) + wrap(reg[3]);
             break;
         case Code::SUB:
-            reg[2] = reg[2] - reg[3];
+            reg[2] = wrap(reg[2]) - wrap(reg[3]);
             break;
         case Code::MUL:
-            reg[2] = reg[2] * reg[3];
+            reg[2] = wrap(reg[2]) * wrap(reg[3]);
             break;
         case Code::DIV:
             // The smallest integer divided by -1 is not an integer; it wraps around.
             if (reg[3] == 0) stop("ArithmeticException: division by zero");
-            else reg[2] = reg[3] == -1 ? (int)(0u - (unsigned)reg[2]) : reg[2] / reg[3];
+            else reg[2] = reg[3] == -1 ? (Cell)(0 - wrap(reg[2])) : reg[2] / reg[3];
             break;
         case Code::MOD:
             if (reg[3] == 0) stop("ArithmeticException: division by zero");
@@ -173,38 +182,21 @@ void CPU::run(Code code) {
         case Code::EXIT:
             _exit = true;
             break;
-        case Code::FADD: {
-            float a, b;
-            memcpy(&a, &reg[2], sizeof(float));
-            memcpy(&b, &reg[3], sizeof(float));
-            float r = a + b;
-            memcpy(&reg[2], &r, sizeof(float));
+        case Code::FADD:
+            reg[2] = cell(real(reg[2]) + real(reg[3]));
             break;
-        }
-        case Code::FSUB: {
-            float a, b;
-            memcpy(&a, &reg[2], sizeof(float));
-            memcpy(&b, &reg[3], sizeof(float));
-            float r = a - b;
-            memcpy(&reg[2], &r, sizeof(float));
+        case Code::FSUB:
+            reg[2] = cell(real(reg[2]) - real(reg[3]));
             break;
-        }
-        case Code::FMUL: {
-            float a, b;
-            memcpy(&a, &reg[2], sizeof(float));
-            memcpy(&b, &reg[3], sizeof(float));
-            float r = a * b;
-            memcpy(&reg[2], &r, sizeof(float));
+        case Code::FMUL:
+            reg[2] = cell(real(reg[2]) * real(reg[3]));
             break;
-        }
-        case Code::FDIV: {
-            float a, b;
-            memcpy(&a, &reg[2], sizeof(float));
-            memcpy(&b, &reg[3], sizeof(float));
-            float r = a / b;
-            memcpy(&reg[2], &r, sizeof(float));
+        case Code::FDIV:
+            reg[2] = cell(real(reg[2]) / real(reg[3]));
             break;
-        }
+        case Code::FMOD:
+            reg[2] = cell(std::fmod(real(reg[2]), real(reg[3])));
+            break;
         case Code::FEQ:
             reg[2] = real(reg[2]) == real(reg[3]);
             break;
@@ -223,14 +215,22 @@ void CPU::run(Code code) {
         case Code::FGE:
             reg[2] = real(reg[2]) >= real(reg[3]);
             break;
-        case Code::ITOF: {
-            float r = (float)reg[code.op1];
-            memcpy(&reg[code.op1], &r, sizeof(float));
+        case Code::ITOF:
+            reg[code.op1] = cell((VarType)code.op2 == VarType::FLOAT ? (float)reg[code.op1] : (double)reg[code.op1]);
+            break;
+        case Code::FTOI:
+            reg[code.op1] = (Cell)real(reg[code.op1]);
+            break;
+        case Code::NARROW: {
+            Cell &value = reg[code.op1];
+            switch ((VarType)code.op2) {
+                case VarType::CHAR:  value = (int8_t)value; break;
+                case VarType::INT:   value = (int32_t)value; break;
+                case VarType::FLOAT: value = cell((float)real(value)); break;
+                default: break;
+            }
             break;
         }
-        case Code::FTOI:
-            reg[code.op1] = (int)real(reg[code.op1]);
-            break;
         case Code::CHECK:
             if (reg[3] < 0 || reg[3] >= code.op1)
                 stop("IndexOutOfBoundsException: index " + std::to_string(reg[3]));

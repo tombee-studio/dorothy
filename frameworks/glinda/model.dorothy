@@ -56,14 +56,17 @@ class GlindaMaterial {
     var flat: int;
     // Colour 0..255 and how strongly it glows by itself (Ke relative to Kd).
     var r: double; var g: double; var b: double; var emission: double;
+    // Path of the image (map_Kd), or "". It is not opened here.
+    var image: string;
     constructor(name: string) {
-        this.name = name; this.flat = 0;
+        this.name = name; this.flat = 0; this.image = "";
         this.r = 200.0; this.g = 200.0; this.b = 200.0; this.emission = 0.0;
     }
 }
 
 // A list of coloured triangles.
-//   OBJ lines read: v, f, o, usemtl, mtllib. MTL lines read: newmtl, Kd, Ke.
+//   OBJ lines read: v, vt, f, o, usemtl, mtllib.
+//   MTL lines read: newmtl, Kd, Ke, map_Kd (a file name without options).
 //   Faces may have any number of corners, written v, v/vt, v//vn or v/vt/vn,
 //   with positive or negative indices. Triangles keep the order of the file.
 //   Materials whose name ends in _flat are not shaded.
@@ -74,7 +77,19 @@ class GlindaModel {
     var math: GlindaMath;
     // 13 doubles per triangle: xyz of three corners, r, g, b (0..255), emission.
     var faces: GlindaBuffer;
+    // Images of the materials in use, and the triangles that show one. These
+    // have 8 doubles each, in the order of `faces`: number of the triangle,
+    // number of the image, u and v of three corners. v = 0 is the bottom of the
+    // image. Only GlindaGpu shows images; the colour in `faces` does not change.
+    var images: Array<string>;
+    var imageFaces: GlindaBuffer;
     var points: GlindaBuffer;
+    // u and v of each `vt` line
+    var coords: GlindaBuffer;
+    // Number of the image of the current material, or -1
+    var image: int;
+    // 1 if a face with an image refers to a `vt` line that does not exist
+    var coordsMissing: int;
     var materials: Array<GlindaMaterial>; var current: int;
     // Each `o` line: its name and the number of its first triangle.
     var groupNames: Array<string>; var groupStarts: Array<int>;
@@ -91,6 +106,8 @@ class GlindaModel {
     constructor() {
         this.math = GlindaMath();
         this.faces = GlindaBuffer(); this.points = GlindaBuffer();
+        this.images = []; this.imageFaces = GlindaBuffer(); this.coords = GlindaBuffer();
+        this.image = -1; this.coordsMissing = 0;
         this.materials = [GlindaMaterial("")]; this.current = 0;
         this.groupNames = []; this.groupStarts = [];
         this.flipZ = 1; this.version = 0;
@@ -126,6 +143,9 @@ impl GlindaModel {
                 if (strncmp(line, "f ", 2) == 0) {
                     if (this.readFace() == 0) { ok = 0; }
                 } else {
+                    // v may be left out
+                    y = 0.0;
+                    if (sscanf(line, "vt %lf %lf", &x, &y) >= 1) { this.coords.push(x); this.coords.push(y); }
                     text = this.textAfter("o");
                     if (text != "") {
                         this.groupNames.push(text);
@@ -144,12 +164,15 @@ impl GlindaModel {
         }
         fclose(file);
         if (this.count() == 0) { ok = 0; }
+        if (this.coordsMissing) { printf("%s: faces that refer to a missing vt line show no image\n", path); }
         if (ok == 0) { printf("Could not read the model %s\n", path); }
         return ok;
     }
     func clear() {
         this.version = this.version + 1;
         this.faces.release(); this.points.release();
+        this.images = []; this.imageFaces.release(); this.coords.release();
+        this.image = -1; this.coordsMissing = 0;
         this.materials = [GlindaMaterial("")]; this.current = 0;
         this.groupNames = []; this.groupStarts = [];
     }
@@ -203,6 +226,8 @@ impl GlindaModel {
         while (fgets(line, 8192, file) != null) {
             name = this.textAfter("newmtl");
             if (name != "") { this.addMaterial(name); }
+            name = this.textAfter("map_Kd");
+            if (name != "") { this.setImage(this.folderOf(path) + name); }
             if (sscanf(line, " Kd %lf %lf %lf", &r, &g, &b) == 3) { this.setColor(r, g, b); }
             if (sscanf(line, " Ke %lf %lf %lf", &r, &g, &b) == 3) { this.setGlow(r, g, b); }
         }
@@ -229,15 +254,45 @@ impl GlindaModel {
         m.emission = 0.0;
         if (base > 0.0) { m.emission = (this.math.max(r, this.math.max(g, b)) * 255.0) / base; }
     }
+    func setImage(path: string) {
+        if (this.materials.length == 0) { return 0; }
+        var m: GlindaMaterial = this.materials[this.materials.length - 1];
+        m.image = path;
+    }
+    // The part of the path up to the last "/", or "".
+    func folderOf(path: string) -> string {
+        let slash: pointer = strrchr(path, 47);
+        let line: pointer = this.line;
+        if ((slash == null) || (line == null)) { return ""; }
+        strcpy(line, path);
+        memset(line + (strlen(path) - strlen(slash) + 1), 0, 1);
+        return "" + line;
+    }
     func useMaterial(name: string) -> int {
         var i: int = 1;
         while (i < this.materials.length) {
             let m: GlindaMaterial = this.materials[i];
-            if (m.name == name) { this.current = i; return 1; }
+            if (m.name == name) {
+                this.current = i;
+                this.image = this.imageNumber(m.image);
+                return 1;
+            }
             i = i + 1;
         }
         printf("Unknown material %s\n", name);
         return 0;
+    }
+
+    // The place of the path in `images`, where it is added if it is new.
+    func imageNumber(path: string) -> int {
+        var i: int = 0;
+        if (path == "") { return -1; }
+        while (i < this.images.length) {
+            if (this.images[i] == path) { return i; }
+            i = i + 1;
+        }
+        this.images.push(path);
+        return i;
     }
 
     func readFace() -> int {
@@ -245,19 +300,51 @@ impl GlindaModel {
         let total: int = this.points.length / 3;
         var token: pointer = pointer.null;
         var n: int = 0; var at: int = 0; var first: int = 0; var last: int = 0;
+        // The same for the texture coordinates
+        var coord: int = 0; var firstCoord: int = 0; var lastCoord: int = 0;
         if (line == null) { return 0; }
         token = strtok(line + 2, " \t\r\n");
         while (token != null) {
             at = atoi(token);
             if (at < 0) { at = total + at; } else { at = at - 1; }
             if ((at < 0) + (at >= total)) { printf("Face refers to a missing vertex\n"); return 0; }
-            if (n == 0) { first = at; }
-            if (n >= 2) { this.addFace(first * 3, last * 3, at * 3); }
-            last = at;
+            coord = this.coordOf(token);
+            if (n == 0) { first = at; firstCoord = coord; }
+            if (n >= 2) {
+                this.addImageFace(firstCoord, lastCoord, coord);
+                this.addFace(first * 3, last * 3, at * 3);
+            }
+            last = at; lastCoord = coord;
             n = n + 1;
             token = strtok(null, " \t\r\n");
         }
         return n >= 3;
+    }
+    // Number of the `vt` line in v/vt or v/vt/vn, or -1 if there is none.
+    func coordOf(corner: pointer) -> int {
+        let total: int = this.coords.length / 2;
+        var slash: pointer = pointer.null;
+        var at: int = 0;
+        if ((this.image < 0) || (corner == null)) { return -1; }
+        slash = strchr(corner, 47);
+        if (slash == null) { return -1; }
+        // 0 for v//vn
+        at = atoi(slash + 1);
+        if (at == 0) { return -1; }
+        if (at < 0) { at = total + at; } else { at = at - 1; }
+        if ((at < 0) + (at >= total)) { this.coordsMissing = 1; return -1; }
+        return at;
+    }
+    // Call it before addFace(). Without coordinates the triangle keeps its colour.
+    func addImageFace(a: int, b: int, c: int) {
+        if ((a < 0) + (b < 0) + (c < 0)) { return 0; }
+        this.imageFaces.push(this.count());
+        this.imageFaces.push(this.image);
+        this.addCoord(a); this.addCoord(b); this.addCoord(c);
+    }
+    func addCoord(at: int) {
+        this.imageFaces.push(this.coords.get(at * 2));
+        this.imageFaces.push(this.coords.get((at * 2) + 1));
     }
     func addFace(a: int, b: int, c: int) {
         if (this.current < 0 || this.current >= this.materials.length) { return 0; }

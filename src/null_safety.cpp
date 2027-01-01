@@ -574,8 +574,10 @@ class NullChecker {
                     stored(item, expr(item, f, &elem), elem, "array literal element");
                 }
             } else {
+                bool real = false;
                 for (auto item : a->getElements()) {
                     auto v = expr(item, f);
+                    real = real || is_float_type(v.type.base_type);
                     if (t.generic_args.empty()) t.generic_args.push_back(v.type);
                     if (v.type.base_type == VarType::STRUCT || t.generic_args[0].base_type == VarType::STRUCT)
                         stored(item, v, t.generic_args[0], "array literal element");
@@ -584,8 +586,11 @@ class NullChecker {
                         type_error("any.missing", "array elements have different types; declare the array type");
                     if (!v.nonnull || v.null_literal) t.generic_args[0].is_nullable = true;
                 }
+                if (!t.generic_args.empty() && is_number(t.generic_args[0].base_type))
+                    t.generic_args[0].base_type = real ? VarType::DOUBLE : VarType::LONG;
             }
             if (t.generic_args.empty()) t.generic_args.push_back(type(VarType::LONG));
+            const_cast<ArrayLiteralExp *>(a)->setElementType(t.generic_args[0]);
             return {t};
         }
         if (auto a = dynamic_cast<const ArrayIndex *>(e)) {
@@ -849,6 +854,11 @@ class NullChecker {
                     inferred[decl] = t;
                 }
                 compatible(v, t, "variable '" + decl->getId() + "'");
+                // An array declared without a type takes the type of its numbers.
+                if (t.base_type == VarType::ARRAY && t.generic_args.empty()) {
+                    auto element = v.type.get_element_type().base_type;
+                    t.generic_args = {type(is_number(element) ? element : VarType::LONG)};
+                }
                 copied(init->getInit(), v, "the value of variable '" + decl->getId() + "'");
                 nonnull = v.nonnull && !v.null_literal;
             } else if (auto array = dynamic_cast<InitializedDeclArrayVar *>(decl)) {

@@ -268,6 +268,78 @@ func main() -> int {
             0);
 }
 
+// Images are listed next to the triangles, which stay as they are without them.
+TEST(GlindaLibraryTest, ModelReadsTextureCoordinates) {
+  const std::string colors = "newmtl pic\nKd 1 1 1\nmap_Kd my pic.bmp \r\n"
+                             "newmtl same\nKd 0 1 0\nmap_Kd my pic.bmp\n"
+                             "newmtl plain\nKd 0 0 1\n"
+                             "newmtl unused\nmap_Kd unused.bmp\n";
+  write_file("glinda_uv.mtl", colors);
+  std::string dir = write_file(
+      "glinda_uv.obj",
+      "mtllib glinda_uv.mtl\n"
+      "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+      "vt 0 0\nvt 1 0 0\nvt 1 0.75\nvt 0.25\nvn 0 0 1\n"
+      "usemtl plain\nf 1/1 2/2 3/3\n"
+      "usemtl pic\nf 1/1 2/2 3/3 4/4\nf -4/-4/-1 -3/-3/-1 -2/-2/-1\n"
+      "f 1 2 3\nf 1//1 2//1 3//1\nf 1/1 2 3/3\n"
+      "usemtl same\nf 1/4/1 2/3/1 3/2/1\n");
+  // The same file without images
+  std::string plain = colors;
+  for (size_t at; (at = plain.find("map_Kd")) != std::string::npos;)
+    plain[at] = '#';
+  write_file("glinda_uv_plain.mtl", plain);
+  write_file("glinda_uv_plain.obj",
+             "mtllib glinda_uv_plain.mtl\n"
+             "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+             "usemtl plain\nf 1 2 3\nusemtl pic\nf 1 2 3 4\nf 1 2 3\n"
+             "f 1 2 3\nf 1 2 3\nf 1 2 3\nusemtl same\nf 1 2 3\n");
+  write_file("glinda_uv_lost.obj", "mtllib glinda_uv.mtl\n"
+                                   "v 0 0 0\nv 1 0 0\nv 1 1 0\nvt 0 0\n"
+                                   "usemtl pic\nf 1/1 2/2 3/-2\n");
+  ::testing::internal::CaptureStdout();
+  int code = run_dorothy(R"(
+import "frameworks/glinda/model.dorothy";
+// 0 if entry `at` is this triangle and image, with these corners
+func wrong(m: GlindaModel, at: int, face: int, u1: double, v1: double, u2: double, v2: double, u3: double, v3: double) -> int {
+    let t: GlindaBuffer = m.imageFaces; let i: int = at * 8;
+    return (t.get(i) != face) + (t.get(i + 1) != 0.0) + (t.get(i + 2) != u1) + (t.get(i + 3) != v1)
+        + (t.get(i + 4) != u2) + (t.get(i + 5) != v2) + (t.get(i + 6) != u3) + (t.get(i + 7) != v3);
+}
+func main() -> int {
+    let dir: string = ")" + dir + R"(";
+    let m: GlindaModel = GlindaModel(); let p: GlindaModel = GlindaModel();
+    var i: int = 0;
+    if (m.load(dir, "glinda_uv.obj") == 0) { return 1; }
+    if (m.count() != 8) { return 2; }
+    // One image, although two materials show it and another one is not used
+    if (m.images.length != 1) { return 3; }
+    if (m.images[0] != (dir + "my pic.bmp")) { return 4; }
+    if (m.imageFaces.length != 32) { return 5; }
+    if (wrong(m, 0, 1, 0.0, 0.0, 1.0, 0.0, 1.0, 0.75)) { return 6; }
+    if (wrong(m, 1, 2, 0.0, 0.0, 1.0, 0.75, 0.25, 0.0)) { return 7; }
+    if (wrong(m, 2, 3, 0.0, 0.0, 1.0, 0.0, 1.0, 0.75)) { return 8; }
+    if (wrong(m, 3, 7, 0.25, 0.0, 1.0, 0.75, 1.0, 0.0)) { return 9; }
+    if (p.load(dir, "glinda_uv_plain.obj") == 0) { return 10; }
+    if (p.images.length + p.imageFaces.length) { return 11; }
+    if (p.faces.length != m.faces.length) { return 12; }
+    while (i < m.faces.length) {
+        if (m.faces.get(i) != p.faces.get(i)) { return 13; }
+        i = i + 1;
+    }
+    // A missing vt line costs only the image, and load() drops the old ones.
+    if (m.load(dir, "glinda_uv_lost.obj") == 0) { return 14; }
+    if ((m.count() != 1) + (m.imageFaces.length != 0)) { return 15; }
+    return 0;
+}
+)");
+  std::string out = ::testing::internal::GetCapturedStdout();
+  EXPECT_EQ(code, 0) << out;
+  EXPECT_NE(out.find("glinda_uv_lost.obj: faces that refer to a missing vt"),
+            std::string::npos)
+      << out;
+}
+
 TEST(GlindaLibraryTest, RasterDepthAndLight) {
   std::string dir = write_file(
       "glinda_raster.obj", "mtllib glinda_raster.mtl\nusemtl near_flat\n"
@@ -706,6 +778,200 @@ impl Component for Hud {
     }
 }
 )");
+}
+
+// A BMP of 24 bits. Its quarters are red and green above, blue and white below.
+static std::string bmp(int width, int height) {
+  auto le = [](uint32_t v, int n) {
+    std::string s;
+    for (int i = 0; i < n; i++)
+      s += static_cast<char>((v >> (8 * i)) & 255);
+    return s;
+  };
+  std::string data;
+  // The lowest row comes first, and each one fills a multiple of 4 bytes.
+  for (int y = height - 1; y >= 0; y--) {
+    for (int x = 0; x < width; x++) {
+      bool left = x < width / 2, top = y < height / 2;
+      data += le(top ? (left ? 0xff0000 : 0x00ff00)
+                     : (left ? 0x0000ff : 0xffffff), 3);
+    }
+    data.append((4 - width * 3 % 4) % 4, '\0');
+  }
+  return "BM" + le(54 + data.size(), 4) + le(0, 4) + le(54, 4) + le(40, 4) +
+         le(width, 4) + le(height, 4) + le(1, 2) + le(24, 2) + le(0, 4) +
+         le(data.size(), 4) + le(2835, 4) + le(2835, 4) + le(0, 8) + data;
+}
+
+// Two squares side by side, seen from (0, 0, 0) with setLens(40, 0.1): one with
+// the image from x = 10 to 70, and a plain one from 90 to 150, both from y = 30
+// to 90. `image` is the face of the first one.
+static std::string write_picture(const std::string &name,
+                                 const std::string &image,
+                                 const std::string &file = "glinda_pic.bmp") {
+  write_file("glinda_pic.bmp", bmp(50, 38));
+  write_file(name + ".mtl", "newmtl pic_flat\nKd 1 1 1\nmap_Kd " + file +
+                                "\nnewmtl plain_flat\nKd 0.2 0.4 0.6\n"
+                                "newmtl half_flat\nKd 0.4 0.4 0.4\nmap_Kd " +
+                                file + "\n");
+  return write_file(
+      name + ".obj",
+      "mtllib " + name + ".mtl\n"
+      "v -1.75 -0.75 -1\nv -0.25 -0.75 -1\nv -0.25 0.75 -1\nv -1.75 0.75 -1\n"
+      "v 0.25 -0.75 -1\nv 1.75 -0.75 -1\nv 1.75 0.75 -1\nv 0.25 0.75 -1\n"
+      "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvt 2 0\nvt 2 1\nvn 0 0 1\n" +
+          image + "usemtl plain_flat\nf 5/1 6/2 7/3 8/4\n");
+}
+
+// at() gives a pixel of the picture as 0xRRGGBB, counted from the upper left.
+static const char *const kPixel = R"(
+func at(x: int, y: int) -> int {
+    var c: int = 0;
+    glReadPixels(x, 119 - y, 1, 1, 32993, 5121, &c);
+    return ((c % 16777216) + 16777216) % 16777216;
+}
+// 0 if the middles of the quarters have these colours and the plain square its own
+func wrong(a: int, b: int, c: int, d: int) -> int {
+    let bad: int = (at(25, 45) != a) + (at(55, 45) != b) + (at(25, 75) != c) + (at(55, 75) != d) + (at(120, 60) != 3368601);
+    if (bad) { printf("%06x %06x %06x %06x %06x\n", at(25, 45), at(55, 45), at(25, 75), at(55, 75), at(120, 60)); }
+    return bad + (glGetError() != 0);
+}
+)";
+
+TEST(GlindaLibraryTest, GpuShowsImagesTheRightWayUp) {
+  std::string dir =
+      write_picture("glinda_pic1", "usemtl pic_flat\nf 1/1 2/2 3/3 4/4\n");
+  write_picture("glinda_pic2",
+                "usemtl pic_flat\nf -8/-6/-1 -7/-5/-1 -6/-4/-1 -5/-3/-1\n");
+  // Twice from left to right, and darker by the colour of the material
+  write_picture("glinda_pic3", "usemtl pic_flat\nf 1/1 2/5 3/6 4/4\n");
+  write_picture("glinda_pic4", "usemtl half_flat\nf 1/1 2/2 3/3 4/4\n");
+  // The image starts with its right side: 90 degrees to the left
+  write_picture("glinda_pic5", "usemtl pic_flat\nf 1/4 2/1 3/2 4/3\n");
+  write_picture("glinda_pic6", "usemtl half_flat\nf 1//1 2//1 3//1 4//1\n");
+  EXPECT_GPU(R"(
+    let dir: string = ")" + dir + R"(";
+    gpu.setLens(40.0, 0.1); raster.setLens(40.0, 0.1);
+    if (model.load(dir, "glinda_pic1.obj") == 0) { return 1; }
+    if (gpu.loadImages(model) == 0) { return 2; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (wrong(16711680, 65280, 255, 16777215)) { return 3; }
+    // Only the front is left, which is the side that was seen
+    gpu.setCulling(1);
+    // v/vt/vn with negative numbers, and an image that is read when it is drawn
+    if (model.load(dir, "glinda_pic2.obj") == 0) { return 4; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (wrong(16711680, 65280, 255, 16777215)) { return 5; }
+    if (gpu.loadImages(model) == 0) { return 6; }
+    if (model.load(dir, "glinda_pic3.obj") == 0) { return 7; }
+    gpu.begin(); gpu.drawMesh(model);
+    if ((at(17, 45) != 16711680) + (at(32, 45) != 65280) + (at(47, 45) != 16711680) + (at(62, 45) != 65280)) { return 8; }
+    if (model.load(dir, "glinda_pic4.obj") == 0) { return 9; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (wrong(6684672, 26112, 102, 6710886)) { return 10; }
+    if (model.load(dir, "glinda_pic5.obj") == 0) { return 11; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (wrong(65280, 16777215, 16711680, 255)) { return 12; }
+    // No vt: the colour of the material, as GlindaRaster shows it
+    if (model.load(dir, "glinda_pic6.obj") == 0) { return 13; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 14; }
+    // So are models without images after one that has them
+    other.load(dir, "glinda_pic1.obj");
+    gpu.begin(); gpu.drawMesh(other);
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 15; }
+)",
+             kPixel);
+}
+
+TEST(GlindaLibraryTest, GpuNamesImagesItCannotRead) {
+  std::string dir =
+      write_picture("glinda_lost", "usemtl half_flat\nf 1/1 2/2 3/3 4/4\n",
+                    "no such.bmp");
+  write_file("glinda_not.bmp", "\x89PNG, not a BMP file");
+  write_picture("glinda_not", "usemtl half_flat\nf 1/1 2/2 3/3 4/4\n",
+                "glinda_not.bmp");
+  ::testing::internal::CaptureStdout();
+  int code = run_gpu(R"(
+    gpu.setLens(40.0, 0.1); raster.setLens(40.0, 0.1);
+    // The model itself can be read, for GlindaRaster
+    if (model.load(")" + dir + R"(", "glinda_lost.obj") == 0) { return 1; }
+    if (gpu.loadImages(model) != 0) { return 2; }
+    if (gpu.loadImages(model) != 0) { return 3; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 4; }
+    if (model.load(")" + dir + R"(", "glinda_not.obj") == 0) { return 5; }
+    if (gpu.loadImages(model) != 0) { return 6; }
+    gpu.close();
+    if (gpu.loadImages(model) != 0) { return 7; }
+)");
+  std::string out = ::testing::internal::GetCapturedStdout();
+  if (code == 77 && !getenv("CI"))
+    GTEST_SKIP() << "no OpenGL without a screen";
+  EXPECT_EQ(code, 0) << out;
+  std::string message = "Could not read the image " + dir + "no such.bmp: ";
+  size_t at = out.find(message);
+  EXPECT_NE(at, std::string::npos) << out;
+  // Once, not in every frame
+  EXPECT_EQ(out.find(message, at + 1), std::string::npos) << out;
+  EXPECT_NE(out.find("Could not read the image " + dir + "glinda_not.bmp: "),
+            std::string::npos)
+      << out;
+  EXPECT_NE(out.find("Images can be loaded after open()"), std::string::npos)
+      << out;
+}
+
+// SDL_Renderer has textures of its own, in the same window.
+TEST(GlindaLibraryTest, GpuKeepsImagesApartFrom2D) {
+  std::string dir =
+      write_picture("glinda_pic1", "usemtl pic_flat\nf 1/1 2/2 3/3 4/4\n");
+  EXPECT_GPU(R"(
+    let dir: string = ")" + dir + R"(";
+    let ren: pointer = gpu.overlay();
+    if (ren == pointer.null) { return 1; }
+    let view: View = View(ren);
+    let image: pointer = SDL_LoadBMP_RW(SDL_RWFromFile(dir + "glinda_pic.bmp", "rb"), 1);
+    if (image == null) { return 2; }
+    let sprite: pointer = SDL_CreateTextureFromSurface(ren, image);
+    var rect: int[4];
+    var i: int = 0;
+    rect[0] = 30; rect[1] = 100; rect[2] = 50; rect[3] = 16;
+    SDL_SetTextureColorMod(sprite, 128, 128, 128);
+    gpu.setLens(40.0, 0.1); gpu.setVsync(0);
+    model.load(dir, "glinda_pic1.obj");
+    while (i < 60) {
+        gpu.begin();
+        // 2D before and after the 3D picture, and images that are read in between
+        SDL_RenderCopy(ren, sprite, null, rect);
+        if ((i % 20) == 10) { gpu.release(model); }
+        gpu.drawMesh(model);
+        SDL_SetRenderDrawColor(ren, 200, 30, 40, 255);
+        SDL_RenderDrawLine(ren, 0, 2, 159, 2);
+        if (view.read() != 0) { return 3; }
+        if (i == 0) { view.keep(); }
+        if (view.changed()) { printf("frame %d changed\n", i); return 4; }
+        gpu.present();
+        i = i + 1;
+    }
+    if (view.at(25, 45) != 16711680) { return 5; }
+    if (view.at(55, 45) != 65280) { return 6; }
+    if (view.at(25, 75) != 255) { return 7; }
+    if (view.at(55, 75) != 16777215) { return 8; }
+    if (view.at(120, 60) != 3368601) { return 9; }
+    // The sprite: the same image, half as bright
+    if (view.at(40, 103) != 8388608) { return 10; }
+    if (view.at(70, 112) != 8421504) { return 11; }
+    if (view.at(80, 2) != 13114920) { return 12; }
+    // Textures go with the model
+    let texture: int = gpu.meshes[0].textures[0];
+    gpu.begin();
+    if (glIsTexture(texture) == 0) { return 13; }
+    gpu.release(model);
+    if (glIsTexture(texture) != 0) { return 14; }
+    if (glGetError() != 0) { return 15; }
+)",
+             kOverlayView);
 }
 
 TEST(GlindaLibraryTest, GpuReportsMissingOpenGL) {

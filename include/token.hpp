@@ -53,7 +53,7 @@ struct Token {
         KW_IMPL,
     } type;
 
-    int int_val;
+    long long int_val;
     double float_val;
     string id;
     // Where the token starts (1-based), or 0 when it is unknown. `file` is
@@ -69,7 +69,7 @@ struct Token {
         return file.empty() ? position : file + ":" + position;
     }
 
-    static Token make_int(int value) {
+    static Token make_int(long long value) {
         Token token;
         token.type = TK_INT;
         token.int_val = value;

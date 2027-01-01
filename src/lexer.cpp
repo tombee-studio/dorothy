@@ -131,7 +131,11 @@ bool Lexer::tokenize_int(const string &p, int* ppos) {
     if (p[start] < '0' || p[start] > '9') return false;
     while (p[*ppos] >= '0' && p[*ppos] <= '9') (*ppos)++;
     string str = p.substr(start, *ppos - start);
-    tokens.push_back(Token::make_int(stoi(str)));
+    try {
+        tokens.push_back(Token::make_int(stoll(str)));
+    } catch (const std::out_of_range &) {
+        throw LexerError(("integer literal does not fit in a long: " + str).c_str());
+    }
     return true;
 }
 

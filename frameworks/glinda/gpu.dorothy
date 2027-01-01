@@ -18,6 +18,11 @@
 //   text.draw(ren, 20, 20, "Hello", "body", 24, 255, 255, 255, 0);
 //   gpu.present();
 //
+// Materials with an image (map_Kd) show it, multiplied with their colour. The
+// images are BMP files. They are read when the model is first drawn, or before:
+//
+//   if (gpu.loadImages(model) == 0) { return 1; }
+//
 // A GlindaApp runs in this window after app.useWindow(gpu.window, gpu.overlay());
 // a component then calls begin() and drawMesh() in render(), and the app presents.
 import "stdio.h";
@@ -28,7 +33,7 @@ import "math.dorothy";
 import "model.dorothy";
 import "gpu.spec.dorothy";
 
-// A model that OpenGL keeps as a display list.
+// A model that OpenGL keeps as a display list and textures.
 class GlindaGpuMesh {
     var model: GlindaModel;
     // model.version when the list was made
@@ -36,8 +41,13 @@ class GlindaGpuMesh {
     var list: int;
     // The winding of the front of a face: GL_CW or GL_CCW
     var front: int;
+    // The texture of each of model.images, or 0 if the image could not be read
+    var textures: Array<int>;
+    // 1 if all of them could be read
+    var complete: int;
     constructor(model: GlindaModel) {
         this.model = model; this.version = -1; this.list = 0; this.front = 2305;
+        this.textures = []; this.complete = 1;
     }
 }
 
@@ -192,6 +202,21 @@ impl GlindaGpu {
         // GL_COLOR_BUFFER_BIT + GL_DEPTH_BUFFER_BIT
         glClear(16384 + 256);
     }
+    // Reads the images of the model and prepares it for drawing. Call it after
+    // open(). Returns 1, also for a model without images. Prints the name of each
+    // image that cannot be read and returns 0: the model can still be drawn, and
+    // shows its plain colour there. To try again, call release() before.
+    func loadImages(model: GlindaModel) -> int {
+        var mesh: GlindaGpuMesh? = null;
+        if (this.context == pointer.null) {
+            printf("Glinda: Images can be loaded after open()\n");
+            return 0;
+        }
+        this.useContext();
+        mesh = this.prepare(model);
+        if (mesh == null) { return 0; }
+        return mesh.complete == 1;
+    }
     // Draws the model where its file puts it.
     func drawMesh(model: GlindaModel) { this.drawMeshAt(model, 0.0, 0.0, 0.0, 0.0, 1.0); }
     // Scales the model, turns it around the y axis and moves its origin to
@@ -226,12 +251,18 @@ impl GlindaGpu {
     // Frees what OpenGL keeps for the model. Call it when the model is no longer
     // drawn, or when its `faces` were changed by hand; load() needs no call.
     func release(model: GlindaModel) {
-        var i: int = 0;
+        var i: int = 0; var at: int = 0; var texture: int = 0;
         while (i < this.meshes.length) {
             let mesh: GlindaGpuMesh = this.meshes[i];
             if (mesh.model == model) {
                 this.useContext();
                 if (mesh.list != 0) { glDeleteLists(mesh.list, 1); }
+                while (at < mesh.textures.length) {
+                    texture = mesh.textures[at];
+                    // 0 is ignored
+                    glDeleteTextures(1, &texture);
+                    at = at + 1;
+                }
                 this.meshes.remove(mesh);
                 return 0;
             }
@@ -283,32 +314,121 @@ impl GlindaGpu {
         // +z, which mirrors them unless the model has flipped its z as well.
         if (model.flipZ == 0) { mesh.front = 2304; }
         this.meshes.push(mesh);
+        this.readImages(mesh);
         // 4864: GL_COMPILE
         glNewList(mesh.list, 4864);
-        this.sendFaces(model);
+        this.sendFaces(mesh);
         glEndList();
         return mesh;
     }
+    func readImages(mesh: GlindaGpuMesh) {
+        let paths: Array<string> = mesh.model.images;
+        var texture: int = 0;
+        var i: int = 0;
+        while (i < paths.length) {
+            texture = this.readImage(paths[i]);
+            if (texture == 0) { mesh.complete = 0; }
+            mesh.textures.push(texture);
+            i = i + 1;
+        }
+    }
+    // Makes a texture of a BMP file. Prints the reason and returns 0 if it cannot.
+    func readImage(path: string) -> int {
+        let file: pointer = SDL_RWFromFile(path, "rb");
+        var image: pointer = pointer.null;
+        var pixels: pointer = pointer.null;
+        var texture: int = 0;
+        if (file != null) {
+            // 1: closes the file
+            let read: pointer = SDL_LoadBMP_RW(file, 1);
+            if (read != null) {
+                // 376840196: SDL_PIXELFORMAT_ABGR8888, which is R, G, B, A in memory
+                image = SDL_ConvertSurfaceFormat(read, 376840196, 0);
+                SDL_FreeSurface(read);
+            }
+        }
+        if (image == null) {
+            printf("Glinda: Could not read the image %s: %s\n", path, SDL_GetError());
+            return 0;
+        }
+        var w: int = 0; var h: int = 0; var stored: int = 0;
+        // Width, height and pixels of an SDL_Surface
+        memcpy(&w, image + 16, 4);
+        memcpy(&h, image + 20, 4);
+        memcpy(&pixels, image + 32, 8);
+        glGenTextures(1, &texture);
+        // 3553: GL_TEXTURE_2D
+        glBindTexture(3553, texture);
+        // Smaller copies for images that are far away: GL_GENERATE_MIPMAP, and
+        // GL_TEXTURE_MIN_FILTER = GL_LINEAR_MIPMAP_LINEAR
+        glTexParameteri(3553, 33169, 1);
+        glTexParameteri(3553, 10241, 9987);
+        // GL_RGB, as images are opaque, from GL_RGBA and GL_UNSIGNED_BYTE
+        glTexImage2D(3553, 0, 6407, w, h, 0, 6408, 5121, pixels);
+        SDL_FreeSurface(image);
+        // 4096: GL_TEXTURE_WIDTH, which is 0 if OpenGL refused the image
+        glGetTexLevelParameteriv(3553, 0, 4096, &stored);
+        if (stored != w) {
+            printf("Glinda: OpenGL cannot store the image %s (%d x %d)\n", path, w, h);
+            glDeleteTextures(1, &texture);
+            return 0;
+        }
+        return texture;
+    }
     // The 13 doubles of a triangle become one colour and three corners. The
-    // colour is the one GlindaRaster shows without a spotlight and haze.
-    func sendFaces(model: GlindaModel) {
+    // colour is the one GlindaRaster shows without a spotlight and haze. OpenGL
+    // multiplies it with the image.
+    func sendFaces(mesh: GlindaGpuMesh) {
+        let model: GlindaModel = mesh.model;
         let data: pointer = model.faces.data;
         let f: GlindaBuffer = model.faces;
         let end: int = model.count() * 13;
         var at: int = 0;
         var light: double = 0.0;
+        // The place in imageFaces, the texture in use and the one of this triangle
+        var next: int = 0; var bound: int = 0; var texture: int = 0;
         if (data == null) { return 0; }
         // 4: GL_TRIANGLES
         glBegin(4);
         while (at < end) {
+            texture = this.textureAt(mesh, next, at / 13);
+            if (texture != bound) { this.changeTexture(texture); bound = texture; }
             light = 1.0 + f.get(at + 12);
             glColor3d(this.channel(f.get(at + 9) * light), this.channel(f.get(at + 10) * light), this.channel(f.get(at + 11) * light));
-            glVertex3dv(data + (at * 8));
-            glVertex3dv(data + (at * 8) + 24);
-            glVertex3dv(data + (at * 8) + 48);
+            this.sendCorner(model, next + 2, data + (at * 8));
+            this.sendCorner(model, next + 4, data + (at * 8) + 24);
+            this.sendCorner(model, next + 6, data + (at * 8) + 48);
+            if (model.imageFaces.get(next) == (at / 13)) { next = next + 8; }
             at = at + 13;
         }
         glEnd();
+        // 3553: GL_TEXTURE_2D
+        glDisable(3553);
+    }
+    // The texture of a triangle, or 0. `next` is the place of the first entry of
+    // imageFaces that is not for a triangle before this one.
+    func textureAt(mesh: GlindaGpuMesh, next: int, face: int) -> int {
+        let images: GlindaBuffer = mesh.model.imageFaces;
+        var number: int = 0;
+        if (next >= images.length) { return 0; }
+        if (images.get(next) != face) { return 0; }
+        number = images.get(next + 1);
+        return mesh.textures[number];
+    }
+    // Between two triangles. 0 is no texture.
+    func changeTexture(texture: int) {
+        glEnd();
+        if (texture != 0) { glEnable(3553); } else { glDisable(3553); }
+        glBindTexture(3553, texture);
+        glBegin(4);
+    }
+    // `uv` is the place of the texture coordinates in imageFaces. They are missing
+    // in a model without images, and have no effect without a texture. SDL gives
+    // the top row of an image first, so v is counted from there.
+    func sendCorner(model: GlindaModel, uv: int, point: pointer) {
+        let images: GlindaBuffer = model.imageFaces;
+        if (uv < images.length) { glTexCoord2d(images.get(uv), 1.0 - images.get(uv + 1)); }
+        glVertex3dv(point);
     }
     // 0..255 becomes 0..1. Brighter colours are cut off.
     func channel(value: double) -> double { return this.math.floor(this.math.clamp(value, 0.0, 255.0)) / 255.0; }

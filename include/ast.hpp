@@ -207,9 +207,11 @@ protected:
   void clear(LLVMGenCtx &) const;
 
 public:
-  DeclArrayVar(string id, int num, VarType type = VarType::LONG,
+  DeclArrayVar(string id, long long num, VarType type = VarType::LONG,
                bool is_const = false)
-      : DeclVar(id, type, is_const), _num(num) {}
+      : DeclVar(id, type, is_const), _num((int)num) {
+    if (_num != num) throw CompileError(("array is too large: " + id).c_str());
+  }
   int getNum() const { return _num; }
 
   int getLength() const { return _num; }
@@ -224,7 +226,7 @@ class InitializedDeclArrayVar : public DeclArrayVar {
 
 public:
   const vector<Expression *> &getValues() const { return _values; }
-  InitializedDeclArrayVar(string id, int num, vector<Expression *> values,
+  InitializedDeclArrayVar(string id, long long num, vector<Expression *> values,
                           VarType type = VarType::LONG, bool is_const = false)
       : DeclArrayVar(id, num, type, is_const), _values(values) {}
 
@@ -449,6 +451,10 @@ public:
   virtual VarType compile_type(map<string, int> &) const {
     return VarType::LONG;
   }
+  // Returns the declared type of what this reads or writes, which tells its size
+  virtual VarType compile_declared_type(map<string, int> &vars) const {
+    return compile_type(vars);
+  }
   // Returns the variable name if this is a simple variable reference, else ""
   virtual const string &getVarName() const {
     static string empty;
@@ -497,6 +503,9 @@ public:
   }
   virtual VarType compile_type(map<string, int> &vars) const {
     return _leftside->compile_type(vars);
+  }
+  VarType compile_declared_type(map<string, int> &vars) const override {
+    return _leftside->compile_declared_type(vars);
   }
   void collect_strings(LLVMGenCtx &ctx) override;
   Expression *getLeftSide() const { return _leftside; }
@@ -829,11 +838,11 @@ public:
 };
 
 class IntExp : public Expression {
-  int _int_val;
+  long long _int_val;
 
 public:
-  explicit IntExp(int int_val) : _int_val(int_val) {}
-  int getValue() const { return _int_val; }
+  explicit IntExp(long long int_val) : _int_val(int_val) {}
+  long long getValue() const { return _int_val; }
 
   void print(ostream &, int tab) override;
   void compile(vector<Code> &, map<string, int> &, map<string, int> &,
@@ -894,12 +903,16 @@ public:
 
 class ArrayLiteralExp : public Expression {
   vector<Expression *> _elements;
+  TypeInfo _element_type{VarType::INFERRED, "", false, {}, ""};
 
 public:
   explicit ArrayLiteralExp(vector<Expression *> elements)
       : _elements(std::move(elements)) {}
 
   const vector<Expression *> &getElements() const { return _elements; }
+  // The type of the elements. Set by check_null_safety.
+  void setElementType(const TypeInfo &type) { _element_type = type; }
+  const TypeInfo &getElementType() const { return _element_type; }
 
   void print(ostream &, int tab) override;
   void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override;
@@ -936,6 +949,7 @@ public:
   VarType llvm_declared_type(LLVMGenCtx &ctx) const override;
   VarType llvm_etype(LLVMGenCtx &ctx) const override;
   VarType compile_type(map<string, int> &) const override;
+  VarType compile_declared_type(map<string, int> &) const override;
   void collect_strings(LLVMGenCtx &ctx) override;
   Expression *getPointer() const { return _pointer; }
   Expression *getIndex() const { return _index; }
@@ -994,6 +1008,7 @@ public:
   VarType llvm_declared_type(LLVMGenCtx &) const override { return _pointee.base_type; }
   VarType llvm_etype(LLVMGenCtx &) const override { return canonical_type(_pointee.base_type); }
   VarType compile_type(map<string, int> &) const override { return canonical_type(_pointee.base_type); }
+  VarType compile_declared_type(map<string, int> &) const override { return _pointee.base_type; }
   VarType static_type(const map<string, VarType> &, const map<string, VarType> &) const override {
     return _pointee.base_type;
   }
@@ -1025,6 +1040,7 @@ public:
   VarType llvm_etype(LLVMGenCtx &) const override;
   VarType llvm_declared_type(LLVMGenCtx &) const override;
   VarType compile_type(map<string, int> &) const override;
+  VarType compile_declared_type(map<string, int> &) const override;
   const string &getVarName() const override { return _id; }
   VarType static_type(const map<string, VarType> &var_types,
                       const map<string, VarType> &) const override {
@@ -1051,6 +1067,7 @@ public:
   VarType llvm_declared_type(LLVMGenCtx &) const override;
   VarType llvm_etype(LLVMGenCtx &) const override;
   VarType compile_type(map<string, int> &) const override;
+  VarType compile_declared_type(map<string, int> &) const override;
   VarType
   static_type(const map<string, VarType> &,
               const map<string, VarType> &func_ret_types) const override {
@@ -1122,6 +1139,7 @@ public:
   virtual VarType llvm_etype(LLVMGenCtx &) const;
   virtual VarType llvm_declared_type(LLVMGenCtx &) const;
   virtual VarType compile_type(map<string, int> &) const;
+  VarType compile_declared_type(map<string, int> &) const override;
   virtual const string &getVarName() const { return _object->getVarName(); }
   void collect_strings(LLVMGenCtx &ctx) override;
 };
@@ -1200,6 +1218,7 @@ public:
   virtual VarType llvm_etype(LLVMGenCtx &ctx) const;
   virtual VarType llvm_declared_type(LLVMGenCtx &ctx) const;
   VarType compile_type(map<string, int> &) const override;
+  VarType compile_declared_type(map<string, int> &) const override;
   void collect_strings(LLVMGenCtx &ctx) override;
 };
 

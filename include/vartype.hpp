@@ -55,6 +55,10 @@ inline bool is_float_type(VarType t) {
     return t == VarType::FLOAT || t == VarType::DOUBLE;
 }
 
+inline bool is_number(VarType t) {
+    return t == VarType::CHAR || t == VarType::INT || t == VarType::LONG || is_float_type(t);
+}
+
 inline bool is_string_type(VarType t) {
     return t == VarType::STRING;
 }

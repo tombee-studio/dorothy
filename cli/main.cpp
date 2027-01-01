@@ -30,22 +30,22 @@ using std::ifstream;
 using std::ofstream;
 using std::string;
 
-int print(int sp, int *_memory) {
+int print(int sp, Cell *_memory) {
     cout << _memory[sp];
     return 0;
 }
 
-int nl(int sp, int *_memory) {
+int nl(int sp, Cell *_memory) {
     cout << endl;
     return 0;
 }
 
-int put(int sp, int *_memory) {
+int put(int sp, Cell *_memory) {
     cout << static_cast<char>(_memory[sp]);
     return 0;
 }
 
-int input(int sp, int *_memory) {
+int input(int sp, Cell *_memory) {
     cin >> _memory[sp + 1];
     return 0;
 }
@@ -293,6 +293,11 @@ static int compile_unix(const string &ir_file, const string &out_file,
     }
     if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
     if (calls_opengl(content)) extra_libs += opengl_libs(target);
+    // `%` of real numbers becomes a call of fmod. Windows has it in the C library.
+#ifdef _WIN32
+    if (target != Target::NONE)
+#endif
+    extra_libs += " -lm";
 
     string cmd = find_llvm_clang() +
                  (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +

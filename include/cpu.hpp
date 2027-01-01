@@ -2,6 +2,7 @@
 #ifndef CPU_HPP_
 #define CPU_HPP_
 
+#include <cstdint>
 #include <iostream>
 #include <unordered_set>
 #include <vector>
@@ -19,12 +20,16 @@ using std::endl;
 #define BP_INDEX 0
 #define SP_INDEX 1
 
+// A register or a memory cell holds a number of any type: an integer, or the bits
+// of a double.
+typedef int64_t Cell;
+
 class CPU {
     bool _exit;
     int pc;
-    int reg[REG_SIZE];
-    vector<int> _memory;
-    vector<int (*)(int, int *)> funcs;
+    Cell reg[REG_SIZE];
+    vector<Cell> _memory;
+    vector<int (*)(int, Cell *)> funcs;
 
     vector<Code> _codes;
     unordered_set<int> _allocated;
@@ -43,7 +48,7 @@ class CPU {
     void run();
     int exe();
     void print(ostream &);
-    void add(int (*func)(int, int *));
+    void add(int (*func)(int, Cell *));
 
  private:
     void run(Code);

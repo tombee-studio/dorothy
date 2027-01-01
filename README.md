@@ -84,14 +84,14 @@ The exit code of the process is the return value of `main()`.
 
 ```sh
 dorothy --emit-llvm script.txt > out.ll
-clang -o program out.ll
+clang -o program out.ll -lm
 ./program
 ```
 
 Or run directly in a pipeline:
 
 ```sh
-dorothy --emit-llvm script.txt | clang -x ir - -o program
+dorothy --emit-llvm script.txt | clang -x ir - -o program -lm
 ./program
 ```
 
@@ -110,6 +110,7 @@ It needs the linker, C headers and libraries of that target (for `win`, `llc` an
 | :--- | :--- | :--- | :--- |
 | SDL2 | `-lmingw32 -lSDL2main -lSDL2` | `sdl2-config --libs` | `sdl2-config --libs` |
 | SDL2_ttf | `-lSDL2_ttf` | `-lSDL2_ttf` | `-lSDL2_ttf` |
+| The C math library (also for `%` of real numbers) | | `-lm` | `-lm` |
 | OpenGL | `-lopengl32` | `-lGL` | `-framework OpenGL` |
 
 OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
@@ -182,6 +183,14 @@ var pi = 3.14159;       // inferred as double
 
 A `char` is signed (-128 to 127) in a variable, in a fixed-size array (`char[n]`) and
 through a pointer. Indexing a `string` (`s[i]`) gives the byte as 0 to 255 instead.
+
+`%` also works with `float` and `double`. The result has the sign of the left side,
+as it does for integers: `-7.5 % 2` is `-1.5`.
+
+Expressions compute with `long` and `double`. A number is converted to the declared
+type when it is stored in a variable, field or array element, passed as an argument or
+returned: a real number loses its fraction, and an integer that is too large for the type
+wraps around. The VM and native programs give the same results.
 
 #### Raw pointers (`pointer`)
 
@@ -938,8 +947,33 @@ gpu.close();
 - The shading of a model is fixed when it is loaded, and turns with it.
 - `load()` may replace a model at any time. Call `gpu.release(model)` when a model is
   no longer needed; `close()` releases all of them.
-- It has no spotlight or haze; use `GlindaRaster` for these.
+- It has no spotlight or haze; use `GlindaRaster` for these. Images are shown only here.
 - When the program also imports `glinda.dorothy`, import `GL/gl.h` or `gpu.dorothy` before it.
+
+#### Images on Models
+
+Materials with an image (`map_Kd`) show it where the faces have texture coordinates
+(`vt`, written `v/vt` or `v/vt/vn`). `load()` reads the names; `GlindaGpu` reads the images
+when it first draws the model, or earlier with `loadImages`:
+
+```dorothy
+if (model.load("models/", "house.obj") == 0) { return 1; }
+if (gpu.open("Title") == 0) { return 1; }
+if (gpu.loadImages(model) == 0) { return 1; }   // prints the names it cannot read
+```
+
+- Images are BMP files, which SDL2 reads without another library. Convert PNG and JPEG files
+  first, for example with `magick brick.png brick.bmp`, and change the name in the MTL file.
+- A file name is relative to the folder of the MTL file and may contain spaces.
+- The image is multiplied with the colour (`Kd`), the shading and the glow (`Ke`) of the
+  material. Write `Kd 1 1 1` to show it as it is; without a `Kd` line it is a little darker.
+  It never gets brighter than in the file.
+- Images repeat outside 0 to 1. Faces without `vt`, materials without an image and images that
+  cannot be read show the plain colour. One model may mix all of them.
+- Not supported: options of `map_Kd` (`-s`, `-o` and so on; they are taken as part of the file
+  name, so `loadImages` fails), transparent images (alpha is ignored) and other maps such as
+  `map_Bump`.
+- `GlindaRaster` ignores images and shows the plain colour, as before.
 
 #### 2D and Text over 3D
 
