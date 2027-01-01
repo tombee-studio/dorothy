@@ -819,11 +819,14 @@ bool c_function_returns_real(const string& header_path, const string& name) {
 }
 
 CResult c_function_result(const vector<string>& header_paths, const string& name) {
-    if (is_runtime_c_function(name)) return CResult::OTHER;
+    static const std::set<string> addresses = {"malloc", "realloc", "strcpy", "strcat"};
+    if (is_runtime_c_function(name)) return addresses.count(name) ? CResult::ADDRESS : CResult::OTHER;
     for (auto& path : header_paths) {
         const auto& funcs = c_header_funcs(path, "");
         auto it = funcs.find(name);
-        if (it != funcs.end()) return is_real_llvm_type(it->second.ret_type) ? CResult::REAL : CResult::OTHER;
+        if (it == funcs.end()) continue;
+        const string& type = it->second.ret_type;
+        return is_real_llvm_type(type) ? CResult::REAL : type == "ptr" ? CResult::ADDRESS : CResult::OTHER;
     }
     return CResult::UNKNOWN;
 }

@@ -2047,7 +2047,7 @@ class Verifier {
                 const string tag = "it depends on the C function '" + x->getId() + "'";
                 forget_elements(r.first, tag); // it may have a pointer to one
                 const auto result = x == ignored ? CResult::OTHER : c_function_result(c_headers, x->getId());
-                out.push_back({r.first, unknown(result == CResult::REAL ? VarType::DOUBLE : result == CResult::OTHER ? VarType::LONG : VarType::INFERRED, "", true, tag)});
+                out.push_back({r.first, unknown(result == CResult::REAL ? VarType::DOUBLE : result == CResult::UNKNOWN ? VarType::INFERRED : VarType::LONG, "", true, tag)});
                 continue;
             }
             auto f = it->second;

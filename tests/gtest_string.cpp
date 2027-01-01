@@ -534,3 +534,122 @@ TEST(StringTest, LLVMStringsInUntrackedStorageStayAlive) {
         "}\n";
     EXPECT_EQ(run_llvm(src), 127);
 }
+
+// =======================================================
+// A string is joined and compared only with text (#306)
+// =======================================================
+
+static std::string compile_error(const std::string& source) {
+    clear_global_defs();
+    try {
+        Lexer lexer;
+        SnippetParser parser;
+        auto tokens = lexer.lex(source);
+        parser.parse(tokens);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+static const std::string kOperands =
+    "import \"stdlib.h\"; import \"string.h\"; trait Named { func name() -> int; } class Node { var x: int; constructor() { this.x = 1; } } "
+    "impl Named for Node { func name() -> int { return 1; } } struct Point { var x: int; } func half() -> double { return 0.5; } "
+    "func list() -> int[] { return [1]; } func length(s: string) -> long { return 1; } func take(n: int, d: double) -> int { return 0; }\n"
+    "func main() -> int { var s: string = \"abc\"; var t: string = \"b\"; var n: int = 5; var c: char = 65; var l: long = 7; var d: double = 1.5; var f: float = 2; "
+    "var xs: int[] = [1]; var ss: string[] = [\"a\"]; var ds: double[] = [1.5]; var a = Node(); var named: any Named = Node(); var p: Point = Point(x=1); "
+    "var numbers: int[3] = {1, 2, 3}; var q: pointer<int> = &n; var size: long = strlen(s); var i: int = 0;\n";
+
+static void expect_type_error(const std::string& statement, const std::string& message, const std::string& code = "operand.type") {
+    const std::string error = compile_error(kOperands + statement + "\nreturn 0; }");
+    EXPECT_EQ(error.compare(0, 2, "3:"), 0) << statement << "\n" << error;
+    EXPECT_NE(error.find("error[" + code + "]"), std::string::npos) << statement << "\n" << error;
+    EXPECT_NE(error.find(message), std::string::npos) << statement << "\n" << error;
+}
+
+TEST(StringOperandTest, OnlyTextCanBeAddedOrCompared) {
+    const std::vector<std::pair<std::string, std::string>> others = {
+        {"65", "an integer"}, {"n", "an integer"}, {"c", "an integer"}, {"l", "an integer"}, {"s[1]", "an integer"}, {"(n + 1)", "an integer"},
+        {"xs[0]", "an integer"}, {"a.x", "an integer"}, {"length(s)", "an integer"}, {"strlen(s)", "an integer"}, {"atoi(s)", "an integer"},
+        {"size", "an integer"}, {"(size + 1)", "an integer"}, {"d", "a real number"}, {"f", "a real number"}, {"1.5", "a real number"},
+        {"half()", "a real number"}, {"atof(s)", "a real number"}, {"q", "a pointer to something other than 'char'"},
+        {"numbers", "a pointer to something other than 'char'"}};
+    for (auto& other : others) {
+        expect_type_error("t = s + " + other.first + ";", other.second + " cannot be added to a string");
+        expect_type_error("t = " + other.first + " + s;", other.second + " cannot be added to a string");
+        for (const std::string op : {"==", "!=", "<", "<=", ">", ">="}) {
+            expect_type_error("if (s " + op + " " + other.first + ") { }", other.second + " cannot be compared with a string");
+            expect_type_error("n = " + other.first + " " + op + " \"a\";", other.second + " cannot be compared with a string");
+        }
+    }
+    for (const std::string other : {"xs", "ss", "list()", "a", "named"}) {
+        expect_type_error("t = s + " + other + ";", "cannot be used in arithmetic");
+        expect_type_error("if (s == " + other + ") { }", "cannot be compared with a string");
+        expect_type_error("while (" + other + " < s) { }", "cannot be compared with a string");
+    }
+    expect_type_error("t = s + p;", "struct Point cannot be used as an operand", "struct.type");
+    expect_type_error("if (p == s) { }", "struct Point cannot be used as an operand", "struct.type");
+}
+
+TEST(StringOperandTest, TheErrorTellsWhatToWrite) {
+    expect_type_error("t = t + s[1];", "write the character to a 'char[2]', with a 0 after it, and add that to a string, as in '\"\" + buffer'");
+    expect_type_error("t = t + n;", "write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '\"\" + buffer'");
+    expect_type_error("if (s == 65) { }", "use an index, such as 's[0]'");
+    expect_type_error("t = t + l;", "declare it as 'pointer<char>'");
+    EXPECT_EQ(compile_error(kOperands + "t = t + 65;\nreturn 0; }").find("pointer<char>"), std::string::npos);
+    for (const std::string use : {"t = getenv(\"A\");", "var b: char[2] = \"b\"; t = b;", "var u: string = getenv(\"A\");"})
+        EXPECT_NE(compile_error(kOperands + use + "\nreturn 0; }").find("write '\"\" + buffer'"), std::string::npos) << use;
+    EXPECT_NE(compile_error(kOperands + "t = s[1];\nreturn 0; }").find("write the character to a 'char[2]'"), std::string::npos);
+}
+
+TEST(StringOperandTest, OtherArithmeticIsAnError) {
+    for (const std::string value : {"s - 1", "1 - s", "s - t", "s * 2", "s / n", "s % 2", "-s", "s - 1.5", "s - getenv(\"A\")"})
+        expect_type_error("l = " + value + ";", "a string cannot be used in arithmetic");
+}
+
+TEST(StringOperandTest, AStringIsNotANumber) {
+    for (const std::string use : {"n = s;", "c = s;", "d = s;", "f = s;", "var m: int = s;", "var m: double = s;", "a.x = s;", "p.x = s;", "p = Point(x=s);",
+                                  "xs[0] = s;", "ds[0] = s;", "xs.push(s);", "xs = [s];", "numbers[0] = s;", "var m: char[2] = {s, 0};", "*q = s;", "s[0] = t;",
+                                  "take(s, 1);", "take(1, s);", "return s;", "xs.remove(s);", "ds.remove(s);"})
+        expect_type_error(use, "a string cannot be used as ");
+    for (const std::string use : {"n = a;", "d = a;", "xs[0] = a;", "take(a, 1);", "return named;"}) expect_type_error(use, ", which is a number");
+    // A `long` can keep the address of a string.
+    EXPECT_EQ(compile_error(kOperands + "l = s;\nreturn 0; }"), "");
+    for (const std::string use : {"ss.remove(5);", "ss.remove(s[0]);", "ss.remove(1.5);", "ss.remove(xs);", "ss[0] = 5;", "ss.push(5);", "t = 5;"})
+        EXPECT_EQ(compile_error(kOperands + use + "\nreturn 0; }").compare(0, 2, "3:"), 0) << use;
+}
+
+TEST(StringOperandTest, AStringIsNotACondition) {
+    for (const std::string use : {"if (s) { }", "while (s) { }", "for (i = 0; s; i = i + 1) { }", "if (s + t) { }", "if (\"\") { }"})
+        expect_type_error(use, "a string cannot be used as a condition; compare it, as in 's != \"\"' or 's != null'");
+}
+
+TEST(StringOperandTest, TheStepOfALoopHasThePositionOfTheLoop) {
+    expect_type_error("for (i = 0; i < 2; t = t + i) {\ni = i + 1;\n}", "an integer cannot be added to a string");
+}
+
+TEST(StringOperandTest, ARealNumberIsNotComparedWithNull) {
+    for (const std::string use : {"if (d == null) { }", "if (null != f) { }", "if (atof(s) == null) { }"})
+        expect_type_error(use, "a real number cannot be compared with null");
+}
+
+TEST(StringOperandTest, TextFromCIsAccepted) {
+    EXPECT_EQ(run_llvm(
+        "import \"stdlib.h\"; import \"string.h\"; class Keep { var at: pointer; constructor() { this.at = null; } } "
+        "func join(a: string?, b: pointer<char>) -> string { if (a == null || b == null) { return \"\"; } return a + b; }\n"
+        "func main() -> int {\n"
+        "  var b: char[4] = \"xyz\"; var s: string = \"\" + b; if (s != \"xyz\" || s != b || b != s) { return 1; }\n"
+        "  let first: pointer<char> = &b[1]; s = \"a\" + first + b; if (s != \"ayzxyz\") { return 2; }\n"
+        "  s = \"\" + strstr(\"hello\", \"l\"); if (s != \"llo\" || s != strstr(\"hello\", \"l\") || s > strstr(\"hello\", \"lo\")) { return 3; }\n"
+        "  s = \"\" + (strstr(\"hello\", \"l\") + 1); if (s != \"lo\") { return 4; }\n"
+        "  let found = strstr(\"hello\", \"e\"); if (\"\" + found != \"ello\") { return 5; }\n"
+        "  var made: long = calloc(4, 1); made[0] = 65; made[1] = s[0]; s = \"\" + made; free(made); if (s != \"Al\") { return 6; }\n"
+        "  var late: long = 0; if (late == 0) { late = strstr(\"hello\", \"h\"); } if (\"\" + late != \"hello\") { return 7; }\n"
+        "  var i: int = 0; var at: long = strstr(\"ab\", \"a\"); s = \"\"; while (i < 2) { s = s + at; at = at + 1; i = i + 1; } if (s != \"abb\") { return 8; }\n"
+        "  var k = Keep(); k.at = strstr(\"hello\", \"o\"); let kept = k.at; if (kept == null) { return 9; } if (\"\" + kept != \"o\") { return 10; }\n"
+        "  if (i == 2) { let inner: string = \"in\"; } s = \"b\" + inner; if (s != \"bin\" || inner == \"x\") { return 11; }\n"
+        "  let none: string? = null; if (none != null || s == null || null == s) { return 12; }\n"
+        "  if (join(\"a\", b) != \"axyz\" || join(null, b) != \"\") { return 13; }\n"
+        "  let names: string?[] = [\"a\", null, \"b\"]; names.remove(\"b\"); names.remove(null); if (names.length != 1) { return 14; }\n"
+        "  return 42; }"), 42);
+}
