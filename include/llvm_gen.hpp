@@ -51,7 +51,7 @@ struct LLVMGenCtx {
     // struct param/return support
     std::map<std::string, std::vector<ParamInfo>> func_param_info;
     std::map<std::string, std::string> func_return_struct;  // func -> return struct name
-    std::set<std::string> func_return_class;               // func -> returns class
+    std::map<std::string, TypeInfo> func_return_class;     // func -> class or `any Trait` it returns
     std::vector<std::string> sret_field_ptrs;  // ptr regs for sret params
     std::string current_ret_struct;            // struct name if current func returns struct
     std::vector<std::string> struct_result;    // where the next method call writes the struct it returns

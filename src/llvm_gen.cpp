@@ -1335,6 +1335,8 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         if (it != ctx.func_return_array.end()) return it->second;
         auto structure = ctx.func_return_struct.find(call->getId());
         if (structure != ctx.func_return_struct.end()) return make_type(VarType::STRUCT, structure->second);
+        auto object = ctx.func_return_class.find(call->getId());
+        if (object != ctx.func_return_class.end()) return object->second;
     }
     if (auto init = dynamic_cast<const ClassInit *>(expr)) return make_type(VarType::CLASS, init->getClassName());
     if (auto cast = dynamic_cast<const AsExp *>(expr)) {
@@ -3097,7 +3099,7 @@ void Function::llvm_pre_register(LLVMGenCtx& ctx) {
     if (_ret_type == VarType::STRUCT && !_ret_struct_name.empty())
         ctx.func_return_struct[_id] = _ret_struct_name;
     if (_ret_type == VarType::CLASS)
-        ctx.func_return_class.insert(_id);
+        ctx.func_return_class[_id] = {VarType::CLASS, _ret_struct_name, _is_ret_nullable, {}};
     if (_ret_type == VarType::POINTER)
         ctx.func_return_pointer.insert(_id);
     if (_ret_type == VarType::STRING && !isImport())
