@@ -983,6 +983,7 @@ class Variable : public Expression {
   string _id;
 
 public:
+  string location; // "file:line:column", or ""
   explicit Variable(string id) : _id(id) {}
 
   void print(ostream &, int tab) override;

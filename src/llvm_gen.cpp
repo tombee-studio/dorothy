@@ -2975,6 +2975,13 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     ctx.out << "}\n\n";
 }
 
+// The functions that the parts of the runtime declare.
+bool is_runtime_c_function(const string& name) {
+    static const std::set<string> names = {"malloc", "realloc", "free", "strlen", "strcpy",
+                                           "strcat", "strcmp", "puts", "printf", "exit"};
+    return names.count(name) > 0;
+}
+
 // ===== ImportCHeader =====
 
 void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {

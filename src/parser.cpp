@@ -258,8 +258,11 @@ void Parser::check_program() {
         design_errors.insert(design_errors.end(), e.diagnostics.begin(), e.diagnostics.end());
     }
     if (!design_errors.empty()) throw SpecError(design_errors);
-    weave_contracts();
     auto checked = _functions;
+    checked.insert(checked.end(), _examples.begin(), _examples.end());
+    check_names(checked);
+    weave_contracts();
+    checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     CodeRecord record;
     check_null_safety(checked, _specs.empty() ? nullptr : &record);
@@ -1807,7 +1810,9 @@ Expression *Parser::parse_term(vector<Token> &tokens) {
     if ((exp = parse_integer(tokens))) return exp;
     if (consume(tokens, Token::KW_THIS).type != Token::NONE) return new ThisExpr();
     if ((token = consume(tokens, Token::TK_ID)).type != Token::NONE) {
-        return new Variable(token.id);
+        auto variable = new Variable(token.id);
+        variable->location = token.location();
+        return variable;
     }
     if (tokens[_pos].type == (Token::Type)'(') {
         const Token open = tokens[_pos++];
