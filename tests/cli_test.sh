@@ -252,11 +252,12 @@ if command -v clang >/dev/null 2>&1; then
     expect 0 '{"code":"contract.summary","severity":"info",' '' check --json "$tmp/example.dorothy"
     expect 0 '{"code":"contract.summary","severity":"info",' '' check "$tmp/example.dorothy" --json
     # Functions of the program with the names of C functions. The contract checks use write and snprintf.
-    echo 'spec func abs(n: int) -> int; spec func write(n: int) -> int { ensures result * result < 100; }' >"$tmp/same.spec.dorothy"
-    echo 'import "stdlib.h"; import "same.spec.dorothy"; func abs(n: int) -> int { return n; } func write(n: int) -> int { return n; } example "one" { expect abs(-3) == -3; expect write(3) == 3; }' >"$tmp/same.dorothy"
+    # The contract is about the result of a C function, so it stays open with and without Z3.
+    echo 'spec func abs(n: int) -> int; spec func write(n: int) -> long { ensures result < 10; }' >"$tmp/same.spec.dorothy"
+    echo 'import "stdlib.h"; import "same.spec.dorothy"; func abs(n: int) -> int { return n; } func write(n: int) -> long { return labs(n); } example "one" { expect abs(-3) == -3; expect write(3) == 3; }' >"$tmp/same.dorothy"
     echo 'import "same.dorothy"; example "two" { expect write(10) == 10; }' >"$tmp/broken.dorothy"
     expect 0 'contract.unproved' '1 of 1 example passed' check "$tmp/same.dorothy"
-    expect 1 "'result * result < 100' of write does not hold" '1 error' check "$tmp/broken.dorothy"
+    expect 1 "'result < 10' of write does not hold" '1 error' check "$tmp/broken.dorothy"
 else
     echo 'clang not found: skipped dorothy check'
 fi
