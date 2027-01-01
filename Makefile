@@ -28,6 +28,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/typechecker.cpp -o obj/typechecker.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/names.cpp -o obj/names.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/syntax_dump.cpp -o obj/syntax_dump.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/diagnostic.cpp -o obj/diagnostic.o
@@ -77,6 +78,7 @@ test: | obj dist
 		./dist/test_runner
 		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
 		sh tests/cli_test.sh dist/dorothy
+		sh tests/compare_test.sh dist/dorothy
 
 # Only the part that runs Z3. Unlike the other tests, these also run on Windows.
 test-z3: | dist
@@ -92,6 +94,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
 		g++ -c --std=c++17 src/names.cpp -o obj/names.o
+		g++ -c --std=c++17 src/syntax_dump.cpp -o obj/syntax_dump.o
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o

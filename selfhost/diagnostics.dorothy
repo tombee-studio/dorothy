@@ -1,0 +1,99 @@
+// Errors and warnings with a position, for the compiler written in Dorothy. These replace the
+// exceptions of the C++ version: see chapter 5.2 of docs/spec/selfhost.md.
+//
+//     let errors: Diagnostics = Diagnostics();  // one object for all parts of the compiler
+//     errors.fail(locationOf("a.dorothy", 3, 7), "", "expected ';'");
+//     return 0;
+//
+// fail() ends the program, but the compiler does not know that, so a return has to follow.
+// To find more than one error, use add(), and failIfAny() where the C++ version throws.
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "unistd.h";
+import "text.dorothy";
+import "diagnostics.spec.dorothy";
+
+class Diagnostic {
+    var severity: string; // "error", "warning" or "unimplemented"
+    var location: string; // from locationOf()
+    var code: string;     // such as "undefined.function", or "" for an error that has none
+    var message: string;
+
+    constructor(severity: string, location: string, code: string, message: string) {
+        this.severity = severity; this.location = location; this.code = code; this.message = message;
+    }
+}
+
+impl Diagnostic {
+    // "a.dorothy:3:7: error[undefined.function]: ...", or "a.dorothy:3:7: ..." without a code.
+    func text() -> string {
+        var text: string = this.message;
+        if (this.severity == "unimplemented") {
+            text = "unimplemented: " + text;
+        } else if (this.code != "") {
+            text = this.severity + "[" + this.code + "]: " + text;
+        }
+        if (this.location == "") { return text; }
+        return this.location + ": " + text;
+    }
+}
+
+class Diagnostics {
+    var found: Array<Diagnostic>;
+
+    constructor() { this.found = []; }
+}
+
+impl Diagnostics {
+    func add(severity: string, location: string, code: string, message: string) {
+        this.found.push(Diagnostic(severity, location, code, message));
+    }
+    // One line for each diagnostic, without a line break at the end.
+    func text() -> string {
+        var text: string = "";
+        var i: int = 0;
+        while (i < this.found.length) {
+            if (i > 0) { text = text + "\n"; }
+            text = text + this.found[i].text();
+            i = i + 1;
+        }
+        return text;
+    }
+    // Shows only this error and ends the program.
+    func fail(location: string, code: string, message: string) {
+        this.stop(Diagnostic("error", location, code, message).text());
+    }
+    // Shows everything that was added and ends the program, if there is something. Warnings
+    // do not end the program, so keep them in another object.
+    func failIfAny() {
+        if (this.found.length > 0) { this.stop(this.text()); }
+    }
+
+    // --- Internal ---
+
+    func stop(text: string) {
+        printError("error: " + text + "\n");
+        exit(1);
+    }
+}
+
+// "file:line:column", or "line:column" without a file. "" if the line is 0, which means unknown.
+func locationOf(file: string, line: int, column: int) -> string {
+    if (line == 0) { return ""; }
+    let position: string = fromLong(line) + ":" + fromLong(column);
+    if (file == "") { return position; }
+    return file + ":" + position;
+}
+
+// Writes to stderr, after everything that was printed to stdout before.
+func printError(text: string) {
+    let size: long = strlen(text);
+    var done: long = 0;
+    var count: long = 1;
+    fflush(null);
+    while (done < size && count > 0) {
+        count = write(2, rest(text, done), size - done);
+        done = done + count;
+    }
+}

@@ -1,0 +1,54 @@
+// The design of the functions for strings. See #307.
+
+spec func substr(text: string, at: long, count: long) -> string { requires at >= 0; }
+spec func rest(text: string, at: long) -> string { requires at >= 0; }
+spec func trim(text: string) -> string;
+
+spec func find(text: string, part: string, from: long) -> long {
+    requires from >= 0;
+    ensures result >= -1;
+}
+spec func findLast(text: string, part: string) -> long { ensures result >= -1; }
+spec func hasAt(text: string, at: long, part: string) -> int {
+    requires at >= 0;
+    ensures result == 0 || result == 1;
+}
+spec func startsWith(text: string, start: string) -> int { ensures result == 0 || result == 1; }
+spec func endsWith(text: string, end: string) -> int { ensures result == 0 || result == 1; }
+
+spec func fromByte(byte: int) -> string;
+spec func fromLong(value: long) -> string;
+spec func fromDouble(value: double) -> string;
+
+spec struct LongResult { var value: long; var error: int; uses only none; }
+spec struct DoubleResult { var value: double; var error: int; uses only none; }
+spec func notNumber() -> int;
+spec func outOfRange() -> int;
+spec func toLong(text: string) -> LongResult;
+spec func toDouble(text: string) -> DoubleResult;
+
+spec func outOfMemory();
+
+example "a part of a text stops at the end of the text" {
+    expect substr("hello", 1, 3) == "ell";
+    expect substr("hello", 3, 9) == "lo";
+    expect substr("hello", 5, 1) == "";
+    expect rest("hello", 2) == "llo";
+}
+example "a search can start in the middle" {
+    expect find("a.b.c", ".", 0) == 1;
+    expect find("a.b.c", ".", 2) == 3;
+    expect find("a.b.c", ".", 4) == -1;
+    expect findLast("a.b.c", ".") == 3;
+    expect findLast("abc", ".") == -1;
+}
+example "a file name has an ending" {
+    expect endsWith("main.dorothy", ".dorothy");
+    expect endsWith("dorothy", ".dorothy") == 0;
+    expect startsWith("./main", "./");
+}
+example "numbers become text and back" {
+    let number: LongResult = toLong(fromLong(-12));
+    expect number.value == -12;
+    expect number.error == 0;
+}

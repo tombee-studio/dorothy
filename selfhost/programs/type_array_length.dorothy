@@ -1,0 +1,4 @@
+func main() -> int {
+    var a: int[2] = {1, 2, 3};
+    return 0;
+}

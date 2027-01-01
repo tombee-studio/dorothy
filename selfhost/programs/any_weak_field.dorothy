@@ -1,0 +1,3 @@
+trait T { func f() -> int; }
+class A { weak var t: any T?; }
+func main() -> int { return 0; }

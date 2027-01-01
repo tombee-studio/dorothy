@@ -1,0 +1,5 @@
+func main() -> int {
+    var n: int = 2;
+    var a: int[n];
+    return 0;
+}

@@ -1,0 +1,3 @@
+class A { var n: int; }
+struct A { var n: int; }
+func main() -> int { return 0; }

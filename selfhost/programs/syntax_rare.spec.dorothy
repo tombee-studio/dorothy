@@ -1,0 +1,8 @@
+spec struct Point {
+    var x: int;
+    var y: int;
+    func sum(let factor: int) -> int;
+}
+
+spec func first(let values: Array<int?>?, name: string?) -> int;
+spec func nothing() -> string?;

@@ -1,0 +1,5 @@
+trait T { func f() -> int; }
+class A { var n: int; }
+impl T for A { func f() -> int { return 0; } }
+impl T for A { func f() -> int { return 1; } }
+func main() -> int { return 0; }

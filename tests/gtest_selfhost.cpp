@@ -2,6 +2,8 @@
 // The parts of the compiler that are written in Dorothy (selfhost/).
 #include <gtest/gtest.h>
 
+#include <filesystem>
+
 #include "dorothy_runner.hpp"
 
 TEST(SelfhostTest, StringMapKeepsNamesApart) {
@@ -80,4 +82,228 @@ func main() -> int {
 }
 )"),
             0);
+}
+
+TEST(SelfhostTest, TextFindsAndCuts) {
+  EXPECT_EQ(run_dorothy(R"(
+import "selfhost/text.dorothy";
+func main() -> int {
+    // Each of these characters has 3 bytes.
+    let name: string = "変数";
+    if (substr(name, 3, 3) != "数" || substr(name, 0, 99) != name || rest(name, 6) != "") { return 1; }
+    if (substr("", 0, 5) != "" || substr("abc", 1, 0) != "" || substr("abc", 1, -1) != "") { return 2; }
+    if (find(name, "数", 0) != 3 || findLast("変変変", "変") != 6 || endsWith(name, "数") == 0) { return 3; }
+    if (find("aab", "ab", 0) != 1 || find("abab", "ab", 1) != 2 || find("a", "ab", 0) != -1) { return 4; }
+    if (findLast("aaa", "aa") != 1 || findLast("a", "ab") != -1 || findLast("", "a") != -1) { return 5; }
+    // The same answers as std::string.
+    if (find("", "", 0) != 0 || find("abc", "", 3) != 3 || findLast("abc", "") != 3) { return 6; }
+    if (hasAt("ab", 1, "b") != 1 || hasAt("ab", 1, "bc") || hasAt("ab", 2, "") != 1) { return 7; }
+    if (startsWith("a", "ab") || endsWith("b", "ab") || startsWith("", "") != 1) { return 8; }
+    if (trim(" \t変 数\r\n") != "変 数" || trim(" \n") != "" || trim("") != "") { return 9; }
+    let first: string = substr(name, 0, 1);
+    if (fromByte(name[0]) != first || fromByte('a') != "a" || fromByte(0) != "") { return 10; }
+    return 0;
+}
+)"),
+            0);
+}
+
+TEST(SelfhostTest, TextReadsNumbers) {
+  EXPECT_EQ(run_dorothy(R"(
+import "selfhost/text.dorothy";
+func longError(text: string) -> int { let n: LongResult = toLong(text); if (n.error != 0 && n.value != 0) { return -1; } return n.error; }
+func doubleError(text: string) -> int { let n: DoubleResult = toDouble(text); if (n.error != 0 && n.value != 0.0) { return -1; } return n.error; }
+func main() -> int {
+    let most: long = 9223372036854775807;
+    let least: long = -9223372036854775807 - 1;
+    var n: LongResult = toLong("9223372036854775807");
+    if (n.error != 0 || n.value != most || fromLong(most) != "9223372036854775807") { return 1; }
+    n = toLong("-9223372036854775808");
+    if (n.error != 0 || n.value != least || fromLong(least) != "-9223372036854775808") { return 2; }
+    if (longError("9223372036854775808") != outOfRange() || longError("-9223372036854775809") != outOfRange()) { return 3; }
+    if (longError("99999999999999999999999") != outOfRange() || longError("99999999999999999999999x") != notNumber()) { return 4; }
+    n = toLong("-0012");
+    if (n.error != 0 || n.value != -12 || longError("0") != 0 || fromLong(0) != "0") { return 5; }
+    if (longError("") != notNumber() || longError("-") != notNumber() || longError("+1") != notNumber()) { return 6; }
+    if (longError(" 1") != notNumber() || longError("1 ") != notNumber() || longError("1.5") != notNumber()) { return 7; }
+
+    var d: DoubleResult = toDouble("0.1");
+    if (d.error != 0 || d.value != 0.1) { return 11; }
+    d = toDouble("-25e-1");
+    if (d.error != 0 || d.value != -2.5 || doubleError("0.0") != 0 || doubleError("0e-400") != 0) { return 12; }
+    d = toDouble("17976931348623157e292");
+    if (d.error != 0 || d.value < 1.5 || doubleError("1e309") != outOfRange() || doubleError("-1e309") != outOfRange()) { return 13; }
+    if (doubleError("1e-400") != outOfRange() || doubleError("0.5e-400") != outOfRange()) { return 14; }
+    if (doubleError("") != notNumber() || doubleError("inf") != notNumber() || doubleError("nan") != notNumber()) { return 15; }
+    if (doubleError("0x10") != notNumber() || doubleError(" 1") != notNumber() || doubleError("1.5.2") != notNumber()) { return 16; }
+    if (fromDouble(1.5) != "1.5" || fromDouble(2.0) != "2" || fromDouble(1.0 / 3.0) != "0.333333") { return 17; }
+    return 0;
+}
+)"),
+            0);
+}
+
+TEST(SelfhostTest, BufferHoldsEveryByte) {
+  EXPECT_EQ(run_dorothy(R"(
+import "selfhost/buffer.dorothy";
+func main() -> int {
+    let out: Buffer = Buffer();
+    let other: Buffer = Buffer();
+    var i: int = 0;
+    while (i < 1000) { out.addByte(i % 256); i = i + 1; }
+    other.add("変");
+    other.addBytes(out.bytes, out.length);
+    other.add("");
+    other.add("数");
+    if (out.length != 1000 || other.length != 1006 || other.at(0) != 229 || other.at(1005) != 176) { return 1; }
+    i = 0;
+    while (i < 1000) { if (other.at(i + 3) != i % 256) { return 2; } i = i + 1; }
+    if (other.at(-1) != 0 || other.at(1006) != 0 || other.text() != "変" || out.text() != "") { return 3; }
+    other.clear();
+    if (other.length != 0 || other.text() != "" || other.at(0) != 0) { return 4; }
+    other.add("a");
+    other.release();
+    if (other.length != 0 || other.text() != "") { return 5; }
+    other.clear();
+    other.add("b");
+    if (other.text() != "b") { return 6; }
+    return 0;
+}
+)"),
+            0);
+}
+
+// With + on a string, this would copy more than 5 TB.
+TEST(SelfhostTest, BufferBuildsALongTextFromShortOnes) {
+  EXPECT_EQ(run_dorothy(R"(
+import "selfhost/buffer.dorothy";
+func main() -> int {
+    let out: Buffer = Buffer();
+    var i: int = 0;
+    while (i < 1250000) { out.add(" %r = i3"); out.addByte('2'); i = i + 1; }
+    if (out.length != 11250000 || strlen(out.text()) != 11250000) { return 1; }
+    if (substr(out.text(), 11249991, 99) != " %r = i32") { return 2; }
+    return 0;
+}
+)"),
+            0);
+}
+
+class SelfhostFileTest : public testing::Test {
+ protected:
+  // Runs `body` with the path of an empty folder in `folder`.
+  int run(const std::string &body) {
+    const std::string folder = _folder;
+    return run_dorothy("import \"selfhost/files.dorothy\";\nfunc main() -> int {\n    let folder: string = \"" +
+                       folder + "\";\n" + body + "}\n");
+  }
+  void SetUp() override { ASSERT_TRUE(mkdtemp(_folder)); }
+  void TearDown() override { std::filesystem::remove_all(_folder); }
+
+ private:
+  char _folder[32] = "/tmp/dorothy_selfhost_XXXXXX";
+};
+
+TEST_F(SelfhostFileTest, KeepsEveryByte) {
+  EXPECT_EQ(run(R"(
+    let path: string = folder + "/変数.bin";
+    let out: Buffer = Buffer();
+    let source: Buffer = Buffer();
+    var i: int = 0;
+    // No byte at all.
+    if (writeFile(path, out) != 1 || readFile(path, source) != 0 || source.text() != "") { return 1; }
+    // Twice the size of the parts that are read. It has "\r\n", the byte 0, and the byte 26,
+    // which ends a text file on Windows.
+    while (i < 8192) { out.addByte(((i * 7) + (i / 256)) % 256); i = i + 1; }
+    out.add("\r\n");
+    if (writeFile(path, out) != 1 || readFile(path, source) != 8194) { return 2; }
+    i = 0;
+    while (i < 8194) { if (source.at(i) != out.at(i)) { return 3; } i = i + 1; }
+    // A shorter file replaces it, and reading adds to the buffer.
+    out.clear();
+    out.add("a\r\nb");
+    if (writeFile(path, out) != 1 || readFile(path, source) != 4 || source.length != 8198) { return 4; }
+    source.clear();
+    if (readFile(path, source) != 4 || source.text() != "a\r\nb") { return 5; }
+    return 0;
+)"),
+            0);
+}
+
+TEST_F(SelfhostFileTest, TellsAFileWithTheByteZero) {
+  EXPECT_EQ(run(R"(
+    let path: string = folder + "/zero";
+    let out: Buffer = Buffer();
+    let source: Buffer = Buffer();
+    out.add("ab");
+    out.addByte(0);
+    out.add("c");
+    if (writeFile(path, out) != 1 || readFile(path, source) != 4) { return 1; }
+    if (strlen(source.text()) != 2 || source.at(2) != 0 || source.at(3) != 'c') { return 2; }
+    return 0;
+)"),
+            0);
+}
+
+TEST_F(SelfhostFileTest, ReportsWhatCannotBeReadOrWritten) {
+  EXPECT_EQ(run(R"(
+    let source: Buffer = Buffer();
+    source.add("a");
+    if (readFile(folder + "/missing", source) != -1 || readFile("", source) != -1) { return 1; }
+    if (readFile(folder, source) != -1 || source.text() != "a") { return 2; }
+    if (writeFile(folder + "/missing/a", source) || writeFile(folder, source)) { return 3; }
+    return 0;
+)"),
+            0);
+#ifdef __linux__
+  // A disk that is always full.
+  EXPECT_EQ(run(R"(
+    let source: Buffer = Buffer();
+    source.add("a");
+    return writeFile("/dev/full", source);
+)"),
+            0);
+#endif
+}
+
+TEST_F(SelfhostFileTest, ReadsTheOutputOfACommand) {
+  EXPECT_EQ(run(R"(
+    let source: Buffer = Buffer();
+    let output: pointer = popen("echo 変数", "r");
+    if (output == null) { return 1; }
+    if (readAll(output, source) != 7 || pclose(output) != 0 || trim(source.text()) != "変数") { return 2; }
+    return 0;
+)"),
+            0);
+}
+
+// What the program writes to stderr. It must end with exit code 1.
+static std::string error_output(const std::string &body) {
+  testing::internal::CaptureStderr();
+  const int status = run_dorothy("import \"selfhost/diagnostics.dorothy\";\nfunc main() -> int {\n"
+                                 "    let errors: Diagnostics = Diagnostics();\n" + body + "    return 0;\n}\n");
+  const std::string text = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(status, 1) << text;
+  return text;
+}
+
+TEST(SelfhostTest, DiagnosticsEndTheProgram) {
+  // Only the error that ends the program is shown, as for an exception.
+  EXPECT_EQ(error_output(R"(
+    errors.add("error", "1:1", "a.b", "not shown");
+    errors.fail(locationOf("変数.dorothy", 3, 7), "", "expected ';'");
+)"),
+            "error: 変数.dorothy:3:7: expected ';'\n");
+  EXPECT_EQ(error_output(R"(
+    errors.fail("", "spec.kind", "100% wrong");
+)"),
+            "error: error[spec.kind]: 100% wrong\n");
+  EXPECT_EQ(error_output(R"(
+    errors.failIfAny();
+    errors.add("error", locationOf("a.dorothy", 2, 1), "undefined.function", "'f' is not defined");
+    errors.add("unimplemented", locationOf("", 1, 2), "unimplemented", "'g' has no body");
+    errors.failIfAny();
+)"),
+            "error: a.dorothy:2:1: error[undefined.function]: 'f' is not defined\n"
+            "1:2: unimplemented: 'g' has no body\n");
 }

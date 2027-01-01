@@ -1,0 +1,201 @@
+# C++ 版と Dorothy 版の比べ方
+
+- 対象: セルフホスト（#293）で移した工程を、C++ 版と比べるときの出力の形と道具（#308）
+- 方針の全体: [セルフホストの調査と方針](selfhost.md)
+
+## 1. 使い方
+
+リポジトリの一番上のフォルダーで動かす。
+
+```sh
+sh selfhost/compare.sh dist/dorothy dist/dorothy-selfhost                        # すべて
+sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                    # 工程を選ぶ
+sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
+```
+
+1 つ目のコンパイラを基準に、プログラムごとの標準出力、標準エラー、終了コードを比べる。違えば、最初に違う行を示す。
+
+```
+DIFFERENT: ast example/primes.dorothy
+  standard output:
+  line 12
+    reference:       name 5:12 i
+    other:           name 5:13 i
+ast: 1 program, 1 different
+  reference: 0.01 s, 5.1 MB
+  other:     0.01 s, 6.0 MB
+```
+
+- 終了コードは、すべて同じなら 0、違いがあれば 1、呼び出し方の誤りなら 2。
+- ファイルやフォルダーを指定しなければ、`example`、`frameworks`、`selfhost` の全部を比べる。`selfhost/programs` には、誤りのあるプログラムと、ほかで使わない書き方のプログラムがある。工程を移すときに足りないものがあれば、ここに加える。
+- Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
+- 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
+- `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
+
+### 時間とメモリ
+
+工程ごとに、時間の合計と、メモリの最大値の中で一番大きいものを表示する。
+
+| 環境 | 時間 | メモリ |
+|---|---|---|
+| Linux（`/usr/bin/time` がある。Ubuntu では `time` パッケージ） | ○ | ○ |
+| macOS | ○ | ○ |
+| Git Bash、`/usr/bin/time` のない bash | ○ | 測らない |
+
+時間にはプロセスの起動も入り、Linux と macOS では 0.01 秒の単位になる。「2 倍以内」のような判断には、処理に 1 秒ほどかかる大きなファイルを使う。
+
+## 2. 工程
+
+Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens` と `--emit-ast` は開発用で、`--help` には載せない。
+
+| `--stage` | 渡すオプション | 比べるもの | 主に使う issue |
+|---|---|---|---|
+| `tokens` | `--emit-tokens` | トークン、字句のエラー | #309 |
+| `ast` | `--emit-ast` | 構文木と型の表、構文のエラー | #310、#311 |
+| `errors` | `--no-verify --no-contracts --emit-llvm` | 標準エラーと終了コードだけ | #312、#313、#319 |
+| `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
+
+- 指定しなければ、`tokens`、`ast`、`ir` を比べる。`errors` で比べるものは、`ir` に含まれる。
+- `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
+- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
+- `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
+
+## 3. 共通の決まり
+
+- 出力は 1 行に 1 つで、項目は空白 1 つで区切る。ポインタの値や、実行のたびに変わるものは書かない。
+- **エラー**: 標準出力には何も書かない。標準エラーに `error: ` と文（位置を含む）を書き、終了コード 1 で終わる。途中までのトークンや木は出力しない。
+- **文字列**: `"` で囲む。表示できる ASCII の文字（32 から 126）はそのまま書き、`"`、`\` とそのほかのバイトは、`\` と 16 進数の大文字 2 桁にする。`\0` は `\00`、改行は `\0A`、「あ」は `\E3\81\82` になる。LLVM IR の文字列と同じ規則なので、Dorothy 版でも 1 つの関数で足りる。
+- **実数**: C の `snprintf` の `%.17g` で書く。`2.0` は `2`、`0.1` は `0.10000000000000001` になる。
+- **位置**: `行:桁`。どちらも 1 から始まり、桁はバイトで数える。
+
+## 4. トークン
+
+指定したファイルだけを読み、`import` したファイルは読まない。1 行は `行:桁 種類 [値]` である。
+
+```
+1:1 func
+1:6 ID main
+1:10 (
+1:11 )
+1:13 {
+1:15 return
+1:22 INT 0
+1:23 ;
+1:25 }
+2:1 EOF
+```
+
+| 書き方 | 意味 |
+|---|---|
+| `ID 名前` | 名前。`spec`、`as`、`any` などの、場所によって意味を持つ語も含む |
+| `INT 整数` | 整数と文字リテラル。`'a'` は `INT 97` |
+| `FLOAT 実数` | 実数 |
+| `STRING "文字列"` | 文字列。エスケープを処理した後の値 |
+| `EOF` | ファイルの終わり。必ず最後の 1 行になる |
+| 小文字の語 | 予約語。`String` は `string` と同じ種類なので、`string` になる |
+| 記号 | 演算子と区切りの記号 |
+
+## 5. 構文木
+
+### 5.1 どの時点の木を出力するか
+
+**構文解析の直後で、名前や型の検査の前の木を出力する。** `impl` のメソッドと、trait の既定のメソッドを型に割り当てた後である。
+
+- #310 と #311 は、構文解析だけを移す。検査が木に加えるもの（省略した型、配列の要素の型、ポインタの計算の種類、契約の検査）が混ざると、検査を移すまで一致しない。
+- `impl` の割り当ては、`src/parser.cpp` の処理で、#311 の範囲に入る。`impl.*` のエラーもここで見つかる。
+- #312 の入力はこの木なので、`ast` が一致していれば、`errors` の違いは検査の違いである。検査が求めた型の違いは、エラーの文と、IR に現れる。検査の後の木は出力しない。
+
+次のものは出力しない。
+
+- `spec`、契約、`example`。`.spec.dorothy` にだけある型も除く。`spec` の誤りは `errors` で比べる（#319）。`spec flow` と `spec relation` だけは構文解析の途中で読むので、その誤りは `ast` でも報告される。
+- 検証のメッセージに使う、式の原文。
+
+### 5.2 行の形
+
+1 つの節が 1 行で、子は空白 2 つ分深く書く。1 行は `種類 位置 [名前など] [型]` で、木が位置を持たない節の位置は `-` になる。型は空白を含むことがあるので、必ず行の最後に置く。
+
+```
+class example/trait_demo.dorothy:5:7 Square
+  impl example/trait_demo.dorothy:24:6 Shape
+  field - side int
+  constructor -
+    param - side int
+    block -
+      expr 7:30
+        assign -
+          member - side
+            this -
+          name 7:42 side
+```
+
+型、関数、メソッドなど、ファイルの中で宣言したものの位置には、エラーの文と同じ書き方でファイルの名前を付ける。その中の節は、`行:桁` だけにする。
+
+全体の順序は、次のとおりである。
+
+1. `struct`。名前のバイト順（`StringMap` の `sorted()` と同じ）
+2. `class` と `trait`。同じく名前のバイト順
+3. 関数と `import`。プログラムの順で、`import` した Dorothy のファイルの中身は、その `import` の場所に入る。`struct` のメソッドは最後に続く
+
+### 5.3 宣言
+
+| 行 | 子 |
+|---|---|
+| `struct 位置 名前` | `impl`、`field`、`constructor`、`method`（名前のバイト順） |
+| `class 位置 名前` | `impl`、`field` か `weak-field`、`constructor`、`method`（vtable の順）、`no-method` |
+| `trait 位置 名前` | `method`（vtable の順。本体はない）、`no-method`、`default` |
+| `impl 位置 trait名` | 実装した trait。位置は `impl` に書いた trait の名前 |
+| `field - 名前 型`、`weak-field - 名前 型` | |
+| `constructor -` | 引数と本体 |
+| `method 位置 名前 trait名 戻り値の型` | 引数と本体。trait のメソッドでなければ、trait名は `-` |
+| `no-method -` | vtable の空き。実装していない trait のメソッドの場所 |
+| `default 位置 名前 - 戻り値の型` | trait の既定のメソッドの引数と本体 |
+| `func 位置 名前 戻り値の型` | 引数と本体 |
+| `struct-method 位置 型名.名前` | `struct` のメソッドの順序だけを表す。中身は `struct` にある |
+| `import 位置 名前` | `import 名前;` で使う外部の関数 |
+| `include - "ヘッダー"` | C ヘッダー |
+| `param - 名前 型`、`let-param - 名前 型` | 引数。`let` を付けたものは `let-param` |
+
+- 戻り値の型を省略すると `-` になる。
+- 型は `int`、`string?`、`Array<any Shape>`、`pointer<char>`、`int[3]` のように書く。`T[]` は `Array<T>` にする。`pointer` は必ず null になれるので、`?` を付けない。
+- 型を省略した変数は、初期値の形から構文解析で決まるものだけ型を書き、ほかは `auto` にする。配列リテラルで要素の型が決まっていなければ `Array` になる。
+
+### 5.4 文
+
+| 行 | 子 |
+|---|---|
+| `block 位置` | 文 |
+| `var 位置 名前 型`、`let 位置 名前 型` | 初期値の式。固定長の配列では `values -` の下に値が並ぶ。初期値がなければ、子もない |
+| `expr 位置` | 式 |
+| `return 位置` | 式 |
+| `if 位置` | 条件、真の文、（あれば）偽の文 |
+| `while 位置` | 条件、本体 |
+| `for 位置` | 最初の式、条件、次の式、本体 |
+
+構文解析が補う初期値も書く。`var a: int[];` の初期値は `array -`、`var b: Box?;` の初期値は `null -` である。
+
+### 5.5 式
+
+| 行 | 子 |
+|---|---|
+| `int - 整数`、`float - 実数`、`string - "文字列"`、`null -`、`pointer.null -`、`this -` | |
+| `name 位置 名前` | |
+| `state 位置 flow名.状態名` | |
+| `assign -` | 左辺、右辺 |
+| `add`、`sub`、`mul`、`div`、`mod` と演算子の位置 | 左、右。`-x` は `0 - x` なので、`sub` になる |
+| `eq -`、`ne -`、`lt -`、`le -`、`gt -`、`ge -`、`and -`、`or -` | 左、右 |
+| `not -` | 式 |
+| `implies -` | `a ==> b` は `!a \|\| b` として持つので、`not -` と `b` |
+| `address -`、`deref -` | 式（`&x` と `*x`） |
+| `index 位置` | 配列、添字。位置は `[` |
+| `member - 名前` | オブジェクト |
+| `as - class名` | 式 |
+| `array -` | 要素 |
+| `call 位置 名前` | 引数 |
+| `call-method 位置 名前` | オブジェクト、引数。位置はメソッドの名前 |
+| `new-class 位置 名前`、`new-struct 位置 名前` | 引数。`Point(x=1)` の `x=1` は `assign -` |
+
+## 6. 変えるとき
+
+- 出力の形を変えるときは、`src/syntax_dump.cpp`、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
+- 工程を加えるときは、`selfhost/compare.sh` の `run` にオプションを書く。たとえば #320 では、`--no-contracts` を外した `--no-verify --emit-llvm` が使える。`--no-verify` ではすべての契約を実行時に検査するので、検証器を移す前でも比べられる。
+- 道具と出力の形のテストは `sh tests/compare_test.sh dist/dorothy` で、CI でも動く。コンパイラを指定しなければ、道具だけを短い時間で調べる。

@@ -1,0 +1,3 @@
+trait T { func f() -> int; }
+func g(t: T) -> int { return 0; }
+func main() -> int { return 0; }

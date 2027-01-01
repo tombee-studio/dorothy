@@ -1,0 +1,4 @@
+func main() -> int {
+    var a: Missing = 1;
+    return 0;
+}

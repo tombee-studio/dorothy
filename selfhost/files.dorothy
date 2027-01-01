@@ -1,0 +1,43 @@
+// Whole files, for the compiler written in Dorothy.
+//
+//     let source: Buffer = Buffer();
+//     if (readFile("main.dorothy", source) < 0) { ... }  // it cannot be read
+//     writeFile("main.ll", out);                         // 1 if all of it was written
+//
+// The bytes are the same on every system: "\r\n" is not changed on Windows. readFile() returns
+// the number of bytes. If strlen(source.text()) is less, the file has a byte 0.
+import "stdio.h";
+import "buffer.dorothy";
+import "files.spec.dorothy";
+
+// Adds the file to the buffer. The number of bytes, or -1 if the file cannot be read.
+func readFile(path: string, into: Buffer) -> long {
+    let file: pointer = fopen(path, "rb");
+    if (file == null) { return -1; }
+    let count: long = readAll(file, into);
+    fclose(file);
+    return count;
+}
+// The same for an open file or the output of popen(). It is not closed.
+// On Windows, popen() and pclose() also need "import popen;" and "import pclose;".
+func readAll(file: pointer, into: Buffer) -> long {
+    var part: char[4096];
+    let start: long = into.length;
+    var count: long = fread(part, 1, 4096, file);
+    while (count > 0) {
+        into.addBytes(part, count);
+        count = fread(part, 1, 4096, file);
+    }
+    // On Linux, a folder can be opened but not read.
+    if (ferror(file) != 0) { return -1; }
+    return into.length - start;
+}
+// Replaces the file. 1 if everything was written.
+func writeFile(path: string, from: Buffer) -> int {
+    let file: pointer = fopen(path, "wb");
+    if (file == null) { return 0; }
+    let count: long = fwrite(from.bytes, 1, from.length, file);
+    // The last bytes are written here, so this also fails when the disk is full.
+    if (fclose(file) != 0) { return 0; }
+    return count == from.length;
+}

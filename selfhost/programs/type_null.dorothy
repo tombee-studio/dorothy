@@ -1,0 +1,5 @@
+func main() -> int {
+    let a: string? = null;
+    let b: string = a;
+    return 0;
+}
