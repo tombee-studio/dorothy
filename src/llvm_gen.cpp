@@ -629,6 +629,16 @@ static string strip_ansi(const string& s) {
 }
 
 static const char* const kLongSizeProbe = "_dorothy_sizeof_long";
+static const char* const kLongDoubleProbe = "_dorothy_long_double_digits";
+
+static bool is_real_llvm_type(const string& type) {
+    return type == "float" || type == "double" || type == "x86_fp80" || type == "fp128" || type == "ppc_fp128";
+}
+
+// The LLVM type of a `long double` whose mantissa has this many bits.
+static string long_double_type(int digits) {
+    return digits == 64 ? "x86_fp80" : digits == 113 ? "fp128" : digits == 106 ? "ppc_fp128" : "double";
+}
 
 // Run `clang -Xclang -ast-dump -fsyntax-only` on a C header and return
 // a map of public function name → CImportedFunc. The header is read for
@@ -661,6 +671,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
 #endif
         // Dumped as 'char[4]' or 'char[8]': the size of long on the target.
         fprintf(f, "typedef char %s[sizeof(long)];\n", kLongSizeProbe);
+        fprintf(f, "typedef char %s[__LDBL_MANT_DIG__];\n", kLongDoubleProbe);
         if (header_path.rfind("./", 0) == 0 || header_path.rfind("../", 0) == 0 || header_path[0] == '/')
             fprintf(f, "#include \"%s\"\n", header_path.c_str());
         else if (header_path.rfind("GL/", 0) == 0)
@@ -719,6 +730,10 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
                 size_t bracket = type_str.find('[');
                 if (bracket != string::npos)
                     target_types["long"] = "i" + to_string(8 * atoi(type_str.c_str() + bracket + 1));
+            } else if (func_name == kLongDoubleProbe) {
+                size_t bracket = type_str.find('[');
+                if (bracket != string::npos)
+                    target_types["long double"] = long_double_type(atoi(type_str.c_str() + bracket + 1));
             } else {
                 target_types[func_name] = c_type_to_llvm(type_str, target_types);
             }
@@ -757,14 +772,66 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
     return result;
 }
 
+// The null-safety pass and the code generator may both need a header.
+static const std::map<string, CImportedFunc>& c_header_funcs(const string& header_path, const string& target_triple) {
+    static std::map<std::pair<string, string>, std::map<string, CImportedFunc>> headers;
+    auto key = std::make_pair(header_path, target_triple);
+    auto it = headers.find(key);
+    if (it == headers.end()) it = headers.emplace(key, parse_c_header_funcs(header_path, target_triple)).first;
+    return it->second;
+}
+
+bool c_function_returns_real(const string& header_path, const string& name) {
+    const auto& funcs = c_header_funcs(header_path, "");
+    auto it = funcs.find(name);
+    return it != funcs.end() && is_real_llvm_type(it->second.ret_type);
+}
+
 static void hold_argument(LLVMGenCtx&, const vector<Expression*>&, size_t, const string&);
+static string llvm_promote_to_double(LLVMGenCtx&, const string&, VarType);
+static string indexed_variable(const Expression*);
+
+// Convert a number in canonical form to the type of a C parameter.
+static string emit_c_number(LLVMGenCtx& ctx, string val, VarType canonical, const string& type) {
+    if (is_real_llvm_type(type)) {
+        val = llvm_promote_to_double(ctx, val, canonical);
+        if (type == "double") return val;
+        string r = ctx.fresh("arg." + type);
+        ctx.out << "  " << r << (type == "float" ? " = fptrunc" : " = fpext") << " double " << val << " to " << type << "\n";
+        return r;
+    }
+    if (type == "i1") { // any number that is not 0 is true
+        string r = ctx.fresh("arg.i1");
+        if (canonical == VarType::DOUBLE) ctx.out << "  " << r << " = fcmp une double " << val << ", 0.0\n";
+        else ctx.out << "  " << r << " = icmp ne i64 " << val << ", 0\n";
+        return r;
+    }
+    if (canonical == VarType::DOUBLE) {
+        string integer = ctx.fresh("arg.integer");
+        ctx.out << "  " << integer << " = fptosi double " << val << " to i64\n";
+        val = integer;
+    }
+    if (type == "i64") return val;
+    string r = ctx.fresh("arg." + type);
+    ctx.out << "  " << r << " = trunc i64 " << val << " to " << type << "\n";
+    return r;
+}
 
 // Emit a call to a C-imported function using the raw Expression objects.
 // Applies C default argument promotions for variadic arguments.
-// Returns the i64 result register (or "0" for void).
+// Returns the result in canonical form: a double, an i64, or "0" for void.
 static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
                                 const CImportedFunc& info,
-                                const vector<Expression*>& args) {
+                                const vector<Expression*>& args,
+                                const string& location) {
+    auto fail = [&](const string& message) {
+        throw CompileError(((location.empty() ? "" : location + ": ") + message).c_str());
+    };
+    // A header can leave out the parameters, as in `int f();`.
+    size_t known = info.param_types.size();
+    if (known && (args.size() < known || (args.size() > known && !info.is_variadic)))
+        fail("the C function '" + id + "' takes " + (info.is_variadic ? "at least " : "") + to_string(known) +
+             (known == 1 ? " argument, not " : " arguments, not ") + to_string(args.size()));
     vector<std::pair<string, string>> final_args;
 
     for (int i = 0; i < (int)args.size(); i++) {
@@ -776,8 +843,10 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
             // Known parameter: convert to the declared C type
             const string& ptype = info.param_types[i];
             if (ptype == "ptr") {
+                if (canonical == VarType::DOUBLE)
+                    fail("argument " + to_string(i + 1) + " of the C function '" + id + "' is an address, not a real number");
                 // Prefer the raw alloca ptr for array variables (better provenance)
-                const string& varname = args[i]->getVarName();
+                const string varname = indexed_variable(args[i]);
                 auto it = ctx.array_data_ptrs.find(varname);
                 if (it != ctx.array_data_ptrs.end()) {
                     final_args.push_back({"ptr", it->second});
@@ -786,20 +855,8 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
                     ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
                     final_args.push_back({"ptr", r});
                 }
-            } else if (ptype == "i8" || ptype == "i16" || ptype == "i32") {
-                string r = ctx.fresh("arg." + ptype);
-                ctx.out << "  " << r << " = trunc i64 " << val << " to " << ptype << "\n";
-                final_args.push_back({ptype, r});
-            } else if (ptype == "i1") {
-                string r = ctx.fresh("arg.i1");
-                ctx.out << "  " << r << " = icmp ne i64 " << val << ", 0\n";
-                final_args.push_back({ptype, r});
-            } else if (ptype == "float") {
-                string r = ctx.fresh("arg.float");
-                ctx.out << "  " << r << " = fptrunc double " << val << " to float\n";
-                final_args.push_back({ptype, r});
             } else {
-                final_args.push_back({ptype, val});
+                final_args.push_back({ptype, emit_c_number(ctx, val, canonical, ptype)});
             }
         } else {
             // Variadic argument: apply C default argument promotions.
@@ -885,12 +942,12 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
         ctx.out << "  " << r << " = ptrtoint ptr " << tmp << " to i64\n";
         return r;
     }
-    if (ret == "float" || ret == "double") {
-        string r = ctx.fresh("fptosi");
-        ctx.out << "  " << r << " = fptosi " << ret << " " << tmp << " to i64\n";
+    if (is_real_llvm_type(ret) && ret != "double") {
+        string r = ctx.fresh("result");
+        ctx.out << "  " << r << (ret == "float" ? " = fpext " : " = fptrunc ") << ret << " " << tmp << " to double\n";
         return r;
     }
-    return tmp;  // i64
+    return tmp;  // i64 or double
 }
 
 static std::vector<std::pair<string, string>>
@@ -1041,6 +1098,7 @@ static void alloc_struct_fields(LLVMGenCtx& ctx, const string& var_id,
 static string llvm_coerce(LLVMGenCtx& ctx, const string& val,
                           VarType from_canonical, VarType to_declared) {
     if (to_declared == VarType::POINTER) {
+        if (from_canonical == VarType::DOUBLE) throw CompileError("a real number cannot be used as a pointer");
         string ptr = ctx.fresh("pointer");
         ctx.out << "  " << ptr << " = inttoptr i64 " << val << " to ptr\n";
         return ptr;
@@ -1238,6 +1296,7 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         }
         throw CompileError(("cannot access field '" + member->getMember() + "' on a primitive receiver").c_str());
     }
+    if (auto assign = dynamic_cast<const Assign *>(expr)) return resolve_expr_type(ctx, assign->getLeftSide());
     if (auto access = dynamic_cast<const Access *>(expr)) return access->getPointee();
     if (auto index = dynamic_cast<const ArrayIndex *>(expr)) {
         if (index->getPointee()) return *index->getPointee();
@@ -2415,6 +2474,8 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             if (ctx.func_return_struct.count(cfe->getId())) {
                 _type = VarType::STRUCT;
                 _struct_name = ctx.func_return_struct[cfe->getId()];
+            } else {
+                _type = _init->llvm_etype(ctx);
             }
         } else if (auto* var_expr = dynamic_cast<Variable*>(_init)) {
             if (ctx.class_var_types.count(var_expr->getVarName())) {
@@ -2608,6 +2669,11 @@ void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
 
 // ===== DeclArrayVar =====
 
+// The size of a value in an array or behind a pointer.
+static int byte_size(VarType type) {
+    return type == VarType::CHAR ? 1 : type == VarType::INT || type == VarType::FLOAT ? 4 : 8;
+}
+
 // Like other variables, the elements without an initial value are 0 or null.
 void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
     allocate(ctx);
@@ -2615,9 +2681,8 @@ void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
 }
 
 void DeclArrayVar::clear(LLVMGenCtx& ctx) const {
-    int size = _type == VarType::CHAR ? 1 : _type == VarType::INT || _type == VarType::FLOAT ? 4 : 8;
     ctx.out << "  call void @llvm.memset.p0.i64(ptr " << ctx.array_data_ptrs.at(_id) << ", i8 0, i64 "
-            << (long long)_num * size << ", i1 false)\n";
+            << (long long)_num * byte_size(_type) << ", i1 false)\n";
 }
 
 void DeclArrayVar::allocate(LLVMGenCtx& ctx) {
@@ -2950,7 +3015,7 @@ prepareCallArgs(LLVMGenCtx& ctx, const std::string& id,
                     result.push_back({llvm_type_str(tgt), val});
                 }
             } else {
-                result.push_back({"i64", val});
+                result.push_back({src_c == VarType::DOUBLE ? "double" : "i64", val});
             }
         }
     }
@@ -2966,7 +3031,7 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
     // C-imported function: use correct signature with C arg promotions
     auto cit = ctx.c_imported_funcs.find(_id);
     if (cit != ctx.c_imported_funcs.end()) {
-        emitCImportedCall(ctx, _id, cit->second, _args);
+        emitCImportedCall(ctx, _id, cit->second, _args, location);
         temps.flush();
         return;
     }
@@ -3139,8 +3204,7 @@ bool is_runtime_c_function(const string& name) {
 // ===== ImportCHeader =====
 
 void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
-    auto funcs = parse_c_header_funcs(_header_path, ctx.target_triple);
-    for (auto& pair : funcs) {
+    for (auto& pair : c_header_funcs(_header_path, ctx.target_triple)) {
         const auto& name = pair.first;
         auto& info = pair.second;
         if (ctx.c_imported_funcs.count(name)) continue;
@@ -3435,7 +3499,29 @@ static string emitBinOp(LLVMGenCtx& ctx, Expression* left, Expression* right,
     return reg;
 }
 
+// Addresses are counted in elements, as in C, and here they are numbers of bytes.
+static string emit_pointer_arithmetic(LLVMGenCtx& ctx, const PointerArithmetic& pointers, Expression* left,
+                                      Expression* right, const string& op) {
+    int size = pointers.bytes ? 1 : byte_size(pointers.element.base_type);
+    auto scaled = [&](const string& count) {
+        if (size == 1) return count;
+        string bytes = ctx.fresh("offset");
+        ctx.out << "  " << bytes << " = mul i64 " << count << ", " << size << "\n";
+        return bytes;
+    };
+    string l = left->llvm_rval(ctx), r = right->llvm_rval(ctx);
+    if (pointers.kind == PointerArithmetic::LEFT) r = scaled(r);
+    if (pointers.kind == PointerArithmetic::RIGHT) l = scaled(l);
+    string result = ctx.fresh();
+    ctx.out << "  " << result << " = " << op << " i64 " << l << ", " << r << "\n";
+    if (pointers.kind != PointerArithmetic::DIFFERENCE || size == 1) return result;
+    string count = ctx.fresh("distance");
+    ctx.out << "  " << count << " = sdiv i64 " << result << ", " << size << "\n";
+    return count;
+}
+
 string AddExp::llvm_rval(LLVMGenCtx& ctx) {
+    if (pointers.kind != PointerArithmetic::NONE) return emit_pointer_arithmetic(ctx, pointers, _left, _right, "add");
     VarType lt = _left->llvm_etype(ctx);
     VarType rt = _right->llvm_etype(ctx);
     if (lt == VarType::STRING || rt == VarType::STRING) {
@@ -3457,6 +3543,7 @@ string AddExp::llvm_rval(LLVMGenCtx& ctx) {
 }
 
 string SubExp::llvm_rval(LLVMGenCtx& ctx) {
+    if (pointers.kind != PointerArithmetic::NONE) return emit_pointer_arithmetic(ctx, pointers, _left, _right, "sub");
     return emitBinOp(ctx, _left, _right, "sub", "fsub");
 }
 
@@ -3945,7 +4032,7 @@ string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
     // C-imported function: use correct signature with C arg promotions
     auto cit = ctx.c_imported_funcs.find(_id);
     if (cit != ctx.c_imported_funcs.end())
-        return emitCImportedCall(ctx, _id, cit->second, _args);
+        return emitCImportedCall(ctx, _id, cit->second, _args, location);
     // Prepare all args (emit conversions) before the call instruction
     auto prepared = prepareCallArgs(ctx, _id, _args);
     emit_call_site(ctx, _id, location);
@@ -4574,6 +4661,8 @@ void CallMethodSt::collect_strings(LLVMGenCtx& ctx) {
 
 
 VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
+    auto imported = ctx.c_imported_funcs.find(_id);
+    if (imported != ctx.c_imported_funcs.end() && is_real_llvm_type(imported->second.ret_type)) return VarType::DOUBLE;
     if (ctx.func_return_pointer.count(_id)) return VarType::POINTER;
     if (ctx.func_return_float.count(_id)) return VarType::DOUBLE;
     if (ctx.func_return_array.count(_id)) return VarType::ARRAY;
@@ -4581,5 +4670,5 @@ VarType CallFuncExp::llvm_declared_type(LLVMGenCtx &ctx) const {
 }
 
 VarType CallFuncExp::llvm_etype(LLVMGenCtx &ctx) const {
-    return ctx.func_return_float.count(_id) ? VarType::DOUBLE : VarType::LONG;
+    return llvm_declared_type(ctx) == VarType::DOUBLE ? VarType::DOUBLE : VarType::LONG;
 }

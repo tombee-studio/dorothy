@@ -748,6 +748,12 @@ static void compile_binary(vector<Code>& ofs, map<string, int>& vars,
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
 }
 
+static void check_vm_address(const PointerArithmetic& pointers) {
+    if (pointers.kind != PointerArithmetic::NONE && pointers.bytes)
+        throw CompileError((pointers.position + "arithmetic on a plain 'pointer' counts bytes, which the memory of the VM "
+                            "does not have; use 'pointer<T>' to count elements").c_str());
+}
+
 void AddExp::print(ostream& os, int tab) {
     _left->print(os, tab);
     os << "+";
@@ -756,6 +762,7 @@ void AddExp::print(ostream& os, int tab) {
 
 void AddExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
+    check_vm_address(pointers);
     compile_binary(ofs, vars, functions, offset, _left, _right, Code::ADD, Code::FADD);
 }
 
@@ -777,6 +784,7 @@ void SubExp::print(ostream& os, int tab) {
 
 void SubExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
+    check_vm_address(pointers);
     compile_binary(ofs, vars, functions, offset, _left, _right, Code::SUB, Code::FSUB);
 }
 

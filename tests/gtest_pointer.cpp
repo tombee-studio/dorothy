@@ -244,7 +244,7 @@ TEST(PointerDerefTest, UntypedPointersUseALong) {
 TEST(PointerDerefTest, ReadsAndWritesForeignMemory) {
     EXPECT_EQ(pointer_native("import \"stdlib.h\"; func main() -> int { var p: pointer<int> = calloc(2, 4); "
         "if (p == null) { return 1; } p[1] = 7; *p = -1; if (p[0] != -1) { return 2; } if (p[1] != 7) { return 3; } "
-        "if (*(p + 4) != 7) { return 4; } free(p); return 42; }"), 42);
+        "if (*(p + 1) != 7) { return 4; } free(p); return 42; }"), 42);
 }
 TEST(PointerDerefTest, PointersToClassesKeepReferenceCounts) {
     EXPECT_EQ(pointer_native("import \"stdio.h\"; class Node { var x: int; constructor(x: int) { this.x = x; } } "
@@ -816,4 +816,111 @@ TEST(NumericTypesTest, AnArrayWithoutATypeIsRealWhenAnElementIs) {
         "var d = [7, 2]; if (d[0] / d[1] != 3) { return 4; } var e: Array<double> = [1, 2]; e.remove(1); if (e.size() != 1 || e[0] != 2.0) { return 5; } "
         "return 42; }"), 42);
     EXPECT_THROW(pointer_parse("class Node { var x: int; } func main() -> int { var a = [1]; var b: Array<Node> = a; return 0; }"), CompileError);
+}
+
+// #258: `+` and `-` count the elements an address points to, as in C.
+TEST(PointerArithmeticTest, CountsElementsOfEveryType) {
+    pointer_each_type("func second(p: pointer<@T>) -> @T { if (p == null) { return @1; } return *(p + 1); } "
+        "func main() -> int { var xs: @T[4] = {@4, @5, @6, @7}; var n: int = 2; if (*(xs + 1) != @5) { return 1; } "
+        "if (*(n + xs) != @6) { return 2; } var p: pointer<@T> = &xs[0]; var q: pointer<@T> = p + 1; if (*q != @5) { return 3; } "
+        "q = q + n; if (*q != @7) { return 4; } if (*(q - 1) != @6) { return 5; } if (q - p != 3) { return 6; } "
+        "if (p - q != -3) { return 7; } *(p + 2) = @9; if (xs[2] != @9 || xs[1] != @5 || xs[3] != @7) { return 8; } "
+        "if ((xs + 1)[1] != @9) { return 9; } if (second(xs + 2) != @7) { return 10; } var r = xs + 1; if (*r != @5) { return 11; } "
+        "if (q - xs != 3 || xs - q != -3) { return 12; } if (!(p < q) || p + 3 != q) { return 13; } return 42; }");
+}
+TEST(PointerArithmeticTest, AFixedArrayIsTheAddressOfItsFirstElement) {
+    pointer_each_type("func second(p: pointer<@T>) -> @T { if (p == null) { return @1; } return p[1]; } "
+        "func main() -> int { var xs: @T[3] = {@4, @5, @6}; var p = xs; if (*(p + 1) != @5) { return 1; } "
+        "var q: pointer<@T> = xs; q = xs + 1; if (q[1] != @6) { return 2; } if (second(xs) != @5) { return 3; } "
+        "var sum: @T = @0; var i: int = 0; while (i < 3) { sum = sum + *p; p = p + 1; i = i + 1; } "
+        "if (sum != @5 * @3) { return 4; } return 42; }");
+}
+TEST(PointerArithmeticTest, PointersToPointers) {
+    pointer_both("func main() -> int { var xs: int[3] = {4, 5, 6}; var p = xs + 1; var pp = &p; if (*(*pp + 1) != 6) { return 1; } "
+        "*pp = *pp - 1; if (*p != 4) { return 2; } return 42; }", 42);
+}
+TEST(PointerArithmeticTest, APlainPointerCountsBytes) {
+    EXPECT_EQ(pointer_native("func main() -> int { var xs: int[3] = {4, 5, 6}; var p: pointer = xs; var q: pointer = p + 8; "
+        "var r: pointer<int> = q; if (r == null) { return 1; } if (*r != 6) { return 2; } if (q - p != 8) { return 3; } return 42; }"), 42);
+    // The VM has no bytes, so it must not give another result.
+    for (const string use : {"p = p + 1;", "p = 1 + p;", "p = p - 1;", "return p - p;"}) {
+        try {
+            pointer_vm("func main() -> int {\nvar n: int = 1; var p: pointer = &n;\n" + use + " return 0; }");
+            ADD_FAILURE() << use;
+        } catch (const CompileError &e) {
+            EXPECT_EQ(string(e.what()).compare(0, 2, "3:"), 0) << e.what();
+            EXPECT_NE(string(e.what()).find("pointer<T>"), string::npos) << e.what();
+        }
+    }
+}
+TEST(PointerArithmeticTest, OtherOperationsAreErrors) {
+    for (const string use : {"p + p", "xs + xs", "1 - p", "-p", "p * 2", "xs / 2", "p % 2", "p + 1.5", "xs + 1.5", "p - d", "1.0 + p", "ds - p", "plain - p"}) {
+        string message = pointer_error("func main() -> int {\nvar xs: int[2] = {1, 2}; var ds: double[2] = {1.0, 2.0}; var d: double = 1.0; "
+            "var p: pointer<int> = xs; var plain: pointer = xs;\nvar x = " + use + "; return 0; }");
+        EXPECT_EQ(message.compare(0, 2, "3:"), 0) << use << "\n" << message;
+        EXPECT_NE(message.find("error[pointer.arithmetic]"), string::npos) << use << "\n" << message;
+    }
+}
+
+// #261: numbers are converted to the types that a C header declares, and back.
+static void expect_c(const string &statements, int expected = 42) {
+    EXPECT_EQ(pointer_native("import \"math.h\"; import \"stdlib.h\"; func main() -> int { " + statements + " }"), expected) << statements;
+}
+TEST(CNumberTest, Arguments) {
+    expect_c("return sqrt(1764);");
+    expect_c("return abs(-42.5);");
+    expect_c("var n: int = 1764; var c: char = 2; if (pow(c, 3) != 8.0) { return 1; } return sqrt(n);");
+    expect_c("if (sqrtf(16) != 4.0 || sqrtf(6.25) != 2.5) { return 1; } if (labs(-7.9) != 7) { return 2; } "
+             "if (ldexp(3, 2.9) != 12.0) { return 3; } if (ldexp(1.5, 1) != 3.0) { return 4; } return 42;");
+    // `long double` has a size of its own on most targets.
+    expect_c("var x: double = sqrtl(2); if (x < 1.414 || x > 1.415) { return 1; } if (fabsl(-2.5) != 2.5) { return 2; } return 42;");
+}
+TEST(CNumberTest, RealResults) {
+    expect_c("var x: double = sqrt(2.0); if (x < 1.414 || x > 1.415) { return 1; } var n: int = sqrt(6.25); if (n != 2) { return 2; } return 42;");
+    expect_c("var x = sqrt(6.25); var p = &x; if (*p != 2.5) { return 1; } *p = 0.5; if (x != 0.5) { return 2; } "
+             "var y = 1 + sqrtf(6.25) * 2; var q = &y; if (*q != 6.0) { return 3; } y = y / 4; if (y != 1.5) { return 4; } return 42;");
+    expect_c("if (!sqrt(0.25)) { return 1; } if (sqrt(0.25)) { } else { return 2; } if (sqrt(0.0)) { return 3; } "
+             "var i: int = 0; while (sqrt(0.25) && i < 3) { i = i + 1; } return 39 + i;");
+    expect_c("var xs = [sqrt(6.25), 1]; if (xs[0] != 2.5 || xs[1] != 1.0) { return 1; } var ys: Array<double> = [sqrt(6.25)]; ys.push(sqrt(2.25)); "
+             "if (ys[0] != 2.5 || ys[1] != 1.5) { return 2; } var zs: float[2] = {sqrt(6.25)}; zs[1] = sqrt(2.25); "
+             "if (zs[0] != 2.5 || zs[1] != 1.5) { return 3; } return 42;");
+    expect_c("var n: int = 0; var y = (n = sqrt(6.25)); var p = &y; if (*p != 2) { return 1; } return 42;");
+    EXPECT_EQ(pointer_native("import \"math.h\"; class P { var x: double; constructor(x: double) { this.x = x; } } struct S { var y: float; } "
+        "func root(x: double) -> double { return sqrt(x); } func main() -> int { var p = P(sqrt(6.25)); var s = S(y=sqrt(2.25)); "
+        "if (p.x != 2.5 || s.y != 1.5) { return 1; } var r = root(sqrt(39.0625)); if (r != 2.5) { return 2; } return 42; }"), 42);
+}
+TEST(CNumberTest, WhatIsNotANumber) {
+    const string start = "import \"math.h\"; import \"stdlib.h\";\nfunc main() -> int { var xs: int[3] = {1, 2, 42};\n";
+    for (auto &use : vector<vector<string>>{
+             {"return xs[sqrt(4.0)];", "error[array.index]"}, {"return *(&xs[0] + sqrt(1.0));", "error[pointer.arithmetic]"},
+             {"free(1.5);", "argument 1 of the C function 'free' is an address"}, {"return sqrt();", "takes 1 argument, not 0"},
+             {"return sqrt(1.0, 2.0);", "takes 1 argument, not 2"}}) {
+        string message = pointer_error(start + use[0] + " return 0; }");
+        EXPECT_EQ(message.compare(0, 2, "3:"), 0) << use[0] << "\n" << message;
+        EXPECT_NE(message.find(use[1]), string::npos) << use[0] << "\n" << message;
+    }
+}
+// An element of a fixed-size array is passed, not the whole array.
+TEST(CNumberTest, AddressesInAnArgument) {
+    expect_c("var xs: long[2]; xs[1] = calloc(1, 8); var p: pointer<long> = realloc(xs[1], 16); if (p == null) { return 1; } "
+             "if (*p != 0) { return 2; } xs[1] = 0; free(xs[1]); free(p); return 42;");
+}
+
+// #259: strings need an owner, which the elements of a fixed-size array do not have. Pointers do not.
+TEST(FixedArrayTest, StringsAreAnError) {
+    for (const string &declaration : vector<string>{"var xs: string[2] = {\"a\", \"b\"};", "var xs: string[2];", "let xs: string[1] = {\"a\"};",
+                                                    "var xs: string[2] = {};", "var xs: string[2] = \"a\";"}) {
+        string message = pointer_error("func main() -> int {\n" + declaration + " return 0; }");
+        EXPECT_NE(message.find("error[array.reference]: the fixed-size array 'xs' cannot hold strings; use 'Array<string>'"), string::npos)
+            << declaration << "\n" << message;
+        EXPECT_EQ(message.find("2:"), 0) << message;
+    }
+}
+TEST(FixedArrayTest, Pointers) {
+    pointer_both("func main() -> int { var a: long = 5; var b: long = 6; var ps: pointer[3] = {&a}; if (ps[1] != null || ps[2] != null) { return 1; } "
+        "ps[1] = &b; ps[2] = ps[0]; var p = ps[2]; if (p == null) { return 2; } *p = 7; if (a != 7) { return 3; } "
+        "var q = ps[1]; if (q == null) { return 4; } if (*q != 6) { return 5; } var pp = ps + 1; if (*pp != q) { return 6; } *pp = null; "
+        "if (ps[1] != null) { return 7; } var qs: pointer[2]; if (qs[0] != null || qs[1] != null) { return 8; } return 42; }", 42);
+    EXPECT_NE(pointer_error("func main() -> int { var ps: pointer[2]; return *ps[0]; }").find("possibly null"), string::npos);
+    EXPECT_NE(pointer_error("func main() -> int { var ps: pointer[2] = {1}; return 0; }").find("fixed array element"), string::npos);
 }

@@ -233,6 +233,23 @@ opaque handle: writing through a plain `pointer` to a smaller variable changes t
 memory next to it. Dorothy does not check that an address fits the `T` of the pointer
 it is stored in.
 
+Adding an integer to a `pointer<T>`, or subtracting one, moves it by that many elements, as
+in C, so `*(ptr + i)` is `ptr[i]`. The difference of two pointers to the same type is the
+number of elements between them. The value of a fixed-size array is the address of its first
+element, a `pointer<T>`:
+
+```dorothy
+var xs: int[3] = {4, 5, 6};
+var first: pointer<int> = xs;  // the same as &xs[0]
+var last = xs + 2;             // pointer<int>, to the 6
+var count = last - first;      // 2
+```
+
+A plain `pointer` is counted in bytes instead, which suits opaque memory from C, such as the
+fields of a C struct. The memory of the VM has no bytes, so the VM reports arithmetic on a plain
+`pointer` as a compile error rather than giving another result. Other arithmetic, such as
+`p * 2`, `p + 1.5` or the sum of two pointers, is a compile error (`pointer.arithmetic`).
+
 The value of a dynamic array, a `string` or an object is not an address for the program:
 `*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
 an array or an object (`operand.type`) and storing an array in a number (`array.type`).
@@ -303,6 +320,12 @@ func main() {
     return 0;
 }
 ```
+
+A function from a C header, such as `sqrt` after `import "math.h";`, takes and returns numbers of
+the types in the header. An argument is converted to the type of the parameter, as in an
+assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `float`, `double` or
+`long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
+or a real number for an address, is a compile error in the LLVM backend.
 
 Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
 and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
@@ -586,12 +609,16 @@ var name: char[8] = "abc";      // the characters, and 0 at the end
 ```
 
 More initial values than elements is a compile error (`array.initializer`); a string
-counts the 0 at its end. The length is at least 1. An index is an integer
+counts the 0 at its end. The elements are numbers or plain `pointer`s, which are null without an
+initial value. An array of `string` is a compile error (`array.reference`): the program would have
+to count the references in the stack frame, also those written through a pointer to an element, and
+`Array<string>` already does this. The length is at least 1. An index is an integer
 (`array.index`), and the array as a whole cannot be assigned (`array.assign`).
 
 An index that is out of range, also in `&xs[i]`, ends the program with an
 `IndexOutOfBoundsException` and exit code 1, on the VM and in a native build, also with
-optimization. A pointer to an element does not know the length, so `p[i]` is not checked.
+optimization. A pointer to an element does not know the length, so `p[i]` and `*(xs + i)` are
+not checked.
 
 ---
 
@@ -601,6 +628,9 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 
 - **Type Annotations**: `int[]`, `string[]`, `Array<int>`, `Array<string>`, `Array<Player>`
 - **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
+- **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
+  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
+  are a compile error (`array.element`), and so is using an array of integers as one of real numbers (`array.type`).
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
@@ -709,6 +739,8 @@ main.dorothy:3:12: warning[array.bounds]: 'a[i]' in get is out of bounds when i 
 `array.bounds` and `division.zero` come with values for which it goes wrong. `array.unproved` and `division.unproved` mean that the compiler cannot tell. An `if` or a `requires` that rules the values out is enough to end the warning. To make them errors, or turn them off, set `verify.rules` in `.dorothy/settings.json`, such as `{"verify": {"rules": {"array.bounds": "error"}}}`.
 
 An `ensures` only says what holds when a function returns, so the compiler also looks for a value that becomes less with every iteration or recursive call. `termination.unproved` means that a function with an `ensures` is not known to return, and `termination.never` that a loop or a recursion never ends. A loop that is endless on purpose, such as `while (1 == 1)`, gives no warning in a function without an `ensures`.
+
+A number that is too large for its type wraps around, so `n + 1` is not always larger than `n`. When a contract is only true because no calculation wraps around, `overflow.range` shows a value for which one does, and `overflow.unproved` means that the compiler cannot tell. The contract is then checked when the program runs. A limit such as `requires n < 2147483647;` ends the warning and the check.
 
 `A ==> B` means `!A || B`. Use it to write a decision table. The compiler checks the table before there is an implementation: it warns about an input that no case covers (`contract.incomplete`) and rejects cases that ask for different results for the same input (`contract.conflict`), in both cases with the values of such an input. What it cannot decide is a `contract.undecided` warning.
 

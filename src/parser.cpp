@@ -1548,13 +1548,19 @@ Expression *Parser::parse_eq(vector<Token> &tokens) {
 
 // `+ -` and `* / %` are left-associative: a - b - c is (a - b) - c.
 Expression *Parser::parse_add(vector<Token> &tokens) {
+    const int start = _pos;
     Expression *exp = parse_mul(tokens);
+    auto located = [&](auto sum, const Token &op) {
+        sum->location = op.location();
+        sum->text = tokens_text(tokens, start, _pos);
+        return sum;
+    };
     while (tokens[_pos].type == (Token::Type)'+' || tokens[_pos].type == (Token::Type)'-') {
         const Token op = tokens[_pos++];
         Expression *right = parse_mul(tokens);
         require_operands(exp, right, string(1, (char)op.type), op);
-        if (op.type == (Token::Type)'+') exp = new AddExp(exp, right);
-        else exp = new SubExp(exp, right);
+        if (op.type == (Token::Type)'+') exp = located(new AddExp(exp, right), op);
+        else exp = located(new SubExp(exp, right), op);
     }
     return exp;
 }
@@ -1562,9 +1568,13 @@ Expression *Parser::parse_add(vector<Token> &tokens) {
 Expression *Parser::parse_mul(vector<Token> &tokens) {
     const int start = _pos;
     Expression *exp = parse_unary(tokens);
-    auto located = [&](auto division, const Token &op, int right) {
-        division->location = op.location();
-        division->text = tokens_text(tokens, start, _pos);
+    auto located = [&](auto product, const Token &op) {
+        product->location = op.location();
+        product->text = tokens_text(tokens, start, _pos);
+        return product;
+    };
+    auto divided = [&](auto division, const Token &op, int right) {
+        located(division, op);
         division->right_text = tokens_text(tokens, right, _pos);
         return division;
     };
@@ -1574,17 +1584,21 @@ Expression *Parser::parse_mul(vector<Token> &tokens) {
         const int right_start = _pos;
         Expression *right = parse_unary(tokens);
         require_operands(exp, right, string(1, (char)op.type), op);
-        if (op.type == (Token::Type)'*') exp = new MulExp(exp, right);
-        else if (op.type == (Token::Type)'/') exp = located(new DivExp(exp, right), op, right_start);
-        else exp = located(new ModExp(exp, right), op, right_start);
+        if (op.type == (Token::Type)'*') exp = located(new MulExp(exp, right), op);
+        else if (op.type == (Token::Type)'/') exp = divided(new DivExp(exp, right), op, right_start);
+        else exp = divided(new ModExp(exp, right), op, right_start);
     }
     return exp;
 }
 
 Expression *Parser::parse_unary(vector<Token> &tokens) {
     const Token op = tokens[_pos];
+    const int start = _pos;
     if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
-        return new SubExp(new IntExp(0), require_operand(parse_unary(tokens), "-", op));
+        auto negated = new SubExp(new IntExp(0), require_operand(parse_unary(tokens), "-", op));
+        negated->location = op.location();
+        negated->text = tokens_text(tokens, start, _pos);
+        return negated;
     } else if (_clause && (tokens[_pos].type == (Token::Type)'*' || tokens[_pos].type == (Token::Type)'&')) {
         throw ParseError("error[contract.impure]: a contract cannot use pointers", tokens[_pos]);
     } else if (consume(tokens, (Token::Type)'*').type != Token::NONE) {

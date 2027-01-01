@@ -498,6 +498,9 @@ public:
   virtual void lcompile(vector<Code> &, map<string, int> &, map<string, int> &,
                         int);
   virtual string llvm_rval(LLVMGenCtx &);
+  VarType llvm_declared_type(LLVMGenCtx &ctx) const override {
+    return _leftside->llvm_declared_type(ctx);
+  }
   virtual VarType llvm_etype(LLVMGenCtx &ctx) const {
     return canonical_type(_leftside->llvm_declared_type(ctx));
   }
@@ -512,6 +515,21 @@ public:
   Expression *getExpr() const { return _expr; }
 };
 
+// How `+` or `-` uses an address. Set by check_null_safety.
+struct PointerArithmetic {
+  enum Kind {
+    NONE,       // both operands are numbers or strings
+    LEFT,       // address + number, address - number
+    RIGHT,      // number + address
+    DIFFERENCE, // address - address
+  } kind = NONE;
+  // What the address points to. A plain `pointer` does not say so, and is
+  // counted in bytes, which the memory of the VM does not have.
+  TypeInfo element;
+  bool bytes = false;
+  string position; // "file:line:column: ", or ""
+};
+
 class AddExp : public Expression {
   Expression *_left;
   Expression *_right;
@@ -520,6 +538,8 @@ public:
   Expression *getLeft() const { return _left; }
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
+  PointerArithmetic pointers;
+  string location, text; // see DivExp
   AddExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -551,6 +571,8 @@ public:
   Expression *getLeft() const { return _left; }
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
+  PointerArithmetic pointers;
+  string location, text; // see DivExp
   SubExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -582,6 +604,7 @@ public:
   Expression *getLeft() const { return _left; }
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
+  string location, text; // see DivExp
   MulExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
