@@ -488,3 +488,54 @@ TEST(ParserTest, Implication) {
     EXPECT_EQ(statement_error("a = ==> a;"), "2:5: expected an expression on both sides of '==>'");
     EXPECT_EQ(statement_error("a = a == > b;"), "2:10: expected an expression on both sides of '>'");
 }
+
+// The error for a program, or "" when it is accepted.
+static string program_error(vector<Token> tokens) {
+    SnippetParser parser;
+    try {
+        parser.parse(tokens);
+    } catch (const std::exception &e) {
+        return e.what();
+    }
+    return "";
+}
+
+// #336
+TEST(ParserTest, MissingPartsAreErrors) {
+    const std::pair<string, string> cases[] = {
+        {"func main() -> int { return 0;", "1:31: position: 10"},
+        {"func main() -> int { return f", "1:30: expected ';'"},
+        {"func main() -> int", "1:19: expected function body"},
+        {"func f() -> int\nfunc main() -> int { return 0; }", "2:1: expected function body"},
+        {"struct S { var n: int; constructor(n: int) }", "1:44: expected constructor body"},
+        {"func main() -> int { if (0) { return 1; } else }", "1:48: expected a statement"},
+        {"func main() -> int { if (0) { return 1; } else", "1:47: expected a statement"},
+        {"func main() -> int { if 1 { return 1; } return 0; }", "1:25: expected '(' at 8"},
+        {"func main() -> int { while 1 { return 1; } return 0; }", "1:28: expected '(' at 8"},
+        {"func main() -> int { for 1; 1; 1 { return 1; } return 0; }", "1:26: expected '(' at 8"},
+    };
+    for (auto &c : cases) EXPECT_EQ(program_error(Lexer().lex(c.first)), c.second) << c.first;
+}
+
+// #336: wherever a program ends, that is an error with a position.
+TEST(ParserTest, ProgramsThatEndTooEarlyAreErrors) {
+    const auto tokens = Lexer().lex(
+        "import \"stdio.h\"; struct S { var x: int; constructor(x: int) { this.x = x; } }"
+        "class C { weak var next: C?; var xs: long[]; constructor() { this.next = null; this.xs = [1, 2]; } }"
+        "trait T { func f() -> int; func g() -> int { return this.f(); } } impl T for C { func f() -> int { return 1; } }"
+        "func main() -> int { let t: any T = C(); let c = t as C; var v: int[2] = {1, 2}; let p: pointer<int> = &v[0];"
+        " var i: int = 0; for (i = 0; i < 2; i = i + 1) { *p = -v[i] * 2; } while (!(i == 0) && c != null) i = i - 1;"
+        " let s = S(1); if (s.x > 0 && c != null) { printf(\"%d\", c.g()); } else { return 1; } return 0; }");
+    ASSERT_EQ(program_error(tokens), "");
+    int depth = 0;
+    for (size_t size = 1; size + 1 < tokens.size(); ++size) {
+        const int last = tokens[size - 1].type;
+        if (last == '{') depth++;
+        if (last == '}') depth--;
+        if (depth == 0 && (last == '}' || last == ';')) continue; // the end of a declaration
+        vector<Token> start(tokens.begin(), tokens.begin() + size);
+        start.push_back(tokens.back());
+        const string error = program_error(start);
+        EXPECT_TRUE(!error.empty() && isdigit(error[0])) << "after " << tokens[size - 1].location() << ": " << error;
+    }
+}

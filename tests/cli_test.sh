@@ -191,6 +191,24 @@ expect 1 '' 'character.dorothy:1:36: a character literal must be' "$tmp/characte
 expect 1 'character.dorothy:1:36"' '1 error' check --json "$tmp/character.dorothy"
 expect 1 'character.dorothy:1:36"' '1 error' lint --json "$tmp/character.dorothy"
 
+# A program that ends too early or misses a part, and symbols and numbers that do not exist
+mistake() { # <position> <message> <program>
+    printf '%s' "$3" >"$tmp/mistake.dorothy"
+    expect 1 '' "mistake.dorothy:$1: $2" --emit-llvm "$tmp/mistake.dorothy"
+    expect 1 "mistake.dorothy:$1: error[compile]: $2" '1 error' check "$tmp/mistake.dorothy"
+}
+mistake 1:31 'position: 10' 'func main() -> int { return 0;'
+mistake 1:19 'expected function body' 'func main() -> int'
+mistake 1:48 'expected a statement' 'func main() -> int { if (0) { return 1; } else }'
+mistake 1:25 "expected '(' at 8" 'func main() -> int { if 1 { return 1; } return 0; }'
+mistake 1:31 'undefined token: ^' 'func main() -> int { return 1 ^ 2; }'
+mistake 1:29 'undefined token: `' 'func main() -> int { return `1`; }'
+mistake 1:29 'undefined token: \' 'func main() -> int { return \1; }'
+zeros=$(printf '%0330d' 0)
+for number in "1$zeros.0" "0.${zeros}1"; do
+    mistake 1:38 "real number literal does not fit in a double: $number" "func main() -> int { let x: double = $number; return 0; }"
+done
+
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"
 echo 'func main() -> int { let a: int[] = [1]; if (a.length > 5) { return a[9] / 0; } return 0; }' >"$tmp/verify.dorothy"

@@ -89,11 +89,11 @@ func fromLong(value: long) -> string {
     snprintf(digits, 24, "%lld", value);
     return "" + digits;
 }
-// At most 6 digits, like << in C++.
-func fromDouble(value: double) -> string {
-    var digits: char[24];
-    snprintf(digits, 24, "%g", value);
-    return "" + digits;
+// At most this many digits. 6 is the same as << in C++, and 17 are enough to read the same value.
+func fromDouble(value: double, digits: int) -> string {
+    var text: char[32];
+    snprintf(text, 32, "%.*g", digits, value);
+    return "" + text;
 }
 
 // --- From a text ---

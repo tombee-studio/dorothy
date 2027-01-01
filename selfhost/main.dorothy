@@ -1,0 +1,21 @@
+// The compiler written in Dorothy. So far it can only print the tokens of a file:
+//
+//     dorothy-selfhost --emit-tokens main.dorothy
+import "stdio.h";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "files.dorothy";
+import "lexer.dorothy";
+import "syntax_dump.dorothy";
+
+func main(argc: int, argv: pointer<string>) -> int {
+    let errors: Diagnostics = Diagnostics();
+    let source: Buffer = Buffer();
+    let out: Buffer = Buffer();
+    if (argv == null || argc != 3) { errors.fail("", "", "use --emit-tokens <file>"); return 1; }
+    if (argv[1] != "--emit-tokens") { errors.fail("", "", "unknown option '" + argv[1] + "'"); return 1; }
+    if (readFile(argv[2], source) < 0) { errors.fail("", "", "file not found: " + argv[2]); return 1; }
+    addTokens(Lexer(source, argv[2], errors).lex(), out);
+    printf("%s", out.bytes);
+    return 0;
+}

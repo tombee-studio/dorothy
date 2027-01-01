@@ -13,6 +13,16 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
+今の Dorothy 版は `--emit-tokens` だけを受け取る（#309）。次のようにビルドして比べる。
+
+```sh
+dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
+clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
+sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
+```
+
+`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較を続けて行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。
+
 1 つ目のコンパイラを基準に、プログラムごとの標準出力、標準エラー、終了コードを比べる。違えば、最初に違う行を示す。
 
 ```

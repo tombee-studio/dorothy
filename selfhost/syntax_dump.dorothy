@@ -1,0 +1,36 @@
+// The tokens as text, for the compiler written in Dorothy. selfhost/compare.sh compares it with
+// the output of the C++ version. The form is described in docs/spec/selfhost-compare.md.
+import "text.dorothy";
+import "buffer.dorothy";
+import "token.dorothy";
+import "syntax_dump.spec.dorothy";
+
+// Adds one line for each token.
+func addTokens(tokens: Array<Token>, out: Buffer) {
+    let value: Buffer = Buffer();
+    var i: int = 0;
+    while (i < tokens.length) {
+        let token: Token = tokens[i];
+        out.add(fromLong(token.line) + ":" + fromLong(token.column) + " ");
+        if (token.kind == tkEof()) {
+            out.add("EOF");
+        } else if (token.kind == tkId()) {
+            out.add("ID " + token.text);
+        } else if (token.kind == tkInt()) {
+            out.add("INT " + fromLong(token.number));
+        } else if (token.kind == tkFloat()) {
+            out.add("FLOAT " + fromDouble(token.real, 17));
+        } else if (token.kind == tkString()) {
+            value.clear();
+            token.addValue(value);
+            out.add("STRING \"");
+            out.addEscaped(value);
+            out.addByte('"');
+        } else {
+            out.add(spellingOf(token.kind));
+        }
+        out.addByte(10);
+        i = i + 1;
+    }
+    value.release();
+}

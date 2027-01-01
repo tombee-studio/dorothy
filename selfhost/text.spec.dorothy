@@ -18,7 +18,7 @@ spec func endsWith(text: string, end: string) -> int { ensures result == 0 || re
 
 spec func fromByte(byte: int) -> string;
 spec func fromLong(value: long) -> string;
-spec func fromDouble(value: double) -> string;
+spec func fromDouble(value: double, digits: int) -> string { requires digits >= 1 && digits <= 17; }
 
 spec struct LongResult { var value: long; var error: int; uses only none; }
 spec struct DoubleResult { var value: double; var error: int; uses only none; }

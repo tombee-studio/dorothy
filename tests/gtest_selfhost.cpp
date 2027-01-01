@@ -136,7 +136,8 @@ func main() -> int {
     if (doubleError("1e-400") != outOfRange() || doubleError("0.5e-400") != outOfRange()) { return 14; }
     if (doubleError("") != notNumber() || doubleError("inf") != notNumber() || doubleError("nan") != notNumber()) { return 15; }
     if (doubleError("0x10") != notNumber() || doubleError(" 1") != notNumber() || doubleError("1.5.2") != notNumber()) { return 16; }
-    if (fromDouble(1.5) != "1.5" || fromDouble(2.0) != "2" || fromDouble(1.0 / 3.0) != "0.333333") { return 17; }
+    if (fromDouble(1.5, 6) != "1.5" || fromDouble(2.0, 17) != "2" || fromDouble(1.0 / 3.0, 6) != "0.333333") { return 17; }
+    if (fromDouble(0.1, 17) != "0.10000000000000001" || fromDouble(0.000000001, 17) != "1.0000000000000001e-09") { return 18; }
     return 0;
 }
 )"),
@@ -167,6 +168,29 @@ func main() -> int {
     other.clear();
     other.add("b");
     if (other.text() != "b") { return 6; }
+    return 0;
+}
+)"),
+            0);
+}
+
+TEST(SelfhostTest, BufferGivesAPartAndEscapes) {
+  EXPECT_EQ(run_dorothy(R"(
+import "selfhost/buffer.dorothy";
+func main() -> int {
+    let out: Buffer = Buffer();
+    let other: Buffer = Buffer();
+    if (out.part(0, 1) != "") { return 1; }
+    out.add("ab\"\\変 ~");
+    out.addByte(0);
+    out.addByte(127);
+    if (out.part(0, 2) != "ab" || out.part(1, 1) != "b" || out.part(4, 3) != "変") { return 2; }
+    if (out.part(-1, 2) != "" || out.part(11, 1) != "" || out.part(0, 0) != "" || out.part(0, -1) != "") { return 3; }
+    // To the end, and to a byte 0. The buffer is the same as before.
+    if (out.part(8, 100) != "~" || out.part(10, 9000000000) != fromByte(127) || out.part(9, 2) != "") { return 4; }
+    if (out.length != 11 || out.at(8) != '~' || out.at(10) != 127) { return 5; }
+    other.addEscaped(out);
+    if (other.text() != "ab\\22\\5C\\E5\\A4\\89 ~\\00\\7F") { return 6; }
     return 0;
 }
 )"),

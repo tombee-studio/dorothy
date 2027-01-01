@@ -1,0 +1,199 @@
+// Divides a source file into tokens, for the compiler written in Dorothy.
+//
+//     let tokens: Array<Token> = Lexer(source, "a.dorothy", errors).lex();
+//
+// The source is a Buffer, because a string literal or a comment can have the byte 0. The file
+// name is only used for positions. The last token is always tkEof(). A mistake ends the
+// program with errors.fail().
+import "string.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "lexer.spec.dorothy";
+
+class Lexer {
+    var source: Buffer;
+    var file: string;
+    var errors: Diagnostics;
+    var words: StringMap;
+    var tokens: Array<Token>;
+    // The next byte to read, the number of its line, and where that line starts.
+    var at: long;
+    var line: int;
+    var lineStart: long;
+    // Where the current token starts.
+    var startLine: int;
+    var startColumn: int;
+
+    constructor(source: Buffer, file: string, errors: Diagnostics) {
+        this.source = source; this.file = file; this.errors = errors;
+        this.words = reservedWords(); this.tokens = [];
+        this.at = 0; this.line = 1; this.lineStart = 0;
+        this.startLine = 1; this.startColumn = 1;
+    }
+}
+
+impl Lexer {
+    func lex() -> Array<Token> {
+        this.skipSpace();
+        while (this.at < this.source.length) {
+            this.readToken();
+            this.skipSpace();
+        }
+        this.add(tkEof());
+        return this.tokens;
+    }
+
+    // --- Internal ---
+
+    // Skips white space and comments, and notes where the next token starts.
+    func skipSpace() {
+        var c: int = this.source.at(this.at);
+        while (c == ' ' || c == 10 || c == 9 || c == 13 || (c == '/' && this.source.at(this.at + 1) == '/')) {
+            if (c == '/') { this.skipComment(); } else { this.advance(); }
+            c = this.source.at(this.at);
+        }
+        this.startLine = this.line;
+        this.startColumn = this.at - this.lineStart + 1;
+    }
+    func skipComment() {
+        while (this.at < this.source.length && this.source.at(this.at) != 10) { this.at = this.at + 1; }
+    }
+    // Moves over one byte, which can be a line break.
+    func advance() {
+        let c: int = this.source.at(this.at);
+        this.at = this.at + 1;
+        if (c == 10) { this.line = this.line + 1; this.lineStart = this.at; }
+    }
+    func add(kind: int) -> Token {
+        let token: Token = Token(kind, this.file, this.startLine, this.startColumn);
+        this.tokens.push(token);
+        return token;
+    }
+    func fail(message: string) {
+        this.errors.fail(locationOf(this.file, this.startLine, this.startColumn), "", message);
+    }
+
+    func readToken() {
+        let c: int = this.source.at(this.at);
+        if (isLetter(c)) {
+            this.readWord();
+        } else if (isDigit(c)) {
+            this.readNumber();
+        } else if (c == '"') {
+            this.readString();
+        } else if (c == ''') {
+            this.readCharacter();
+        } else {
+            this.readOperator(c);
+        }
+    }
+    func readWord() {
+        let start: long = this.at;
+        var c: int = this.source.at(start);
+        while (isLetter(c) || isDigit(c) || c == '_') {
+            this.at = this.at + 1;
+            c = this.source.at(this.at);
+        }
+        let word: string = this.source.part(start, this.at - start);
+        let kind: int = this.words.get(word, tkId());
+        var token: Token = this.add(kind);
+        if (kind == tkId()) { token.text = word; }
+    }
+    func readNumber() {
+        let start: long = this.at;
+        this.skipDigits();
+        if (this.source.at(this.at) == '.' && isDigit(this.source.at(this.at + 1))) {
+            this.at = this.at + 1;
+            this.skipDigits();
+            this.addReal(this.source.part(start, this.at - start));
+        } else {
+            this.addInteger(this.source.part(start, this.at - start));
+        }
+    }
+    func skipDigits() {
+        while (isDigit(this.source.at(this.at))) { this.at = this.at + 1; }
+    }
+    func addInteger(digits: string) {
+        let value: LongResult = toLong(digits);
+        var token: Token = this.add(tkInt());
+        if (value.error != 0) { this.fail("integer literal does not fit in a long: " + digits); return 0; }
+        token.number = value.value;
+    }
+    func addReal(digits: string) {
+        let value: DoubleResult = toDouble(digits);
+        var token: Token = this.add(tkFloat());
+        if (value.error != 0) { this.fail("real number literal does not fit in a double: " + digits); return 0; }
+        token.real = value.value;
+    }
+    // A byte between two "'". There are no escapes, so this can also be a backslash.
+    func readCharacter() {
+        var c: int = this.source.at(this.at + 1);
+        var token: Token = this.add(tkInt());
+        if (this.source.at(this.at + 2) != ''') {
+            this.fail("a character literal must be one ASCII character between single quotes, as in 'a'");
+            return 0;
+        }
+        // The value is a signed char.
+        if (c > 127) { c = c - 256; }
+        token.number = c;
+        this.at = this.at + 1;
+        this.advance();
+        this.at = this.at + 1;
+    }
+    func readString() {
+        let value: Buffer = Buffer();
+        var c: int = 0;
+        this.at = this.at + 1;
+        while (this.source.at(this.at) != '"') {
+            c = this.source.at(this.at);
+            if (c == '\') {
+                this.at = this.at + 1;
+                c = escaped(this.source.at(this.at));
+            }
+            if (this.at >= this.source.length) { this.fail("this string literal has no closing '\"'"); return 0; }
+            // A line break in the source is "\n", also in a file with "\r\n".
+            if (this.source.at(this.at) != 13 || this.source.at(this.at + 1) != 10) { value.addByte(c); }
+            this.advance();
+        }
+        this.at = this.at + 1;
+        this.add(tkString()).setValue(value);
+        value.release();
+    }
+    func readOperator(c: int) {
+        let next: int = this.source.at(this.at + 1);
+        var kind: int = 0;
+        if (next == '=') {
+            if (c == '=') { kind = tkEq(); }
+            if (c == '!') { kind = tkNe(); }
+            if (c == '<') { kind = tkLe(); }
+            if (c == '>') { kind = tkGe(); }
+            if (c == '=' && this.source.at(this.at + 2) == '>') { kind = tkImplies(); this.at = this.at + 1; }
+        }
+        if (c == '&' && next == '&') { kind = tkAnd(); }
+        if (c == '|' && next == '|') { kind = tkOr(); }
+        if (c == '-' && next == '>') { kind = tkArrow(); }
+        if (c == '.' && next == '.') { kind = tkRange(); }
+        if (kind != 0) {
+            this.at = this.at + 2;
+        } else {
+            if (c == 0 || strchr("!&;=,+-*/%><{}()[]:.?", c) == null) { this.fail("undefined token: " + fromByte(c)); return 0; }
+            kind = c;
+            this.at = this.at + 1;
+        }
+        this.add(kind);
+    }
+}
+
+func isLetter(c: int) -> int { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+func isDigit(c: int) -> int { return c >= '0' && c <= '9'; }
+// What a character means after a backslash in a string literal.
+func escaped(c: int) -> int {
+    if (c == 'n') { return 10; }
+    if (c == 't') { return 9; }
+    if (c == 'r') { return 13; }
+    if (c == '0') { return 0; }
+    return c;
+}
