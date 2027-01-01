@@ -1426,12 +1426,13 @@ Statement *Parser::parse_forst(vector<Token> &tokens) {
     if (consume(tokens, (Token::Type)';').type == Token::NONE)
         throw ParseError(format("expected ';' at %d", _pos), tokens[_pos]);
     auto proceed = parse_expression(tokens);
-    if (!init || !proceed)
+    if (!init || !cond || !proceed)
         throw ParseError(format("exprected 'expression' at %d", _pos),
                          tokens[_pos]);
     if (consume(tokens, (Token::Type)')').type == Token::NONE)
         throw ParseError(format("expected ')' at %d", _pos), tokens[_pos]);
     Statement *body = parse_statement(tokens);
+    if (!body) throw ParseError("expected a statement", tokens[_pos]);
     return new ForSt(init, cond, proceed, body);
 }
 
@@ -1446,6 +1447,7 @@ Statement *Parser::parse_whilest(vector<Token> &tokens) {
     if (consume(tokens, (Token::Type)')').type == Token::NONE)
         throw ParseError(format("expected ')' at %d", _pos), tokens[_pos]);
     Statement *body = parse_statement(tokens);
+    if (!body) throw ParseError("expected a statement", tokens[_pos]);
     return new WhileSt(exp, body);
 }
 
@@ -1461,12 +1463,22 @@ Statement *Parser::parse_callst(vector<Token> &tokens) {
     return new CallFuncSt(id_token.id, args);
 }
 
+// An operator without one of its operands is an error at the operator.
+static void require_operands(const Expression *left, const Expression *right, const string &name, const Token &op) {
+    if (!left || !right) throw ParseError("expected an expression on both sides of '" + name + "'", op);
+}
+
+static Expression *require_operand(Expression *exp, const string &name, const Token &op) {
+    if (!exp) throw ParseError("expected an expression after '" + name + "'", op);
+    return exp;
+}
+
 Expression *Parser::parse_or(vector<Token> &tokens) {
     Expression *exp = parse_and(tokens);
     while (tokens[_pos].type == Token::TK_OR) {
         Token op = consume(tokens, Token::TK_OR);
         Expression *right = parse_and(tokens);
-        if (!exp || !right) throw ParseError("expected an expression on both sides of '||'", op);
+        require_operands(exp, right, "||", op);
         exp = new LogicalExp(LogicalExp::OR, exp, right);
     }
     return exp;
@@ -1477,7 +1489,7 @@ Expression *Parser::parse_and(vector<Token> &tokens) {
     while (tokens[_pos].type == Token::TK_AND) {
         Token op = consume(tokens, Token::TK_AND);
         Expression *right = parse_eq(tokens);
-        if (!exp || !right) throw ParseError("expected an expression on both sides of '&&'", op);
+        require_operands(exp, right, "&&", op);
         exp = new LogicalExp(LogicalExp::AND, exp, right);
     }
     return exp;
@@ -1485,69 +1497,69 @@ Expression *Parser::parse_and(vector<Token> &tokens) {
 
 Expression *Parser::parse_eq(vector<Token> &tokens) {
     Expression *exp = parse_add(tokens);
-    if (consume(tokens, Token::TK_EQ).type != Token::NONE) {
-        Expression *right = parse_eq(tokens);
-        resolve_states(exp, right);
-        return new EQExp(exp, right);
-    } else if (consume(tokens, Token::TK_NE).type != Token::NONE) {
-        Expression *right = parse_eq(tokens);
-        resolve_states(exp, right);
-        return new NEExp(exp, right);
-    } else if (consume(tokens, Token::TK_LE).type != Token::NONE) {
-        return new LEExp(exp, parse_eq(tokens));
-    } else if (consume(tokens, Token::TK_GE).type != Token::NONE) {
-        return new GEExp(exp, parse_eq(tokens));
-    } else if (consume(tokens, (Token::Type)'<').type != Token::NONE) {
-        return new LTExp(exp, parse_eq(tokens));
-    } else if (consume(tokens, (Token::Type)'>').type != Token::NONE) {
-        return new GTExp(exp, parse_eq(tokens));
-    } else {
-        return exp;
+    const Token op = tokens[_pos];
+    string name;
+    switch ((int)op.type) {
+        case Token::TK_EQ: name = "=="; break;
+        case Token::TK_NE: name = "!="; break;
+        case Token::TK_LE: name = "<="; break;
+        case Token::TK_GE: name = ">="; break;
+        case '<': name = "<"; break;
+        case '>': name = ">"; break;
+        default: return exp;
+    }
+    _pos++;
+    Expression *right = parse_eq(tokens);
+    require_operands(exp, right, name, op);
+    switch ((int)op.type) {
+        case Token::TK_EQ: resolve_states(exp, right); return new EQExp(exp, right);
+        case Token::TK_NE: resolve_states(exp, right); return new NEExp(exp, right);
+        case Token::TK_LE: return new LEExp(exp, right);
+        case Token::TK_GE: return new GEExp(exp, right);
+        case '<': return new LTExp(exp, right);
+        default: return new GTExp(exp, right);
     }
 }
 
 // `+ -` and `* / %` are left-associative: a - b - c is (a - b) - c.
 Expression *Parser::parse_add(vector<Token> &tokens) {
     Expression *exp = parse_mul(tokens);
-    while (true) {
-        if (consume(tokens, (Token::Type)'+').type != Token::NONE) {
-            exp = new AddExp(exp, parse_mul(tokens));
-        } else if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
-            exp = new SubExp(exp, parse_mul(tokens));
-        } else {
-            return exp;
-        }
+    while (tokens[_pos].type == (Token::Type)'+' || tokens[_pos].type == (Token::Type)'-') {
+        const Token op = tokens[_pos++];
+        Expression *right = parse_mul(tokens);
+        require_operands(exp, right, string(1, (char)op.type), op);
+        if (op.type == (Token::Type)'+') exp = new AddExp(exp, right);
+        else exp = new SubExp(exp, right);
     }
+    return exp;
 }
+
 Expression *Parser::parse_mul(vector<Token> &tokens) {
     Expression *exp = parse_unary(tokens);
-    while (true) {
-        if (consume(tokens, (Token::Type)'*').type != Token::NONE) {
-            exp = new MulExp(exp, parse_unary(tokens));
-        } else if (consume(tokens, (Token::Type)'/').type != Token::NONE) {
-            exp = new DivExp(exp, parse_unary(tokens));
-        } else if (consume(tokens, (Token::Type)'%').type != Token::NONE) {
-            exp = new ModExp(exp, parse_unary(tokens));
-        } else {
-            return exp;
-        }
+    while (tokens[_pos].type == (Token::Type)'*' || tokens[_pos].type == (Token::Type)'/' ||
+           tokens[_pos].type == (Token::Type)'%') {
+        const Token op = tokens[_pos++];
+        Expression *right = parse_unary(tokens);
+        require_operands(exp, right, string(1, (char)op.type), op);
+        if (op.type == (Token::Type)'*') exp = new MulExp(exp, right);
+        else if (op.type == (Token::Type)'/') exp = new DivExp(exp, right);
+        else exp = new ModExp(exp, right);
     }
+    return exp;
 }
 
 Expression *Parser::parse_unary(vector<Token> &tokens) {
+    const Token op = tokens[_pos];
     if (consume(tokens, (Token::Type)'-').type != Token::NONE) {
-        return new SubExp(new IntExp(0), parse_array_index(tokens));
+        return new SubExp(new IntExp(0), require_operand(parse_unary(tokens), "-", op));
     } else if (_clause && (tokens[_pos].type == (Token::Type)'*' || tokens[_pos].type == (Token::Type)'&')) {
         throw ParseError("error[contract.impure]: a contract cannot use pointers", tokens[_pos]);
     } else if (consume(tokens, (Token::Type)'*').type != Token::NONE) {
-        return new Access(parse_unary(tokens));
+        return new Access(require_operand(parse_unary(tokens), "*", op));
     } else if (consume(tokens, (Token::Type)'&').type != Token::NONE) {
-        return new Address(parse_unary(tokens));
-    } else if (tokens[_pos].type == (Token::Type)'!') {
-        Token op = tokens[_pos++];
-        Expression *exp = parse_unary(tokens);
-        if (!exp) throw ParseError("expected an expression after '!'", op);
-        return new LogicalExp(LogicalExp::NOT, exp);
+        return new Address(require_operand(parse_unary(tokens), "&", op));
+    } else if (consume(tokens, (Token::Type)'!').type != Token::NONE) {
+        return new LogicalExp(LogicalExp::NOT, require_operand(parse_unary(tokens), "!", op));
     } else {
         return parse_array_index(tokens);
     }
@@ -1556,14 +1568,17 @@ Expression *Parser::parse_unary(vector<Token> &tokens) {
 Expression *Parser::parse_array_index(vector<Token> &tokens) {
     Expression *base = parse_term(tokens);
     while (true) {
+        const Token op = tokens[_pos];
         if (consume(tokens, (Token::Type)'[').type != Token::NONE) {
             Expression *index = parse_expression(tokens);
+            if (!index) throw ParseError("expected an index in '[ ]'", op);
             if (consume(tokens, (Token::Type)']').type != Token::NONE) {
                 base = new ArrayIndex(base, index);
             } else {
                 throw ParseError(format("expected ']'"), tokens[_pos]);
             }
         } else if (consume(tokens, (Token::Type)'.').type != Token::NONE) {
+            if (!base) throw ParseError("expected an expression before '.'", op);
             Token member = consume(tokens, Token::TK_ID);
             if (member.type == Token::NONE)
                 throw ParseError("expected member name after '.'", tokens[_pos]);
@@ -1789,8 +1804,10 @@ Expression *Parser::parse_term(vector<Token> &tokens) {
     if ((token = consume(tokens, Token::TK_ID)).type != Token::NONE) {
         return new Variable(token.id);
     }
-    if (consume(tokens, (Token::Type)'(').type != Token::NONE) {
+    if (tokens[_pos].type == (Token::Type)'(') {
+        const Token open = tokens[_pos++];
         exp = parse_expression(tokens);
+        if (!exp) throw ParseError("expected an expression in '( )'", open);
         if (consume(tokens, (Token::Type)')').type != Token::NONE) {
             return exp;
         } else {
@@ -1811,8 +1828,9 @@ Expression *Parser::parse_assign(vector<Token> &tokens) {
     if ((exp = parse_or(tokens))) {
         if (_clause && tokens[_pos].type == (Token::Type)'=')
             throw ParseError("error[contract.impure]: a contract cannot assign; use '==' to compare", tokens[_pos]);
+        const Token op = tokens[_pos];
         if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
-            return new Assign(exp, parse_expression(tokens));
+            return new Assign(exp, require_operand(parse_expression(tokens), "=", op));
         } else {
             return exp;
         }

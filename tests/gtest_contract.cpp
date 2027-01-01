@@ -143,6 +143,13 @@ TEST(ContractTest, Functions) {
            "func main() { return g(two(1)); }");
 }
 
+TEST(ContractTest, MissingOperandsAreErrors) {
+    found("spec func z(a: int) -> int { ensures a > 0 ==> result == 0; }", "func z(a: int) -> int { return 0; }",
+          "s.spec.dorothy:1:46: expected an expression on both sides of '>'");
+    found("spec func z(a: int) -> int { ensures result == ; }", "func z(a: int) -> int { return 0; }",
+          "s.spec.dorothy:1:45: expected an expression on both sides of '=='");
+}
+
 TEST(ContractTest, Loops) {
     const string spec = "spec func sum(n: int) -> int { requires n >= 0; ensures result == n; }";
     proved(spec, "func sum(n: int) -> int { var i: int = 0; while (i < n) { i = i + 1; } return i; }");
