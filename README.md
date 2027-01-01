@@ -1,6 +1,8 @@
 # Dorothy
 
-A modern programming language that compiles to a custom bytecode VM or LLVM IR, featuring strong typing, Null-safety, reference-counted object lifecycle (ARC), and the Glinda ECS Game Framework.
+**D**orothy: **O**beys **R**ules **O**f **T**ypes, **H**onors **Y**our specs
+
+A modern programming language with strong typing and built-in [design specifications](#design-specifications-spec): you write what a type or function may do in a `spec`, and the compiler checks that the code follows it. Dorothy compiles to a custom bytecode VM or LLVM IR, and features Null-safety, reference-counted object lifecycle (ARC), and the Glinda ECS Game Framework.
 
 ## Prerequisites
 
