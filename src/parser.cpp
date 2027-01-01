@@ -1803,6 +1803,14 @@ TypeInfo Parser::parse_type(vector<Token> &tokens) {
         while (true) {
             TypeInfo arg = parse_type(tokens);
             ti.generic_args.push_back(arg);
+            // In `let p: pointer<char>=q;`, `>=` is the end of the type and a `=`.
+            if (tokens[_pos].type == Token::TK_GE) {
+                Token assign = tokens[_pos];
+                assign.type = (Token::Type)'=';
+                assign.column++;
+                tokens[_pos].type = (Token::Type)'>';
+                tokens.insert(tokens.begin() + _pos + 1, assign);
+            }
             if (_pos < (int)tokens.size() && tokens[_pos].type == (Token::Type)'>') {
                 _pos++; // consume '>'
                 break;

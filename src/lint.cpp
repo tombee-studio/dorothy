@@ -505,7 +505,8 @@ private:
         if (at(Token::KW_VAR) || at(Token::KW_LET)) {
             bool is_var = at(Token::KW_VAR);
             Token name = _tokens[_pos + 1];
-            int end = find(_pos, ';'), equals = find(_pos, '=');
+            // `>=` before any `=` is the end of the type and a `=`, as in `let p: pointer<char>=q;`.
+            int end = find(_pos, ';'), equals = std::min(find(_pos, '='), find(_pos, Token::TK_GE));
             check_name(name, "variable", false, _body.target);
             if (equals < end) expression(equals + 1, end, false);
             declare(name, false, is_var && equals < end);
