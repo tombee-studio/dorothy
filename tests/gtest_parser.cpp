@@ -432,3 +432,56 @@ TEST(ParserTest, ImportDorothyNonExistentFileThrows) {
     auto tokens = lexer.lex("import \"non_existent_file.dorothy\"; func main() { return 0; }");
     EXPECT_THROW(parser.parse(tokens), ParseError);
 }
+
+namespace {
+// The error for a statement on line 2 of a program, or "" when it is accepted.
+string statement_error(const string &statement) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex("func f(x: int) -> int { return x; } func main() -> int { var a: int = 3; var v: int[2] = {1, 2};\n" +
+                            statement + "\nreturn 0; }");
+    try {
+        parser.parse(tokens);
+    } catch (const std::exception &e) {
+        return e.what();
+    }
+    return "";
+}
+}  // namespace
+
+TEST(ParserTest, BinaryOperatorsNeedBothOperands) {
+    for (string op : {"==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "&&", "||"}) {
+        string message = "expected an expression on both sides of '" + op + "'";
+        EXPECT_EQ(statement_error("a = a " + op + " 1;"), "") << op;
+        EXPECT_EQ(statement_error("a = a " + op + " ;"), "2:7: " + message);
+        EXPECT_EQ(statement_error("a = (a " + op + ");"), "2:8: " + message);
+        // `-` and `*` are prefix operators when nothing is on their left.
+        if (op != "-" && op != "*") EXPECT_EQ(statement_error("a = " + op + " a;"), "2:5: " + message);
+    }
+    // The innermost operator is the one reported.
+    EXPECT_EQ(statement_error("a = a + 1 * ;"), "2:11: expected an expression on both sides of '*'");
+}
+
+TEST(ParserTest, PrefixOperatorsNeedAnOperand) {
+    for (string op : {"-", "*", "&", "!"}) {
+        EXPECT_EQ(statement_error("a = " + op + ";"), "2:5: expected an expression after '" + op + "'");
+        EXPECT_EQ(statement_error("a = 1 + " + op + ";"), "2:9: expected an expression after '" + op + "'");
+    }
+    for (string value : {"-a", "- -a", "-!a", "!-a", "-*&a"}) EXPECT_EQ(statement_error("a = " + value + ";"), "") << value;
+}
+
+TEST(ParserTest, MissingExpressionsAreErrors) {
+    EXPECT_EQ(statement_error("a = ;"), "2:3: expected an expression after '='");
+    EXPECT_EQ(statement_error("a = v[];"), "2:6: expected an index in '[ ]'");
+    EXPECT_EQ(statement_error("a = ();"), "2:5: expected an expression in '( )'");
+    EXPECT_EQ(statement_error("f(());"), "2:3: expected an expression in '( )'");
+    EXPECT_EQ(statement_error("a = .x;"), "2:5: expected an expression before '.'");
+    for (string statement : {"f(1, );", "if () { }", "while () { }", "for (; a; a = 1) { }", "for (a = 0; ; a = 1) { }",
+                             "for (a = 0; a; ) { }", "{ while (a) }", "{ for (a = 0; a; a = 1) }"})
+        EXPECT_EQ(statement_error(statement).substr(0, 2), "2:") << statement;
+}
+
+// `==>` is not an operator; it must not be read as `==` and a `>` without a left side.
+TEST(ParserTest, ArrowAfterEqualsIsAnError) {
+    EXPECT_EQ(statement_error("a = a ==> 1;"), "2:9: expected an expression on both sides of '>'");
+}
