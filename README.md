@@ -643,8 +643,16 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
   `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
   are a compile error (`array.element`), and so is using an array as one of
-  other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`). Without a declared type, `[1, 2]`
-  is an `Array<long>`, so write `let xs: int[] = [1, 2];` to pass it as an `int[]`.
+  other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`).
+- **Inferred Integers**: without a declared type, `[1, 2]` is an `int[]` if every element fits in an `int`, and a
+  `long[]` otherwise. Calculations with literals only, such as `60 * 60`, count by their value, and comparisons
+  fit. Other elements count by their type: an `int` or `char` variable, field, element or function result fits,
+  but a `long`, any other calculation (`i + 1` is made with 64 bits), a C function result and a variable such as
+  `let n = 3;`, which is a `long`, do not. `[]` is a `long[]`. All of this also holds inside nested arrays, so
+  `[[1], [x]]` is a `long[][]` if `x` is a `long`.
+  Where a type is expected, as in `let xs: long[] = [1, 2];` or a call `f([1, 2])`, the literal has that type.
+  Write the type when larger numbers are added later: as in any `int[]`, a number that does not fit in an `int`
+  loses its upper bits when it is stored.
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
