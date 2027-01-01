@@ -281,9 +281,10 @@ void Parser::check_program() {
     check_null_safety(checked, &record);
     checker.check_code(record, _invariant_fields);
     try {
-        verify_contracts({checked, _contracts, record,
-                          [&](const string &type, const string &name) { return checker.effects_of(type, name); },
-                          _settings, strict, _warnings, _proofs, _z3});
+        if (_verify)
+            verify_contracts({checked, _contracts, record,
+                              [&](const string &type, const string &name) { return checker.effects_of(type, name); },
+                              _settings, strict, _warnings, _proofs, _z3});
     } catch (const SpecError &) {
         summarize_contracts();
         throw;

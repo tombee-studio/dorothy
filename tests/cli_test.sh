@@ -65,7 +65,7 @@ s=$tmp/s.dorothy
 
 # Help
 for option in --help -h; do
-    for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
+    for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' '--no-verify' \
                 'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation' 'DOROTHY_Z3'; do
         expect 0 "$text" '' $option
     done
@@ -92,6 +92,7 @@ expect 1 '' "unknown option '--json'" --json "$a"
 expect 1 '' "unknown option '-x' for check" check -x "$a"
 expect 1 '' "unknown option '-t' for check" check -t linux "$a"
 expect 1 '' "unknown option '--no-contracts' for check" check --no-contracts "$a"
+expect 1 '' "unknown option '--no-verify' for check" check --no-verify "$a"
 expect 1 '' "unknown option '-x' for graph" graph -x "$s"
 expect 1 '' "unknown option '--json' for graph" graph --json "$s"
 expect 1 '' "unknown option '-x' for lint" lint -x "$a"
@@ -208,6 +209,17 @@ expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.doroth
 expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"
 expect 0 'define' 'warning[contract.unproved]' --emit-llvm "$tmp/unproved.dorothy"
 expect 1 '' "unknown option '--strict'" --strict "$a"
+
+# --no-verify proves nothing, and leaves the contracts to the running program
+echo 'import "broken.spec.dorothy"; func f(n: int) -> int { return n; } func main() -> int { var xs: int[2] = {1, 2}; var i: int = 5; if (f(0) == 1) { return xs[i]; } return 3; }' >"$tmp/broken.dorothy"
+echo 'spec func f(n: int) -> int { ensures result > 0; }' >"$tmp/broken.spec.dorothy"
+expect 1 '' 'error[contract.ensures]' --emit-llvm "$tmp/broken.dorothy"
+expect 0 'define' '' --emit-llvm --no-verify "$tmp/broken.dorothy"
+expect 1 '' "'result > 0' does not hold" --no-verify "$tmp/broken.dorothy"
+expect 3 '' '' --no-verify --no-contracts "$tmp/broken.dorothy"
+expect 0 'define' '' --emit-llvm --no-verify "$tmp/verify/unproved.dorothy"
+echo 'func f() -> int { return 1; } func main() -> int { return f(); }' >"$tmp/nospec.dorothy"
+expect 1 '' 'error[spec.required]' --no-verify "$tmp/nospec.dorothy"
 
 # The proved share of the contracts comes last
 expect 0 '' 'contracts: none' check "$a"
