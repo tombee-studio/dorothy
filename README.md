@@ -9,6 +9,7 @@ A modern programming language that compiles to a custom bytecode VM or LLVM IR, 
 - make
 - sdl2 (optional, required for Glinda Framework / 2D games)
 - sdl2_ttf (optional, required for the text modules of the Glinda Framework, and for `make test`)
+- OpenGL (optional, required for 3D on the GPU with the Glinda Framework, and for `make test`)
 
 ## Installation
 
@@ -826,6 +827,7 @@ usage example.
 | `glinda/model.dorothy` | `GlindaModel`: triangles and colours from a Wavefront OBJ file and its MTL files. Loading again replaces the model |
 | `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
 | `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
+| `glinda/gpu.dorothy` | `GlindaGpu`: 3D on the GPU with OpenGL. See [3D on the GPU](#3d-on-the-gpu) |
 | `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
 | `glinda/text.dorothy` | `GlindaText`: text drawing (needs SDL2_ttf) |
 | `munchkin/munchkin.dorothy` | The Munchkin scripting runtime: scenarios as coroutines, commands defined in `.mck` |
@@ -835,6 +837,36 @@ usage example.
 A program that imports a module needing SDL2_ttf must also link it. `dorothy`
 does so itself; otherwise add `$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
 in [frameworks/munchkin/docs/SPEC.md](frameworks/munchkin/docs/SPEC.md).
+
+### 3D on the GPU
+
+`GlindaGpu` draws a `GlindaModel` with OpenGL 1.1. Cameras and lenses mean the same
+as in `GlindaRaster`, so both show the same picture, but `GlindaGpu` is faster and can
+move, turn and scale a model each time it draws it:
+
+```dorothy
+let gpu: GlindaGpu = GlindaGpu(800, 500);
+if (gpu.open("Title") == 0) { return 1; }   // prints why OpenGL cannot be used
+// Every frame:
+gpu.setCamera(x, y, z, yaw, pitch);
+gpu.begin();
+gpu.drawMesh(room);                         // where the file puts it
+gpu.drawMeshAt(robot, x, y, z, yaw, scale); // as often as you like
+gpu.present();
+// At the end:
+gpu.close();
+```
+
+- `setCulling(1)` skips faces seen from behind. It is faster for closed models, but
+  walls made of a single face disappear from one side, so it is off at first.
+- The shading of a model is fixed when it is loaded, and turns with it.
+- `load()` may replace a model at any time. Call `gpu.release(model)` when a model is
+  no longer needed; `close()` releases all of them.
+- It opens its own window, in which `GlindaApp`, `GlindaText` and other users of
+  `SDL_Renderer` cannot draw. It has no spotlight or haze; use `GlindaRaster` for these.
+- When the program also imports `glinda.dorothy`, import `GL/gl.h` or `gpu.dorothy` before it.
+
+The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 
 ### Prerequisites & Installation
 
@@ -869,6 +901,14 @@ Or run the ECS feature demo:
 dorothy --emit-llvm example/glinda_demo.dorothy | clang -x ir - -o glinda_demo $(pkg-config --cflags --libs sdl2)
 ./glinda_demo
 ```
+
+Or walk through a room drawn on the GPU (on macOS, write `-framework OpenGL` for `-lGL`; on Windows, `-lopengl32`):
+
+```sh
+dorothy --emit-llvm example/glinda_3d_demo.dorothy | clang -x ir - -o glinda_3d_demo $(pkg-config --cflags --libs sdl2) -lGL
+./glinda_3d_demo
+```
+
 ---
 
 ## Editor Support (VS Code)

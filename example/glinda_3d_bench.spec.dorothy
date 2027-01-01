@@ -1,0 +1,7 @@
+// The design of the 3D benchmark.
+
+spec func makeBall(model: GlindaModel, rings: int) { requires rings > 0; }
+spec func printTime(label: string, start: long, frames: int) { requires frames > 0; }
+spec func compareSpeed(width: int, height: int, rings: int) -> int {
+    requires width > 0 && height > 0 && rings > 0;
+}

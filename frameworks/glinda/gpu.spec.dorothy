@@ -1,0 +1,109 @@
+// The design of the OpenGL renderer.
+
+spec class GlindaGpuMesh {
+    var model: GlindaModel;
+    var version: int;
+    var list: int;
+    var front: int;
+
+    uses only GlindaModel;
+    exposes only none;
+
+    constructor(model: GlindaModel) { ensures this.list == 0; }
+}
+
+// The only part that talks to OpenGL. Draws models it is given; it never reads
+// files.
+spec class GlindaGpu {
+    var math: GlindaMath;
+    var width: int;
+    var height: int;
+    var window: pointer;
+    var context: pointer;
+    var meshes: Array<GlindaGpuMesh>;
+    var focal: double;
+    var near: double;
+
+    uses only {
+        GlindaBuffer
+        GlindaGpuMesh
+        GlindaMath
+        GlindaModel
+        glBegin
+        glCallList
+        glClear
+        glClearColor
+        glColor3d
+        glDeleteLists
+        glDisable
+        glEnable
+        glEnd
+        glEndList
+        glFrontFace
+        glGenLists
+        glLoadMatrixd
+        glMatrixMode
+        glMultMatrixd
+        glNewList
+        glVertex3dv
+        glViewport
+        printf
+        SDL_CreateWindow
+        SDL_DestroyWindow
+        SDL_GetError
+        SDL_GL_CreateContext
+        SDL_GL_DeleteContext
+        SDL_GL_GetDrawableSize
+        SDL_GL_SetAttribute
+        SDL_GL_SetSwapInterval
+        SDL_GL_SwapWindow
+        SDL_InitSubSystem
+        SDL_QuitSubSystem
+    }
+    writes {
+        GlindaGpuMesh.front
+        GlindaGpuMesh.list
+        GlindaGpuMesh.version
+    }
+    exposes only {
+        setLens
+        setBackground
+        setCulling
+        setVsync
+        open
+        close
+        setCamera
+        begin
+        drawMesh
+        drawMeshAt
+        present
+        release
+    }
+
+    constructor(width: int, height: int) {
+        requires width > 0 && height > 0;
+        ensures this.width == width && this.height == height;
+    }
+    func setLens(focal: double, near: double);
+    func setBackground(color: int) {
+        writes this.background;
+        ensures this.background == color;
+    }
+    func setCulling(on: int) {
+        requires on == 0 || on == 1;
+        writes this.culling;
+        ensures this.culling == on;
+    }
+    func setVsync(on: int) {
+        requires on == 0 || on == 1;
+        writes none;
+    }
+    func open(title: string) -> int { ensures result == 0 || result == 1; }
+    func close();
+    func setCamera(x: double, y: double, z: double, yaw: double, pitch: double);
+    func begin() { writes none; }
+    func drawMesh(model: GlindaModel);
+    func drawMeshAt(model: GlindaModel, x: double, y: double, z: double, yaw: double, scale: double);
+    func present() { writes none; }
+    func release(model: GlindaModel);
+}

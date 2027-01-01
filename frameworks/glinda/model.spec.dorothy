@@ -59,6 +59,7 @@ spec class GlindaModel {
     var groupStarts: Array<int>;
     var flipZ: int;
     var tones: Array<double>;
+    var version: int;
 
     uses only {
         GlindaBuffer

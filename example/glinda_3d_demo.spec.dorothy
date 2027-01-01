@@ -1,0 +1,22 @@
+// The design of the 3D demo.
+
+// A room to walk through, with a swinging door and robots that walk around.
+spec class RobotDemo {
+    uses only {
+        GlindaGpu
+        GlindaMath
+        GlindaModel
+        glinda_key_down
+        SDL_Delay
+        SDL_GetKeyboardState
+        SDL_GetTicks
+        SDL_PollEvent
+    }
+    exposes only {
+        open
+        run
+    }
+
+    func open() -> int { ensures result == 0 || result == 1; }
+    func run();
+}
