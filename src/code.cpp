@@ -151,7 +151,7 @@ Code Code::makeCode(std::string text) {
     char s[128];
     int op1;
     int op2;
-    sscanf(text.c_str(), "%8s %5d %5d", s, &op1, &op2);
+    sscanf(text.c_str(), "%8s %d %d", s, &op1, &op2);
     code.mnemonic = Code::getCodeFromName(s);
     code.op1 = op1;
     code.op2 = op2;

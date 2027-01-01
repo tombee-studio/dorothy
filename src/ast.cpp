@@ -1050,7 +1050,7 @@ void IntExp::print(ostream& os, int tab) { os << _int_val; }
 
 void IntExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    ofs.push_back(Code::makeCode("PUSHI " + to_string(_int_val) + " 0"));
+    ofs.push_back(Code::makeCode(Code::PUSHI, _int_val, 0));
 }
 
 void IntExp::lcompile(vector<Code>& codes, map<string, int>& vars,

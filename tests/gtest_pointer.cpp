@@ -602,3 +602,16 @@ TEST(ConversionTest, AConstructorSeesTheTypesOfFunctions) {
     pointer_each_real("func half() -> @T { return 0.5; } struct P { var v: @T; constructor() { this.v = half() + 1; } } "
         "func main() -> int { var p = P(); if (p.v != 1.5) { return 1; } return 42; }");
 }
+
+// ===== #249: an integer literal keeps all of its digits =====
+
+TEST(ConversionTest, IntegerLiterals) {
+    for (const string body : {
+        "var x: int = 99999; if (x == 99998 + 1) { return 42; } return 1;",
+        "var x: int = 100000; if (x == 99999 + 1) { return 42; } return 1;",
+        "var x: int = 2147483647; if (x / 65536 != 32767) { return 1; } if (x % 65536 != 65535) { return 2; } return 42;",
+        "var x: int = -2147483647; if (x / 65536 != -32767) { return 1; } if (x % 65536 != -65535) { return 2; } return 42;"}) {
+        SCOPED_TRACE(body);
+        pointer_both("func main() -> int { " + body + " }", 42);
+    }
+}
