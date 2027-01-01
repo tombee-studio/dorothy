@@ -905,3 +905,22 @@ TEST(CNumberTest, AddressesInAnArgument) {
     expect_c("var xs: long[2]; xs[1] = calloc(1, 8); var p: pointer<long> = realloc(xs[1], 16); if (p == null) { return 1; } "
              "if (*p != 0) { return 2; } xs[1] = 0; free(xs[1]); free(p); return 42;");
 }
+
+// #259: strings need an owner, which the elements of a fixed-size array do not have. Pointers do not.
+TEST(FixedArrayTest, StringsAreAnError) {
+    for (const string &declaration : vector<string>{"var xs: string[2] = {\"a\", \"b\"};", "var xs: string[2];", "let xs: string[1] = {\"a\"};",
+                                                    "var xs: string[2] = {};", "var xs: string[2] = \"a\";"}) {
+        string message = pointer_error("func main() -> int {\n" + declaration + " return 0; }");
+        EXPECT_NE(message.find("error[array.reference]: the fixed-size array 'xs' cannot hold strings; use 'Array<string>'"), string::npos)
+            << declaration << "\n" << message;
+        EXPECT_EQ(message.find("2:"), 0) << message;
+    }
+}
+TEST(FixedArrayTest, Pointers) {
+    pointer_both("func main() -> int { var a: long = 5; var b: long = 6; var ps: pointer[3] = {&a}; if (ps[1] != null || ps[2] != null) { return 1; } "
+        "ps[1] = &b; ps[2] = ps[0]; var p = ps[2]; if (p == null) { return 2; } *p = 7; if (a != 7) { return 3; } "
+        "var q = ps[1]; if (q == null) { return 4; } if (*q != 6) { return 5; } var pp = ps + 1; if (*pp != q) { return 6; } *pp = null; "
+        "if (ps[1] != null) { return 7; } var qs: pointer[2]; if (qs[0] != null || qs[1] != null) { return 8; } return 42; }", 42);
+    EXPECT_NE(pointer_error("func main() -> int { var ps: pointer[2]; return *ps[0]; }").find("possibly null"), string::npos);
+    EXPECT_NE(pointer_error("func main() -> int { var ps: pointer[2] = {1}; return 0; }").find("fixed array element"), string::npos);
+}

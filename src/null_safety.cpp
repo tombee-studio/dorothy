@@ -49,8 +49,6 @@ struct Binding {
     TypeInfo type; // of an element when the variable is a fixed-size array
     bool nonnull;
     bool fixed_array = false;
-    // The storage of references in a fixed-size array is not tracked.
-    TypeInfo element() const { return reference(type.base_type) ? TypeInfo{} : type; }
 };
 struct Flow {
     map<string, Binding> vars;
@@ -465,7 +463,7 @@ class NullChecker {
             if (it == f.vars.end()) return {type(VarType::LONG)};
             if (!it->second.fixed_array) return {it->second.type, it->second.nonnull};
             // As in C, the value of a fixed-size array is the address of its first element.
-            return {address_of(it->second.element())};
+            return {address_of(it->second.type)};
         }
         if (auto cast = dynamic_cast<const AsExp *>(e)) {
             auto value = expr(cast->getValue(), f);
@@ -920,9 +918,15 @@ class NullChecker {
             auto decl = d->getDecl();
             auto t = declared(decl);
             use(t);
-            if (auto array = dynamic_cast<const DeclArrayVar *>(decl))
+            if (auto array = dynamic_cast<const DeclArrayVar *>(decl)) {
                 if (array->getLength() < 1)
                     type_error("array.length", "the length of array '" + decl->getId() + "' must be at least 1");
+                // Nothing would retain and release the elements.
+                if (t.base_type == VarType::STRING)
+                    type_error("array.reference", "the fixed-size array '" + decl->getId() +
+                               "' cannot hold strings; use 'Array<string>'");
+                t.is_nullable = t.base_type == VarType::POINTER;
+            }
             if (untyped_arrays.count(decl)) t.generic_args.clear();
             bool nonnull = !reference(t.base_type);
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {

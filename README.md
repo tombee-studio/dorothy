@@ -609,7 +609,10 @@ var name: char[8] = "abc";      // the characters, and 0 at the end
 ```
 
 More initial values than elements is a compile error (`array.initializer`); a string
-counts the 0 at its end. The length is at least 1. An index is an integer
+counts the 0 at its end. The elements are numbers or plain `pointer`s, which are null without an
+initial value. An array of `string` is a compile error (`array.reference`): the program would have
+to count the references in the stack frame, also those written through a pointer to an element, and
+`Array<string>` already does this. The length is at least 1. An index is an integer
 (`array.index`), and the array as a whole cannot be assigned (`array.assign`).
 
 An index that is out of range, also in `&xs[i]`, ends the program with an
