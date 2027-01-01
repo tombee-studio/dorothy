@@ -15,7 +15,11 @@ cd "$1"
 curl -fsSL --retry 3 -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-$version/z3-$version-$name.zip"
 if command -v sha256sum >/dev/null; then check=sha256sum; else check="shasum -a 256"; fi
 echo "$sum  z3.zip" | $check -c -
-unzip -q z3.zip
+# The Git Bash of the Windows runner has no unzip, but the tar of Windows reads zip files
+case $(uname -s) in
+    Linux|Darwin) unzip -q z3.zip ;;
+    *)            "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf z3.zip ;;
+esac
 program=$(pwd)/z3-$version-$name/bin/z3
 if [ -f "$program.exe" ]; then program=$(cygpath -w "$program.exe"); fi
 "$program" --version
