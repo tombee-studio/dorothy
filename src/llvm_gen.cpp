@@ -323,6 +323,9 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
     if (ctx.array_runtime_emitted) return;
     ctx.array_runtime_emitted = true;
 
+    // Clears fixed-size arrays.
+    ctx.out << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n\n";
+
     emit_null_check_runtime(ctx);
 
     if (!ctx.c_imported_funcs.count("malloc")) {
@@ -2576,7 +2579,19 @@ void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
 
 // ===== DeclArrayVar =====
 
+// Like other variables, the elements without an initial value are 0 or null.
 void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
+    allocate(ctx);
+    clear(ctx);
+}
+
+void DeclArrayVar::clear(LLVMGenCtx& ctx) const {
+    int size = _type == VarType::CHAR ? 1 : _type == VarType::INT || _type == VarType::FLOAT ? 4 : 8;
+    ctx.out << "  call void @llvm.memset.p0.i64(ptr " << ctx.array_data_ptrs.at(_id) << ", i8 0, i64 "
+            << (long long)_num * size << ", i1 false)\n";
+}
+
+void DeclArrayVar::allocate(LLVMGenCtx& ctx) {
     forget_binding(ctx, _id);
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
@@ -2597,7 +2612,8 @@ void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
 // ===== InitializedDeclArrayVar =====
 
 void InitializedDeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
-    DeclArrayVar::llvm_emit(ctx);
+    allocate(ctx);
+    if ((int)_values.size() < _num) clear(ctx);
 
     // Use the raw alloca pointer directly to preserve LLVM pointer provenance.
     string arr_ptr = ctx.array_data_ptrs[_id];

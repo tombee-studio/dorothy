@@ -791,6 +791,9 @@ class NullChecker {
             auto decl = d->getDecl();
             auto t = declared(decl);
             use(t);
+            if (auto array = dynamic_cast<const DeclArrayVar *>(decl))
+                if (array->getLength() < 1)
+                    type_error("array.length", "the length of array '" + decl->getId() + "' must be at least 1");
             bool nonnull = !reference(t.base_type);
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {
                 auto v = expr(init->getInit(), f, t.base_type == VarType::INFERRED ? nullptr : &t);
@@ -809,6 +812,10 @@ class NullChecker {
                 copied(init->getInit(), v, "the value of variable '" + decl->getId() + "'");
                 nonnull = v.nonnull && !v.null_literal;
             } else if (auto array = dynamic_cast<InitializedDeclArrayVar *>(decl)) {
+                size_t length = array->getLength(), count = array->getValues().size();
+                if (count > length)
+                    type_error("array.initializer", "array '" + decl->getId() + "' has " + std::to_string(length) +
+                               (length == 1 ? " element, but " : " elements, but ") + std::to_string(count) + " initial values");
                 for (auto value : array->getValues()) compatible(expr(value, f), t, "fixed array element");
             } else if (reference(t.base_type) && !t.is_nullable) {
                 error("non-null variable '" + decl->getId() + "' requires an initializer");

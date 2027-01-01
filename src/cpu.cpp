@@ -1,4 +1,5 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
+#include <algorithm>
 #include <cstring>
 #include "../include/contract.hpp"
 #include "../include/cpu.hpp"
@@ -219,6 +220,12 @@ void CPU::run(Code code) {
         }
         case Code::FTOI:
             reg[code.op1] = (int)real(reg[code.op1]);
+            break;
+        case Code::CLEAR:
+            // A fixed-size array can be larger than what is left of the stack.
+            if (reg[code.op1] < 0)
+                throw CantAccessToBadFieldException("スタック領域が不足しています", *this);
+            std::fill_n(_memory.begin() + reg[code.op1], code.op2, 0);
             break;
     }
     pc++;

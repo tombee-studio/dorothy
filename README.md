@@ -552,6 +552,23 @@ methods, primitive receivers, and incorrect argument counts are compile errors.
 
 ---
 
+### Fixed-Size Arrays (`T[n]`)
+
+A local variable can be an array whose length is part of the declaration. Its elements
+are in the stack frame and never move, so `&xs[i]` is allowed.
+
+```dorothy
+var xs: int[3] = {1, 2, 3};
+var ys: int[8] = {1};           // the other 7 elements are 0
+var zs: double[4];              // all elements are 0.0
+var name: char[8] = "abc";      // the characters, and 0 at the end
+```
+
+More initial values than elements is a compile error (`array.initializer`); a string
+counts the 0 at its end. The length is at least 1.
+
+---
+
 ### Dynamic Arrays & Generics (`Array<T>` / `T[]`)
 
 Dorothy supports dynamically sized arrays with generic type parameters (`Array<T>`) or shorthand array type syntax (`T[]`):

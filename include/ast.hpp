@@ -203,6 +203,8 @@ public:
 class DeclArrayVar : public DeclVar {
 protected:
   int _num;
+  void allocate(LLVMGenCtx &);
+  void clear(LLVMGenCtx &) const;
 
 public:
   DeclArrayVar(string id, int num, VarType type = VarType::LONG,
@@ -210,6 +212,7 @@ public:
       : DeclVar(id, type, is_const), _num(num) {}
   int getNum() const { return _num; }
 
+  int getLength() const { return _num; }
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int);

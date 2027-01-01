@@ -48,6 +48,7 @@ struct Code {
         ITOF, // convert the integer in register op1 to a real number
         FTOI, // and back, without the fraction
         CONTRACT, // see Code::Contract
+        CLEAR, // set op2 words to 0, from the address in register op1
     } mnemonic;
     // The operations of CONTRACT, in op1. The index is in op2.
     enum Contract {

@@ -355,6 +355,7 @@ void DeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
         ofs.push_back(Code::makeCode(Code::POP, 2, 0));
         ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
         ofs.push_back(Code::makeCode(Code::MOVE, 1, 3));
+        ofs.push_back(Code::makeCode(Code::CLEAR, 3, _num));
         vars["."] += _num;
         return;
     }
@@ -375,40 +376,25 @@ void InitializedDeclArrayVar::print(ostream& os, int tab) {
 
 void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                       map<string, int>& functions, int offset) {
-    if (!vars[_id]) {
-        DeclVar::compile(ofs, vars, functions, offset);
-        set_array_type(vars, _id, _type);
-        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-        ofs.push_back(Code::makeCode(Code::PUSHI, _num, 0));
+    DeclArrayVar::compile(ofs, vars, functions, offset); // elements without a value are 0
+    for (int i = 0; i < _values.size(); i++) {
+        ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
+        ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHI, i, 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::ADD, 0, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        _values[i]->compile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        convert(ofs, 3, _values[i]->compile_type(vars), _type);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
         ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-        ofs.push_back(Code::makeCode(Code::MOVE, 1, 3));
-        for (int i = 0; i < _values.size(); i++) {
-            ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-            ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
-            ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHI, i, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-            ofs.push_back(Code::makeCode(Code::ADD, 0, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-            _values[i]->compile(ofs, vars, functions, offset);
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            convert(ofs, 3, _values[i]->compile_type(vars), _type);
-            ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-            ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-        }
-        vars["."] += _num;
-        return;
     }
-    throw CompileError((string("redeclared variable: ") + _id).c_str());
 }
 
 void DeclVarSt::print(ostream& os, int tab) {

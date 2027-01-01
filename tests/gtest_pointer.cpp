@@ -394,6 +394,31 @@ TEST(FixedArrayTest, InitialValuesInALoop) {
         "sum = sum + xs[0] + xs[1]; i = i + 1; } return sum + i; }", 36);
 }
 
+// #253: elements without an initial value are 0, and there cannot be too many values.
+TEST(FixedArrayTest, MissingInitialValuesAreZero) {
+    // `dirty` leaves other values on the stack.
+    pointer_each_type("func dirty() -> int { var xs: @T[9] = {@9, @9, @9, @9, @9, @9, @9, @9, @9}; return xs[3]; } "
+        "func main() -> int { dirty(); var xs: @T[5] = {@1, @2}; if (xs[0] != @1 || xs[1] != @2) { return 1; } "
+        "if (xs[2] != @0 || xs[3] != @0 || xs[4] != @0) { return 2; } var ys: @T[2] = {}; if (ys[0] != @0 || ys[1] != @0) { return 3; } "
+        "var zs: @T[2]; if (zs[0] != @0 || zs[1] != @0) { return 4; } return 42; }");
+    // Each time the declaration runs.
+    pointer_both("func main() -> int { var sum: int = 0; var i: int = 0; while (i < 3) { var xs: int[3] = {i}; var ys: int[1]; "
+        "xs[2] = xs[2] + 1; ys[0] = ys[0] + 1; sum = sum * 10 + xs[2] + ys[0]; i = i + 1; } return sum; }", 222);
+    pointer_both("func main() -> int { var xs: char[6] = \"abc\"; if (xs[2] != 99) { return 1; } return xs[3] + xs[4] + xs[5]; }", 0);
+}
+TEST(FixedArrayTest, TooManyInitialValuesAreAnError) {
+    for (const string &declaration : vector<string>{"var xs: int[2] = {1, 2, 3};", "let xs: int[2] = {1, 2, 3};", "var xs: char[2] = \"ab\";",
+                                                    "if (1) { var xs: double[2] = {1.0, 2.0, 3.0}; }"}) {
+        string message = pointer_error("func main() -> int {\n" + declaration + " return 0; }");
+        EXPECT_NE(message.find("error[array.initializer]: array 'xs' has 2 elements, but 3 initial values"), string::npos) << declaration << "\n" << message;
+        EXPECT_EQ(message.find("2:"), 0) << message;
+    }
+    pointer_both("func main() -> int { var xs: char[3] = \"ab\"; return xs[1]; }", 98);
+    EXPECT_NE(pointer_error("func main() -> int { var xs: int[0]; return 0; }").find("error[array.length]"), string::npos);
+    // More than the stack of the VM holds.
+    EXPECT_THROW(pointer_vm("func main() -> int { var xs: char[300000]; return xs[0]; }"), CantAccessToBadFieldException);
+}
+
 // #238: the VM also computes with the type of the elements.
 TEST(FixedArrayTest, ArithmeticOnRealElements) {
     for (const string type : {"float", "double"}) {
