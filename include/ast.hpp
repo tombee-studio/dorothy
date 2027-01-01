@@ -498,6 +498,9 @@ public:
   virtual void lcompile(vector<Code> &, map<string, int> &, map<string, int> &,
                         int);
   virtual string llvm_rval(LLVMGenCtx &);
+  VarType llvm_declared_type(LLVMGenCtx &ctx) const override {
+    return _leftside->llvm_declared_type(ctx);
+  }
   virtual VarType llvm_etype(LLVMGenCtx &ctx) const {
     return canonical_type(_leftside->llvm_declared_type(ctx));
   }

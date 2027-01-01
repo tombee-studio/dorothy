@@ -63,6 +63,7 @@ class NullChecker {
     map<string, Function *> functions;
     vector<string> c_headers;
     map<DeclVar *, TypeInfo> inferred;
+    std::set<DeclVar *> untyped_arrays; // their element type is found again each time a loop is followed
     string context, owner;
     string location; // of the statement or method being checked
     TypeInfo result;
@@ -228,6 +229,9 @@ class NullChecker {
             // The array could receive an instance of another class through the new type.
             if ((is_any(a) || is_any(b)) && a.type_name != b.type_name)
                 type_error("any.not_implemented", "'Array<" + text(b) + ">' cannot be converted to 'Array<" + text(a) + ">' in " + where);
+            // The bits of an integer are not those of the same real number.
+            if (is_number(a.base_type) && is_number(b.base_type) && is_float(a.base_type) != is_float(b.base_type))
+                type_error("array.type", "an array of integers and an array of real numbers cannot be converted into each other in " + where);
             compatible(Value{b, !b.is_nullable}, a, where + " array element");
         }
     }
@@ -413,6 +417,24 @@ class NullChecker {
     static bool arithmetic(const Expression *e) {
         return dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e) ||
                dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e);
+    }
+    static bool empty_literal(const Expression *e) {
+        auto literal = dynamic_cast<const ArrayLiteralExp *>(e);
+        return literal && literal->getElements().empty();
+    }
+    // The type of the elements `a` and `b` of an array without a declared type.
+    TypeInfo common(TypeInfo a, const TypeInfo &b) const {
+        if (is_number(a.base_type) && is_number(b.base_type))
+            return type(is_float(a.base_type) || is_float(b.base_type) ? VarType::DOUBLE : VarType::LONG);
+        if (a.base_type != b.base_type)
+            type_error("array.element", "array elements have different types; declare the array type");
+        if (a.base_type == VarType::ARRAY) {
+            auto x = a.get_element_type(), y = b.get_element_type();
+            bool nullable = x.is_nullable;
+            a.generic_args = {common(x, y)};
+            a.generic_args[0].is_nullable = nullable;
+        }
+        return a;
     }
     Value expr(const Expression *e, Flow &f, const TypeInfo *expected = nullptr) {
         if (!e) return {type(VarType::LONG)};
@@ -619,23 +641,31 @@ class NullChecker {
                     stored(item, expr(item, f, &elem), elem, "array literal element");
                 }
             } else {
-                bool real = false;
+                bool nullable = false, known = false;
+                TypeInfo element = type(VarType::LONG);
                 for (auto item : a->getElements()) {
                     auto v = expr(item, f);
                     settle(v);
-                    real = real || is_float_type(v.type.base_type);
-                    if (t.generic_args.empty()) t.generic_args.push_back(v.type);
-                    if (v.type.base_type == VarType::STRUCT || t.generic_args[0].base_type == VarType::STRUCT)
-                        stored(item, v, t.generic_args[0], "array literal element");
-                    if (!v.null_literal && (is_any(v.type) || is_any(t.generic_args[0])) &&
-                        v.type.type_name != t.generic_args[0].type_name)
+                    nullable = nullable || !v.nonnull || v.null_literal;
+                    if (!known && empty_literal(item)) element = v.type;
+                    if (v.null_literal || empty_literal(item)) continue;
+                    if (v.type.base_type == VarType::STRUCT || (known && element.base_type == VarType::STRUCT))
+                        stored(item, v, known ? element : v.type, "array literal element");
+                    if (known && (is_any(v.type) || is_any(element)) && v.type.type_name != element.type_name)
                         type_error("any.missing", "array elements have different types; declare the array type");
-                    if (!v.nonnull || v.null_literal) t.generic_args[0].is_nullable = true;
+                    element = known ? common(element, v.type) : v.type;
+                    known = true;
                 }
-                if (!t.generic_args.empty() && is_number(t.generic_args[0].base_type))
-                    t.generic_args[0].base_type = real ? VarType::DOUBLE : VarType::LONG;
+                if (is_number(element.base_type)) element.base_type = canonical_type(element.base_type);
+                element.is_nullable = element.is_nullable || nullable;
+                // An inner literal stores its elements as the type that all of them have in common.
+                if (element.base_type == VarType::ARRAY)
+                    for (auto item : a->getElements()) {
+                        auto v = expr(item, f, &element);
+                        compatible(v, element, "array literal element");
+                    }
+                t.generic_args = {element};
             }
-            if (t.generic_args.empty()) t.generic_args.push_back(type(VarType::LONG));
             const_cast<ArrayLiteralExp *>(a)->setElementType(t.generic_args[0]);
             return {t};
         }
@@ -893,6 +923,7 @@ class NullChecker {
             if (auto array = dynamic_cast<const DeclArrayVar *>(decl))
                 if (array->getLength() < 1)
                     type_error("array.length", "the length of array '" + decl->getId() + "' must be at least 1");
+            if (untyped_arrays.count(decl)) t.generic_args.clear();
             bool nonnull = !reference(t.base_type);
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {
                 auto v = expr(init->getInit(), f, t.base_type == VarType::INFERRED ? nullptr : &t);
@@ -909,10 +940,11 @@ class NullChecker {
                     inferred[decl] = t;
                 }
                 compatible(v, t, "variable '" + decl->getId() + "'");
-                // An array declared without a type takes the type of its numbers.
+                // An array declared without a type takes the type of its elements.
                 if (t.base_type == VarType::ARRAY && t.generic_args.empty()) {
-                    auto element = v.type.get_element_type().base_type;
-                    t.generic_args = {type(is_number(element) ? element : VarType::LONG)};
+                    t.generic_args = {v.type.get_element_type()};
+                    untyped_arrays.insert(decl);
+                    decl->setTypeInfo(t);
                 }
                 copied(init->getInit(), v, "the value of variable '" + decl->getId() + "'");
                 nonnull = v.nonnull && !v.null_literal;

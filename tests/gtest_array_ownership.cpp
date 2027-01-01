@@ -318,6 +318,75 @@ TEST(ArrayOwnershipTest, InferredVariablesOwnTheirArray) {
     )", 11);
 }
 
+// #262: an array in an array is an array in a variable without a type as well.
+TEST(ArrayOwnershipTest, InferredVariablesTakeInnerArrays) {
+    expect_clean(R"(func main() -> int { var xs = [[["a"]]]; var ys = xs[0]; if (ys[0][0] == "a") { return 42; } return 1; })", 42);
+    expect_clean(R"(
+        struct Pair { var rows: Array<Array<string> >; constructor(rows: Array<Array<string> >) { this.rows = rows; } }
+        class Grid {
+            var rows: Array<Array<string> >; var pair: Pair;
+            constructor() { this.rows = [["a" + "b"], ["c" + "d", "e"]]; this.pair = Pair(this.rows); }
+        }
+        impl Grid {
+            func all() -> Array<Array<string> > { return this.rows; }
+            func row(i: int) -> Array<string> { return this.rows[i]; }
+        }
+        func make() -> Array<Array<double> > { return [[1, 2.5], [3]]; }
+        func main() -> int {
+            var grid = Grid(); var i: int = 0; var count: int = 0;
+            while (i < 3) {
+                var rows = grid.rows; var all = grid.all(); var row = grid.row(1); var first = rows[0]; var same = (first = all[1]);
+                var numbers = make(); var inner = numbers[0]; var third = make()[1]; var n = inner[1];
+                if (first[0] != "cd" || same.length != 2 || row[1] != "e") { return 1; }
+                if (n != 2.5 || inner[0] != 1.0 || third[0] != 3.0) { return 2; }
+                grid.pair.rows = rows; var part = grid.pair.rows; var last = part[1]; last.push("f" + "g");
+                grid.rows = [["a" + "b"], ["c" + "d", "e"]];
+                if (last[2] != "fg" || row.length != 3) { return 3; }
+                count = count + last.length + (first = rows[0]).length; i = i + 1;
+            }
+            return count;
+        }
+    )", 12);
+}
+
+// The value of an assignment is what the left side has now.
+TEST(ArrayOwnershipTest, AssignmentsAreArraysAndInstances) {
+    expect_clean(kItem + R"(
+        func id(item: Item) -> int { return item.id; }
+        func main() -> int {
+            var xs = [["a" + "b"], ["c" + "d", "e"]]; var ys = xs[0];
+            if ((ys = xs[1])[1] != "e" || (ys = xs[0]).length != 1 || (ys = ["f" + "g"])[0] != "fg") { return 1; }
+            var items: Array<Item> = []; var item = Item(1); items.push(item = Item(2)); var other = Item(3);
+            if (id(item = other) != 3 || (item = Item(4)).id != 4 || items[0].id != 2) { return 2; }
+            return 42;
+        }
+    )", 42);
+}
+
+// The type of an array without a declared type comes from all of its elements.
+TEST(ArrayOwnershipTest, InferredLiteralsKnowTheirElements) {
+    expect_clean(R"(
+        func main() -> int {
+            var words = ["a" + "b", "c"]; words.push("d" + "e"); var word = words[2]; words[0] = word + "f"; words.remove("c");
+            if (words[0] != "def" || words.length != 2) { return 1; }
+            var mixed = [[1], [2.5], []]; mixed[2].push(3); var whole = mixed[0];
+            if (whole[0] != 1.0 || mixed[1][0] != 2.5 || mixed[2][0] != 3.0) { return 2; }
+            var rows = [[], ["x" + "y"]]; rows[0].push("z" + "w"); var row = rows[0];
+            if (row[0] != "zw") { return 3; }
+            var maybe = [null, "a" + "b"]; var found = maybe[1];
+            if (found == null || maybe[0] != null) { return 4; }
+            // The element may be null only from the second time on.
+            var last: string? = "a" + "b"; var i: int = 0;
+            while (i < 2) { var one = [last]; if (one.length != 1) { return 5; } last = null; i = i + 1; }
+            return 42;
+        }
+    )", 42);
+    for (const string &use : std::vector<string>{"var xs = [\"a\", 1];", "var xs = [[1], [\"a\"]];", "var xs = [[1], 2];"})
+        EXPECT_THROW(emit_ir("func main() -> int { " + use + " return 0; }"), CompileError) << use;
+    // The elements would be read as numbers of the other kind.
+    EXPECT_THROW(emit_ir("func main() -> int { var xs: int[] = [1]; var ys: double[] = xs; return 0; }"), CompileError);
+}
+
 TEST(ArrayOwnershipTest, EarlyReturnReleasesEveryScope) {
     expect_clean(R"(
         func find(n: int) -> int {

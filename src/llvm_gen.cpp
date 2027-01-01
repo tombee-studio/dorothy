@@ -1296,6 +1296,7 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         }
         throw CompileError(("cannot access field '" + member->getMember() + "' on a primitive receiver").c_str());
     }
+    if (auto assign = dynamic_cast<const Assign *>(expr)) return resolve_expr_type(ctx, assign->getLeftSide());
     if (auto access = dynamic_cast<const Access *>(expr)) return access->getPointee();
     if (auto index = dynamic_cast<const ArrayIndex *>(expr)) {
         if (index->getPointee()) return *index->getPointee();

@@ -625,6 +625,9 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 
 - **Type Annotations**: `int[]`, `string[]`, `Array<int>`, `Array<string>`, `Array<Player>`
 - **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
+- **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
+  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
+  are a compile error (`array.element`), and so is using an array of integers as one of real numbers (`array.type`).
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
