@@ -13,10 +13,6 @@
 
 namespace fs = std::filesystem;
 
-namespace {
-
-// Every byte that is not printable ASCII, and '"' and '\', as '\' and two hexadecimal
-// digits: the same rule as for a string in LLVM IR.
 string quoted(const string &text) {
     string out = "\"";
     for (unsigned char c : text) {
@@ -27,6 +23,8 @@ string quoted(const string &text) {
     }
     return out + "\"";
 }
+
+namespace {
 
 string number(double value) {
     char text[40];

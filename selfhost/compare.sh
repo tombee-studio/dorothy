@@ -22,6 +22,11 @@ Options:
                       c-functions
                                the functions of each C header that the programs import, for
                                this computer and for each target of -t; needs clang
+                      conditions
+                               what the verifier asks the prover
+                      proofs   what the prover answers to the conditions of each program,
+                               which are those of the reference; a file that does not end
+                               with .dorothy holds the conditions themselves
   --keep <folder>   Keep all output in this folder, and the time and peak memory of each
                     program in times.txt
   --help            Show this help
@@ -41,8 +46,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | ir | c-functions) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors, ir or c-functions" ;;
+                tokens | ast | errors | ir | c-functions | conditions | proofs) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, ir, c-functions, conditions or proofs" ;;
             esac
             shift 2 ;;
         --keep)
@@ -115,6 +120,8 @@ run() {
                 *' -t '*) set -- --emit-c-functions -t "${program##* }" "${program% -t *}" ;;
                 *) set -- --emit-c-functions "$program" ;;
             esac ;;
+        conditions) set -- --emit-conditions "$program" ;;
+        proofs) set -- --prove-conditions "$conditions" ;;
         # Without the verifier, and without the checks that depend on what it proves.
         *) set -- --no-verify --no-contracts --emit-llvm "$program" ;;
     esac
@@ -179,10 +186,14 @@ differs() {
 
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
 echo 'func main() -> int { return 0; }' >"$work/probe.dorothy"
+echo 'func main() -> int { var n: int = 3; while (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_loop.dorothy"
+printf 'condition\nagainst-le 1\n' >"$work/probe.txt"
+conditions=$work/probe.txt
 [ -n "$stages" ] || stages='tokens ast ir'
 for stage in $stages; do
     program=$work/probe.dorothy
     [ "$stage" != c-functions ] || program=stdio.h
+    [ "$stage" != conditions ] || program=$work/probe_loop.dorothy
     for compiler in "$reference" "$other"; do
         run "$compiler" "$work/probe"
         if [ "$code" -ne 0 ] || { [ "$stage" != errors ] && [ ! -s "$work/probe.out" ]; }; then
@@ -192,7 +203,7 @@ for stage in $stages; do
         fi
     done
 done
-rm -f "$work"/probe.*
+rm -f "$work"/probe.* "$work"/probe_loop.*
 
 result=0
 tab='	'
@@ -208,6 +219,12 @@ for stage in $stages; do
         case $stage:$program in
             tokens:*) ;;
             *.spec.dorothy) continue ;;
+            proofs:*.dorothy)
+                # Most files of a folder are only imported, or have an error, and give none.
+                conditions=$work/conditions.txt
+                "$reference" --emit-conditions "$program" >"$conditions" 2>/dev/null </dev/null
+                [ -s "$conditions" ] || continue ;;
+            proofs:*) conditions=$program ;;
         esac
         count=$((count + 1))
         equal=yes
@@ -260,5 +277,5 @@ for stage in $stages; do
             print "  other:     " usage(time_b, peak_b, missing[5], missing[6])
         }' "$work/times.txt"
 done
-rm -f "$work/time" "$work/programs.txt" "$work/headers.txt"
+rm -f "$work/time" "$work/conditions.txt" "$work/programs.txt" "$work/headers.txt"
 exit $result

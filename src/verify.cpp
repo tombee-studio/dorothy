@@ -17,6 +17,7 @@
 #include <tuple>
 
 #include "../include/condition.hpp"
+#include "../include/condition_text.hpp"
 #include "../include/linear_prover.hpp"
 #include "../include/real_prover.hpp"
 
@@ -4712,7 +4713,7 @@ void verify_contracts(const VerifyInput &in) {
     const LinearProver linear;
     const Z3Prover z3(in.z3);
     const ProverPair prover(linear, z3);
-    Verifier verifier(in, linear, prover);
+    Verifier verifier(in, linear, condition_log ? (const Prover &)linear : prover);
     for (auto &entry : g_class_defs) verifier.add_constructor(entry.first, entry.second.constructor);
     for (auto &entry : g_struct_defs) verifier.add_constructor(entry.first, entry.second.constructor);
     verifier.run();

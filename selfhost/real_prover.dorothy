@@ -1,0 +1,337 @@
+// What the prover knows about floating-point numbers, for the compiler written in Dorothy. See
+// chapter 3.5 of docs/spec/verification-conditions.md. Writing them for Z3 is a part of #325.
+//
+//     let reals: Array<RealFact> = relevantFacts(work, question, ids, rows, different);
+//     areImpossible(atoms, reals, rows, different);  // 1 if they never hold together
+import "math.h";
+import "condition.dorothy";
+import "real_prover.spec.dorothy";
+
+// Whether the question itself is about a floating-point number. Otherwise the facts about them
+// are left out.
+func isAboutReals(question: Condition) -> int {
+    if (question.known.reals.length == 0) { return 0; }
+    let about: IdSet = question.about();
+    var i: int = 0;
+    while (i < about.size()) {
+        if (question.atoms[about.at(i)].isReal()) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Adds an atom and all atoms that it is made of.
+func addParts(atoms: Array<Atom>, id: int, ids: IdSet) {
+    if (id < 0) { return 0; }
+    if (ids.add(id) == 0) { return 0; }
+    let integer: Lin? = atoms[id].integer;
+    addParts(atoms, atoms[id].a, ids);
+    addParts(atoms, atoms[id].b, ids);
+    if (integer != null) { ids.addTerms(integer); }
+}
+
+// Selects the facts about floating-point numbers that have something to do with the atoms in
+// ids, and adds their atoms and those that they are made of. Also adds the facts about the
+// integers among these to the two lists, which are empty before, like Condition.relevant().
+func relevantReals(work: Work, question: Condition, ids: IdSet, rows: Array<Lin>, different: Array<Lin>) -> Array<RealFact> {
+    let atoms: Array<Atom> = question.atoms;
+    let facts: Array<RealFact> = question.known.reals;
+    let start: IdSet = ids.copy();
+    var isUsed: Array<int> = zeros(facts.length);
+    let result: Array<RealFact> = [];
+    var le: Array<Lin> = [];
+    var ne: Array<Lin> = [];
+    var grows: int = 1;
+    var i: int = 0;
+    // An atom may be there without its parts.
+    while (i < start.size()) { addMissingParts(atoms, start.at(i), ids); i = i + 1; }
+    while (grows) {
+        grows = 0;
+        i = 0;
+        le = []; ne = [];
+        question.relevant(work, ids, le, ne);
+        while (i < facts.length) {
+            if (isUsed[i] == 0) {
+                let parts: IdSet = IdSet();
+                addParts(atoms, facts[i].a, parts);
+                addParts(atoms, facts[i].b, parts);
+                if (isConnected(atoms, parts, ids)) { isUsed[i] = 1; grows = 1; ids.addAll(parts); }
+            }
+            i = i + 1;
+        }
+    }
+    addRows(rows, le);
+    addRows(different, ne);
+    i = 0;
+    while (i < facts.length) { if (isUsed[i]) { result.push(facts[i]); } i = i + 1; }
+    return result;
+}
+func addMissingParts(atoms: Array<Atom>, id: int, ids: IdSet) {
+    let integer: Lin? = atoms[id].integer;
+    addParts(atoms, atoms[id].a, ids);
+    addParts(atoms, atoms[id].b, ids);
+    if (integer != null) { ids.addTerms(integer); }
+}
+// A constant does not connect the facts about it, but a fact about constants alone always counts.
+func isConnected(atoms: Array<Atom>, parts: IdSet, ids: IdSet) -> int {
+    var isConstant: int = 1;
+    var i: int = 0;
+    while (i < parts.size()) {
+        if (atoms[parts.at(i)].kind != constantReal()) {
+            isConstant = 0;
+            if (ids.has(parts.at(i))) { return 1; }
+        }
+        i = i + 1;
+    }
+    return isConstant;
+}
+// Like Condition.relevant(), but it also returns the facts about floating-point numbers if the
+// question is about one.
+func relevantFacts(work: Work, question: Condition, ids: IdSet, rows: Array<Lin>, different: Array<Lin>) -> Array<RealFact> {
+    if (isAboutReals(question)) { return relevantReals(work, question, ids, rows, different); }
+    question.relevant(work, ids, rows, different);
+    return [];
+}
+
+// --- The order of numbers ---
+
+func nothingKnown() -> int { return 0; }
+func isAtMost() -> int { return 1; }
+func isBelow() -> int { return 2; }
+
+// What is known about the order of some numbers that are not NaN.
+class Order {
+    var atoms: Array<Atom>;
+    var ids: Array<int>;
+    var isNumber: Array<int>;
+    // For each number and each other one, one of the three above.
+    var known: Array<int>;
+    var isWrong: int;
+    // For the questions about integers. This work counts like all other work.
+    var work: Work;
+
+    constructor(atoms: Array<Atom>, work: Work) {
+        this.atoms = atoms; this.ids = []; this.isNumber = []; this.known = []; this.isWrong = 0; this.work = work;
+    }
+}
+
+// Whether the facts can never hold together. This knows how numbers are ordered, also with NaN
+// and after rounding, but not what a calculation gives.
+func areImpossible(work: Work, atoms: Array<Atom>, facts: Array<RealFact>, rows: Array<Lin>, different: Array<Lin>) -> int {
+    let order: Order = Order(atoms, work);
+    return order.find(facts, rows, different);
+}
+
+impl Order {
+    func find(facts: Array<RealFact>, rows: Array<Lin>, different: Array<Lin>) -> int {
+        var i: int = 0;
+        var grows: int = 1;
+        while (i < facts.length) { this.place(facts[i].a); this.place(facts[i].b); i = i + 1; }
+        // More would take too long.
+        if (this.ids.length > 32) { return 0; }
+        this.isNumber = zeros(this.ids.length);
+        this.known = zeros(this.ids.length * this.ids.length);
+        this.findNumbers(facts);
+        i = 0;
+        while (i < this.ids.length) { if (this.isNumber[i]) { this.addConstants(i); } i = i + 1; }
+        i = 0;
+        while (i < facts.length) { this.addFact(facts[i]); i = i + 1; }
+        this.addIntegers(rows, different);
+        while (grows) {
+            grows = this.close();
+            if (this.addRounded()) { grows = 1; }
+        }
+        i = 0;
+        while (i < this.ids.length) { if (this.relation(i, i) == isBelow()) { return 1; } i = i + 1; }
+        i = 0;
+        while (i < facts.length) {
+            let a: int = this.place(facts[i].a);
+            let b: int = this.place(facts[i].b);
+            if (facts[i].op == equalTo() && facts[i].holds == 0 && this.relation(a, b) != 0 && this.relation(b, a) != 0) { return 1; }
+            i = i + 1;
+        }
+        return this.isWrong;
+    }
+
+    // --- Internal ---
+
+    func atom(i: int) -> Atom { return this.atoms[this.ids[i]]; }
+    func kind(i: int) -> int { return this.atoms[this.ids[i]].kind; }
+    func place(id: int) -> int {
+        var i: int = 0;
+        while (i < this.ids.length) {
+            if (this.ids[i] == id) { return i; }
+            i = i + 1;
+        }
+        this.ids.push(id);
+        if (this.atoms[id].kind == roundedReal()) { this.place(this.atoms[id].a); }
+        return i;
+    }
+    func relation(a: int, b: int) -> int { return this.known[(a * this.ids.length) + b]; }
+    // 1 if it is new.
+    func add(a: int, b: int, relation: int) -> int {
+        let at: int = (a * this.ids.length) + b;
+        if (this.known[at] >= relation) { return 0; }
+        this.known[at] = relation;
+        return 1;
+    }
+    // Whether a float can hold it.
+    func isSingle(i: int) -> int {
+        let atom: Atom = this.atom(i);
+        if (atom.kind == roundedReal()) { return 1; }
+        if (atom.kind == anyReal() || atom.kind == integerReal()) { return atom.isSingle; }
+        return atom.kind == constantReal() && isFloat(atom.value);
+    }
+    // NaN is not equal to, less than or greater than anything.
+    func findNumbers(facts: Array<RealFact>) {
+        var grows: int = 1;
+        var i: int = 0;
+        while (i < this.ids.length) {
+            this.isNumber[i] = this.kind(i) == integerReal() || (this.kind(i) == constantReal() && isNan(this.atom(i).value) == 0);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < facts.length) {
+            if (facts[i].holds) { this.markNumber(this.place(facts[i].a)); this.markNumber(this.place(facts[i].b)); }
+            i = i + 1;
+        }
+        while (grows) {
+            grows = 0;
+            i = 0;
+            while (i < this.ids.length) {
+                if (this.kind(i) == roundedReal()) {
+                    let from: int = this.place(this.atom(i).a);
+                    if (this.isNumber[i] != this.isNumber[from]) { this.isNumber[i] = 1; this.isNumber[from] = 1; grows = 1; }
+                }
+                i = i + 1;
+            }
+        }
+    }
+    func markNumber(i: int) {
+        if (this.kind(i) == constantReal() && isNan(this.atom(i).value)) { this.isWrong = 1; }
+        this.isNumber[i] = 1;
+    }
+    // The order of a number and each constant.
+    func addConstants(i: int) {
+        var j: int = 0;
+        this.add(i, i, isAtMost());
+        while (j < this.ids.length) {
+            if (this.kind(j) == constantReal() && this.isNumber[j]) {
+                let value: double = this.atom(j).value;
+                if (isInfinite(value)) { if (value > 0.0) { this.add(i, j, isAtMost()); } else { this.add(j, i, isAtMost()); } }
+                if (this.kind(i) == constantReal()) {
+                    if (this.atom(i).value < value) { this.add(i, j, isBelow()); }
+                    if (this.atom(i).value == value) { this.add(i, j, isAtMost()); this.add(j, i, isAtMost()); }
+                }
+            }
+            j = j + 1;
+        }
+    }
+    func addFact(fact: RealFact) {
+        let a: int = this.place(fact.a);
+        let b: int = this.place(fact.b);
+        // If one of them is NaN, the fact is true.
+        if (this.isNumber[a] == 0 || this.isNumber[b] == 0) { return 0; }
+        if (fact.op == equalTo()) {
+            if (fact.holds) { this.add(a, b, isAtMost()); this.add(b, a, isAtMost()); }
+            return 0;
+        }
+        var relation: int = isAtMost();
+        if ((fact.op == lessThan()) == fact.holds) { relation = isBelow(); }
+        if (fact.holds) { this.add(a, b, relation); } else { this.add(b, a, relation); }
+    }
+    func close() -> int {
+        let size: int = this.ids.length;
+        var found: int = 0;
+        var i: int = 0; var j: int = 0; var k: int = 0;
+        while (k < size) {
+            i = 0;
+            while (i < size) {
+                let first: int = this.relation(i, k);
+                j = 0;
+                while (first != 0 && j < size) {
+                    let second: int = this.relation(k, j);
+                    if (second != 0) {
+                        if (second > first) { if (this.add(i, j, second)) { found = 1; } }
+                        else if (this.add(i, j, first)) { found = 1; }
+                    }
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            k = k + 1;
+        }
+        return found;
+    }
+    // Rounding keeps the order, and does not change what a float can hold.
+    func addRounded() -> int {
+        var found: int = 0;
+        var i: int = 0;
+        while (i < this.ids.length) {
+            if (this.kind(i) == roundedReal() && this.isNumber[i]) {
+                let from: int = this.place(this.atom(i).a);
+                var j: int = 0;
+                while (j < this.ids.length) {
+                    if (this.isNumber[j] && this.isSingle(j)) {
+                        var other: int = j;
+                        if (this.kind(j) == roundedReal()) { other = this.place(this.atom(j).a); }
+                        if (this.relation(from, other) != 0) { if (this.add(i, j, isAtMost())) { found = 1; } }
+                        if (this.relation(other, from) != 0) { if (this.add(j, i, isAtMost())) { found = 1; } }
+                    }
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        return found;
+    }
+    func addIntegers(rows: Array<Lin>, different: Array<Lin>) {
+        // How many pairs of numbers are looked at.
+        var left: int = 12;
+        var i: int = 0;
+        while (i < this.ids.length) {
+            let l: Lin? = this.atom(i).integer;
+            var j: int = 0;
+            while (l != null && this.kind(i) == integerReal() && j < this.ids.length) {
+                if (j != i && left > 0 && this.kind(j) == constantReal() && fabs(this.atom(j).value) < exactIntegers(this.atom(i).isSingle)) {
+                    left = left - 1;
+                    this.compareConstant(i, l, j, rows, different);
+                }
+                let other: Lin? = this.atom(j).integer;
+                if (j != i && left > 0 && other != null && this.kind(j) == integerReal() && this.atom(j).isSingle == this.atom(i).isSingle) {
+                    left = left - 1;
+                    if (this.isAlways(combine(this.work, l, other, -1), rows, different)) { this.add(i, j, isAtMost()); }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    func compareConstant(i: int, l: Lin, j: int, rows: Array<Lin>, different: Array<Lin>) {
+        let down: long = floor(this.atom(j).value);
+        let up: long = ceil(this.atom(j).value);
+        if (this.isAlways(combine(this.work, number(down + 1), l, -1), rows, different)) { this.add(j, i, isBelow()); }
+        else if (down == up && this.isAlways(combine(this.work, number(down), l, -1), rows, different)) { this.add(j, i, isAtMost()); }
+        if (this.isAlways(plusLong(this.work, l, 1 - up), rows, different)) { this.add(i, j, isBelow()); }
+        else if (down == up && this.isAlways(plusLong(this.work, l, 0 - up), rows, different)) { this.add(i, j, isAtMost()); }
+    }
+    // Whether l <= 0 follows from the rows. 0 if that is too complex.
+    func isAlways(l: Lin, rows: Array<Lin>, different: Array<Lin>) -> int {
+        let more: Array<Lin> = joined(rows, [oneMinus(this.work, l)]);
+        if (this.work.recovers()) { return 0; }
+        let answer: int = solve(this.work, more, different, IdMap(), 0);
+        return this.work.recovers() == 0 && answer == impossible();
+    }
+}
+
+// Below this, integers and the next ones are not changed by rounding.
+func exactIntegers(isSingle: int) -> double {
+    if (isSingle) { return 8388608.0; }
+    return 4503599627370496.0;
+}
+func isFloat(value: double) -> int {
+    let rounded: float = value;
+    return rounded == value;
+}
+func isNan(value: double) -> int { return value != value; }
+func isInfinite(value: double) -> int { return isNan(value) == 0 && isNan(value - value); }

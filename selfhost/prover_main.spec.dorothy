@@ -1,0 +1,3 @@
+// The design of the program that answers verification conditions. See #322.
+
+spec func usage() -> int { ensures result == 1; }

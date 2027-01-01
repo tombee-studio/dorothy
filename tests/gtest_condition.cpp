@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <fstream>
 #include <random>
 
+#include "../include/condition_text.hpp"
 #include "../include/linear_prover.hpp"
 
 using namespace proof;
@@ -12,6 +15,16 @@ using linear::value_in;
 
 // The conditions are written by hand, without any code behind them.
 namespace {
+// With DOROTHY_TEST_CONDITIONS=<file>, the conditions of all tests are written to this file, to
+// compare two provers with them. See docs/spec/selfhost-compare.md.
+const bool kWritesConditions = [] {
+    const char *file = std::getenv("DOROTHY_TEST_CONDITIONS");
+    if (!file) return false;
+    static std::ofstream out(file); // the rest is written when the program ends
+    condition_log = &out;
+    return true;
+}();
+
 const int X = 0, Y = 1, C = 2; // C is the result of a C function
 const vector<Atom> kAtoms = {{"", kNoLow, kNoHigh}, {"", INT_MIN, INT_MAX}, {"it is not known", kNoLow, kNoHigh}};
 Lin var(int id) { return linear::atom(id); }

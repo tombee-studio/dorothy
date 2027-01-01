@@ -1,0 +1,177 @@
+// The design of the verification conditions. See #322.
+
+spec func noLow() -> long { uses only none; }
+spec func noHigh() -> long { uses only none; }
+spec func unlimited() -> Wide;
+
+spec func isInteger() -> int { uses only none; }
+spec func anyReal() -> int { uses only none; }
+spec func constantReal() -> int { uses only none; }
+spec func integerReal() -> int { uses only none; }
+spec func roundedReal() -> int { uses only none; }
+spec func addReal() -> int { uses only none; }
+spec func subReal() -> int { uses only none; }
+spec func mulReal() -> int { uses only none; }
+spec func divReal() -> int { uses only none; }
+
+spec class Atom {
+    var tag: string;
+    var low: long;
+    var high: long;
+    var least: long;
+    var greatest: long;
+    var factors: Array<int>;
+    var kind: int;
+    var isSingle: int;
+    var value: double;
+    var a: int;
+    var b: int;
+    var integer: Lin?;
+
+    func isProduct() -> int { writes none; }
+    func isReal() -> int { writes none; }
+    func lowest() -> long { writes none; }
+    func highest() -> long { writes none; }
+    func setRange(least: long, greatest: long);
+    func setFactors(factors: Array<int>);
+    func setReal(kind: int, isSingle: int, value: double, integer: Lin?);
+    func setOperands(a: int, b: int);
+}
+spec func integerAtom(tag: string, low: long, high: long) -> Atom;
+spec func productAtom(tag: string, factors: Array<int>) -> Atom;
+spec class Limits {
+    var low: Wide;
+    var high: Wide;
+}
+
+spec func equalTo() -> int { uses only none; }
+spec func lessThan() -> int { uses only none; }
+spec func atMost() -> int { uses only none; }
+spec class RealFact {
+    var op: int;
+    var a: int;
+    var b: int;
+    var holds: int;
+}
+
+spec func readElement() -> int { uses only none; }
+spec func writeElement() -> int { uses only none; }
+spec func loseAll() -> int { uses only none; }
+spec class ElementAccess {
+    var kind: int;
+    var memory: int;
+    var array: Lin;
+    var index: Lin;
+    var value: Lin;
+
+    func addTerms(to: IdSet);
+    func touches(ids: IdSet) -> int { writes none; }
+    func isApart(other: ElementAccess) -> int { writes none; }
+}
+spec class Universal {
+    var bound: Array<int>;
+    var lows: Array<Lin>;
+    var highs: Array<Lin>;
+    var never: Array<Case>;
+    var first: int;
+    var outer: IdSet;
+
+    func owns(atoms: Array<Atom>, id: int) -> int { writes none; }
+    func bind(id: int, low: Lin, high: Lin);
+    func addCase(one: Case);
+}
+spec class Case {
+    var le: Array<Lin>;
+    var ne: Array<Lin>;
+    var reads: Array<ElementAccess>;
+
+    func addLe(l: Lin);
+    func addNe(l: Lin);
+    func addRead(read: ElementAccess);
+}
+spec class Assumption {
+    var fact: Universal;
+    var position: int;
+    var isUsable: int;
+}
+spec class Facts {
+    var le: Array<Lin>;
+    var ne: Array<Lin>;
+    var reals: Array<RealFact>;
+    var elements: Array<ElementAccess>;
+    var universals: Array<Assumption>;
+
+    func addLe(l: Lin);
+    func addNe(l: Lin);
+    func addReal(fact: RealFact);
+    func addElement(access: ElementAccess);
+    func addUniversal(assumption: Assumption);
+}
+
+spec class Condition {
+    var atoms: Array<Atom>;
+    var known: Facts;
+    var against: Facts;
+    var range: Lin?;
+    var low: long;
+    var high: long;
+    var subject: IdSet;
+    var shown: IdSet;
+    var wantsExample: int;
+    var ignoresUniversals: int;
+    var isBrief: int;
+    var vague: string;
+    var doubt: string;
+    var replaced: IdSet;
+
+    func setRange(range: Lin, low: long, high: long);
+    func setVague(text: string);
+    func setDoubt(text: string);
+    func needNoExample();
+    func ignoreUniversals();
+    func beBrief();
+    func about() -> IdSet;
+    func aboutAndShown() -> IdSet;
+    func addWithFactors(to: IdSet, id: int);
+    func addTermsWithFactors(to: IdSet, l: Lin);
+    func isTouched(l: Lin, ids: IdSet) -> int;
+    func relevant(work: Work, ids: IdSet, rows: Array<Lin>, different: Array<Lin>);
+    func take(from: Array<Lin>, done: Array<int>, ids: IdSet, to: Array<Lin>) -> int;
+    func relevantAccesses(ids: IdSet) -> Array<ElementAccess>;
+    func addAccess(to: IdSet, access: ElementAccess);
+    func activate(ids: IdSet, isActive: Array<int>) -> int;
+    func pair(end: int, isActive: Array<int>, isPaired: Array<int>);
+}
+
+spec func proved() -> int { uses only none; }
+spec func violated() -> int { uses only none; }
+spec func unproved() -> int { uses only none; }
+spec class Verdict {
+    var kind: int;
+    var example: IdMap;
+    var reason: string;
+    var involved: IdSet;
+
+    func involve(ids: IdSet);
+    func setExample(example: IdMap);
+}
+spec func conclude(question: Condition, answer: Verdict) -> Verdict;
+spec func firstTag(question: Condition, among: IdSet) -> string;
+
+spec func zeros(count: int) -> Array<int>;
+spec func hasAny(ids: IdSet, others: Array<int>) -> int;
+spec func hasTerm(ids: IdSet, l: Lin) -> int;
+spec func addAllTerms(to: IdSet, rows: Array<Lin>);
+spec func isDifferent(a: Lin, b: Lin) -> int;
+spec func addLimits(work: Work, rows: Array<Lin>, id: int, atom: Atom);
+spec func limitsOfProduct(work: Work, factors: Array<int>, limits: Array<Limits>) -> Limits;
+spec func productOf(work: Work, a: Limits, b: Limits) -> Limits;
+spec func shortened(value: Wide) -> Wide;
+
+example "a counterexample with an unknown value proves nothing" {
+    let question: Condition = Condition([integerAtom("it is not known", 0, 10)], Facts());
+    question.against.addLe(oneMinus(Work(), atomOf(0)));
+    let answer: Verdict = Verdict(violated(), "");
+    expect conclude(question, answer).kind == unproved();
+    expect conclude(question, answer).reason == "it is not known";
+}

@@ -1,0 +1,62 @@
+// The design of the integers with 128 bits. See #322.
+
+spec class Work {
+    var numbers: long;
+    var isTooComplex: int;
+
+    func giveUp() { ensures this.isTooComplex == 1; }
+    func count(numbers: long);
+    func recovers() -> int { ensures this.isTooComplex == 0; }
+}
+
+spec func longMost() -> long { uses only none; }
+spec func longLeast() -> long { uses only none; }
+spec func addLong(work: Work, a: long, b: long) -> long;
+spec func multiplyLong(work: Work, a: long, b: long) -> long;
+spec func negateLong(work: Work, a: long) -> long;
+spec func divideLong(a: long, b: long) -> long { requires b > 0; }
+spec func isSmall(a: long) -> int { ensures result == 0 || result == 1; }
+
+spec struct Wide { var high: long; var low: long; }
+spec func wide(value: long) -> Wide;
+spec func fitsLong(a: Wide) -> int;
+spec func toLongOr(work: Work, a: Wide) -> long;
+spec func isZero(a: Wide) -> int;
+spec func isNegative(a: Wide) -> int;
+spec func isPositive(a: Wide) -> int;
+spec func isEqual(a: Wide, b: Wide) -> int;
+spec func isLess(a: Wide, b: Wide) -> int;
+spec func smaller(a: Wide, b: Wide) -> Wide;
+spec func larger(a: Wide, b: Wide) -> Wide;
+spec func sumOf(a: Wide, b: Wide) -> Wide;
+spec func addWide(work: Work, a: Wide, b: Wide) -> Wide;
+spec func opposite(a: Wide) -> Wide;
+spec func negateWide(work: Work, a: Wide) -> Wide;
+spec func multiplyLongs(a: long, b: long) -> Wide;
+spec func multiplyWide(work: Work, a: Wide, b: Wide) -> Wide;
+spec func divideWide(a: Wide, b: Wide) -> Wide;
+
+spec func isLower(a: long, b: long) -> int;
+spec func lowerHalf(a: long) -> long;
+spec func upperHalf(a: long) -> long;
+spec func multiplyUnsigned(a: long, b: long) -> Wide;
+spec func magnitude(a: Wide) -> Wide;
+
+example "a result that does not fit is noticed" {
+    let work: Work = Work();
+    expect addLong(work, longMost(), -1) == 9223372036854775806;
+    expect work.recovers() == 0;
+    addLong(work, longMost(), 1);
+    expect work.recovers() == 1;
+    expect work.recovers() == 0;
+}
+example "a product has 128 bits" {
+    let product: Wide = multiplyLongs(longLeast(), longLeast());
+    expect product.high == 4611686018427387904;
+    expect product.low == 0;
+}
+example "a quotient is rounded down" {
+    let down: Wide = divideWide(wide(-7), wide(2));
+    expect down.high == -1;
+    expect down.low == -4;
+}
