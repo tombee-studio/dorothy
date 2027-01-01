@@ -232,6 +232,19 @@
     ],
     "description": "Specify a function (.spec.dorothy)"
   },
+  "Spec of a Flow": {
+    "prefix": "spec-flow",
+    "body": [
+      "spec flow ${1:FlowName} {",
+      "\tinitial ${2:Start};",
+      "",
+      "\t${2:Start} -> ${3:End};${0}",
+      "",
+      "\tterminal ${3:End};",
+      "}"
+    ],
+    "description": "Specify the states and transitions of a process (.spec.dorothy)"
+  },
   "Stereotype": {
     "prefix": "stereotype",
     "body": [

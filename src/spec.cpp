@@ -8,6 +8,7 @@ string type_text(const TypeInfo &t) {
     if (t.is_array()) name = "Array<" + type_text(t.get_element_type()) + ">";
     else if (is_trait_name(t.type_name)) name = "any " + t.type_name;
     else if (!t.type_name.empty()) name = t.type_name;
+    else if (!t.flow.empty()) name = t.flow;
     else switch (t.base_type) {
         case VarType::CHAR: name = "char"; break;
         case VarType::INT: name = "int"; break;

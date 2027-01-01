@@ -98,8 +98,17 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
         auto keyword = tokens[i].type;
         bool in_spec = i > 0 && tokens[i - 1].type == Token::TK_ID && tokens[i - 1].id == "spec";
         if ((keyword == Token::KW_CLASS || keyword == Token::KW_STRUCT || (keyword == Token::KW_TRAIT && !in_spec)) &&
-            i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID)
+            i + 1 < (int)tokens.size() && tokens[i + 1].type == Token::TK_ID) {
+            if (find_flow(tokens[i + 1].id)) throw ParseError("redefinition of type '" + tokens[i + 1].id + "'", tokens[i + 1]);
             declare_type(tokens[i + 1].id, keyword, in_spec);
+        }
+        // The states can be used anywhere in the file, so they are needed now.
+        if (in_spec && keyword == Token::TK_ID && tokens[i].id == "flow") {
+            _pos = i - 1;
+            parse_flow(tokens);
+            i = _pos - 1;
+            _pos = 0;
+        }
     }
 
     while (consume(tokens, Token::TK_EOF).type == Token::NONE) {
@@ -107,6 +116,9 @@ void Parser::parse_top_level(vector<Token> &tokens, const string &base_dir) {
             parse_struct_def(tokens);
         } else if (tokens[_pos].type == Token::KW_TRAIT) {
             parse_trait_def(tokens);
+        } else if (at_word(tokens, "spec") && tokens[_pos + 1].type == Token::TK_ID && tokens[_pos + 1].id == "flow") {
+            bool has_body;
+            take_method(tokens, has_body); // already parsed
         } else if (at_word(tokens, "spec") || at_word(tokens, "stereotype")) {
             take_spec(tokens);
         } else if (at_word(tokens, "example")) {
@@ -197,6 +209,8 @@ void Parser::reset() {
     _traits.clear();
     _spec_tokens.clear();
     _specs.clear();
+    _flows.clear();
+    _spec_fields.clear();
     _warnings.clear();
     _settings = SettingsFinder();
     _example_tokens.clear();
@@ -212,6 +226,7 @@ void Parser::reset() {
 
 void Parser::resolve_specs() {
     resolve_impls();
+    collect_spec_fields();
     for (auto &tokens : _spec_tokens) {
         _pos = 0;
         _specs.push_back(parse_spec(tokens));
@@ -230,7 +245,14 @@ void Parser::check_program() {
         parse_example(tokens);
     }
     SpecChecker checker(_specs, _functions, _warnings, _settings);
-    checker.check_declarations(_require_spec);
+    // A design can be compared with its flows before it is implemented.
+    auto flow_errors = check_flow_specs();
+    try {
+        checker.check_declarations(_require_spec);
+    } catch (const SpecError &e) {
+        flow_errors.insert(flow_errors.end(), e.diagnostics.begin(), e.diagnostics.end());
+    }
+    if (!flow_errors.empty()) throw SpecError(flow_errors);
     weave_contracts();
     auto checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
@@ -751,10 +773,14 @@ bool Parser::at_word(const vector<Token> &tokens, const char *word) const {
     return tokens[_pos].type == Token::TK_ID && tokens[_pos].id == word;
 }
 
+void Parser::require_spec_file(const Token &at) const {
+    if (!is_spec_file(at.file))
+        throw ParseError("error[spec.location]: '" + at.id + "' can only be written in a .spec.dorothy file", at);
+}
+
 // Keep the declaration at _pos until every type and function is known.
 void Parser::take_spec(vector<Token> &tokens) {
-    if (!is_spec_file(tokens[_pos].file))
-        throw ParseError("error[spec.location]: '" + tokens[_pos].id + "' can only be written in a .spec.dorothy file", tokens[_pos]);
+    require_spec_file(tokens[_pos]);
     bool has_body;
     _spec_tokens.push_back(take_method(tokens, has_body));
 }
@@ -863,6 +889,7 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
             ClauseScope scope;
             scope.kind = ContractSt::INVARIANT;
             scope.has_this = true;
+            scope.self = spec.name;
             spec.invariants.push_back(take_clause(tokens, scope));
         } else if (contract) {
             bool ensures = word == "ensures";
@@ -1459,9 +1486,13 @@ Expression *Parser::parse_and(vector<Token> &tokens) {
 Expression *Parser::parse_eq(vector<Token> &tokens) {
     Expression *exp = parse_add(tokens);
     if (consume(tokens, Token::TK_EQ).type != Token::NONE) {
-        return new EQExp(exp, parse_eq(tokens));
+        Expression *right = parse_eq(tokens);
+        resolve_states(exp, right);
+        return new EQExp(exp, right);
     } else if (consume(tokens, Token::TK_NE).type != Token::NONE) {
-        return new NEExp(exp, parse_eq(tokens));
+        Expression *right = parse_eq(tokens);
+        resolve_states(exp, right);
+        return new NEExp(exp, right);
     } else if (consume(tokens, Token::TK_LE).type != Token::NONE) {
         return new LEExp(exp, parse_eq(tokens));
     } else if (consume(tokens, Token::TK_GE).type != Token::NONE) {
@@ -1657,6 +1688,11 @@ TypeInfo Parser::parse_type(vector<Token> &tokens) {
         } else if (_struct_defs.count(id)) {
             ti.base_type = VarType::STRUCT;
             ti.type_name = id;
+        } else if (find_flow(id)) {
+            ti.base_type = VarType::INT;
+            ti.flow = id;
+            if (tokens[_pos].type == (Token::Type)'?')
+                throw ParseError("error[flow.state]: a state of '" + id + "' cannot be null", tokens[_pos]);
         } else if (id.length() == 1 && isupper(id[0])) {
             ti.base_type = VarType::CLASS;
             ti.type_name = id;
@@ -1728,6 +1764,7 @@ Expression *Parser::parse_term(vector<Token> &tokens) {
     Token token;
     Expression *exp;
     if (_clause && (exp = parse_clause_name(tokens))) return exp;
+    if (!_flows.empty() && (exp = parse_flow_state(tokens))) return exp;
     if (consume(tokens, Token::KW_POINTER).type != Token::NONE) {
         if (consume(tokens, (Token::Type)'.').type == Token::NONE ||
             consume(tokens, Token::KW_NULL).type == Token::NONE)

@@ -1,0 +1,70 @@
+// The process, without naming a class.
+spec flow OrderFlow {
+    initial Ordered;
+
+    Ordered -> Reserved;
+    Reserved -> Paid;
+    Paid -> Shipped;
+    Shipped -> Delivered;
+
+    Ordered -> Cancelled;
+    Reserved -> Cancelled;
+
+    terminal Delivered;
+    terminal Cancelled;
+}
+
+spec class Order {
+    var status: OrderFlow;
+
+    constructor() { ensures this.status == Ordered; }
+
+    func reserve() { requires this.status == Ordered; ensures this.status == Reserved; }
+
+    func cancel() {
+        requires this.status == Ordered || this.status == Reserved;
+        ensures  this.status == Cancelled;
+    }
+
+    func isOpen() -> int {
+        writes  none;
+        ensures result == (this.status != Delivered && this.status != Cancelled);
+    }
+}
+
+// Other types take part in the same flow.
+spec class Payment {
+    writes Order.status;
+
+    // Returns 0 and changes nothing when the amount is too small.
+    func pay(order: Order, amount: int) -> int {
+        requires order.status == Reserved;
+        ensures  (result == 1 && order.status == Paid) || (result == 0 && order.status == old(order.status));
+    }
+}
+
+spec class Delivery {
+    writes Order.status;
+
+    func ship(order: Order) { requires order.status == Paid; ensures order.status == Shipped; }
+    func arrive(order: Order) { requires order.status == Shipped; ensures order.status == Delivered; }
+}
+
+// It only calls other operations, so it can take several steps.
+spec func deliver(delivery: Delivery, order: Order) {
+    requires order.status == Paid;
+    ensures  order.status == Delivered;
+}
+
+example "a paid order is delivered" {
+    let order: Order = Order();
+    let payment: Payment = Payment();
+    let delivery: Delivery = Delivery();
+    order.reserve();
+    expect payment.pay(order, 10) == 0;
+    expect order.status == OrderFlow.Reserved;
+    expect payment.pay(order, 100) == 1;
+    deliver(delivery, order);
+    expect order.status == OrderFlow.Delivered;
+    expect order.isOpen() == 0;
+}

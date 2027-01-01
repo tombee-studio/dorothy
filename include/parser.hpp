@@ -7,6 +7,7 @@
 
 #include "./ast.hpp"
 #include "./contract.hpp"
+#include "./flow.hpp"
 #include "./settings.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
@@ -51,6 +52,8 @@ class Parser {
   map<string, vector<TraitMethod>> _traits;
   vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
   vector<SpecDef> _specs;
+  vector<FlowDef> _flows;
+  SpecFieldTypes _spec_fields; // only filled in when there is a flow
   vector<Diagnostic> _warnings;
   SettingsFinder _settings;
 
@@ -59,10 +62,13 @@ class Parser {
     ContractSt::Kind kind = ContractSt::REQUIRES;
     bool has_this = false, is_trait = false, has_result = false, has_old = false;
     map<string, string> names; // parameters -> variables
+    string self;                 // the type of `this`, or ""
+    map<string, TypeInfo> types; // of the parameters and `result`
     // Filled in while parsing.
     bool in_old = false;
     vector<Statement *> olds;  // declarations that save the values of `old`
     map<string, string> shown; // see ContractSt::shown
+    std::set<FlowStateExp *> ambiguous; // states of several flows
   };
   // Something that gets checks around it.
   struct Checked {
@@ -88,6 +94,7 @@ public:
   vector<Function *> parse_file(const string &filepath);
   // The specs of a program, without checking that the program follows them.
   const vector<SpecDef> &parse_specs(const string &filepath);
+  const vector<FlowDef> &getFlows() const { return _flows; }
   const map<string, StructDefInfo> &getStructDefs() const {
     return _struct_defs;
   }
@@ -138,6 +145,18 @@ private:
   SpecDef parse_spec(vector<Token> &);
   void parse_spec_items(vector<Token> &, SpecDef &, SpecMethod *method, const std::set<string> &allowed);
   SpecList parse_spec_list(vector<Token> &, const string &keyword);
+  void require_spec_file(const Token &) const;
+  // flow.cpp
+  void parse_flow(const vector<Token> &);
+  const FlowDef *find_flow(const string &name) const;
+  Expression *parse_flow_state(const vector<Token> &);
+  Expression *parse_clause_state(const vector<Token> &);
+  [[noreturn]] void reject_state(const Token &state, const FlowDef &) const;
+  void resolve_states(Expression *&left, Expression *&right);
+  void reject_ambiguous_states() const;
+  TypeInfo clause_variable_type(const string &name) const;
+  void collect_spec_fields();
+  vector<Diagnostic> check_flow_specs();
   // contract.cpp
   SpecClause take_clause(vector<Token> &, const ClauseScope &);
   Expression *parse_clause(const SpecClause &, ClauseScope &);

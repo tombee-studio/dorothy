@@ -161,6 +161,7 @@ Expression *Parser::parse_clause(const SpecClause &clause, ClauseScope &scope) {
     try {
         exp = parse_expression(tokens);
         if (!exp || tokens[_pos].type != Token::TK_EOF) throw ParseError("expected an expression and ';'", tokens[_pos]);
+        reject_ambiguous_states();
     } catch (...) {
         _clause = nullptr;
         throw;
@@ -184,6 +185,9 @@ Expression *Parser::parse_clause_name(vector<Token> &tokens) {
         return nullptr;
     }
     if (token.type != Token::TK_ID) return nullptr;
+    bool named = scope.names.count(token.id) || (token.id == "result" && scope.has_result);
+    if (!named && !_flows.empty())
+        if (auto state = parse_clause_state(tokens)) return state;
     if (invariant) fail("invariant.expression", "'" + token.id + "' cannot be used; an invariant can only use the fields of 'this'");
     if (tokens[_pos + 1].type == (Token::Type)'(') {
         if (_struct_defs.count(token.id) || _class_defs.count(token.id))
@@ -225,10 +229,15 @@ Parser::ClauseScope Parser::clause_scope(ContractSt::Kind kind, const SpecDef &s
     bool ensures = kind == ContractSt::ENSURES;
     scope.has_this = spec.kind != SpecDef::FUNCTION && !(constructor && !ensures);
     scope.is_trait = spec.kind == SpecDef::TRAIT;
+    if (scope.has_this) scope.self = spec.name;
     if (kind == ContractSt::INVARIANT) return scope;
     scope.has_old = ensures && !constructor;
     scope.has_result = ensures && !constructor && method.signature->has_ret_type;
-    for (auto parameter : method.signature->params) scope.names[parameter->getId()] = parameter->getId();
+    if (scope.has_result) scope.types["result"] = method.signature->ret_type_info;
+    for (auto parameter : method.signature->params) {
+        scope.names[parameter->getId()] = parameter->getId();
+        scope.types[parameter->getId()] = parameter->getTypeInfo();
+    }
     return scope;
 }
 
@@ -265,6 +274,7 @@ Statement *Parser::checked_body(const Checked &checked, const vector<pair<const 
     ClauseScope invariant;
     invariant.kind = ContractSt::INVARIANT;
     invariant.has_this = true;
+    invariant.self = checked.self;
     add_checks(before, invariants, invariant, checked);
     auto &contract = _contracts[checked.target];
     contract.self = checked.self;
@@ -439,6 +449,7 @@ void Parser::weave_constructor(const string &type, const SpecDef &spec) {
     ClauseScope invariant;
     invariant.kind = ContractSt::INVARIANT;
     invariant.has_this = true;
+    invariant.self = type;
     size_t first = after.size();
     add_checks(after, spec.invariants, invariant, checked);
     append(info.exit, after, first);
@@ -488,6 +499,7 @@ void Parser::weave_contracts() {
             ClauseScope scope;
             scope.kind = ContractSt::INVARIANT;
             scope.has_this = true;
+            scope.self = spec.name;
             collect_invariant_fields(parse_clause(clause, scope), spec.name, clause.location);
         }
     }

@@ -22,6 +22,7 @@ struct TypeInfo {
     std::string type_name;          // e.g. "Player", "Box", "Array"
     bool is_nullable = false;
     std::vector<TypeInfo> generic_args; // e.g. for Array<T>, [TypeInfo for T]
+    std::string flow; // the `spec flow` whose state an int holds, or ""
 
     bool is_array() const {
         return base_type == VarType::ARRAY || type_name == "Array";
@@ -29,7 +30,7 @@ struct TypeInfo {
 
     TypeInfo get_element_type() const {
         if (!generic_args.empty()) return generic_args[0];
-        return TypeInfo{VarType::LONG, "", false, {}};
+        return TypeInfo{VarType::LONG, "", false, {}, ""};
     }
 };
 
