@@ -190,3 +190,175 @@ TEST(ProductConditionTest, IsNeverWrong) {
     EXPECT_GT(answers[Verdict::PROVED], 200);
     EXPECT_GT(answers[Verdict::VIOLATED], 200);
 }
+
+// ===== Elements of arrays =====
+
+namespace {
+ElementAccess read(const Lin &array, const Lin &index, const Lin &value) { return {ElementAccess::READ, array, index, value}; }
+ElementAccess write(const Lin &array, const Lin &index, const Lin &value) { return {ElementAccess::WRITE, array, index, value}; }
+ElementAccess lose(const Lin &array) { return {ElementAccess::LOSE, array, {}, {}}; }
+
+// Whether the elements can have had these values.
+bool consistent(const Accesses &accesses, const Model &model) {
+    std::map<std::tuple<int, long long, long long>, long long> elements;
+    for (auto &access : accesses) {
+        const long long array = value_in(access.array, model), index = value_in(access.index, model), value = value_in(access.value, model);
+        if (access.kind == ElementAccess::LOSE) {
+            for (auto it = elements.begin(); it != elements.end();) it = std::get<0>(it->first) == access.memory && std::get<1>(it->first) == array ? elements.erase(it) : std::next(it);
+        } else if (access.kind == ElementAccess::WRITE) {
+            elements[{access.memory, array, index}] = value;
+        } else if (elements.insert({{access.memory, array, index}, value}).first->second != value) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+TEST(ElementConditionTest, TellsTheCasesApart) {
+    const int A = 0, I = 1, J = 2, R = 3; // R is what was read
+    const vector<Atom> atoms = {{"", 1, kNoHigh}, {"", INT_MIN, INT_MAX}, {"", INT_MIN, INT_MAX}, {"not known", INT_MIN, INT_MAX}};
+    Facts known;
+    known.elements = std::make_shared<Accesses>(Accesses{write(var(A), var(I), number(5)), read(var(A), var(J), var(R))});
+    auto other = [&] { Condition c(atoms, known); c.against.ne.push_back(plus(var(R), -5)); return c; }; // R == 5?
+    EXPECT_EQ(LinearProver().prove(other()).kind, Verdict::VIOLATED);
+    EXPECT_EQ(ask(other()).reason, "not known");
+    known.le = {minus(var(I), var(J)), minus(var(J), var(I))};
+    EXPECT_EQ(ask(other()).kind, Verdict::PROVED);
+    known.elements = std::make_shared<Accesses>(Accesses{write(var(A), var(I), number(5)), lose(var(A)), read(var(A), var(J), var(R))});
+    EXPECT_EQ(ask(other()).kind, Verdict::UNPROVED);
+    // Elements that the question does not depend on do not make it less certain.
+    Condition c(atoms, known);
+    c.against.le.push_back(plus(var(I), 1));
+    EXPECT_EQ(ask(c).kind, Verdict::VIOLATED);
+}
+
+// Every answer for random accesses agrees with trying all small numbers.
+TEST(ElementConditionTest, AgreesWithTryingAllNumbers) {
+    std::mt19937 random(186);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    const int kCount = 7, kMost = 2; // A, B: arrays; I, J: indices; the others: values
+    const vector<Atom> atoms(kCount, Atom{"", 0, kMost});
+    std::map<int, int> answers;
+    for (int n = 0; n < 4000; ++n) {
+        Accesses accesses;
+        int values = 4;
+        auto array = [&] { return pick(0, 4) ? var(pick(0, 1)) : number(pick(0, 1)); };
+        auto index = [&] { return pick(0, 4) ? plus(var(pick(2, 3)), pick(0, 1)) : number(pick(0, 2)); };
+        for (int count = pick(2, 6); count > 0; --count) {
+            const int kind = pick(0, 9);
+            if (kind == 0) accesses.push_back(lose(array()));
+            else if (kind < 6 || values == kCount) accesses.push_back(write(array(), index(), pick(0, 2) ? number(pick(0, 2)) : var(pick(4, 6))));
+            else accesses.push_back(read(array(), index(), var(values++)));
+        }
+        if (pick(0, 1) && values < kCount) accesses.push_back(read(array(), index(), var(values++)));
+        for (auto &access : accesses) access.memory = pick(0, 7) == 0;
+        Facts known;
+        for (int count = pick(0, 2); count > 0; --count)
+            (pick(0, 1) ? known.le : known.ne).push_back(plus(minus(var(pick(0, kCount - 1)), var(pick(0, kCount - 1))), pick(-1, 1)));
+        known.elements = std::make_shared<Accesses>(accesses);
+        Condition c(atoms, known);
+        for (int id = 0; id < kCount; ++id) c.subject.insert(id); // so that an example has all of them
+        (pick(0, 1) ? c.against.le : c.against.ne).push_back(plus(minus(var(pick(4, 6)), var(pick(0, 6))), pick(-1, 1)));
+
+        auto holds = [&](const Model &model) {
+            for (auto facts : std::initializer_list<const Facts *>{&known, &c.against}) {
+                for (auto &l : facts->le) if (value_in(l, model) > 0) return false;
+                for (auto &l : facts->ne) if (value_in(l, model) == 0) return false;
+            }
+            return consistent(accesses, model);
+        };
+        bool any = false;
+        Model model;
+        for (int code = 0; code < 2187 && !any; ++code) { // 3 ^ kCount
+            for (int id = 0, rest = code; id < kCount; ++id, rest /= 3) model[id] = rest % 3;
+            any = holds(model);
+        }
+        const auto verdict = LinearProver().prove(c);
+        answers[verdict.kind]++;
+        if (verdict.kind == Verdict::PROVED) { ASSERT_FALSE(any) << n; }
+        if (verdict.kind == Verdict::VIOLATED) { ASSERT_TRUE(holds(verdict.example)) << n; }
+    }
+    EXPECT_GT(answers[Verdict::PROVED], 300);
+    EXPECT_GT(answers[Verdict::VIOLATED], 300);
+    EXPECT_LT(answers[Verdict::UNPROVED], 30);
+}
+
+// ===== Products of elements =====
+
+TEST(ElementConditionTest, MultipliesElements) {
+    // X was written to the element at I, and R was read from the one at J.
+    const int I = 0, J = 1, X = 2, R = 3, S = 4, RR = 5, RS = 6;
+    vector<Atom> atoms(5, kAny);
+    atoms[R].tag = "not known";
+    for (auto &factors : vector<vector<int>>{{R, R}, {R, S}}) atoms.push_back(product(factors));
+    Facts known;
+    known.elements = std::make_shared<Accesses>(Accesses{write(number(1), var(I), var(X)), read(number(1), var(J), var(R))});
+    Condition square(atoms, known);
+    square.against.le = {plus(var(RR), 1)};
+    EXPECT_EQ(ask(square).kind, Verdict::PROVED);
+    // R * S >= 0 needs the signs of S and X, and that the indices are the same.
+    Condition c(atoms, known);
+    c.against.le = {plus(var(RS), 1)};
+    known.le = {plus(scaled(var(X), -1), 1), scaled(var(S), -1)};
+    EXPECT_EQ(LinearProver().prove(c).kind, Verdict::VIOLATED);
+    EXPECT_EQ(ask(c).reason, "not known");
+    known.le.push_back(minus(var(I), var(J)));
+    known.le.push_back(minus(var(J), var(I)));
+    for (bool wanted : {true, false}) {
+        c.wants_example = wanted;
+        EXPECT_EQ(ask(c).kind, Verdict::PROVED);
+    }
+}
+
+TEST(ElementConditionTest, AgreesWithTryingAllNumbersForProducts) {
+    std::mt19937 random(194186);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    const int kPlain = 6, kLow = -2, kSize = 5; // I, J, then values from -2 to 2
+    vector<Atom> atoms(kPlain, Atom{"", kLow, kLow + kSize - 1});
+    atoms[0] = atoms[1] = {"", 0, 1};
+    for (auto &factors : vector<vector<int>>{{2, 2}, {2, 3}, {3, 4}, {4, 4}, {4, 5}}) atoms.push_back(product(factors));
+    std::map<int, int> answers;
+    for (int n = 0; n < 1500; ++n) {
+        Accesses accesses;
+        int values = 3;
+        auto index = [&] { return pick(0, 3) ? var(pick(0, 1)) : number(pick(0, 1)); };
+        for (int count = pick(2, 5); count > 0; --count) {
+            if (pick(0, 1) && values < kPlain) accesses.push_back(read(number(1), index(), var(values++)));
+            else if (pick(0, 7) == 0) accesses.push_back(lose(number(1)));
+            else accesses.push_back(write(number(1), index(), pick(0, 2) ? var(pick(2, (int)atoms.size() - 1)) : number(pick(-2, 2))));
+        }
+        auto any = [&] { return plus(minus(var(pick(2, (int)atoms.size() - 1)), pick(0, 1) ? var(pick(0, kPlain - 1)) : number(0)), pick(-3, 3)); };
+        Facts known;
+        for (int count = pick(0, 2); count > 0; --count) (pick(0, 1) ? known.le : known.ne).push_back(any());
+        known.elements = std::make_shared<Accesses>(accesses);
+        Condition c(atoms, known);
+        for (int id = 0; id < kPlain; ++id) c.subject.insert(id);
+        if (n % 3) (pick(0, 1) ? c.against.le : c.against.ne).push_back(any()); else c.range = Range{any(), pick(-3, 0), pick(0, 3)};
+        auto complete = [&](Model &model) {
+            for (int id = kPlain; id < (int)atoms.size(); ++id) model[id] = model[atoms[id].factors[0]] * model[atoms[id].factors[1]];
+        };
+        auto holds = [&](const Model &model) {
+            for (auto facts : std::initializer_list<const Facts *>{&known, &c.against}) {
+                for (auto &l : facts->le) if (value_in(l, model) > 0) return false;
+                for (auto &l : facts->ne) if (value_in(l, model) == 0) return false;
+            }
+            if (c.range) { const long long value = value_in(c.range->e, model); if (value >= c.range->low && value <= c.range->high) return false; }
+            return consistent(accesses, model);
+        };
+        auto verdict = LinearProver().prove(c);
+        answers[verdict.kind]++;
+        if (verdict.kind == Verdict::VIOLATED) { complete(verdict.example); ASSERT_TRUE(holds(verdict.example)) << n; }
+        if (verdict.kind != Verdict::PROVED) continue;
+        Model model;
+        for (int code = 0; code < 4 * kSize * kSize * kSize * kSize; ++code) {
+            int rest = code / 4;
+            model[0] = code % 2; model[1] = code / 2 % 2;
+            for (int id = 2; id < kPlain; ++id, rest /= kSize) model[id] = kLow + rest % kSize;
+            complete(model);
+            ASSERT_FALSE(holds(model)) << n;
+        }
+    }
+    EXPECT_GT(answers[Verdict::PROVED], 200);
+    EXPECT_GT(answers[Verdict::VIOLATED], 200);
+}

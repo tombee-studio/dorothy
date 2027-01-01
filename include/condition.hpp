@@ -8,6 +8,7 @@
 
 #include <climits>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -44,9 +45,24 @@ struct Atom {
 struct Limits { Wide low, high; };
 const Wide kUnlimited = ((Wide)1 << 63) + 1; // the product of two of them fits in a `Wide`
 
+// What happened to an element of an array: its value was read, or changed. After
+// LOSE, which has no index and value, nothing is known about the whole array.
+struct ElementAccess {
+    enum Kind { READ, WRITE, LOSE } kind;
+    Lin array, index, value;
+    int memory = 0; // arrays of accesses with different numbers are never the same
+    // For verify.cpp. Provers ignore these.
+    int width = 0;    // bytes of an element
+    int overflow = 0; // see Value::overflow
+};
+typedef vector<ElementAccess> Accesses;
+
 // Facts that hold together. The atoms are indices of Condition::atoms.
 struct Facts {
     vector<Lin> le, ne; // each <= 0, and each != 0
+    // In the order of the program, for all arrays together. Null if there are
+    // none. Shared, as states are copied much more often than this changes.
+    std::shared_ptr<const Accesses> elements;
 };
 
 // Whether a number without a limit is from `low` to `high`.
@@ -112,5 +128,9 @@ Limits limits_of(const vector<int> &factors, const std::function<Limits(int)> &l
 // Selects the facts of `known` and `against` that have something to do with the
 // atoms in `ids`, and adds their atoms to it, and the factors of products.
 void relevant(const Condition &, std::set<int> &ids, vector<Lin> &rows, vector<Lin> &different);
+// Selects the accesses that may tell more about the atoms in `ids` than
+// relevant() does, and adds their atoms. If there are any, relevant() has to be
+// called again with these. A read that is left out can have any value.
+Accesses relevant_accesses(const Condition &, std::set<int> &ids);
 
 } // namespace proof

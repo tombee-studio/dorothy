@@ -299,7 +299,8 @@ const string kFails = "error[contract.ensures]: 'result == 0' in f does not hold
 TEST(PathTest, MayNeverBeTaken) {
     left_to_run_time(kZero, f_with(count_to("10", "if (i == 5) return 0;") + "return 1;"), "may end before that");
     left_to_run_time(kZero, f_with("if (atoi(\"1\") < 0) return 1; return 0;"), "because it depends on the C function 'atoi'");
-    left_to_run_time(kZero, "func f(n: int) -> int { let a: int[] = [1, 2]; if (a[0] == 2) return 1; return 0; }", "elements of arrays");
+    left_to_run_time("spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }",
+                     "func f(a: int[]) -> int { if (a[0] == 2) return 1; return 0; }", "the value of 'a[0]' is not known");
     left_to_run_time("spec func g(n: int) { requires n > 0; } " + kZero,
                      "func g(n: int) { return 0; } func f(n: int) -> int { " + count_to("10", "if (i == 7) { g(0); }") + "return 0; }",
                      "'n > 0' of g will be checked when the program runs, because the loop at");
@@ -696,6 +697,149 @@ TEST(StructValueTest, AssignmentCopiesTheFields) {
           types + "func main() -> int { var k = K(); k.p = P(x=0-1); return 0; }", "error[invariant.write]");
 }
 
+// ===== Elements of arrays =====
+
+namespace {
+// A function with these parameters, whose arrays have more than 9 elements.
+string element_spec(const string &clause) {
+    return "spec func f(a: int[], b: int[], i: int, j: int, x: int) -> int { requires a.length > 9 && b.length > 9; "
+           "requires i >= 0 && i < 9 && j >= 0 && j < 9; ensures " + clause + "; } "
+           "spec func set(a: int[]) -> int {} spec func get(a: int[]) -> int {} spec func outer(a: int[]) -> int {}";
+}
+string element_code(const string &body) {
+    return "import \"stdlib.h\"; func f(a: int[], b: int[], i: int, j: int, x: int) -> int { " + body + " }\n"
+           "func set(a: int[]) -> int { if (a.length > 0) { a[0] = 1; } return 0; }\n"
+           "func get(a: int[]) -> int { var n: int = 0; if (a.length > 0) { n = a[0]; } return n; }\n"
+           "func outer(a: int[]) -> int { set(a); return 0; }";
+}
+void element_proved(const string &clause, const string &body) { proved(element_spec(clause), element_code(body)); }
+void element_wrong(const string &clause, const string &body, const string &values) {
+    found(element_spec(clause), element_code(body), "error[contract.ensures]: '" + clause + "' in f does not hold when " + values);
+}
+void element_open(const string &clause, const string &body, const string &why) {
+    left_to_run_time(element_spec(clause), element_code(body), why);
+}
+const string kSameIndex = "two indices of an array may be the same", kSameArray = "two references may be to the same array";
+} // namespace
+
+TEST(ElementTest, ReadsWhatWasWritten) {
+    proved("spec func put(a: int[]) -> int { requires a.length > 0; ensures result == 5; }",
+           "func put(a: int[]) -> int { a[0] = 5; return a[0]; }");
+    EXPECT_FALSE(g_contracts.active); // the program has no checks
+    element_proved("result == x", "a[i] = x; return a[i];");
+    element_proved("result == 0", "return a[i] - a[i];");
+    element_proved("a[i] == old(a[j]) && a[j] == old(a[i])", "let t: int = a[i]; a[i] = a[j]; a[j] = t; return 0;");
+    element_proved("result == 5", "var m: int[][] = [a, b]; m[0][1] = 5; return a[1];");
+    element_proved("result > 0", "if (a[i] > 0) { return a[i]; } return 1;");
+}
+
+TEST(ElementTest, AWrongValueIsAnError) {
+    element_wrong("result == 6", "a[0] = 5; return a[0];", "result = 5");
+    element_wrong("result == 1", "let c: int[] = [1, 2, 3]; return c[1];", "result = 2");
+    // But not if it depends on an element that is not known.
+    element_open("result > 0", "return a[i];", "the value of 'a[i]' is not known");
+}
+
+TEST(ElementTest, OtherElementsKeepTheirValues) {
+    element_proved("result == 5", "a[0] = 5; a[1] = 6; return a[0];");
+    element_proved("result == x", "a[i] = x; a[i + 1] = 3; return a[i];");
+    element_proved("result == x", "if (i == j) { return x; } a[i] = x; a[j] = 3; return a[i];");
+}
+
+TEST(ElementTest, IndicesThatMayBeTheSame) {
+    element_open("result == x", "a[i] = x; return a[j];", kSameIndex);
+    element_open("result == 5", "a[i] = 5; a[j] = 6; return a[i];", kSameIndex);
+    element_proved("i != j || result == x", "a[i] = x; return a[j];");
+    element_proved("result == 5 || result == 6", "a[i] = 5; a[j] = 6; return a[i];");
+    // The cases are also told apart by what is known later.
+    element_proved("result == x", "a[i] = x; let r: int = a[j]; if (i == j) { return r; } return x;");
+    element_proved("result == 0", "if (a[i] == 5) { if (a[j] == 6) { if (i == j) { return 1; } } } return 0;");
+    element_proved("result <= 3 && result >= 1", "let c: int[] = [1, 2, 3]; if (i < 3) { return c[i]; } return 1;");
+}
+
+TEST(ElementTest, ReferencesToTheSameArray) {
+    element_open("result == 5", "a[0] = 5; b[0] = 6; return a[0];", kSameArray);
+    element_proved("result == 5 || (result == 6 && a == b)", "a[0] = 5; b[0] = 6; return a[0];");
+    element_proved("result == 5", "if (a == b) { return 5; } a[0] = 5; b[0] = 6; return a[0];");
+    element_proved("result == 6", "if (a != b) { return 6; } a[0] = 5; b[0] = 6; return a[0];");
+    element_proved("result == 5", "a[0] = 5; b[1] = 6; return a[0];");
+    element_proved("result == 5", "a[0] = 5; var c: int[] = [1]; c[0] = 6; return a[0];"); // a new one
+    // An `int[]` is only used as a `long[]` through a pointer.
+    const string wider = "var d: int[] = a; var p: pointer<long[]> = &d; var c: long[] = *p; if (c.length == 0) { return 5; } ";
+    element_open("result == 5", wider + "a[0] = 5; c[0] = 5000000000; return a[0];", "elements of another type");
+    found(element_spec("result == 5"), element_code(wider + "c[0] = 5000000000; if (a[0] <= 2147483647) { return 5; } return 0;"),
+          "'result == 5' in f");
+    // Objects in arrays.
+    const string spec = "spec class C { var n: int; constructor() {} } spec func f(a: C[], i: int, j: int) -> int { requires a.length > 9; "
+                        "requires i >= 0 && i < 9 && j >= 0 && j < 9; writes C.n; ensures ";
+    const string code = "class C { var n: int; constructor() { this.n = 0; } } func f(a: C[], i: int, j: int) -> int { ";
+    proved(spec + "result == 5; }", code + "a[i].n = 5; return a[i].n; }");
+    // These cannot be in an array of numbers.
+    proved("spec class C { constructor() {} } spec func f(a: int[], c: C[]) -> int { requires a.length > 0 && c.length > 0; ensures result == 5; }",
+           "class C { var n: int; constructor() { this.n = 0; } } func f(a: int[], c: C[]) -> int { a[0] = 5; c[0] = C(); return a[0]; }");
+    proved(spec + "result == 5 || result == 6; }", code + "a[i].n = 5; a[j].n = 6; return a[i].n; }");
+}
+
+TEST(ElementTest, Products) {
+    const string small = "if (a[i] > 1000 || a[i] < -1000 || a[j] > 1000 || a[j] < -1000) { return 0; } ";
+    element_proved("result >= 0", small + "return a[i] * a[i];");
+    element_proved("result >= 0", small + "if (i == j) { return a[i] * a[j]; } return 0;");
+    element_proved("result == 0", small + "return a[i] * a[j] - a[j] * a[i];");
+    element_proved("result >= 4", "if (x < 2 || x > 9) { return 4; } a[i] = x; return a[i] * a[i];");
+    element_proved("result >= 0 || i != j", "if (x < 2 || x > 9) { return 4; } a[i] = x; let r: int = a[j]; if (r > 1000 || r < -1000) { return 4; } return r * x;");
+    element_open("result >= 0", small + "return a[i] * a[j];", "the value of 'a[i]' is not known");
+    element_wrong("result == 24", "a[0] = 5; a[1] = 5; return a[0] * a[1];", "result = 25");
+}
+
+// A violation is certain only if the program certainly gets there.
+TEST(ElementTest, PathsThatDependOnElements) {
+    element_open("result == 0", "if (a[i] == 5) { return 1; } return 0;", "the value of 'a[i]' is not known");
+    element_open("result == 0", "a[i] = 5; if (a[j] == 5) { return 1; } return 0;", kSameIndex);
+    element_wrong("result == 0", "a[i] = 5; if (a[i] == 5) { return 1; } return 0;", "result = 1");
+    element_wrong("result == 0", "a[i] = x; if (a[i] == 5) { return 1; } return 0;", "result = 1");
+    element_wrong("result == 0", "a[i] = 5; if (i == j) { if (a[j] == 5) { return 1; } } return 0;", "result = 1");
+    element_proved("result == 0", "a[i] = 5; let r: int = a[j]; if (r == 3) { if (i == j) { return 1; } } return 0;");
+    element_proved("result == 0", "let c: int[] = [1, 2]; if (i > 1) { return 0; } let r: int = c[i]; if (r == 2) { if (i == 0) { return 1; } } return 0;");
+}
+
+TEST(ElementTest, PushAndRemove) {
+    element_proved("result == 5", "a[0] = 5; a.push(7); return a[0];");
+    element_proved("result == x", "a.push(x); return a[a.length - 1];");
+    element_open("result == 5", "a[0] = 5; a.remove(7); return a[0];", "'remove' may have moved the elements of an array");
+    element_open("result == 5", "a[0] = 5; b.remove(7); return a[0];", "'remove' may have moved the elements of an array");
+    element_proved("result == 5", "a[0] = 5; var c: int[] = [1]; c.remove(7); return a[0];");
+}
+
+TEST(ElementTest, CallsAndLoops) {
+    for (string call : {"set", "outer"})
+        element_open("result == 5", "a[0] = 5; " + call + "(b); return a[0];", "'" + call + "' may change a value");
+    element_proved("result == 5", "a[0] = 5; get(b); return a[0];");
+    element_open("result == 5", "a[0] = 5; abs(x); return a[0];", "the C function 'abs'");
+    element_open("result == 5", "a[0] = 5; var c: int[3]; let p: pointer = &c; *p = 6; return a[0];", "it depends on a pointer");
+    element_open("result == 5", "a[0] = 5; for (i = 0; i < 9; i = i + 1) { b[i] = 1; } return a[0];", "may change a value");
+    element_proved("result == 5", "a[0] = 5; for (i = 0; i < 9; i = i + 1) { x = 1; } return a[0];");
+    // What the contract says about an element is used.
+    proved("spec func one(a: int[]) -> int { requires a.length > 0; ensures a[0] == 1; } "
+           "spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 1; }",
+           "func one(a: int[]) -> int { a[0] = 1; return 0; } func f(a: int[]) -> int { one(a); return a[0]; }");
+}
+
+TEST(ElementTest, ACalculationThatMayNotFit) {
+    found(element_spec("result == x + 1"), element_code("a[0] = x + 1; return a[0];"), "warning[overflow.");
+    found(element_spec("result == 5"), element_code("a[0] = 5; a[i - x + 1] = 6; if (i - x + 1 == 1) { return a[0]; } return 5;"), "warning[");
+}
+
+// The list of accesses has a limit, and a question has one for its cases.
+TEST(ElementTest, Limits) {
+    string body = "a[0] = 5; ";
+    for (int n = 0; n < 40; ++n) body += "b[" + std::to_string(n % 9 + 1) + "] = 1; ";
+    element_open("result == 5", body + "return a[0];", "the value of 'a[0]' is not known");
+    body = "a[i] = 1; ";
+    for (string index : {"j", "(i + j) / 2", "(i + 1) / 2", "(j + 1) / 3", "i / 2", "j / 2", "i / 3"}) body += "a[" + index + "] = 1; b[" + index + "] = 2; ";
+    string result = verify(element_spec("result == 1 || result == 2"), element_code(body + "return a[i];"));
+    EXPECT_EQ(result.find("error["), string::npos) << result;
+}
+
 // ===== Array indices and divisors =====
 
 // What is reported about code in a function without a contract. The folder of
@@ -756,16 +900,18 @@ TEST(RiskTest, Loops) {
 }
 
 TEST(RiskTest, TellsWhatIsNotKnown) {
-    risky("if (a.length > 0) { i = a[0]; n = a[i]; }", "warning[array.unproved]: 'a[i]' in f may be out of bounds, because the elements of arrays are not followed");
-    risky("if (a.length > 0) { n = 1 / a[0]; }", "warning[division.unproved]: '1 / a[0]' in f may divide by zero, because the elements of arrays are not followed");
+    risky("if (a.length > 0) { i = a[0]; n = a[i]; }", "warning[array.unproved]: 'a[i]' in f may be out of bounds, because the value of 'a[0]' is not known");
+    risky("if (a.length > 0) { n = 1 / a[0]; }", "warning[division.unproved]: '1 / a[0]' in f may divide by zero, because the value of 'a[0]' is not known");
     // There is an example, but the code may never run.
     risky("if (a.length > 0) { if (a[0] == 1) { n = 1 / n; } }",
-          "warning[division.unproved]: '1 / n' in f may divide by zero, because the elements of arrays are not followed");
+          "warning[division.unproved]: '1 / n' in f may divide by zero, because the value of 'a[0]' is not known");
+    safe("if (a.length > 0) { a[0] = 0; n = a[a[0]]; }");
+    safe("if (a.length > 0 && a[0] != 0) { n = 1 / a[0]; }");
     // Another function may have changed the length, or not.
     string changed = risks("if (i >= 0 && i < a.length) { other(a, i); n = a[i]; }");
     EXPECT_NE(changed.find("warning[array.unproved]: 'a[i]' in f"), string::npos) << changed;
     safe("if (i >= 0 && i < a.length) { a[i] = 3; n = a[i]; a.push(n); n = a[i]; }");
-    risky("if (i >= 0 && i < a.length) { a.remove(3); n = a[i]; }", "'a[i]' in f may be out of bounds, because the elements of arrays are not followed");
+    risky("if (i >= 0 && i < a.length) { a.remove(3); n = a[i]; }", "'a[i]' in f may be out of bounds, because it is not known whether 'remove' finds the value");
 }
 
 TEST(RiskTest, LocalArraysAndPointers) {

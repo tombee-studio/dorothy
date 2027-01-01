@@ -199,6 +199,75 @@ TEST(Z3ProverOffTest, WritesConditions) {
     EXPECT_EQ(ids, (std::set<int>{0, 2}));
 }
 
+// The same value is written at many places, which may be that of the element.
+namespace {
+Facts many_elements(int count, vector<Atom> &atoms) {
+    atoms.assign(count + 4, Atom{"", 1, INT_MAX});
+    const int array = count, index = count + 1, before = count + 2, after = count + 3;
+    Accesses accesses{{ElementAccess::READ, atom(array), atom(index), atom(before)}};
+    for (int i = 0; i < count; ++i) accesses.push_back({ElementAccess::WRITE, atom(array), atom(i), atom(before)});
+    accesses.push_back({ElementAccess::READ, atom(array), atom(index), atom(after)});
+    Facts known;
+    known.elements = std::make_shared<Accesses>(accesses);
+    return known;
+}
+} // namespace
+
+TEST(Z3ProverOffTest, WritesElements) {
+    const vector<Atom> atoms(3, Atom{"", 0, 9});
+    Facts known;
+    known.elements = std::make_shared<Accesses>(Accesses{{ElementAccess::WRITE, number(1), atom(0), number(5)},
+                                                         {ElementAccess::LOSE, atom(0), {}, {}},
+                                                         {ElementAccess::READ, number(1), atom(1), atom(2)},
+                                                         {ElementAccess::WRITE, number(1), atom(1), number(6)}}); // after the last read
+    Condition c(atoms, known);
+    c.against.ne.push_back(atom(2));
+    std::set<int> ids;
+    const string script = to_smt(c, ids), type = "(Array Int (Array Int Int))";
+    EXPECT_TRUE(contains(script, "(declare-const m0 " + type + ")\n"
+                                 "(define-fun m1 () " + type + " (store m0 1 (store (select m0 1) (+ 0 (* 1 a0)) 5)))\n"
+                                 "(declare-const l2 (Array Int Int))\n(define-fun m2 () " + type + " (store m1 (+ 0 (* 1 a0)) l2))\n"
+                                 "(assert (= (select (select m2 1) (+ 0 (* 1 a1))) (+ 0 (* 1 a2))))\n")) << script;
+    EXPECT_FALSE(contains(script, "m3")) << script;
+    EXPECT_EQ(ids, (std::set<int>{0, 1, 2}));
+    c.against.ne = {atom(0)}; // nothing depends on what was read
+    EXPECT_FALSE(contains(to_smt(c, ids), "m0"));
+}
+
+TEST_F(Z3ProverTest, ProvesMoreAboutElements) {
+    for (int count : {3, 20}) {
+        vector<Atom> atoms;
+        const Facts known = many_elements(count, atoms);
+        Condition c(atoms, known);
+        c.against.ne.push_back(combine(atom(count + 2), atom(count + 3), -1));
+        Z3Usage usage;
+        EXPECT_EQ(LinearProver().prove(c).kind, count == 3 ? Verdict::PROVED : Verdict::UNPROVED);
+        EXPECT_EQ(Z3Prover(usage).prove(c).kind, Verdict::PROVED);
+        c.against.ne = {combine(atom(0), atom(count + 3), -1)};
+        EXPECT_EQ(Z3Prover(usage).prove(c).kind, Verdict::VIOLATED);
+    }
+}
+
+TEST_F(Z3ProverTest, MultipliesElements) {
+    // X is written to the element at I, and R is read from the one at J.
+    vector<Atom> atoms(6, Atom{"", kNoLow, kNoHigh});
+    const int I = 0, J = 1, X = 2, R = 3, XX = 4, RR = 5;
+    atoms[XX].factors = {X, X};
+    atoms[RR].factors = {R, R};
+    Facts known;
+    known.elements = std::make_shared<Accesses>(Accesses{{ElementAccess::WRITE, number(1), atom(I), atom(X)}, {ElementAccess::READ, number(1), atom(J), atom(R)}});
+    Condition c(atoms, known);
+    c.against.ne = {combine(atom(XX), atom(RR), -1)};
+    c.subject = {I, J};
+    Z3Usage usage;
+    auto wrong = Z3Prover(usage).prove(c);
+    ASSERT_EQ(wrong.kind, Verdict::VIOLATED);
+    EXPECT_NE(wrong.example.at(I), wrong.example.at(J));
+    known.le = {combine(atom(I), atom(J), -1), combine(atom(J), atom(I), -1)};
+    EXPECT_EQ(Z3Prover(usage).prove(c).kind, Verdict::PROVED);
+    EXPECT_NE(LinearProver().prove(c).kind, Verdict::VIOLATED);
+}
+
 TEST_F(Z3ProverTest, CountsWithoutALimit) {
     const Facts none;
     Condition c(kAtoms, none);

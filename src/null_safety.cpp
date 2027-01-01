@@ -230,6 +230,11 @@ class NullChecker {
             // The bits of an integer are not those of the same real number.
             if (is_number(a.base_type) && is_number(b.base_type) && is_float(a.base_type) != is_float(b.base_type))
                 type_error("array.type", "an array of integers and an array of real numbers cannot be converted into each other in " + where);
+            // Otherwise, an array of `int` could receive numbers that do not fit.
+            auto name = [](VarType t) { return string(t == VarType::CHAR ? "char" : t == VarType::INT ? "int" : "long"); };
+            if (is_number(a.base_type) && is_number(b.base_type) && !is_float(a.base_type) && a.base_type != b.base_type)
+                type_error("array.type", "an array of " + name(b.base_type) + " cannot be converted to an array of " + name(a.base_type) + " in " + where +
+                           "; declare both with the same type of elements");
             compatible(Value{b, !b.is_nullable}, a, where + " array element");
         }
     }
@@ -422,6 +427,7 @@ class NullChecker {
     }
     // The type of the elements `a` and `b` of an array without a declared type.
     TypeInfo common(TypeInfo a, const TypeInfo &b) const {
+        if (a.base_type == b.base_type && is_number(a.base_type) && !is_float(a.base_type)) return a;
         if (is_number(a.base_type) && is_number(b.base_type))
             return type(is_float(a.base_type) || is_float(b.base_type) ? VarType::DOUBLE : VarType::LONG);
         if (a.base_type != b.base_type)

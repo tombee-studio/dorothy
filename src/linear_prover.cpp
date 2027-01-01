@@ -98,12 +98,13 @@ static vector<Lin> product_facts(const Condition &c, const vector<int> &products
 }
 
 // Calculates with numbers of any size. Returns false if even those are too small.
-static bool exact(const vector<Atom> &atoms, const Lin &l, const Model &model, Wide &sum) {
+// Unless `real`, the value of a product is the one that is in the model.
+static bool exact(const vector<Atom> &atoms, const Lin &l, const Model &model, Wide &sum, bool real = true) {
     sum = l.constant;
     for (auto &term : l.terms) {
         Wide value = term.second;
         const vector<int> itself{term.first}, &factors = atoms[term.first].factors;
-        for (int id : factors.empty() ? itself : factors) {
+        for (int id : factors.empty() || !real ? itself : factors) {
             auto it = model.find(id);
             if (__builtin_mul_overflow(value, (Wide)(it == model.end() ? 0 : it->second), &value)) return false;
         }
@@ -118,9 +119,15 @@ static bool satisfied(const vector<Atom> &atoms, const vector<Lin> &rows, const 
     return true;
 }
 
-// Like solve(), for conditions with the products in `products`.
-static Answer solve_products(const Condition &c, const vector<int> &products, const vector<Lin> &rows, const vector<Lin> &different, Model &model) {
-    if (products.empty()) return solve(rows, different, model);
+// Like solve(), for conditions with the products in `products`. `found` is set if
+// there is an example in `model`. Unless the answer is POSSIBLE, it is wrong about
+// a product.
+static Answer solve_products(const Condition &c, const vector<int> &products, const vector<Lin> &rows, const vector<Lin> &different, Model &model, bool *found) {
+    if (products.empty()) {
+        const Answer answer = solve(rows, different, model);
+        *found = answer == POSSIBLE;
+        return answer;
+    }
     Answer answer = UNSURE;
     try {
         auto more = product_facts(c, products, rows, different);
@@ -128,6 +135,7 @@ static Answer solve_products(const Condition &c, const vector<int> &products, co
         answer = solve(more, different, model);
     } catch (const TooComplex &) {}
     if (answer == UNSURE) try { answer = solve(rows, different, model); } catch (const TooComplex &) {}
+    *found = answer == POSSIBLE;
     if (answer == IMPOSSIBLE) return answer;
     if (!c.wants_example) return UNSURE;
     const Model first = answer == POSSIBLE ? model : Model();
@@ -154,9 +162,80 @@ static Answer solve_products(const Condition &c, const vector<int> &products, co
             const Lin product = open < 0 ? number(known) : scaled(atom(open), known);
             for (int sign : {1, -1}) fixed.push_back(scaled(combine(atom(id), product, -1), sign));
         }
-        if (solve(fixed, different, model) == POSSIBLE && satisfied(c.atoms, rows, different, model)) return POSSIBLE;
+        if (solve(fixed, different, model) == POSSIBLE && satisfied(c.atoms, rows, different, model)) return *found = true, POSSIBLE;
     } catch (const TooComplex &) {}
+    model = first;
     return UNSURE;
+}
+
+// How much is solved for one question because elements may be the same. With
+// products, each time takes longer and counts as kProductCases.
+static const int kMostCases = 48, kProductCases = 4;
+
+// The first read whose value in the example is not the one of the element, and
+// the access that gives the element its value. Returns false if all are right.
+// Throws if the numbers are too large.
+static bool wrong_read(const Condition &c, const Accesses &accesses, const Model &model, bool real, size_t &before, size_t &now) {
+    auto number = [&](const Lin &l) {
+        Wide value;
+        if (!exact(c.atoms, l, model, value, real)) throw TooComplex();
+        return value;
+    };
+    vector<std::pair<Wide, Wide>> places;
+    for (auto &access : accesses) places.push_back({number(access.array), number(access.index)});
+    for (now = 0; now < accesses.size(); ++now) {
+        if (accesses[now].kind != ElementAccess::READ) continue;
+        before = now;
+        bool known = false;
+        while (before > 0 && !known) {
+            --before;
+            if (accesses[before].memory != accesses[now].memory) continue;
+            if (accesses[before].kind == ElementAccess::LOSE) {
+                if (places[before].first == places[now].first) break;
+            } else {
+                known = places[before] == places[now];
+            }
+        }
+        if (known && number(accesses[before].value) != number(accesses[now].value)) return true;
+    }
+    return false;
+}
+
+// Like solve_products(), but each read must also give the value that the element
+// has. Cases are only told apart where the example is wrong about it. That also
+// helps if the example is wrong about a product.
+static Answer solve_with(const Condition &c, const vector<int> &products, const Accesses &accesses, const vector<Lin> &rows, const vector<Lin> &different, Model &model, int &cases) {
+    if (cases <= 0) return UNSURE;
+    cases -= products.empty() ? 1 : kProductCases;
+    bool found = false;
+    const Answer answer = solve_products(c, products, rows, different, model, &found);
+    if (answer == IMPOSSIBLE || !found) return answer;
+    size_t before, now;
+    if (!wrong_read(c, accesses, model, answer == POSSIBLE, before, now)) return answer;
+    // Either the values are equal, or the places are not, or the element was
+    // changed in between. There is no other case.
+    const ElementAccess &a = accesses[before], &b = accesses[now];
+    bool unsure = false;
+    auto possible = [&](const vector<Lin> &zeros, const vector<Lin> &others) {
+        auto more = rows, unequal = different;
+        for (auto &l : zeros) { more.push_back(l); more.push_back(scaled(l, -1)); }
+        unequal.insert(unequal.end(), others.begin(), others.end());
+        const Answer answer = solve_with(c, products, accesses, more, unequal, model, cases);
+        unsure = unsure || answer == UNSURE;
+        return answer == POSSIBLE;
+    };
+    const Lin array = combine(a.array, b.array, -1), index = combine(a.index, b.index, -1);
+    if (possible({combine(a.value, b.value, -1)}, {})) return POSSIBLE;
+    if (!array.is_constant() && possible({}, {array})) return POSSIBLE;
+    if (!index.is_constant() && possible({}, {index})) return POSSIBLE;
+    for (size_t i = before + 1; i < now; ++i) {
+        auto &change = accesses[i];
+        if (change.kind == ElementAccess::READ || change.memory != b.memory) continue;
+        vector<Lin> same{combine(change.array, b.array, -1)};
+        if (change.kind == ElementAccess::WRITE) same.push_back(combine(change.index, b.index, -1));
+        if (possible(same, {})) return POSSIBLE;
+    }
+    return unsure ? UNSURE : IMPOSSIBLE;
 }
 
 // Whether the number can be larger than the range (or smaller, if `below`). It
@@ -178,46 +257,60 @@ static Answer exceeds(const Condition &c, bool below, std::set<int> &ids, Model 
     // The limits of `long` are too large to calculate with. So where they
     // matter, each such atom is written as its distance to the limit.
     for (bool distances : {false, true}) try {
-        vector<Lin> rows, different;
-        relevant(c, ids, rows, different);
-        const auto products = products_in(c, ids);
-        if (distances && !products.empty()) break;
-        std::set<int> wide;
-        for (int id : ids) if (below ? c.atoms[id].low <= kNoLow : c.atoms[id].high >= kNoHigh) wide.insert(id);
-        if (distances && wide.empty()) break;
-        const Wide end = below ? LLONG_MIN : LLONG_MAX;
-        auto written = [&](Lin l, Wide constant) {
-            if (distances) for (auto &term : l.terms) {
-                if (!wide.count(term.first)) continue;
-                constant += term.second * end;
-                if (!below) term.second = in_range(-(Wide)term.second);
+        // Solves it for the atoms in `all`, to which those of related facts are added.
+        auto ask = [&](std::set<int> &all, const Accesses &accesses) {
+            vector<Lin> rows, different;
+            relevant(c, all, rows, different);
+            const auto products = products_in(c, all);
+            std::set<int> wide;
+            for (int id : all) if (below ? c.atoms[id].low <= kNoLow : c.atoms[id].high >= kNoHigh) wide.insert(id);
+            if (distances && (wide.empty() || !products.empty())) return UNSURE;
+            const Wide end = below ? LLONG_MIN : LLONG_MAX;
+            auto written = [&](Lin l, Wide constant) {
+                if (distances) for (auto &term : l.terms) {
+                    if (!wide.count(term.first)) continue;
+                    constant += term.second * end;
+                    if (!below) term.second = in_range(-(Wide)term.second);
+                }
+                l.constant = in_range(constant);
+                return l;
+            };
+            for (auto list : {&rows, &different}) for (auto &l : *list) l = written(l, l.constant);
+            if (distances) for (int id : wide) rows.push_back(scaled(atom(id), -1));
+            rows.push_back(below ? written(e, e.constant - limit + 1) : written(scaled(e, -1), limit + 1 - e.constant));
+            auto rewritten = accesses;
+            for (auto &access : rewritten)
+                for (auto l : {&access.array, &access.index, &access.value}) *l = written(*l, l->constant);
+            int cases = kMostCases;
+            const Answer answer = solve_with(c, products, rewritten, rows, different, model, cases);
+            if (answer != POSSIBLE) return answer;
+            for (int id : all) {
+                if (!c.atoms[id].factors.empty()) continue;
+                Wide value = model[id];
+                if (distances && wide.count(id)) value = below ? end + value : end - value;
+                if (value < LLONG_MIN || value > LLONG_MAX) return UNSURE;
+                model[id] = (long long)value;
             }
-            l.constant = in_range(constant);
-            return l;
+            return answer;
         };
-        for (auto list : {&rows, &different}) for (auto &l : *list) l = written(l, l.constant);
-        if (distances) for (int id : wide) rows.push_back(scaled(atom(id), -1));
-        rows.push_back(below ? written(e, e.constant - limit + 1) : written(scaled(e, -1), limit + 1 - e.constant));
-        Answer answer = solve_products(c, products, rows, different, model);
+        Answer answer = ask(ids, {});
         if (answer == IMPOSSIBLE) return answer;
-        if (answer == UNSURE) continue;
-        bool real = true;
-        for (int id : ids) {
-            if (!c.atoms[id].factors.empty()) continue;
-            Wide value = model[id];
-            if (distances && wide.count(id)) value = below ? end + value : end - value;
-            real = real && value >= LLONG_MIN && value <= LLONG_MAX;
-            if (real) model[id] = (long long)value;
+        if (answer == POSSIBLE || !products_in(c, ids).empty()) {
+            auto all = ids;
+            const auto accesses = relevant_accesses(c, all);
+            if (!accesses.empty()) answer = ask(all, accesses);
         }
-        if (real) return POSSIBLE;
+        if (answer != UNSURE) return answer;
     } catch (const TooComplex &) {}
-    vector<Lin> rows, different;
-    relevant(c, ids, rows, different);
     if (!c.wants_example || products_in(c, ids).empty()) return UNSURE;
+    auto all = ids;
+    const auto accesses = relevant_accesses(c, all);
+    vector<Lin> rows, different;
+    relevant(c, all, rows, different);
     for (int attempt : {0, 1, 2}) { // all factors large, all small, or some of each
         model.clear();
         bool large = attempt != 1;
-        for (int id : ids) {
+        for (int id : all) {
             if (!c.atoms[id].factors.empty()) continue;
             const Limits known = known_limits(c.atoms, rows, different, id);
             const Wide value = large ? known.high : known.low;
@@ -226,7 +319,10 @@ static Answer exceeds(const Condition &c, bool below, std::set<int> &ids, Model 
             if (attempt == 2) large = !large;
         }
         Wide value;
-        if (satisfied(c.atoms, rows, different, model) && exact(c.atoms, e, model, value) && (below ? value < limit : value > limit)) return POSSIBLE;
+        if (satisfied(c.atoms, rows, different, model) && exact(c.atoms, e, model, value) && (below ? value < limit : value > limit)) {
+            size_t before, now;
+            try { if (!wrong_read(c, accesses, model, true, before, now)) return POSSIBLE; } catch (const TooComplex &) {}
+        }
     }
     return UNSURE;
 }
@@ -249,14 +345,26 @@ Verdict LinearProver::prove(const Condition &c) const {
     }
     std::set<int> ids = atoms_about(c);
     ids.insert(c.shown.begin(), c.shown.end());
-    vector<Lin> rows, different;
-    relevant(c, ids, rows, different);
     Model model;
     Answer answer = UNSURE;
-    const auto products = products_in(c, ids);
-    try { answer = solve_products(c, products, rows, different, model); } catch (const TooComplex &) {} // the numbers became too large
+    auto ask = [&](std::set<int> &all, const Accesses &accesses) {
+        vector<Lin> rows, different;
+        relevant(c, all, rows, different);
+        int cases = kMostCases;
+        return solve_with(c, products_in(c, all), accesses, rows, different, model, cases);
+    };
+    try {
+        answer = ask(ids, {});
+        if (answer == POSSIBLE || (answer == UNSURE && !products_in(c, ids).empty())) {
+            // The elements of arrays may still rule out every example. They do not
+            // become `involved`: there is an example with them.
+            auto all = ids;
+            const auto accesses = relevant_accesses(c, all);
+            if (!accesses.empty()) answer = ask(all, accesses);
+        }
+    } catch (const TooComplex &) { answer = UNSURE; } // the numbers became too large
     Verdict found = verdict(answer, ids, model);
-    if (found.kind == Verdict::UNPROVED && !products.empty()) found.reason = kProduct;
+    if (found.kind == Verdict::UNPROVED && !products_in(c, ids).empty()) found.reason = kProduct;
     return found;
 }
 

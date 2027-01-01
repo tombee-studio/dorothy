@@ -75,4 +75,66 @@ void relevant(const Condition &c, std::set<int> &ids, vector<Lin> &rows, vector<
     }
 }
 
+// Whether the accesses are certainly about different elements. This only looks
+// for differences that are constant.
+static bool apart(const ElementAccess &a, const ElementAccess &b) {
+    auto differ = [](const Lin &a, const Lin &b) { return a.constant != b.constant && a.terms == b.terms; };
+    return a.memory != b.memory || differ(a.array, b.array) ||
+           (a.kind != ElementAccess::LOSE && b.kind != ElementAccess::LOSE && differ(a.index, b.index));
+}
+
+Accesses relevant_accesses(const Condition &c, std::set<int> &ids) {
+    if (!c.known.elements) return {};
+    const Accesses &all = *c.known.elements;
+    // The value of a read only matters if something else depends on it.
+    std::set<int> used;
+    auto add = [&](std::set<int> &to, int id) { to.insert(id); to.insert(c.atoms[id].factors.begin(), c.atoms[id].factors.end()); };
+    for (int id : atoms_about(c)) add(used, id);
+    for (int id : c.shown) add(used, id);
+    for (auto list : {&c.known.le, &c.known.ne}) for (auto &l : *list) for (auto &term : l.terms) add(used, term.first);
+    vector<bool> active(all.size());
+    size_t end = 0; // after the last one that is active
+    auto use = [&](const ElementAccess &access) {
+        for (auto l : {&access.array, &access.index, &access.value}) for (auto &term : l->terms) add(used, term.first);
+    };
+    for (bool grown = true; grown;) {
+        grown = false;
+        for (size_t i = all.size(); i-- > 0;) {
+            auto &value = all[i].value;
+            if (active[i] || (all[i].kind != ElementAccess::READ && i >= end)) continue;
+            if (all[i].kind == ElementAccess::READ && value.terms.size() == 1 && value == linear::atom(value.terms.begin()->first) &&
+                !used.count(value.terms.begin()->first)) continue;
+            active[i] = grown = true;
+            if (all[i].kind == ElementAccess::READ) end = std::max(end, i + 1);
+            use(all[i]);
+        }
+    }
+    // A read only tells something together with another access to the element.
+    vector<bool> paired(all.size());
+    for (size_t i = 0; i < end; ++i) {
+        if (!active[i] || all[i].kind != ElementAccess::READ) continue;
+        for (size_t j = 0; j < i; ++j)
+            if (active[j] && all[j].kind != ElementAccess::LOSE && !apart(all[i], all[j])) paired[i] = paired[j] = true;
+    }
+    for (size_t i = 0; i < end; ++i) // and what may have happened to it in between
+        if (all[i].kind != ElementAccess::READ)
+            for (size_t j = i + 1; j < end && !paired[i]; ++j)
+                paired[i] = paired[j] && all[j].kind == ElementAccess::READ && !apart(all[i], all[j]);
+    Accesses out;
+    std::set<int> atoms;
+    bool touches = false;
+    for (size_t i = 0; i < end; ++i) {
+        if (!active[i] || !paired[i]) continue;
+        out.push_back(all[i]);
+        std::set<int> own;
+        for (auto l : {&all[i].array, &all[i].index, &all[i].value}) for (auto &term : l->terms) add(own, term.first);
+        touches = touches || (own.empty() && all[i].kind == ElementAccess::READ); // it may be impossible
+        for (int id : own) touches = touches || ids.count(id);
+        atoms.insert(own.begin(), own.end());
+    }
+    if (!touches) return {};
+    ids.insert(atoms.begin(), atoms.end());
+    return out;
+}
+
 } // namespace proof

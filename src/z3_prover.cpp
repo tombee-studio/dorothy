@@ -26,6 +26,12 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     ids.insert(c.shown.begin(), c.shown.end());
     vector<Lin> rows, different;
     relevant(c, ids, rows, different);
+    const auto accesses = relevant_accesses(c, ids);
+    if (!accesses.empty()) {
+        rows.clear();
+        different.clear();
+        relevant(c, ids, rows, different);
+    }
     std::map<int, string> names;
     string script;
     for (int id : ids) {
@@ -50,13 +56,40 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
         const string value = text_of(c.range->e, names);
         script += "(assert (or (< " + value + " " + text_of(c.range->low) + ") (> " + value + " " + text_of(c.range->high) + ")))\n";
     }
+    // m0, m1, ... each hold the elements of all arrays that may be the same.
+    // Every change gives a new one.
+    const string inner = "(Array Int Int)", type = "(Array Int " + inner + ")";
+    std::map<int, string> memories;
+    int count = 0;
+    for (auto &access : accesses) {
+        string &now = memories[access.memory];
+        if (now.empty()) script += "(declare-const " + (now = "m" + std::to_string(count++)) + " " + type + ")\n";
+        const string array = text_of(access.array, names), elements = "(select " + now + " " + array + ")";
+        const string index = text_of(access.index, names), value = text_of(access.value, names);
+        if (access.kind == ElementAccess::READ) {
+            script += "(assert (= (select " + elements + " " + index + ") " + value + "))\n";
+            continue;
+        }
+        const string number = std::to_string(count++);
+        string changed = "(store " + elements + " " + index + " " + value + ")";
+        if (access.kind == ElementAccess::LOSE) script += "(declare-const " + (changed = "l" + number) + " " + inner + ")\n";
+        script += "(define-fun m" + number + " () " + type + " (store " + now + " " + array + " " + changed + "))\n";
+        now = "m" + number;
+    }
     return script;
 }
 
 Verdict Z3Prover::prove(const Condition &c) const {
     Verdict v;
     v.reason = "the condition is too complex";
-    const string script = to_smt(c, v.involved);
+    std::set<int> ids;
+    const string script = to_smt(c, ids);
+    // Atoms that only elements of arrays connect to the question do not matter
+    // for an example that is right about the elements.
+    v.involved = atoms_about(c);
+    v.involved.insert(c.shown.begin(), c.shown.end());
+    vector<Lin> unused;
+    relevant(c, v.involved, unused, unused);
     auto known = _known.find(script);
     if (known == _known.end()) {
         _usage.open++;
@@ -66,10 +99,10 @@ Verdict Z3Prover::prove(const Condition &c) const {
                 _usage.skipped++;
             } else {
                 vector<string> names;
-                for (size_t i = 0; i < v.involved.size(); ++i) names.push_back("a" + std::to_string(i));
+                for (size_t i = 0; i < ids.size(); ++i) names.push_back("a" + std::to_string(i));
                 bool products = false;
-                for (int id : v.involved) products = products || !c.atoms[id].factors.empty();
-                if (products) reply = z3::ask(_usage.z3(), to_smt(c, v.involved, false), {});
+                for (int id : ids) products = products || !c.atoms[id].factors.empty();
+                if (products) reply = z3::ask(_usage.z3(), to_smt(c, ids, false), {});
                 if (reply.answer != z3::UNSAT) reply = z3::ask(_usage.z3(), script, names);
                 (reply.answer == z3::UNSAT ? _usage.proved : reply.answer == z3::SAT ? _usage.violated : _usage.unknown)++;
                 _usage.failed = reply.answer == z3::UNKNOWN && !reply.gave_up;
@@ -83,7 +116,7 @@ Verdict Z3Prover::prove(const Condition &c) const {
         v.kind = Verdict::PROVED;
     } else if (reply.answer == z3::SAT) {
         size_t i = 0;
-        for (int id : v.involved)
+        for (int id : ids)
             if (!c.atoms[id].factors.empty()) i++; // it may be too large
             else if (!z3::to_integer(reply.values.at("a" + std::to_string(i++)), v.example[id])) return v;
         v.kind = Verdict::VIOLATED;

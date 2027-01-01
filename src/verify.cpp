@@ -150,6 +150,8 @@ const size_t kMostInference = 30000; // the same, for relations between variable
 const size_t kMostRelated = 12; // variables of one loop
 const char *const kUnclear = "it depends on a contract with several cases";
 const int kExactRounds = 3; // see follow_exactly()
+const size_t kMostAccesses = 24; // elements of arrays that a state remembers
+const size_t kMostCompared = 6;  // of those, how many one access is compared with by asking the prover
 const long long kNewObject = 1LL << 40; // ids of objects made by the code
 const long long kLiteral = 1LL << 50;   // ids of the contents of strings
 
@@ -212,7 +214,15 @@ class Verifier {
         string reason;
         vector<pair<string, string>> values;
     };
-    struct Written { std::set<pair<string, string>> fields; bool arrays = false; };
+    struct Written { // `arrays` is for their lengths
+        std::set<pair<string, string>> fields;
+        bool arrays = false, elements = false;
+        void add(const Written &more) {
+            fields.insert(more.fields.begin(), more.fields.end());
+            arrays = arrays || more.arrays;
+            elements = elements || more.elements;
+        }
+    };
 
     const VerifyInput &in;
     // `quick` is for the many questions that decide how the code is followed, and
@@ -400,6 +410,15 @@ class Verifier {
         s.valid = valid;
         for (auto &l : s.le) l = rewritten(l, id, value);
         for (auto &l : s.ne) l = rewritten(l, id, value);
+        std::shared_ptr<Accesses> elements; // a copy, if something changes
+        for (size_t i = 0; s.elements && i < s.elements->size(); ++i)
+            for (auto part : {&ElementAccess::array, &ElementAccess::index, &ElementAccess::value}) {
+                const Lin &l = (*s.elements)[i].*part, changed = rewritten(l, id, value);
+                if (changed == l) continue;
+                if (!elements) elements = std::make_shared<Accesses>(*s.elements);
+                (*elements)[i].*part = changed;
+            }
+        if (elements) s.elements = elements;
     }
     // These return false when the state becomes impossible.
     bool assume_le(State &s, const Lin &l) const {
@@ -687,6 +706,111 @@ class Verifier {
         }
         return s.heap[slot];
     }
+
+    // ----- Elements of arrays -----
+    //
+    // State::elements lists what was read and written. A value that the code
+    // reads is taken from there if it is certainly the same element. Otherwise
+    // it is a new atom, and the list lets a prover tell the cases apart.
+
+    // Fractions and structs in arrays are not followed.
+    static bool followed(const TypeInfo &element) {
+        const VarType t = element.base_type;
+        return t == VarType::CHAR || t == VarType::INT || t == VarType::LONG || is_reference(t);
+    }
+    // Arrays of references and of numbers cannot be converted into each other, and
+    // neither can those of other kinds of references. Those of different integers
+    // can only be the same through a pointer, such as a `pointer<long[]>` to a
+    // variable of type `int[]`. Returns 0 if it is not known which elements the
+    // array has.
+    static int memory_of(const Value &array) {
+        if (array.info.generic_args.empty()) return 0;
+        const VarType t = array.info.get_element_type().base_type;
+        return is_reference(t) ? 2 + (int)t : 1;
+    }
+    static int width_of(const TypeInfo &element) {
+        return element.base_type == VarType::CHAR ? 1 : element.base_type == VarType::INT ? 4 : 8;
+    }
+    static void remember(State &s, const ElementAccess &access) {
+        auto elements = s.elements ? std::make_shared<Accesses>(*s.elements) : std::make_shared<Accesses>();
+        if (elements->size() >= kMostAccesses) elements->erase(elements->begin()); // nothing is known from before the first one
+        elements->push_back(access);
+        s.elements = elements;
+    }
+    // Nothing is known about any element, for the reason in the tag.
+    static void forget_elements(State &s, const string &tag) {
+        s.elements = nullptr;
+        s.lost[{"Array", "[]"}] = tag;
+    }
+    enum Place { SAME, DIFFERENT, UNCLEAR };
+    Place compare(const State &s, const ElementAccess &access, const Lin &array, const Lin &index, size_t &questions) const {
+        try {
+            const Lin a = combine(array, access.array, -1);
+            const Lin i = access.kind == ElementAccess::LOSE ? Lin() : combine(index, access.index, -1);
+            if ((a.is_constant() && a.constant) || (i.is_constant() && i.constant)) return DIFFERENT;
+            if (a.is_constant() && i.is_constant()) return SAME;
+            if (!questions) return UNCLEAR;
+            questions--;
+            auto c = condition(s);
+            c.against.le = {a, scaled(a, -1), i, scaled(i, -1)};
+            // Another read only matters if it is certainly the same element.
+            if (access.kind != ElementAccess::READ && quick.prove(c).kind == Verdict::PROVED) return DIFFERENT;
+            return always_zero(s, a) && always_zero(s, i) ? SAME : UNCLEAR;
+        } catch (const TooComplex &) { return UNCLEAR; }
+    }
+    Value read_element(State &s, const Value &array, const Value &index, const TypeInfo &t, const string &text) {
+        if (array.base != VarType::ARRAY || !followed(t) || !memory_of(array) || is_reference(index.base) || is_float_value(index))
+            return unknown(t, "the elements of arrays are not followed");
+        ElementAccess read{ElementAccess::READ, array.e, index.e, {}, memory_of(array), width_of(t), array.overflow ? array.overflow : index.overflow};
+        string tag;
+        bool mixed = false;
+        size_t questions = kMostCompared;
+        const auto elements = s.elements;
+        for (size_t i = elements ? elements->size() : 0; i-- > 0;) {
+            const ElementAccess &access = (*elements)[i];
+            if (access.memory != read.memory) continue;
+            if (!tag.empty()) questions = 0; // the value is not known anyway
+            const Place place = compare(s, access, array.e, index.e, questions);
+            const bool found = place == SAME && access.kind != ElementAccess::LOSE && access.width == read.width && tag.empty() && !mixed;
+            // Without a limit for integers, it may have been another element.
+            if (!s.overflow) s.overflow = read.overflow || found ? read.overflow : access.overflow;
+            if (place == DIFFERENT) continue;
+            if (access.kind == ElementAccess::LOSE) {
+                if (tag.empty()) tag = "'remove' may have moved the elements of an array";
+                continue;
+            }
+            // Through a pointer, `int[]` may be used as `long[]`, with values that do not fit in an `int`.
+            if (access.width != read.width) { mixed = true; continue; }
+            if (found) {
+                Value v;
+                v.e = access.value; v.base = t.base_type; v.type = t.type_name; v.info = t; v.overflow = access.overflow;
+                return v;
+            }
+            if (access.kind == ElementAccess::WRITE && tag.empty())
+                tag = combine(array.e, access.array, -1) == Lin() ? "two indices of an array may be the same" : "two references may be to the same array";
+        }
+        auto reason = s.lost.find({"Array", "[]"});
+        if (mixed) tag = "the array is also used with elements of another type";
+        if (tag.empty() && reason != s.lost.end()) tag = reason->second;
+        if (tag.empty()) tag = text.empty() ? "the value of an element is not known" : "the value of '" + text + "' is not known";
+        Value v = unknown(t, tag);
+        if (mixed) { // and it may not even fit in the type
+            auto &limits = atoms[v.e.terms.begin()->first];
+            limits.low = kNoLow; limits.high = kNoHigh;
+            return v;
+        }
+        read.value = v.e;
+        remember(s, read);
+        return v;
+    }
+    void write_element(State &s, const Value &array, const Value &index, const Value &value, const TypeInfo &t, const Expression *from) {
+        if (t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE || t.base_type == VarType::STRUCT) return;
+        if (!followed(t) || !memory_of(array)) return forget_elements(s, "the type of the elements of an array is not known");
+        if (is_reference(index.base) || is_float_value(index)) return forget_elements(s, "the index of an element is not known");
+        const Value v = converted(s, value, t, from);
+        remember(s, {ElementAccess::WRITE, array.e, index.e, v.e, memory_of(array), width_of(t), array.overflow ? array.overflow : index.overflow ? index.overflow : v.overflow});
+    }
+
     // Follow the case where the object is one whose field is already known, and
     // the case where it is another one. `pinned` is the variable that has it.
     void separate(const State &s, const string &pinned, const string &member, States &out) {
@@ -746,6 +870,7 @@ class Verifier {
     }
     // Nothing but these methods changes the length of an array.
     static bool resizes(const std::set<string> &names) { return names.count("()push") || names.count("()remove"); }
+    static bool stores(const std::set<string> &names) { return names.count("[]=") || resizes(names); }
     const Written &written(const string &start) {
         auto known = written_by.find(start);
         if (known != written_by.end()) return known->second;
@@ -760,8 +885,12 @@ class Verifier {
             for (auto fact : it->second) {
                 vector<string> next;
                 if (fact->kind == CodeFact::WRITE_FIELD || fact->kind == CodeFact::FIELD_CALL) w.fields.insert({fact->type, fact->name});
-                if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array")
+                if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") {
                     w.arrays = w.arrays || !bodies.count(name) || resizes(mentioned(name));
+                    w.elements = w.elements || !bodies.count(name) || stores(mentioned(name));
+                }
+                // A C function may have a pointer to an element.
+                if (fact->kind == CodeFact::USE_FUNCTION && !bodies.count(fact->name)) w.elements = true;
                 if (fact->kind == CodeFact::USE_FUNCTION) next = {fact->name};
                 if (fact->kind == CodeFact::CALL_METHOD) next = units_behind(fact->type, fact->name);
                 if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) next = {fact->type + ".constructor"};
@@ -774,6 +903,7 @@ class Verifier {
     // comes from assigned().
     Written written_in_loop(const std::set<string> &names) {
         Written w;
+        w.elements = stores(names);
         auto it = facts.find(label_of(unit));
         if (it == facts.end()) return w;
         for (auto fact : it->second) {
@@ -783,14 +913,11 @@ class Verifier {
                 w.fields.insert({fact->type, fact->name});
             if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = w.arrays || resizes(names);
             if (fact->kind == CodeFact::USE_FUNCTION && here) called = {fact->name};
+            if (fact->kind == CodeFact::USE_FUNCTION && here && !bodies.count(fact->name)) w.elements = true;
             if (fact->kind == CodeFact::CALL_METHOD && here) called = units_behind(fact->type, fact->name);
             if (fact->kind == CodeFact::USE_TYPE && (names.count("()" + fact->type) || g_struct_defs.count(fact->type)))
                 called = {fact->type + ".constructor"};
-            for (auto &name : called) {
-                auto &more = written(name);
-                w.fields.insert(more.fields.begin(), more.fields.end());
-                w.arrays = w.arrays || more.arrays;
-            }
+            for (auto &name : called) w.add(written(name));
         }
         return w;
     }
@@ -814,6 +941,7 @@ class Verifier {
         }
         for (auto &field : w.fields) s.lost[field] = tag;
         if (w.arrays) s.lost[{"Array", "length"}] = tag;
+        if (w.elements) forget_elements(s, tag);
         s.valid.clear();
     }
 
@@ -903,7 +1031,11 @@ class Verifier {
             yes = {open};
         }
         vector<Lin> rows, different;
-        for (auto &y : yes) if (!y.unclear.empty()) relevant(condition(y), y.unclear, rows, different);
+        for (auto &y : yes) {
+            if (y.unclear.empty()) continue;
+            relevant(condition(y), y.unclear, rows, different);
+            if (!relevant_accesses(condition(y), y.unclear).empty()) relevant(condition(y), y.unclear, rows, different);
+        }
         return yes;
     }
     States assuming(States states, const vector<ContractSt *> &clauses, const map<string, Value> &scope, Checking whose = OTHER_CLAUSE) {
@@ -1072,9 +1204,8 @@ class Verifier {
                 if (arrays[i].base == VarType::ARRAY) t = arrays[i].info.get_element_type();
                 else if (x->getPointee()) t = *x->getPointee();
                 if (!inside(both[i].first, x, arrays[i], both[i].second)) continue;
-                const string tag = "the elements of arrays are not followed";
-                Value element = unknown(t, tag);
-                if (t.base_type == VarType::STRUCT) forget_fields(both[i].first, element, tag);
+                Value element = read_element(both[i].first, arrays[i], both[i].second, t, x->text);
+                if (t.base_type == VarType::STRUCT) forget_fields(both[i].first, element, "the elements of arrays are not followed");
                 out.push_back({both[i].first, element});
             }
             return out;
@@ -1085,6 +1216,12 @@ class Verifier {
                 Value v = integer(number(objects++));
                 v.base = VarType::ARRAY;
                 r.first.heap[length_of(v)] = integer(number((long long)x->getElements().size()));
+                if (x->getElementType().base_type != VarType::INFERRED) {
+                    v.info.base_type = VarType::ARRAY;
+                    v.info.generic_args = {x->getElementType()};
+                    for (size_t i = 0; i < r.second.size() && i < kMostAccesses / 2; ++i)
+                        write_element(r.first, v, integer(number((long long)i)), r.second[i], x->getElementType(), x->getElements()[i]);
+                }
                 out.push_back({r.first, v});
             }
             return out;
@@ -1259,6 +1396,7 @@ class Verifier {
                 for (auto &ready : separated) {
                     v = unpin(ready, value);
                     write_field(ready, unpin(ready, pinned), member->getMember(), v);
+                    if (through_pointer(member)) forget_elements(ready, "it depends on a pointer");
                     out.push_back({ready, v});
                 }
             }
@@ -1267,13 +1405,27 @@ class Verifier {
         if (auto index = dynamic_cast<const ArrayIndex *>(target)) {
             // The index is checked last, as the value may change the array.
             for (auto &r : eval_all({index->getPointer(), index->getIndex(), x->getExpr()}, s))
-                if (inside(r.first, index, r.second[0], r.second[1])) out.push_back({r.first, r.second[2]});
+                if (inside(r.first, index, r.second[0], r.second[1])) {
+                    auto &array = r.second[0];
+                    if (array.base == VarType::ARRAY)
+                        write_element(r.first, array, r.second[1], r.second[2], array.info.get_element_type(), x->getExpr());
+                    else if (!r.first.heap.count(size_of(array))) // a pointer, maybe to an element
+                        forget_elements(r.first, "it depends on a pointer");
+                    out.push_back({r.first, r.second[2]});
+                }
             return out;
         }
         vector<Value> unused;
         out = eval_both(target, x->getExpr(), s, unused); // a pointer
         if (dynamic_cast<const Access *>(target)) for (auto &r : out) blur(r.first, "it depends on a pointer");
+        for (auto &r : out) forget_elements(r.first, "it depends on a pointer");
         return out;
+    }
+    // Whether a field is in a struct that a pointer refers to.
+    static bool through_pointer(const Expression *e) {
+        while (auto m = dynamic_cast<const MemberAccess *>(e)) e = m->getObject();
+        auto index = dynamic_cast<const ArrayIndex *>(e);
+        return dynamic_cast<const Access *>(e) || (index && index->getPointee());
     }
 
     // ----- Calls -----
@@ -1367,11 +1519,7 @@ class Verifier {
             States saved = info.ensures.empty() ? States{current} : exec_olds(info.olds, current);
             for (auto &before : saved) {
                 Written w;
-                for (auto &u : units) {
-                    auto &more = written(u);
-                    w.fields.insert(more.fields.begin(), more.fields.end());
-                    w.arrays = w.arrays || more.arrays;
-                }
+                for (auto &u : units) w.add(written(u));
                 string text = "'" + name + "'";
                 forget(before, w, self, text + " may change a value and its contract does not say how");
                 Value result = unknown(type, "the contract of " + text + " does not say enough about its result");
@@ -1412,7 +1560,9 @@ class Verifier {
         auto it = functions.find(x->getId());
         for (auto &r : eval_all(x->getArgs(), s)) {
             if (it == functions.end() || it->second->isImport()) {
-                out.push_back({r.first, unknown(VarType::LONG, "", true, "it depends on the C function '" + x->getId() + "'")});
+                const string tag = "it depends on the C function '" + x->getId() + "'";
+                forget_elements(r.first, tag); // it may have a pointer to one
+                out.push_back({r.first, unknown(VarType::LONG, "", true, tag)});
                 continue;
             }
             auto f = it->second;
@@ -1439,12 +1589,17 @@ class Verifier {
                     Lin longer = combine(length.e, number(1), 1);
                     state.le.push_back(combine(longer, number(INT_MAX), -1)); // there is no memory for more
                     write_slot(state, length_of(object), integer(longer));
+                    if (args.empty()) throw TooComplex();
+                    write_element(state, object, length, args[0], object.info.get_element_type(), x->getArgs()[0]);
                 }
                 else if (name == "remove") {
                     // At most one element goes away.
-                    Lin removed = atom(new_atom("the elements of arrays are not followed", 0, 1));
+                    const string tag = "it is not known whether 'remove' finds the value";
+                    Lin removed = atom(new_atom(tag, 0, 1));
                     write_slot(state, length_of(object), integer(combine(length.e, removed, -1)));
-                    result = unknown(VarType::LONG, "", true, "the elements of arrays are not followed");
+                    result = unknown(VarType::LONG, "", true, tag);
+                    if (memory_of(object)) remember(state, {ElementAccess::LOSE, object.e, {}, {}, memory_of(object), 0, object.overflow});
+                    else forget_elements(state, tag);
                 } else result = length;
                 out.push_back({state, result});
                 continue;
@@ -1504,6 +1659,7 @@ class Verifier {
                     for (size_t i = 0; i < args.size(); ++i) locals[constructor->param_decls[i]->getId()] = args[i];
                     ends = inlined(ready, name, locals);
                 } else {
+                    if (bodies.count(name)) forget_elements(ready, "the constructor of " + type + " is not followed");
                     if (bodies.count(name)) for (auto &f : *fields_of(type))
                         if (f.type != VarType::STRUCT)
                             ready.heap[slot_of(object, f.name)] = unknown(field_type(f), "the constructor of " + type + " is not followed");
@@ -1560,6 +1716,12 @@ class Verifier {
         if (c.doubt.empty() && without_invariants()) c.doubt = "an invariant of " + unit_type + " may not hold when '" + unit + "' is called";
         c.replaced = &s.replaced_;
     }
+    // Makes the condition depend on everything that is known on the path.
+    static void add_path(Condition &c, const State &s) {
+        auto add = [&](const Lin &l) { for (auto &term : l.terms) c.subject.insert(term.first); };
+        for (auto list : {&s.le, &s.ne}) for (auto &l : *list) add(l);
+        if (s.elements) for (auto &access : *s.elements) for (auto l : {&access.array, &access.index, &access.value}) add(*l);
+    }
     // What the answer `v` means where the facts are those of `s`. A prover only
     // looks at the facts that have something to do with the question, so a
     // counterexample does not show that the program can get there.
@@ -1568,7 +1730,7 @@ class Verifier {
         c.doubt.clear();
         if (conclude(c, v).kind == Verdict::VIOLATED) {
             Condition path = c;
-            for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) path.subject.insert(term.first);
+            add_path(path, s);
             const auto taken = prover.prove(path);
             if (taken.kind == Verdict::PROVED) return taken;
             if (taken.kind == Verdict::UNPROVED) c.doubt = taken.reason;
@@ -1907,7 +2069,8 @@ class Verifier {
         throw TooComplex();
     }
     // Collects the assigned variables, and also ".field" for assigned fields,
-    // "()name" for calls, "[]" for what may change an array, "&name" for a
+    // "()name" for calls, "[]" for what may change an array, "[]=" for what may
+    // change an element of one, maybe through a pointer, "&name" for a
     // variable that a pointer may refer to and "&name." for one of its fields.
     // "a loop" stands for one.
     static void changed_members(const Expression *e, std::set<string> &names) {
@@ -1946,6 +2109,9 @@ class Verifier {
         if (auto x = dynamic_cast<const Assign *>(e)) {
             if (auto v = dynamic_cast<const Variable *>(x->getLeftSide())) names.insert(v->getVarName());
             else names.insert("[]");
+            const Expression *root = x->getLeftSide();
+            while (auto m = dynamic_cast<const MemberAccess *>(root)) root = m->getObject();
+            if (dynamic_cast<const ArrayIndex *>(root) || dynamic_cast<const Access *>(root)) names.insert("[]=");
             changed_members(x->getLeftSide(), names);
             assigned(x->getLeftSide(), names); assigned(x->getExpr(), names);
         }
@@ -2137,7 +2303,7 @@ class Verifier {
     bool happens(const State &s, Model *model = nullptr) const {
         if (!s.vague.empty() || !s.doubt.empty() || without_invariants()) return false;
         auto c = condition(s);
-        for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) c.subject.insert(term.first);
+        add_path(c, s);
         const auto verdict = quick.prove(c);
         if (model) *model = verdict.example;
         return verdict.kind == Verdict::VIOLATED;
