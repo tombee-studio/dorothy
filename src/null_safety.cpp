@@ -1,6 +1,7 @@
 #include "../include/contract.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/typechecker.hpp"
+#include <climits>
 #include <set>
 
 vector<Expression *> parts_of(const Expression *e) {
@@ -193,8 +194,56 @@ class NullChecker {
             type_error("struct.type", "this value of struct " + v.type.type_name +
                        " is not stored; copy it to a variable to use its fields and methods");
     }
-    void stored(const Expression *e, const Value &v, const TypeInfo &element, const string &where) const {
+    typedef __int128 Wide; // for a product of two `long` values
+    static bool in_long(Wide value) { return value >= LLONG_MIN && value <= LLONG_MAX; }
+    // Whether `e` is made of integer literals only. Then `value` is its exact value.
+    static bool constant(const Expression *e, Wide &value) {
+        if (auto literal = dynamic_cast<const IntExp *>(e)) {
+            value = literal->getValue();
+            return true;
+        }
+        Wide a, b;
+        if (!arithmetic(e) || !constant(e->children()[0], a) || !constant(e->children()[1], b)) return false;
+        const bool add = dynamic_cast<const AddExp *>(e), subtract = dynamic_cast<const SubExp *>(e);
+        // Adding and subtracting can bring a number back into a `long`, which the program
+        // does as well. Anything else made from a number that does not fit is wrong.
+        if (!in_long(a) || !in_long(b)) {
+            value = in_long(a) ? b : a;
+            if (add) return !__builtin_add_overflow(a, b, &value);
+            if (subtract) return !__builtin_sub_overflow(a, b, &value);
+            return true;
+        }
+        if (add) value = a + b;
+        else if (subtract) value = a - b;
+        else if (dynamic_cast<const MulExp *>(e)) value = a * b;
+        else if (b == 0) return false; // an error when the program runs
+        else value = dynamic_cast<const DivExp *>(e) ? a / b : a % b;
+        return true;
+    }
+    static string digits(Wide value) {
+        string result;
+        for (Wide rest = value; rest || result.empty(); rest /= 10) result.insert(result.begin(), (char)('0' + (int)(rest < 0 ? -(rest % 10) : rest % 10)));
+        return (value < 0 ? "-" : "") + result;
+    }
+    // A number that is known here must not lose its upper bits when it is stored as `target`.
+    // `untyped` is the receiver of an element, as in Value.
+    void in_range(const Expression *e, const TypeInfo &target, const string &where, const string &untyped = "") const {
+        Wide value, low, high;
+        switch (target.base_type) {
+            case VarType::CHAR: low = -128; high = 127; break;
+            case VarType::INT: low = INT_MIN; high = INT_MAX; break;
+            case VarType::LONG: low = LLONG_MIN; high = LLONG_MAX; break;
+            default: return;
+        }
+        if (!constant(e, value) || (value >= low && value <= high)) return;
+        const string name = target.base_type == VarType::CHAR ? "char" : target.base_type == VarType::INT ? "int" : "long";
+        type_error("integer.range", digits(value) + " cannot be used as " + where + ", because " + (name == "int" ? "an " : "a ") + name +
+                   " holds numbers from " + digits(low) + " to " + digits(high) +
+                   (untyped.empty() || !in_long(value) ? "" : "; declare the type of the variable, as in '" + untyped + ": long[] = ...'"));
+    }
+    void stored(const Expression *e, const Value &v, const TypeInfo &element, const string &where, const string &untyped = "") const {
         compatible(v, element, where);
+        in_range(e, element, where, untyped);
         if (element.base_type == VarType::STRUCT && dynamic_cast<const Assign *>(e))
             type_error("struct.element", "this struct value cannot be stored in an array; copy it to a variable first");
     }
@@ -284,6 +333,7 @@ class NullChecker {
                 auto v = expr(args[i], f, &t);
                 string where = "argument '" + params[i]->getId() + "' to " + callee;
                 compatible(v, t, where);
+                in_range(args[i], t, where);
                 copied(args[i], v, where);
             } else expr(args[i], f);
         }
@@ -326,6 +376,7 @@ class NullChecker {
             auto v = expr(arg.second, f, &t);
             string where = "field '" + arg.first + "' of " + name;
             compatible(v, t, where);
+            in_range(arg.second, t, where);
             copied(arg.second, v, where);
         }
     }
@@ -443,26 +494,11 @@ class NullChecker {
         auto literal = dynamic_cast<const ArrayLiteralExp *>(e);
         return literal && literal->getElements().empty();
     }
-    // Whether `e` is made of integer literals only. Its value, if it fits in a `long`, is stored.
-    static bool constant(const Expression *e, long long &value) {
-        if (auto literal = dynamic_cast<const IntExp *>(e)) {
-            value = literal->getValue();
-            return true;
-        }
-        long long a, b;
-        if (!arithmetic(e) || !constant(e->children()[0], a) || !constant(e->children()[1], b)) return false;
-        if (dynamic_cast<const AddExp *>(e)) return !__builtin_add_overflow(a, b, &value);
-        if (dynamic_cast<const SubExp *>(e)) return !__builtin_sub_overflow(a, b, &value);
-        if (dynamic_cast<const MulExp *>(e)) return !__builtin_mul_overflow(a, b, &value);
-        if (b == 0 || b == -1) return false; // an error, or an overflow
-        value = dynamic_cast<const DivExp *>(e) ? a / b : a % b;
-        return true;
-    }
     // The type that the integer `e` of type `t` gives to an array without a declared
     // type: `int` if it always fits. A calculation is made with 64 bits, so it may not.
     static VarType integer_element(const Expression *e, VarType t) {
-        long long value;
-        if (constant(e, value)) return value == (int)value ? VarType::INT : VarType::LONG;
+        Wide value;
+        if (constant(e, value)) return value >= INT_MIN && value <= INT_MAX ? VarType::INT : VarType::LONG;
         bool truth = dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e) || dynamic_cast<const LTExp *>(e) ||
                      dynamic_cast<const LEExp *>(e) || dynamic_cast<const GTExp *>(e) || dynamic_cast<const GEExp *>(e) ||
                      dynamic_cast<const LogicalExp *>(e);
@@ -538,6 +574,7 @@ class NullChecker {
         if (auto a = dynamic_cast<const Assign *>(e)) {
             auto lhs = a->getLeftSide();
             TypeInfo target;
+            string untyped;
             if (auto m = dynamic_cast<MemberAccess *>(lhs)) target = member(m, f, true).type;
             else if (auto index = dynamic_cast<ArrayIndex *>(lhs)) {
                 auto arr = expr(index->getPointer(), f);
@@ -545,6 +582,7 @@ class NullChecker {
                 demand(arr, "array receiver"); this->index(index->getIndex(), f);
                 auto variable = binding(index->getPointer(), f);
                 target = arr.type.get_element_type();
+                untyped = arr.untyped;
                 if (arr.type.base_type == VarType::POINTER && !(variable && variable->fixed_array)) {
                     target = pointee(arr);
                     index->setPointee(target);
@@ -562,9 +600,10 @@ class NullChecker {
             record_write(lhs, f);
             if (!dynamic_cast<const Variable *>(lhs)) record(CodeFact::IMPURE, "", "changes a field or an array");
             auto value = expr(a->getExpr(), f, &target);
-            if (dynamic_cast<ArrayIndex *>(lhs)) stored(a->getExpr(), value, target, "array element");
+            if (dynamic_cast<ArrayIndex *>(lhs)) stored(a->getExpr(), value, target, "array element", untyped);
             else {
                 compatible(value, target, "assignment target");
+                in_range(a->getExpr(), target, "assignment target");
                 copied(a->getExpr(), value, "the value of another assignment");
             }
             invalidate(f); // includes aliases of mutable field paths
@@ -654,8 +693,11 @@ class NullChecker {
                     type_error("struct.element", "'remove' cannot compare structs; build a new array without the element");
                 for (auto arg : c->getArgs()) {
                     auto v = expr(arg, f, c->getMethodName() == "push" ? &element : nullptr);
-                    if (c->getMethodName() == "push") stored(arg, v, element, "array element");
-                    else not_struct(arg, v, "argument to " + c->getMethodName());
+                    if (c->getMethodName() == "push") stored(arg, v, element, "array element", obj.untyped);
+                    else {
+                        not_struct(arg, v, "argument to " + c->getMethodName());
+                        in_range(arg, element, "argument to " + c->getMethodName(), obj.untyped);
+                    }
                 }
                 invalidate(f);
                 return {type(VarType::LONG)};
@@ -1015,6 +1057,7 @@ class NullChecker {
                     inferred[decl] = t;
                 }
                 compatible(v, t, "variable '" + decl->getId() + "'");
+                in_range(init->getInit(), t, "variable '" + decl->getId() + "'");
                 // An array declared without a type takes the type of its elements.
                 if (t.base_type == VarType::ARRAY && t.generic_args.empty()) {
                     t.generic_args = {v.type.get_element_type()};
@@ -1028,7 +1071,10 @@ class NullChecker {
                 if (count > length)
                     type_error("array.initializer", "array '" + decl->getId() + "' has " + std::to_string(length) +
                                (length == 1 ? " element, but " : " elements, but ") + std::to_string(count) + " initial values");
-                for (auto value : array->getValues()) compatible(expr(value, f), t, "fixed array element");
+                for (auto value : array->getValues()) {
+                    compatible(expr(value, f), t, "fixed array element");
+                    in_range(value, t, "fixed array element");
+                }
             } else if (reference(t.base_type) && !t.is_nullable) {
                 error("non-null variable '" + decl->getId() + "' requires an initializer");
             }
@@ -1053,6 +1099,7 @@ class NullChecker {
             if (constructor) initialized(f);
             else {
                 compatible(v, result, "return value");
+                in_range(r->getExpr(), result, "return value");
                 copied(r->getExpr(), v, "a return value");
             }
             f.live = false;

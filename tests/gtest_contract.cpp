@@ -1651,6 +1651,16 @@ TEST(OverflowTest, PathsThatNeedAnOverflow) {
           "func f(a: long, b: long) -> long { var y: long = 4611686018427387903; while (a < y) { a = a + 1; y = b; } return b; }", "error[contract.ensures]");
 }
 
+// #295: what a narrower type keeps of a number is not the number. One that is known is an error.
+TEST(OverflowTest, KnownNumbersThatDoNotFit) {
+    for (const string body : {"return 5000000000;", "let x: int = 5000000000; return x;", "let a = [1]; a.push(5000000000); return a[1];"})
+        found("spec func f() -> int { ensures result == 5000000000; }", "func f() -> int { " + body + " }", "error[integer.range]: 5000000000 cannot be used as ");
+    for (const string body : {"let x = 5000000000; return x;", "let x = 5000000000; let y: int = x; return y;", "let x = 5000000000; let a = [1]; a.push(x); return a[1];"})
+        may_wrap("spec func f() -> int { ensures result == 5000000000; }", "func f() -> int { " + body + " }", "warning[overflow.range]: 'x' in f does not fit in int");
+    // In a clause, it is only compared.
+    fits("spec func f(n: int) -> int { requires n < 5000000000; ensures result != 5000000000; }", "func f(n: int) -> int { return n; }");
+}
+
 // A calculation in a clause can wrap around as well.
 TEST(OverflowTest, CalculationsInClauses) {
     may_wrap("spec func f(n: long) -> int { ensures n + 1 > n; }", "func f(n: long) -> int { return 0; }", "'n + 1' in f does not fit in long when n = 9223372036854775807");

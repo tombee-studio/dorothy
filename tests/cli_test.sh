@@ -147,6 +147,16 @@ done
 echo 'func main() -> int { let a: int[] = [1]; a.push(2); a.remove(1); return a.size() + a.length() + a.length; }' >"$tmp/method.dorothy"
 expect 0 '' '0 errors' check "$tmp/method.dorothy"
 
+# A number that does not fit
+echo 'func main() -> int { let n = [1]; n.push(5000000000); return 0; }' >"$tmp/range.dorothy"
+message='range.dorothy:1:35: error[integer.range]: 5000000000 cannot be used as array element, because an int holds'
+expect 1 "$message" '1 error' check "$tmp/range.dorothy"
+expect 1 '' "$message" --emit-llvm "$tmp/range.dorothy"
+expect 1 '' "$message" "$tmp/range.dorothy"
+echo 'func main() -> int { let n = 4294967301; let x: int = n; return x; }' >"$tmp/range.dorothy"
+expect 0 '' '0 errors' check "$tmp/range.dorothy"
+expect 5 '' '' "$tmp/range.dorothy"
+
 # The VM calls a function that is declared later, also in the file that imports the caller
 expect 5 '' '' "$tmp/later/main.dorothy"
 

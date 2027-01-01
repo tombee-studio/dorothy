@@ -194,7 +194,20 @@ as it does for integers: `-7.5 % 2` is `-1.5`.
 Expressions compute with `long` and `double`. A number is converted to the declared
 type when it is stored in a variable, field or array element, passed as an argument or
 returned: a real number loses its fraction, and an integer that is too large for the type
-wraps around. The VM and native programs give the same results.
+keeps only its lower bits. The VM and native programs give the same results.
+
+An integer that is known when the program is compiled, which is a literal or a calculation
+with literals only, must fit in the type. Otherwise it is a compile error (`integer.range`):
+
+```dorothy
+let a: int = 5000000000;        // error: an int holds -2147483648 to 2147483647
+let b: char = 200;              // error: a char holds -128 to 127
+let c = 5000000000;             // a long, as every integer variable without a type
+let d: int = c;                 // allowed: d is 705032704, the lower 32 bits
+```
+
+This holds for variables, assignments, arguments, return values, fields and array elements, but
+not for the arguments of C functions. Comparisons are made with `long`, so `a == 5000000000` is allowed.
 
 #### Raw pointers (`pointer`)
 
@@ -651,8 +664,8 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
   `let n = 3;`, which is a `long`, do not. `[]` is a `long[]`. All of this also holds inside nested arrays, so
   `[[1], [x]]` is a `long[][]` if `x` is a `long`.
   Where a type is expected, as in `let xs: long[] = [1, 2];` or a call `f([1, 2])`, the literal has that type.
-  Write the type when larger numbers are added later: as in any `int[]`, a number that does not fit in an `int`
-  loses its upper bits when it is stored.
+  Write the type when larger numbers are added later: as in any `int[]`, adding the literal `5000000000` is a
+  compile error (`integer.range`), and a calculated number that does not fit in an `int` loses its upper bits.
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
