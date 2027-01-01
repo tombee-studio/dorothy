@@ -582,3 +582,18 @@ TEST(StructValueTest, MethodsOfClasses) {
     EXPECT_EQ(run(spec, code + good + use + "3\")); return q.x * 10 + p.x; }"), 74);
     EXPECT_NE(run(spec, code + good + use + "0\")); return 0; }"), 0);
 }
+
+TEST(StructValueTest, AssignmentCopiesTheFields) {
+    const string spec = "spec struct P { var x: int; } spec class K { var p: P; }\n";
+    const string types = "struct P { var x: int; } class K { var p: P; }\n";
+    proved(spec + "spec func f(a: int) -> int { requires a > 0 && a < 9; writes {\n K.p\n P.x\n} ensures result == a + 1; }",
+           types + "func f(a: int) -> int { var p = P(x=a); var q = P(x=1); var k = K(); k.p = p; p = q; q.x = 5; return k.p.x + p.x; }");
+    found(spec + "spec func f() -> int { ensures result == 1; }",
+          types + "func f() -> int { var p = P(x=1); let q = P(x=2); p = q; return p.x; }", "error[contract.ensures]");
+    // A loop may have changed it.
+    found(spec + "spec func f() -> int { ensures result == 1; }",
+          types + "func f() -> int { var p = P(x=1); var i: int = 0; while (i < 3) { p = P(x=i); i = i + 1; } return p.x; }", "contract.");
+    // Only the type itself may replace a struct that its invariant uses.
+    found("spec struct P { var x: int; } spec class K { var p: P; invariant this.p.x >= 0; }",
+          types + "func main() -> int { var k = K(); k.p = P(x=0-1); return 0; }", "error[invariant.write]");
+}

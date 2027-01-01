@@ -2481,46 +2481,11 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             return;
         }
 
-        // copy of an array element, or of a struct inside it: var p: P = arr[i];
-        if (is_struct_element(ctx, _init)) {
+        // copy of an existing struct: a variable, a field or an array element
+        if (!is_new_struct(_init)) {
             auto fields = struct_source_fields(ctx, _init, _struct_name);
             for (auto& leaf : get_leaf_fields(_struct_name))
                 copy_struct_leaf(ctx, leaf.type, fields.at(leaf.path), ctx.struct_field_ptrs[_id][leaf.path]);
-            return;
-        }
-
-        // copy from nested struct sub-field: var copy: Inner = outer.a;
-        auto ma_src = dynamic_cast<MemberAccess*>(_init);
-        if (ma_src) {
-            string root_var = resolve_struct_var(ctx, ma_src->getVarName());
-            string src_path = ma_src->getFieldPath();
-            if (!root_var.empty() && ctx.struct_subfield_types.count(root_var) &&
-                ctx.struct_subfield_types[root_var].count(src_path)) {
-                const string& src_struct = ctx.struct_subfield_types[root_var][src_path];
-                if (src_struct != _struct_name)
-                    throw CompileError(("cannot copy struct '" + src_struct +
-                                        "' into variable of type '" + _struct_name + "'").c_str());
-                for (auto& leaf : get_leaf_fields(_struct_name))
-                    copy_struct_leaf(ctx, leaf.type,
-                                     ctx.struct_field_ptrs[root_var][src_path + "." + leaf.path],
-                                     ctx.struct_field_ptrs[_id][leaf.path]);
-                return;
-            }
-            if (resolve_expr_type(ctx, ma_src).base_type == VarType::STRUCT)
-                throw CompileError("copying class-owned struct fields is not supported; copy individual fields instead");
-        }
-
-        // struct-to-struct copy: var a: P = b;
-        const string& raw_src = _init->getVarName();
-        string src_var = (raw_src == "$this" && !ctx.this_var.empty()) ? ctx.this_var : raw_src;
-        if (!src_var.empty() && ctx.struct_var_types.count(src_var)) {
-            const string& src_struct = ctx.struct_var_types[src_var];
-            if (src_struct != _struct_name)
-                throw CompileError(("cannot copy struct '" + src_struct +
-                                    "' into variable of type '" + _struct_name + "'").c_str());
-            for (auto& leaf : get_leaf_fields(_struct_name))
-                copy_struct_leaf(ctx, leaf.type, ctx.struct_field_ptrs[src_var][leaf.path],
-                                 ctx.struct_field_ptrs[_id][leaf.path]);
             return;
         }
 
@@ -3199,6 +3164,30 @@ static void emit_array_store(LLVMGenCtx &ctx, Expression *array, Expression *exp
     if (returned_class && kind == kElemClass) emit_ref_release_i64(ctx, VarType::CLASS, val);
 }
 
+// Replace a struct value with a copy of another one.
+static void emit_struct_assign(LLVMGenCtx &ctx, Expression *target, Expression *expr, const string &name) {
+    vector<string> owners, values, old;
+    auto fields = struct_receiver_fields(ctx, target, &owners);
+    ctx.push_scope();
+    auto source = struct_value_fields(ctx, expr, name);
+    auto leaves = get_leaf_fields(name);
+    // Releasing an old reference may destroy the source, so that comes last.
+    for (auto &leaf : leaves) {
+        values.push_back(ctx.fresh("assign.field"));
+        ctx.out << "  " << values.back() << " = load " << llvm_type_str(leaf.type) << ", ptr " << source.at(leaf.path) << "\n";
+        emit_ref_retain(ctx, leaf.type, values.back());
+    }
+    for (size_t i = 0; i < leaves.size(); ++i) {
+        string type = llvm_type_str(leaves[i].type), ptr = fields.at(leaves[i].path);
+        old.push_back(ctx.fresh("old.field"));
+        ctx.out << "  " << old.back() << " = load " << type << ", ptr " << ptr << "\n";
+        ctx.out << "  store " << type << " " << values[i] << ", ptr " << ptr << "\n";
+    }
+    for (size_t i = 0; i < leaves.size(); ++i) emit_ref_release(ctx, leaves[i].type, old[i]);
+    ctx.pop_scope();
+    release_class_owners(ctx, owners);
+}
+
 string Assign::llvm_rval(LLVMGenCtx& ctx) {
     const string& varname = _leftside->getVarName();
     if (!varname.empty() && ctx.const_vars.count(varname))
@@ -3229,6 +3218,14 @@ string Assign::llvm_rval(LLVMGenCtx& ctx) {
         }
     }
 
+    if (dynamic_cast<Variable *>(_leftside) || dynamic_cast<MemberAccess *>(_leftside)) {
+        auto type = resolve_expr_type(ctx, _leftside);
+        if (type.base_type == VarType::STRUCT) {
+            emit_struct_assign(ctx, _leftside, _expr, type.type_name);
+            return "0";
+        }
+    }
+
     vector<string> owners;
     string ptr;
     bool weak_field = false;
@@ -3237,14 +3234,12 @@ string Assign::llvm_rval(LLVMGenCtx& ctx) {
     if (member && receiver.base_type == VarType::STRUCT) {
         auto fields = struct_receiver_fields(ctx, member->getObject(), &owners);
         auto field = fields.find(member->getMember());
-        if (field == fields.end()) throw CompileError("struct fields must be assigned field-by-field");
+        if (field == fields.end()) throw CompileError("unknown assignment field");
         ptr = field->second;
     } else if (member && receiver.base_type == VarType::CLASS && g_class_defs.count(receiver.type_name)) {
         const auto &definition = g_class_defs.at(receiver.type_name);
         int field = definition.fieldIndex(member->getMember());
         if (field < 0) throw CompileError("unknown assignment field");
-        if (definition.fields[field].type == VarType::STRUCT)
-            throw CompileError("struct fields must be assigned field-by-field");
         weak_field = definition.fields[field].is_weak;
         string value = member->getObject()->llvm_rval(ctx);
         string object = ctx.fresh("assign.owner");

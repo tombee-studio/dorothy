@@ -536,3 +536,22 @@ TEST(StructTest, FieldArgumentsAreChecked) {
         EXPECT_NE(error(code).find("error[struct.type]"), std::string::npos) << code << "\n" << error(code);
     EXPECT_NE(error("let p = P(x=null);").find("null cannot be used as field 'x' of P"), std::string::npos);
 }
+
+// ===== 構造体の代入（#242） =====
+
+TEST(StructTest, AssignStructBytecode) {
+    const std::string types =
+        "struct P { var x: int; var y: int; constructor(x: int, y: int) { this.x = x; this.y = y; } } "
+        "struct R { var n: int; var p: P; var q: P; } "
+        "impl R { func swap(k: int) -> int { let t = this.p; this.p = this.q; this.q = t; if (k > 1) { return this.swap(k - 1); } return this.p.x; } } ";
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var p = P(1, 2); var q = P(3, 4); p = q; q.x = 9; return p.x * 10 + p.y; }"), 34);
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var r = R(n=1, p=P(2, 3)); r.q = P(4, 5); r.p = r.q; r.q.y = 7; var s = R(); s = r; r.n = 0; "
+        "return s.n * 1000 + s.p.x * 100 + s.p.y * 10 + s.q.y; }"), 1457);
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var r = R(p=P(1, 0), q=P(2, 0)); let a = r.swap(3); return a * 10 + r.q.x; }"), 21);
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var p = P(0, 1); var i: int = 0; for (p = P(0, 2); i < 4; p = P(p.x + i, p.y * 2)) { i = i + 1; "
+        "if (i == 2) { p = P(p.x + 100, p.y); } } var z: int = 5; return p.x + p.y + z; }"), 147);
+}

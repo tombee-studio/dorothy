@@ -117,6 +117,19 @@ static void reset_vars(map<string, int>& vars, const map<string, int>& functions
         vars.insert(*it);
 }
 
+// Whether a variable, or a field of a struct variable or `this`, holds a struct.
+static bool vm_is_struct(Expression *expression, const map<string, int> &vars) {
+    if (auto variable = dynamic_cast<Variable *>(expression)) {
+        auto type = vars.find("$t:" + variable->getVarName());
+        return type != vars.end() && type->second == (int)VarType::STRUCT;
+    }
+    auto member = dynamic_cast<MemberAccess *>(expression);
+    if (!member || !(dynamic_cast<ThisExpr *>(member->getObject()) || vm_is_struct(member->getObject(), vars))) return false;
+    const auto &definition = g_struct_defs.at(vm_struct_receiver(member->getObject()).type);
+    int field = definition.fieldIndex(member->getMember());
+    return field >= 0 && definition.fields[field].type == VarType::STRUCT;
+}
+
 // Push the address of one leaf of a struct value.
 static void vm_push_leaf(const VMStructReceiver &value, int leaf, vector<Code> &ofs, map<string, int> &vars) {
     bool hidden = value.root == "$this" && vars.count("$thisptr");
@@ -700,6 +713,11 @@ void Assign::compile(vector<Code>& ofs, map<string, int>& vars,
     const string& varname = _leftside->getVarName();
     if (!varname.empty() && vars.count("$const:" + varname))
         throw CompileError(("cannot assign to constant: " + varname).c_str());
+    if (vm_is_struct(_leftside, vars)) {
+        vm_store_struct(vm_struct_receiver(_leftside), _expr, ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::PUSHI, 0, 0)); // dropped by the statement
+        return;
+    }
     _leftside->lcompile(ofs, vars, functions, offset);
     _expr->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));

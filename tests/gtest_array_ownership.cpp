@@ -661,7 +661,6 @@ TEST(StructArrayTest, CheckAcceptsWhatCompiles) {
 TEST(StructArrayTest, CheckRejectsWhatDoesNotCompile) {
     const string element = "struct.element", type = "struct.type";
     for (const char *statement : {
-             "var p: P = P(2); p = ps[0];", "var rs: Ref[] = refs(); rs[0].p = ps[0];",
              "var p: P = (ps[0] = P(2));", "n = x_of(ps[0] = P(2));", "ps.push(ps[0] = P(2));",
              "ps.remove(P(1));", "ps.remove(ps[0]);", "ps[0];", "if (ps[0]) { n = 1; }", "while (ps[0]) { n = 1; }",
              "n = ps[0] + 1;", "if (ps[0] == ps[0]) { n = 1; }", "n = [1, 2][ps[0]];", "let at = &ps[0];"})
@@ -671,6 +670,91 @@ TEST(StructArrayTest, CheckRejectsWhatDoesNotCompile) {
              "ps.push(1);", "var ns: int[] = [1]; ns.push(ps[0]);", "var qs: P[] = [P(1), 2];",
              "var qs: P[] = [Ref(\"a\", 1)];", "n = id_of(ps[0], 1);"})
         expect_rejected(statement, type);
+}
+
+// ===== Assignment of whole structs (#242) =====
+
+TEST(StructAssignTest, CopiesTheValue) {
+    expect_clean(kStructs + "func main() -> int { var p = P(1); let q = P(2); p = q; return p.x; }", 2);
+    expect_clean(kStructs + R"(
+        struct Line { var a: P; var b: P; }
+        class K { var p: P; var n: int; constructor(p: P) { this.p = p; } }
+        impl K { func set(p: P) -> int { this.p = p; p.x = 70; return this.p.x; } func get() -> P { return this.p; } }
+        func two() -> P { return P(2); }
+        func main() -> int {
+            var p = P(1); var q = P(5); var ps: P[] = [P(6), P(7)];
+            p = q; q.x = 9; p.add(1);                    // p = 6
+            var line = Line(a=p); line.b = line.a; line.a = two(); line.a.add(1); // 3, 6
+            var k = K(q); let copy = k.p;                // 9
+            k.set(P(4)); p = k.p; k.p.x = 8; q = k.get(); // p = 4, q = 8
+            var total: int = p.x + q.x + line.a.x * 10 + line.b.x + copy.x; // 57
+            p = ps[1]; p.x = 20; ps[0] = p; p = p; p = P(p.x + 1); // 21
+            var i: int = 0;
+            for (q = P(0); i < 3; q = P(q.x + i)) { i = i + 1; } // 6
+            return total + p.x + q.x + ps[0].x + ps[1].x;
+        }
+    )", 111);
+}
+
+TEST(StructAssignTest, ReferencesAreReleasedOnce) {
+    expect_clean(kStructs + R"(
+        struct Tree { var ref: Ref; var others: Array<Ref>;
+            constructor(n: int) { let r = Ref("t", n); this.ref = r; this.others = [r]; } }
+        class Box { var ref: Ref; constructor(r: Ref) { this.ref = r; } }
+        impl Box { func replace(r: Ref) -> Ref { let old = this.ref; this.ref = r; return old; } }
+        func main() -> int {
+            var total: int = 0; var i: int = 0; var a = Ref("a", 1);
+            while (i < 3) {
+                let b = Ref("b" + "c", i);
+                a = b; a = a; a.name = a.name + "d"; a = make(i); a = Ref(a.name, a.item.id + 1);
+                var list = refs(); a = list[1]; list[0].p = list[1].p; list[0] = a;
+                var tree = Tree(3); tree.ref = tree.others[0]; tree = Tree(4);
+                // The old value owns the array that holds the new one.
+                tree.ref = tree.others[0]; let inner = Tree(5); tree = inner;
+                var box = Box(tree.ref); a = box.ref; box.ref = Box(a).replace(b); box.ref = list[0];
+                Box(a).ref = b;
+                if (i == 1) { a = Ref("branch", 8); }
+                total = total + a.item.id + box.ref.item.id + list[0].p.x;
+                i = i + 1;
+            }
+            return total;
+        }
+    )", 30);
+}
+
+// The array that holds the source is freed by the assignment.
+TEST(StructAssignTest, TheSourceMayBeDestroyed) {
+    expect_clean(kStructs + R"(
+        struct Node { var item: Item?; var next: Array<Node>?; }
+        func main() -> int {
+            var n = Node(item=Item(1), next=[Node(item=Item(2), next=[Node(item=Item(3))])]);
+            var total: int = 0; var more: int = 1;
+            while (more) {
+                let item = n.item; if (item != null) { total = total * 10 + item.id; }
+                let next = n.next;
+                if (next != null) { n = next[0]; } else { more = 0; }
+            }
+            return total;
+        }
+    )", 123);
+    expect_clean(kStructs + R"(
+        class Holder { var ref: Ref; var next: Holder?; constructor(n: int) { this.ref = Ref("h", n); this.next = null; } }
+        struct Root { var holder: Holder; var ref: Ref; constructor(h: Holder) { this.holder = h; this.ref = h.ref; } }
+        func main() -> int {
+            var root = Root(Holder(1)); let other = Root(Holder(2));
+            root.ref = root.holder.ref; root = other; root.ref = Holder(6).ref;
+            return root.ref.item.id * 10 + other.ref.item.id;
+        }
+    )", 62);
+}
+
+TEST(StructAssignTest, CheckRejectsWhatDoesNotCompile) {
+    for (const char *statement : {
+             "var p = P(1); p = 1;", "var p = P(1); p = Ref(\"a\", 1);", "var p = P(1); p = n;", "var p = P(1); n = p;",
+             "var p = P(1); var q = P(1); p = q = P(2);", "var p = P(1); var q = (p = P(2));", "var p = P(1); if (p = P(2)) { n = 1; }",
+             "var r = make(1); r.p = r;", "var p = P(1); n = x_of(p = P(2));"})
+        expect_rejected(statement, "struct.type");
+    expect_rejected("var p = P(1); p = ps[0] = P(2);", "struct.element");
 }
 
 // ===== Structs without a constructor (#225) =====

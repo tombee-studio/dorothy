@@ -430,7 +430,7 @@ counted and freed as soon as nothing refers to them:
   own the references they hold. Storing a new value retains it and releases the old
   one; a variable releases its value when it goes out of scope (also on `return`), and
   an object releases its fields when it is destroyed.
-- **Structs** are values. Copying a struct (`var b: P = a;`, passing it as an argument,
+- **Structs** are values. Copying a struct (`var b: P = a;`, `b = a;`, passing it as an argument,
   returning it) gives the copy its own reference to every string, class and array it
   contains, and a struct variable releases them when it goes out of scope. A struct
   field of a class is released with the object.
@@ -506,6 +506,11 @@ func main() -> int {
 ```
 
 
+`p = q;` copies every field of `q` into `p`, and later changes of one do not affect
+the other. Either side can be a variable, a struct in a field (`line.start = p;`) or
+an array element. This assignment is a statement: it has no value, so `a = b = c;`
+is an error for structs (`struct.type`).
+
 #### Nested method receivers
 
 Struct methods can be called through fields at any nesting depth, including
@@ -538,8 +543,8 @@ func main() -> int {
 
 LLVM also supports mixed paths through class and struct fields. Classes own
 backing storage for their struct fields; nested struct methods mutate that
-storage directly. Whole struct fields inside classes cannot be assigned or
-copied as values; copy their individual fields instead. Class-valued leaves
+storage directly. Whole struct fields inside classes are assigned and copied
+as values, like struct variables. Class-valued leaves
 copied into local class references retain normal ARC ownership. As with other class features, paths containing class instances require LLVM.
 
 Nullable receivers must be proved non-null before use. Missing fields or
@@ -567,8 +572,8 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
-    they do for a struct in a field. `arr.remove` does not accept structs, and `p = arr[i];` cannot
-    replace an existing variable; `dorothy check` reports these uses as `struct.element`.
+    they do for a struct in a field. `p = arr[i];` replaces an existing variable with a copy.
+    `arr.remove` does not accept structs; `dorothy check` reports this as `struct.element`.
 - **Memory**: On the LLVM target an array is freed together with the strings, objects
   and arrays it holds when its last reference goes away (see
   [Memory management](#memory-management-arc-and-weak)).

@@ -759,10 +759,11 @@ TEST(NestedReceiverTest, RetainedClassLeafSurvivesClassOwnedStructDestruction) {
         "func main() -> int { var saved = keep(); return saved.valueOf(); }"), 42);
 }
 
-TEST(NestedReceiverTest, WholeClassOwnedStructCopiesAreRejectedClearly) {
-    EXPECT_THROW(llvm_emit_ir(
+TEST(NestedReceiverTest, WholeClassOwnedStructsAreCopied) {
+    EXPECT_EQ(run_llvm(
         "struct Inner { var value: int; } class Holder { var inner: Inner; } "
-        "func main() -> int { var h = Holder(); var copy: Inner = h.inner; return copy.value; }"), CompileError);
+        "func main() -> int { var h = Holder(); h.inner.value = 4; "
+        "var copy: Inner = h.inner; h.inner.value = 5; return copy.value; }"), 4);
 }
 
 TEST(NestedReceiverTest, StructBackingOwnerSurvivesArgumentEvaluation) {

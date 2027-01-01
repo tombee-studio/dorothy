@@ -418,9 +418,7 @@ class NullChecker {
             if (dynamic_cast<ArrayIndex *>(lhs)) stored(a->getExpr(), value, target, "array element");
             else {
                 compatible(value, target, "assignment target");
-                if (target.base_type == VarType::STRUCT && (in_element(lhs) || in_element(a->getExpr())))
-                    type_error("struct.element", "a struct in an array cannot be assigned to or from a variable or field as a "
-                               "whole; declare a new variable, or assign each field");
+                copied(a->getExpr(), value, "the value of another assignment");
             }
             invalidate(f); // includes aliases of mutable field paths
             if (auto var = dynamic_cast<Variable *>(lhs)) {
