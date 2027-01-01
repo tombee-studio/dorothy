@@ -1,6 +1,8 @@
 /* Copyright 2027(Tomoya Bansho@tomoya-kwansei) */
-// Reports the names that the code uses but nothing declares. This runs on what
-// the user wrote, before the code for the contracts is added to it.
+// Reports the names that the code uses but nothing declares, and assignments to
+// constants. This runs on what the user wrote, before the code for the contracts
+// is added to it.
+#include <map>
 #include <set>
 
 #include "../include/contract.hpp"
@@ -12,8 +14,9 @@ class NameChecker {
     std::set<string> _functions;
     bool _has_c_header = false;
     // The variables of the function so far. Both backends can use one anywhere
-    // after its declaration, also after the block that declares it.
-    std::set<string> _variables;
+    // after its declaration, also after the block that declares it. The value
+    // tells whether it is a constant.
+    std::map<string, bool> _variables;
     string _target; // what is being checked
     vector<Diagnostic> _errors;
     // The methods that come from one default method share its positions.
@@ -35,6 +38,21 @@ class NameChecker {
         error(v->location, "undefined.variable", "undefined variable '" + v->getVarName() + "'");
     }
 
+    // A constant, its fields and its elements cannot be assigned.
+    void assigned(const Expression *target) {
+        auto declared = _variables.find(target->getVarName());
+        if (declared == _variables.end() || !declared->second) return;
+        auto root = target;
+        while (!dynamic_cast<const Variable *>(root)) {
+            if (auto member = dynamic_cast<const MemberAccess *>(root)) root = member->getObject();
+            else if (auto index = dynamic_cast<const ArrayIndex *>(root)) root = index->getPointer();
+            else return;
+        }
+        error(static_cast<const Variable *>(root)->location, "constant.assign",
+              "cannot assign to " + string(root == target ? "" : "a part of ") + "constant '" + declared->first +
+              "'; declare it with 'var' to change it");
+    }
+
     void function(const string &name, const string &location) {
         // The functions of a C header are only known when code is generated.
         if (_has_c_header || _functions.count(name) || is_runtime_c_function(name)) return;
@@ -46,6 +64,7 @@ class NameChecker {
         if (auto v = dynamic_cast<const Variable *>(e)) return variable(v);
         if (auto assign = dynamic_cast<const Assign *>(e)) {
             expr(assign->getLeftSide());
+            assigned(assign->getLeftSide());
             expr(assign->getExpr());
             return;
         }
@@ -74,28 +93,46 @@ class NameChecker {
         return true;
     }
 
+    // The variables that the declarations of a block hide are visible again after it.
+    void scope(const vector<Statement *> &statements) {
+        std::map<string, bool> hidden;
+        for (auto s : statements) {
+            auto d = dynamic_cast<const DeclVarSt *>(s);
+            auto outer = d ? _variables.find(d->getDecl()->getId()) : _variables.end();
+            if (outer != _variables.end()) hidden.insert(*outer);
+        }
+        for (auto s : statements) stmt(s);
+        for (auto &variable : hidden) _variables[variable.first] = variable.second;
+    }
+
+    // The code of a branch or a loop is a block, also without braces.
+    void body(Statement *s) {
+        if (dynamic_cast<Block *>(s)) stmt(s);
+        else scope({s});
+    }
+
     void stmt(const Statement *s) {
         if (!s) return;
         if (auto block = dynamic_cast<const Block *>(s)) {
-            for (auto child : block->getStatements()) stmt(child);
+            scope(block->getStatements());
         } else if (auto d = dynamic_cast<const DeclVarSt *>(s)) {
             auto decl = d->getDecl();
             if (auto init = dynamic_cast<const InitializedDeclVar *>(decl)) expr(init->getInit());
             if (auto array = dynamic_cast<const InitializedDeclArrayVar *>(decl))
                 for (auto value : array->getValues()) expr(value);
-            _variables.insert(decl->getId());
+            _variables[decl->getId()] = decl->isConst();
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
             expr(i->getCond());
-            stmt(i->getTrueSt());
-            stmt(i->getFalseSt());
+            body(i->getTrueSt());
+            body(i->getFalseSt());
         } else if (auto w = dynamic_cast<const WhileSt *>(s)) {
             expr(w->getCond());
-            stmt(w->getBody());
+            body(w->getBody());
         } else if (auto f = dynamic_cast<const ForSt *>(s)) {
             expr(f->getInit());
             expr(f->getCond());
             expr(f->getProceed());
-            stmt(f->getBody());
+            body(f->getBody());
         } else if (auto r = dynamic_cast<const ReturnSt *>(s)) {
             expr(r->getExpr());
         } else if (auto e = dynamic_cast<const ExpressionSt *>(s)) {
@@ -113,7 +150,7 @@ class NameChecker {
     void unit(const string &target, const Statement *code, const vector<DeclVar *> &params) {
         _target = target;
         _variables.clear();
-        for (auto param : params) _variables.insert(param->getId());
+        for (auto param : params) _variables[param->getId()] = param->isConst();
         stmt(code);
     }
 

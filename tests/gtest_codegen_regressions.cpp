@@ -223,7 +223,7 @@ TEST(CodegenRegressionTest, MethodLoopLocalsAreHoistedAndReinitialized) {
 TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
     Lexer lexer;
     SnippetParser parser;
-    auto tokens = lexer.lex("func main() -> int { let a: int = 1; a = 2; return a; }");
+    auto tokens = lexer.lex("func main() -> int { let a: int[] = [1]; a.push(); return 0; }");
     auto program = parser.parse(tokens);
     std::ostringstream out;
     LLVMGenCtx ctx(out);

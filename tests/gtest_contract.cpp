@@ -272,7 +272,7 @@ spec class Body { invariant this.pos.x > 0; func move(n: int) { requires n >= 0;
 )";
     proved(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } }");
     // A copy does not change the original.
-    found(spec, "impl Body { func move(n: int) { let p: P = this.pos; p.x = p.x + n; return 0; } }", "error[contract.ensures]");
+    found(spec, "impl Body { func move(n: int) { var p: P = this.pos; p.x = p.x + n; return 0; } }", "error[contract.ensures]");
     found(spec, "impl Body { func move(n: int) { this.pos.x = this.pos.x + n; return 0; } } func f(b: Body) { b.pos.x = 5; return 0; }",
           "error[invariant.write]");
 }

@@ -905,6 +905,8 @@ game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stere
 - **C の定数、変数、マクロは使えない。** `EOF` や `stdout` などの名前はコードを生成できないので、ヘッダーを import していても `undefined.variable` にする。引数のあるマクロは関数と区別できないので、`check` では報告しない。
 - `break` と `continue` は実装していない。文として書くと、同じ名前の変数があっても `unsupported.statement` にする。予約語ではないので、変数の名前には使える。
 
+同じ検査で、`let` の変数（定数）への代入も `constant.assign` にする。定数のフィールドと要素への代入（`k.n = 2`、`xs[0] = 2`）も含む。内側のブロックで同じ名前の変数を宣言した場合は、そのブロックの中だけ、内側の宣言に従う。
+
 契約の条件式は、この検査の対象にしない。引数でない名前は `contract.name`、見つからない関数は `contract.impure` になる。
 
 ## 6. example
@@ -983,6 +985,7 @@ example "Player は位置を持つ" {
 | `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
 | `undefined.variable` | 宣言のない変数を使った（5.6） |
 | `undefined.function` | 宣言のない関数を呼んだ。C ヘッダーを import したプログラムでは報告しない（5.6） |
+| `constant.assign` | `let` の変数か、そのフィールドや要素に代入した（5.6） |
 | `unsupported.statement` | 実装していない `break` か `continue` を書いた（5.6） |
 | `example.no_expect` | `example` に `expect` がない |
 | `example.duplicate` | 同じファイルに同名の `example` がある |

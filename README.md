@@ -150,7 +150,7 @@ Constants must be initialized when declared and cannot be reassigned:
 let maxUsers: int = 100;
 let greeting = "Hello";  // Type inferred as string
 
-maxUsers = 200; // Compile Error: cannot assign to constant: maxUsers
+maxUsers = 200; // Compile Error: cannot assign to constant 'maxUsers'
 ```
 
 #### Variables (`var`)

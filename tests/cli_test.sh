@@ -49,6 +49,7 @@ echo 'func main() -> int { return missing; }' >"$tmp/variable.dorothy"
 echo 'func main() -> int { return missing(); }' >"$tmp/function.dorothy"
 echo 'func main() -> int { while (1) { break; } return 0; }' >"$tmp/break.dorothy"
 echo 'import "stdio.h"; func main() -> int { return missing(); }' >"$tmp/header.dorothy"
+echo 'func main() -> int { let n: int = 1; n = 2; return n; }' >"$tmp/constant.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -119,6 +120,12 @@ expect 1 '' '--relation can only be used once' graph --relation R --relation R "
 expect 1 '' 'cannot be used together' graph --relation R --focus S "$tmp/relation.dorothy"
 expect 1 '' 'cannot be used together' graph --relation R --flow F "$tmp/relation.dorothy"
 expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
+
+# An assignment to a constant
+for call in '' --emit-llvm; do
+    expect 1 '' "constant.dorothy:1:38: error[constant.assign]: cannot assign to constant 'n'" $call "$tmp/constant.dorothy"
+done
+expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
 
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"

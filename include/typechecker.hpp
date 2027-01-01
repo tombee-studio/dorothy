@@ -43,7 +43,8 @@ class TypeChecker {
 vector<Expression *> parts_of(const Expression *);
 
 // Throws a SpecError with every variable and function that is used but not
-// declared. `program` also holds the imports, and the examples to check.
+// declared, and every assignment to a constant. `program` also holds the
+// imports, and the examples to check.
 void check_names(const vector<Function *> &program);
 
 // Mandatory source-level nullability analysis, before either backend runs.
