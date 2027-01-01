@@ -143,6 +143,15 @@ for program in $(find example frameworks selfhost "$tmp/programs" -type f -name 
 done
 sh selfhost/compare.sh --stage ast "$dorothy" "$tmp/dorothy.exe" "$@" || failed=1
 
+# The tests of the language, as far as this version goes: 3 means that something is not supported yet.
+# A program in trait.txt uses a class before its declaration (#311).
+set --
+for file in tests/language/*.txt; do
+    [ "$file" = tests/language/trait.txt ] || set -- "$@" "$file"
+done
+sh tests/language_test.sh --stage syntax "$tmp/dorothy.exe" "$@"
+case $? in 0 | 3) ;; *) failed=1 ;; esac
+
 "$dorothy" --emit-tokens "$tmp/missing.dorothy" >"$tmp/want" 2>&1
 "$tmp/dorothy.exe" --emit-tokens "$tmp/missing.dorothy" >"$tmp/log" 2>&1
 code=$?
