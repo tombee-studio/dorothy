@@ -1,6 +1,22 @@
 #include "../include/contract.hpp"
+#include "../include/llvm_gen.hpp"
 #include "../include/typechecker.hpp"
 #include <set>
+
+vector<Expression *> parts_of(const Expression *e) {
+    if (auto member = dynamic_cast<const MemberAccess *>(e)) return {member->getObject()};
+    if (auto call = dynamic_cast<const CallFuncExp *>(e)) return call->getArgs();
+    if (auto call = dynamic_cast<const CallMethodExp *>(e)) {
+        auto parts = call->getArgs();
+        parts.insert(parts.begin(), call->getObject());
+        return parts;
+    }
+    if (auto init = dynamic_cast<const ClassInit *>(e)) return init->getArgs();
+    if (auto init = dynamic_cast<const StructInit *>(e)) return init->getValues();
+    if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) return literal->getElements();
+    if (auto index = dynamic_cast<const ArrayIndex *>(e)) return {index->getPointer(), index->getIndex()};
+    return e->children();
+}
 
 namespace {
 bool reference(VarType t) {
@@ -27,8 +43,13 @@ struct Value {
     TypeInfo type;
     bool nonnull = true;
     bool null_literal = false;
+    std::set<string> c_calls; // C functions that make the number real if their result is (see settle)
 };
-struct Binding { TypeInfo type; bool nonnull; };
+struct Binding {
+    TypeInfo type; // of an element when the variable is a fixed-size array
+    bool nonnull;
+    bool fixed_array = false;
+};
 struct Flow {
     map<string, Binding> vars;
     std::set<string> fields; // stable field paths proven non-null since last mutation/call
@@ -38,7 +59,9 @@ struct Flow {
 
 class NullChecker {
     map<string, Function *> functions;
+    vector<string> c_headers;
     map<DeclVar *, TypeInfo> inferred;
+    std::set<DeclVar *> untyped_arrays; // their element type is found again each time a loop is followed
     string context, owner;
     string location; // of the statement or method being checked
     TypeInfo result;
@@ -143,10 +166,48 @@ class NullChecker {
         return "";
     }
     void invalidate(Flow &f) { f.fields.clear(); }
+    // True for an array element, for a field inside one, and for an assignment to either.
+    static bool in_element(const Expression *e) {
+        if (auto m = dynamic_cast<const MemberAccess *>(e)) return in_element(m->getObject());
+        if (auto a = dynamic_cast<const Assign *>(e)) return in_element(a->getLeftSide());
+        return dynamic_cast<const ArrayIndex *>(e);
+    }
+    // A struct is copied, or one of its fields is used. It cannot be the operand of anything else.
+    void not_struct(const Expression *e, const Value &v, const string &where) const {
+        if (v.type.base_type != VarType::STRUCT) return;
+        if (in_element(e))
+            type_error("struct.element", "struct " + v.type.type_name + " in an array cannot be used as " + where +
+                       "; copy it to a variable, or use its fields");
+        type_error("struct.type", "struct " + v.type.type_name + " cannot be used as " + where);
+    }
+    void copied(const Expression *e, const Value &v, const string &where) const {
+        if (dynamic_cast<const Assign *>(e)) not_struct(e, v, where);
+    }
+    // The fields and methods of a struct belong to a variable, a field or an array element.
+    void stored_struct(const Expression *e, const Value &v) const {
+        if (v.type.base_type == VarType::STRUCT &&
+            (dynamic_cast<const CallFuncExp *>(e) || dynamic_cast<const CallMethodExp *>(e) ||
+             dynamic_cast<const StructInit *>(e) || dynamic_cast<const Assign *>(e)))
+            type_error("struct.type", "this value of struct " + v.type.type_name +
+                       " is not stored; copy it to a variable to use its fields and methods");
+    }
+    void stored(const Expression *e, const Value &v, const TypeInfo &element, const string &where) const {
+        compatible(v, element, where);
+        if (element.base_type == VarType::STRUCT && dynamic_cast<const Assign *>(e))
+            type_error("struct.element", "this struct value cannot be stored in an array; copy it to a variable first");
+    }
     void compatible(const Value &v, const TypeInfo &target, const string &where) const {
         check_any(v, target, where);
+        if (v.type.base_type == VarType::STRUCT && !v.null_literal && !reference(target.base_type) &&
+            (target.base_type != VarType::STRUCT || v.type.type_name != target.type_name))
+            type_error("struct.type", "struct " + v.type.type_name + " cannot be used as " + where +
+                       (target.base_type == VarType::STRUCT ? ", which is struct " + target.type_name : ""));
         if (!reference(target.base_type)) {
+            if (v.type.base_type == VarType::ARRAY && !v.null_literal)
+                type_error("array.type", "a dynamic array cannot be used as " + where + ", which is a number");
             if (v.null_literal) error("null cannot be used as " + where);
+            if (target.base_type == VarType::STRUCT && v.type.base_type != VarType::STRUCT)
+                type_error("struct.type", "expected struct " + target.type_name + " as " + where);
             if (reference(v.type.base_type)) demand(v, where);
             return;
         }
@@ -166,6 +227,9 @@ class NullChecker {
             // The array could receive an instance of another class through the new type.
             if ((is_any(a) || is_any(b)) && a.type_name != b.type_name)
                 type_error("any.not_implemented", "'Array<" + text(b) + ">' cannot be converted to 'Array<" + text(a) + ">' in " + where);
+            // The bits of an integer are not those of the same real number.
+            if (is_number(a.base_type) && is_number(b.base_type) && is_float(a.base_type) != is_float(b.base_type))
+                type_error("array.type", "an array of integers and an array of real numbers cannot be converted into each other in " + where);
             compatible(Value{b, !b.is_nullable}, a, where + " array element");
         }
     }
@@ -185,6 +249,7 @@ class NullChecker {
         else if (auto parent = dynamic_cast<MemberAccess *>(m->getObject())) obj = member(parent, f, false);
         else obj = expr(m->getObject(), f);
         demand(obj, "receiver of ." + m->getMember());
+        stored_struct(m->getObject(), obj);
         if (obj.type.base_type == VarType::ARRAY && m->getMember() == "length") return {type(VarType::LONG)};
         auto info = field(obj.type, m->getMember());
         if (!info) {
@@ -208,7 +273,9 @@ class NullChecker {
             if (i < params.size()) {
                 auto t = declared(params[i]);
                 auto v = expr(args[i], f, &t);
-                compatible(v, t, "argument '" + params[i]->getId() + "' to " + callee);
+                string where = "argument '" + params[i]->getId() + "' to " + callee;
+                compatible(v, t, where);
+                copied(args[i], v, where);
             } else expr(args[i], f);
         }
     }
@@ -217,17 +284,173 @@ class NullChecker {
         if (ctor) arguments(args, ctor->param_decls, f, callee);
         else for (auto arg : args) expr(arg, f);
     }
+    // `P(x=1)` sets fields of a struct without a constructor. The others are 0 or null.
+    void field_arguments(const StructInit *init, Flow &f) {
+        const string &name = init->getStructName();
+        std::set<string> given;
+        for (auto &arg : init->getFieldArgs()) {
+            // Only the code of the type may set what an invariant uses.
+            if (g_struct_defs.at(name).constructor)
+                type_error("struct.field", "struct " + name + " has an invariant; give it a constructor to set its fields");
+            if (arg.first.empty())
+                type_error("struct.field", "struct " + name + " has no constructor; write its values as 'field=value'");
+            auto info = field(type(VarType::STRUCT, name), arg.first);
+            if (!info) type_error("struct.field", "struct " + name + " has no field '" + arg.first + "'");
+            if (!given.insert(arg.first).second)
+                type_error("struct.field", "field '" + arg.first + "' of struct " + name + " is given twice");
+            record(CodeFact::ACCESS_FIELD, name, arg.first);
+            auto t = field_type(*info);
+            auto v = expr(arg.second, f, &t);
+            string where = "field '" + arg.first + "' of " + name;
+            compatible(v, t, where);
+            copied(arg.second, v, where);
+        }
+    }
+    static const Binding *binding(const Expression *e, const Flow &f) {
+        auto variable = dynamic_cast<const Variable *>(e);
+        auto it = variable ? f.vars.find(variable->getVarName()) : f.vars.end();
+        return it == f.vars.end() ? nullptr : &it->second;
+    }
+    static string description(const TypeInfo &t) {
+        switch (t.base_type) {
+            case VarType::ARRAY: return "a dynamic array";
+            case VarType::STRING: return "a string";
+            case VarType::CLASS: return (is_any(t) ? "'" : "an instance of class '") + text(t) + "'";
+            default: return "a real number";
+        }
+    }
+    // The value of a dynamic array, a string or an object is the address of data
+    // of the runtime, such as the header of the array. It must not become an
+    // address for the program.
+    static bool managed(const TypeInfo &t) {
+        return t.base_type == VarType::ARRAY || t.base_type == VarType::STRING || t.base_type == VarType::CLASS;
+    }
+    // `[ ]` needs an array, a string or an address.
+    void indexed(const Expression *e, const Value &v, const Flow &f) const {
+        auto variable = binding(e, f);
+        if (variable && variable->fixed_array) return;
+        if (v.type.base_type == VarType::CLASS || is_float(v.type.base_type))
+            type_error("array.receiver", description(v.type) + " has no elements to use with '[ ]'");
+    }
+    // The type of a C result is read from the headers only where it matters,
+    // because that runs clang.
+    void settle(Value &v) const {
+        for (auto &name : v.c_calls)
+            for (auto &header : c_headers)
+                if (c_function_returns_real(header, name)) v.type = type(VarType::DOUBLE);
+        v.c_calls.clear();
+    }
+    void index(const Expression *e, Flow &f) {
+        auto v = expr(e, f);
+        settle(v);
+        not_struct(e, v, "an index");
+        if (managed(v.type) || is_float(v.type.base_type))
+            type_error("array.index", description(v.type) + " cannot be used as an index; it must be an integer");
+    }
+    // What the address `v` points to. An address that does
+    // not say so (`pointer`, a C result, a number) is used as one of a `long`.
+    TypeInfo pointee(const Value &v) const {
+        auto result = type(VarType::LONG);
+        if (v.type.base_type == VarType::POINTER) result = v.type.get_element_type();
+        if (managed(v.type) || is_float(v.type.base_type))
+            type_error("pointer.dereference", description(v.type) + " cannot be dereferenced with '*'" +
+                       (v.type.base_type == VarType::ARRAY || v.type.base_type == VarType::STRING ? "; use an index, such as 'a[0]'" :
+                        v.type.base_type == VarType::CLASS ? "; use its fields" : ""));
+        if (result.base_type == VarType::STRUCT)
+            error("a pointer to struct " + result.type_name + " cannot be dereferenced; point to one of its fields");
+        return result;
+    }
+    // The type of the storage whose address is `&target`.
+    TypeInfo addressed(const Expression *target, Flow &f) {
+        if (auto m = dynamic_cast<const MemberAccess *>(target)) return member(m, f, true).type;
+        if (auto variable = binding(target, f))
+            return variable->fixed_array ? type(VarType::LONG) : variable->type;
+        if (dynamic_cast<const Variable *>(target)) return type(VarType::LONG);
+        auto value = expr(target, f);
+        not_struct(target, value, "the operand of '&'");
+        if (auto index = dynamic_cast<const ArrayIndex *>(target)) {
+            Flow copy = f;
+            if (expr(index->getPointer(), copy).type.base_type == VarType::ARRAY)
+                type_error("array.address", "the address of an element of a dynamic array cannot be taken, because the "
+                           "elements move when the array grows; copy the element to a variable, or use a fixed-size array");
+        }
+        return value.type;
+    }
+    static TypeInfo address_of(const TypeInfo &element) {
+        auto t = type(VarType::POINTER);
+        t.generic_args.push_back(element);
+        return t;
+    }
+    // `+` or `-` with at least one address.
+    Value pointer_arithmetic(const Expression *e, const Value &left, const Value &right) const {
+        auto add = dynamic_cast<const AddExp *>(e);
+        auto subtract = dynamic_cast<const SubExp *>(e);
+        bool l = left.type.base_type == VarType::POINTER, r = right.type.base_type == VarType::POINTER;
+        auto integer = [](const Value &v) { return is_number(v.type.base_type) && !is_float(v.type.base_type); };
+        PointerArithmetic result;
+        if (l && integer(right) && (add || subtract)) result.kind = PointerArithmetic::LEFT;
+        else if (r && integer(left) && add) result.kind = PointerArithmetic::RIGHT;
+        else if (l && r && subtract) result.kind = PointerArithmetic::DIFFERENCE;
+        else type_error("pointer.arithmetic", "only an integer can be added to or subtracted from a pointer, "
+                        "and a pointer can be subtracted from a pointer");
+        const TypeInfo &address = l ? left.type : right.type;
+        result.bytes = address.generic_args.empty();
+        result.element = address.get_element_type();
+        result.position = position();
+        if (result.element.base_type == VarType::STRUCT)
+            type_error("pointer.arithmetic", "a pointer to struct " + result.element.type_name + " has no next element");
+        if (result.kind == PointerArithmetic::DIFFERENCE &&
+            (result.bytes != right.type.generic_args.empty() || result.element.base_type != right.type.get_element_type().base_type))
+            type_error("pointer.arithmetic", "pointers to different types cannot be subtracted");
+        if (add) const_cast<AddExp *>(add)->pointers = result;
+        else const_cast<SubExp *>(subtract)->pointers = result;
+        if (result.kind == PointerArithmetic::DIFFERENCE) return {type(VarType::LONG)};
+        return {address};
+    }
+    // A value read through a pointer. Memory is not tracked, so a pointer found
+    // there counts as checked.
+    static Value loaded(const TypeInfo &t) {
+        return {t, !t.is_nullable || t.base_type == VarType::POINTER};
+    }
+    static bool arithmetic(const Expression *e) {
+        return dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e) ||
+               dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e);
+    }
+    static bool empty_literal(const Expression *e) {
+        auto literal = dynamic_cast<const ArrayLiteralExp *>(e);
+        return literal && literal->getElements().empty();
+    }
+    // The type of the elements `a` and `b` of an array without a declared type.
+    TypeInfo common(TypeInfo a, const TypeInfo &b) const {
+        if (is_number(a.base_type) && is_number(b.base_type))
+            return type(is_float(a.base_type) || is_float(b.base_type) ? VarType::DOUBLE : VarType::LONG);
+        if (a.base_type != b.base_type)
+            type_error("array.element", "array elements have different types; declare the array type");
+        if (a.base_type == VarType::ARRAY) {
+            auto x = a.get_element_type(), y = b.get_element_type();
+            bool nullable = x.is_nullable;
+            a.generic_args = {common(x, y)};
+            a.generic_args[0].is_nullable = nullable;
+        }
+        return a;
+    }
     Value expr(const Expression *e, Flow &f, const TypeInfo *expected = nullptr) {
         if (!e) return {type(VarType::LONG)};
         if (auto n = dynamic_cast<const NullExp *>(e)) return {type(n->getNullType(), "", true), false, true};
         if (auto address = dynamic_cast<const Address *>(e)) {
-            auto target = address->children().front();
             record(CodeFact::IMPURE, "", "uses a pointer");
-            if (auto member_expr = dynamic_cast<MemberAccess *>(target)) member(member_expr, f, true);
-            else if (!dynamic_cast<Variable *>(target)) expr(target, f);
-            return {type(VarType::POINTER), true};
+            return {address_of(addressed(address->children().front(), f))};
         }
-        if (dynamic_cast<const Access *>(e)) record(CodeFact::IMPURE, "", "uses a pointer");
+        if (auto access = dynamic_cast<const Access *>(e)) {
+            record(CodeFact::IMPURE, "", "uses a pointer");
+            auto address = access->children().front();
+            auto value = expr(address, f);
+            if (value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
+            if (reference(value.type.base_type)) demand(value, "operand");
+            auto t = pointee(value);
+            const_cast<Access *>(access)->setPointee(t);
+            return loaded(t);
+        }
         if (dynamic_cast<const ThisExpr *>(e)) {
             if (constructor) {
                 initialized(f);
@@ -237,8 +460,10 @@ class NullChecker {
         }
         if (auto v = dynamic_cast<const Variable *>(e)) {
             auto it = f.vars.find(v->getVarName());
-            if (it != f.vars.end()) return {it->second.type, it->second.nonnull};
-            return {type(VarType::LONG)};
+            if (it == f.vars.end()) return {type(VarType::LONG)};
+            if (!it->second.fixed_array) return {it->second.type, it->second.nonnull};
+            // As in C, the value of a fixed-size array is the address of its first element.
+            return {address_of(it->second.type)};
         }
         if (auto cast = dynamic_cast<const AsExp *>(e)) {
             auto value = expr(cast->getValue(), f);
@@ -267,16 +492,32 @@ class NullChecker {
             if (auto m = dynamic_cast<MemberAccess *>(lhs)) target = member(m, f, true).type;
             else if (auto index = dynamic_cast<ArrayIndex *>(lhs)) {
                 auto arr = expr(index->getPointer(), f);
-                demand(arr, "array receiver"); expr(index->getIndex(), f);
+                indexed(index->getPointer(), arr, f);
+                demand(arr, "array receiver"); this->index(index->getIndex(), f);
+                auto variable = binding(index->getPointer(), f);
                 target = arr.type.get_element_type();
+                if (arr.type.base_type == VarType::POINTER && !(variable && variable->fixed_array)) {
+                    target = pointee(arr);
+                    index->setPointee(target);
+                }
             } else if (auto var = dynamic_cast<Variable *>(lhs)) {
                 auto it = f.vars.find(var->getVarName());
                 if (it != f.vars.end()) target = it->second.type;
-            } else expr(lhs, f);
+                // The checks of its indices need the array it was declared with.
+                if (it != f.vars.end() && it->second.fixed_array)
+                    type_error("array.assign", "the fixed-size array '" + var->getVarName() + "' cannot be assigned; assign its elements");
+            } else {
+                auto slot = expr(lhs, f);
+                if (dynamic_cast<Access *>(lhs)) target = slot.type;
+            }
             record_write(lhs, f);
             if (!dynamic_cast<const Variable *>(lhs)) record(CodeFact::IMPURE, "", "changes a field or an array");
             auto value = expr(a->getExpr(), f, &target);
-            compatible(value, target, "assignment target");
+            if (dynamic_cast<ArrayIndex *>(lhs)) stored(a->getExpr(), value, target, "array element");
+            else {
+                compatible(value, target, "assignment target");
+                copied(a->getExpr(), value, "the value of another assignment");
+            }
             invalidate(f); // includes aliases of mutable field paths
             if (auto var = dynamic_cast<Variable *>(lhs)) {
                 auto it = f.vars.find(var->getVarName());
@@ -292,6 +533,10 @@ class NullChecker {
                                 f.initialized.insert(required_name);
                 }
                 if (value.nonnull && !value.null_literal && !path(m).empty()) f.fields.insert(path(m));
+            }
+            if (is_number(target.base_type)) { // the value of the left side
+                value.type = target;
+                value.c_calls.clear();
             }
             return value;
         }
@@ -309,7 +554,9 @@ class NullChecker {
             use(type(VarType::STRUCT, c->getStructName()));
             record(CodeFact::IMPURE, "", "creates an object");
             auto it = g_struct_defs.find(c->getStructName());
-            ctor_arguments(c->getArgs(), it == g_struct_defs.end() ? nullptr : it->second.constructor, f, c->getStructName());
+            auto constructor = it == g_struct_defs.end() ? nullptr : it->second.constructor;
+            if (constructor && !constructor->implicit) ctor_arguments(c->getArgs(), constructor, f, c->getStructName());
+            else field_arguments(c, f);
             invalidate(f);
             return {type(VarType::STRUCT, c->getStructName())};
         }
@@ -326,6 +573,7 @@ class NullChecker {
             }
             for (auto arg : c->getArgs()) {
                 auto v = expr(arg, f);
+                not_struct(arg, v, "argument to external function " + c->getId());
                 if (is_any(v.type))
                     type_error("any.c_argument", "'" + text(v.type) + "' cannot be passed to external function " + c->getId());
                 if (!v.null_literal && reference(v.type.base_type) && v.type.base_type != VarType::POINTER)
@@ -334,11 +582,12 @@ class NullChecker {
             invalidate(f);
             if (expected && expected->base_type == VarType::POINTER)
                 return {type(VarType::POINTER), false}; // foreign return may be a null address
-            return {type(VarType::LONG)};
+            return {type(VarType::LONG), true, false, {c->getId()}};
         }
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);
             demand(obj, "receiver of method " + c->getMethodName());
+            stored_struct(c->getObject(), obj);
             if (obj.type.base_type != VarType::ARRAY)
                 record(CodeFact::CALL_METHOD, obj.type.type_name, c->getMethodName(), is_this(c->getObject()));
             if (obj.type.base_type == VarType::STRUCT)
@@ -351,9 +600,12 @@ class NullChecker {
                     record_write(c->getObject(), f);
                     record(CodeFact::IMPURE, "", "changes a field or an array");
                 }
+                if (c->getMethodName() == "remove" && element.base_type == VarType::STRUCT)
+                    type_error("struct.element", "'remove' cannot compare structs; build a new array without the element");
                 for (auto arg : c->getArgs()) {
                     auto v = expr(arg, f, c->getMethodName() == "push" ? &element : nullptr);
-                    if (c->getMethodName() == "push") compatible(v, element, "array element");
+                    if (c->getMethodName() == "push") stored(arg, v, element, "array element");
+                    else not_struct(arg, v, "argument to " + c->getMethodName());
                 }
                 invalidate(f);
                 return {type(VarType::LONG)};
@@ -384,25 +636,49 @@ class NullChecker {
             if (!t.generic_args.empty()) {
                 for (auto item : a->getElements()) {
                     auto elem = t.get_element_type();
-                    compatible(expr(item, f, &elem), elem, "array literal element");
+                    stored(item, expr(item, f, &elem), elem, "array literal element");
                 }
             } else {
+                bool nullable = false, known = false;
+                TypeInfo element = type(VarType::LONG);
                 for (auto item : a->getElements()) {
                     auto v = expr(item, f);
-                    if (t.generic_args.empty()) t.generic_args.push_back(v.type);
-                    if (!v.null_literal && (is_any(v.type) || is_any(t.generic_args[0])) &&
-                        v.type.type_name != t.generic_args[0].type_name)
+                    settle(v);
+                    nullable = nullable || !v.nonnull || v.null_literal;
+                    if (!known && empty_literal(item)) element = v.type;
+                    if (v.null_literal || empty_literal(item)) continue;
+                    if (v.type.base_type == VarType::STRUCT || (known && element.base_type == VarType::STRUCT))
+                        stored(item, v, known ? element : v.type, "array literal element");
+                    if (known && (is_any(v.type) || is_any(element)) && v.type.type_name != element.type_name)
                         type_error("any.missing", "array elements have different types; declare the array type");
-                    if (!v.nonnull || v.null_literal) t.generic_args[0].is_nullable = true;
+                    element = known ? common(element, v.type) : v.type;
+                    known = true;
                 }
+                if (is_number(element.base_type)) element.base_type = canonical_type(element.base_type);
+                element.is_nullable = element.is_nullable || nullable;
+                // An inner literal stores its elements as the type that all of them have in common.
+                if (element.base_type == VarType::ARRAY)
+                    for (auto item : a->getElements()) {
+                        auto v = expr(item, f, &element);
+                        compatible(v, element, "array literal element");
+                    }
+                t.generic_args = {element};
             }
-            if (t.generic_args.empty()) t.generic_args.push_back(type(VarType::LONG));
+            const_cast<ArrayLiteralExp *>(a)->setElementType(t.generic_args[0]);
             return {t};
         }
         if (auto a = dynamic_cast<const ArrayIndex *>(e)) {
             auto array = expr(a->getPointer(), f);
-            demand(array, "array receiver"); expr(a->getIndex(), f);
-            auto t = array.type.base_type == VarType::ARRAY ? array.type.get_element_type() : type(VarType::LONG);
+            indexed(a->getPointer(), array, f);
+            demand(array, "array receiver"); index(a->getIndex(), f);
+            auto variable = binding(a->getPointer(), f);
+            bool fixed = variable && variable->fixed_array;
+            if (array.type.base_type == VarType::POINTER && !fixed) {
+                auto t = pointee(array);
+                const_cast<ArrayIndex *>(a)->setPointee(t);
+                return loaded(t);
+            }
+            auto t = array.type.base_type == VarType::ARRAY || fixed ? array.type.get_element_type() : type(VarType::CHAR);
             return {t, !t.is_nullable};
         }
         if (auto logical = dynamic_cast<const LogicalExp *>(e)) {
@@ -422,44 +698,42 @@ class NullChecker {
         }
         auto children = e->children();
         bool comparison = dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e);
-        Value left{type(VarType::LONG)};
+        Value left{type(VarType::LONG)}, right = left;
+        bool real = false;
         for (size_t i = 0; i < children.size(); ++i) {
             auto value = expr(children[i], f);
+            not_struct(children[i], value, "an operand");
             if (comparison && i && is_any(value.type)) check_any(left, value.type, "comparison");
             else if (comparison && i && is_any(left.type)) check_any(value, left.type, "comparison");
             if (!comparison && reference(value.type.base_type)) demand(value, "operand");
+            if (arithmetic(e) && (value.type.base_type == VarType::ARRAY || value.type.base_type == VarType::CLASS))
+                type_error("operand.type", description(value.type) + " cannot be used in arithmetic");
             if (!comparison && value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
-            if (!i) left = value;
+            real = real || is_float(value.type.base_type);
+            (i ? right : left) = value;
         }
-        if ((dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e)) &&
-            left.type.base_type == VarType::POINTER) return left;
-        if (dynamic_cast<const StringExp *>(e)) return {type(VarType::STRING)};
-        if (dynamic_cast<const AddExp *>(e) && left.type.base_type == VarType::STRING) return left;
-        if (dynamic_cast<const FloatExp *>(e)) return {type(VarType::DOUBLE)};
+        if (dynamic_cast<const StringExp *>(e) || (dynamic_cast<const AddExp *>(e) &&
+            (left.type.base_type == VarType::STRING || right.type.base_type == VarType::STRING))) return {type(VarType::STRING)};
+        if (arithmetic(e) && (left.type.base_type == VarType::POINTER || right.type.base_type == VarType::POINTER)) {
+            settle(left); settle(right);
+            return pointer_arithmetic(e, left, right);
+        }
+        if (dynamic_cast<const FloatExp *>(e) || (real && arithmetic(e))) return {type(VarType::DOUBLE)};
+        if (arithmetic(e)) {
+            left.c_calls.insert(right.c_calls.begin(), right.c_calls.end());
+            return {type(VarType::LONG), true, false, left.c_calls};
+        }
         return {type(VarType::LONG)};
-    }
-    static vector<Expression *> parts_of(const Expression *e) {
-        if (auto member = dynamic_cast<const MemberAccess *>(e)) return {member->getObject()};
-        if (auto call = dynamic_cast<const CallFuncExp *>(e)) return call->getArgs();
-        if (auto call = dynamic_cast<const CallMethodExp *>(e)) {
-            auto parts = call->getArgs();
-            parts.insert(parts.begin(), call->getObject());
-            return parts;
-        }
-        if (auto init = dynamic_cast<const ClassInit *>(e)) return init->getArgs();
-        if (auto init = dynamic_cast<const StructInit *>(e)) return init->getArgs();
-        if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) return literal->getElements();
-        if (auto index = dynamic_cast<const ArrayIndex *>(e)) return {index->getPointer(), index->getIndex()};
-        return e->children();
     }
     static bool is_float(VarType t) { return t == VarType::FLOAT || t == VarType::DOUBLE; }
     bool floating(const Expression *e, Flow &f) {
-        if (dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e) ||
-            dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e)) {
+        if (arithmetic(e)) {
             for (auto child : e->children()) if (floating(child, f)) return true;
             return false;
         }
-        return is_float(expr(e, f).type.base_type);
+        auto value = expr(e, f);
+        settle(value);
+        return is_float(value.type.base_type);
     }
     // The variables and fields in a clause that can be read safely before it
     // is evaluated.
@@ -585,7 +859,7 @@ class NullChecker {
         Flow head = entry;
         for (;;) {
             Flow iteration = head;
-            expr(cond, iteration);
+            not_struct(cond, expr(cond, iteration), "a condition");
             Flow exit = iteration;
             refine(cond, false, exit);
             refine(cond, true, iteration);
@@ -644,30 +918,54 @@ class NullChecker {
             auto decl = d->getDecl();
             auto t = declared(decl);
             use(t);
+            if (auto array = dynamic_cast<const DeclArrayVar *>(decl)) {
+                if (array->getLength() < 1)
+                    type_error("array.length", "the length of array '" + decl->getId() + "' must be at least 1");
+                // Nothing would retain and release the elements.
+                if (t.base_type == VarType::STRING)
+                    type_error("array.reference", "the fixed-size array '" + decl->getId() +
+                               "' cannot hold strings; use 'Array<string>'");
+                t.is_nullable = t.base_type == VarType::POINTER;
+            }
+            if (untyped_arrays.count(decl)) t.generic_args.clear();
             bool nonnull = !reference(t.base_type);
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {
                 auto v = expr(init->getInit(), f, t.base_type == VarType::INFERRED ? nullptr : &t);
                 if (t.base_type == VarType::INFERRED) {
+                    settle(v);
                     if (v.null_literal && v.type.base_type != VarType::POINTER)
                         error("cannot infer a type from null; declare an explicit nullable type");
                     t = v.type;
+                    // The variable is as wide as the value computed for it.
+                    if (!reference(t.base_type) && t.base_type != VarType::STRUCT) t.base_type = canonical_type(t.base_type);
                     t.is_nullable = !v.nonnull;
                     auto previous = inferred.find(decl);
                     if (previous != inferred.end()) t.is_nullable = t.is_nullable || previous->second.is_nullable;
                     inferred[decl] = t;
                 }
                 compatible(v, t, "variable '" + decl->getId() + "'");
+                // An array declared without a type takes the type of its elements.
+                if (t.base_type == VarType::ARRAY && t.generic_args.empty()) {
+                    t.generic_args = {v.type.get_element_type()};
+                    untyped_arrays.insert(decl);
+                    decl->setTypeInfo(t);
+                }
+                copied(init->getInit(), v, "the value of variable '" + decl->getId() + "'");
                 nonnull = v.nonnull && !v.null_literal;
             } else if (auto array = dynamic_cast<InitializedDeclArrayVar *>(decl)) {
+                size_t length = array->getLength(), count = array->getValues().size();
+                if (count > length)
+                    type_error("array.initializer", "array '" + decl->getId() + "' has " + std::to_string(length) +
+                               (length == 1 ? " element, but " : " elements, but ") + std::to_string(count) + " initial values");
                 for (auto value : array->getValues()) compatible(expr(value, f), t, "fixed array element");
             } else if (reference(t.base_type) && !t.is_nullable) {
                 error("non-null variable '" + decl->getId() + "' requires an initializer");
             }
             for (auto it = f.fields.begin(); it != f.fields.end();)
                 if (it->substr(0, it->find('.')) == decl->getId()) it = f.fields.erase(it); else ++it;
-            f.vars[decl->getId()] = {t, nonnull};
+            f.vars[decl->getId()] = {t, nonnull, dynamic_cast<DeclArrayVar *>(decl) != nullptr};
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
-            expr(i->getCond(), f);
+            not_struct(i->getCond(), expr(i->getCond(), f), "a condition");
             auto yes = f, no = f;
             refine(i->getCond(), true, yes); refine(i->getCond(), false, no);
             f = join(stmt(i->getTrueSt(), yes), stmt(i->getFalseSt(), no));
@@ -679,12 +977,20 @@ class NullChecker {
         } else if (auto r = dynamic_cast<const ReturnSt *>(s)) {
             auto v = expr(r->getExpr(), f, &result);
             if (constructor) initialized(f);
-            else compatible(v, result, "return value");
+            else {
+                compatible(v, result, "return value");
+                copied(r->getExpr(), v, "a return value");
+            }
             f.live = false;
-        } else if (auto e = dynamic_cast<const ExpressionSt *>(s)) expr(e->getExpr(), f);
+        } else if (auto e = dynamic_cast<const ExpressionSt *>(s)) {
+            auto v = expr(e->getExpr(), f);
+            if (!dynamic_cast<const Assign *>(e->getExpr()) && !dynamic_cast<const StructInit *>(e->getExpr()) &&
+                !dynamic_cast<const CallMethodExp *>(e->getExpr())) not_struct(e->getExpr(), v, "a statement");
+        }
         else if (auto c = dynamic_cast<const CallMethodSt *>(s)) expr(c->getCall(), f);
         else if (auto c = dynamic_cast<const CallFuncSt *>(s)) {
-            CallFuncExp call(c->getId(), c->getArgs()); expr(&call, f);
+            CallFuncExp call(c->getId(), c->getArgs());
+            not_struct(&call, expr(&call, f), "a statement; store the result in a variable");
         }
         return f;
     }
@@ -711,7 +1017,10 @@ public:
     // `name$body` is what the user wrote as `name`.
     static string source_name(const string &name) { return name.substr(0, name.find('$')); }
     void check(const vector<Function *> &program) {
-        for (auto f : program) functions[f->getName()] = f;
+        for (auto f : program) {
+            functions[f->getName()] = f;
+            if (auto header = dynamic_cast<ImportCHeader *>(f)) c_headers.push_back(header->getHeaderPath());
+        }
         for (auto &entry : g_class_defs) {
             const auto &c = entry.second;
             owner = c.name; context = owner + ".constructor"; location = c.location;

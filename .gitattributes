@@ -1,0 +1,12 @@
+# Every text file is checked out with LF, whatever core.autocrlf says: the tests
+# and the shell scripts also run from a Windows checkout in a Linux container.
+* text=auto eol=lf
+
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.bmp  binary
+*.ttf  binary
+*.pdf  binary

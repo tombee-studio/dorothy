@@ -5,8 +5,8 @@ static std::string get_mnemonic(struct Code);
 
 void Code::print(std::ostream& os) {
     char str[64];
-    snprintf(str, sizeof(str), "%8s %5d %5d",
-             get_mnemonic(*this).c_str(), op1, op2);
+    snprintf(str, sizeof(str), "%8s %5lld %5d",
+             get_mnemonic(*this).c_str(), (long long)op1, op2);
     os << str;
 }
 
@@ -74,8 +74,32 @@ std::string get_mnemonic(Code code) {
             return "FMUL";
         case Code::FDIV:
             return "FDIV";
+        case Code::FMOD:
+            return "FMOD";
+        case Code::FEQ:
+            return "FEQ";
+        case Code::FNE:
+            return "FNE";
+        case Code::FLT:
+            return "FLT";
+        case Code::FLE:
+            return "FLE";
+        case Code::FGT:
+            return "FGT";
+        case Code::FGE:
+            return "FGE";
+        case Code::ITOF:
+            return "ITOF";
+        case Code::FTOI:
+            return "FTOI";
+        case Code::NARROW:
+            return "NARROW";
         case Code::CONTRACT:
             return "CONTRACT";
+        case Code::CHECK:
+            return "CHECK";
+        case Code::CLEAR:
+            return "CLEAR";
         default:
             return "";
     }
@@ -111,7 +135,19 @@ Code::Mnemonic Code::getCodeFromName(std::string name) {
     if (name == "FSUB") return Code::FSUB;
     if (name == "FMUL") return Code::FMUL;
     if (name == "FDIV") return Code::FDIV;
+    if (name == "FMOD") return Code::FMOD;
+    if (name == "FEQ") return Code::FEQ;
+    if (name == "FNE") return Code::FNE;
+    if (name == "FLT") return Code::FLT;
+    if (name == "FLE") return Code::FLE;
+    if (name == "FGT") return Code::FGT;
+    if (name == "FGE") return Code::FGE;
+    if (name == "ITOF") return Code::ITOF;
+    if (name == "FTOI") return Code::FTOI;
+    if (name == "NARROW") return Code::NARROW;
     if (name == "CONTRACT") return Code::CONTRACT;
+    if (name == "CHECK") return Code::CHECK;
+    if (name == "CLEAR") return Code::CLEAR;
     fprintf(stderr, "undefined mnemonic: %s\n", name.c_str());
     exit(-1);
 }
@@ -119,16 +155,16 @@ Code::Mnemonic Code::getCodeFromName(std::string name) {
 Code Code::makeCode(std::string text) {
     Code code;
     char s[128];
-    int op1;
+    long long op1;
     int op2;
-    sscanf(text.c_str(), "%8s %5d %5d", s, &op1, &op2);
+    sscanf(text.c_str(), "%8s %lld %d", s, &op1, &op2);
     code.mnemonic = Code::getCodeFromName(s);
     code.op1 = op1;
     code.op2 = op2;
     return code;
 }
 
-Code Code::makeCode(Code::Mnemonic mnemonic, int op1, int op2) {
+Code Code::makeCode(Code::Mnemonic mnemonic, int64_t op1, int op2) {
     Code code;
     code.mnemonic = mnemonic;
     code.op1 = op1;

@@ -7,6 +7,9 @@
 
 #include "./ast.hpp"
 
+// Positions are shown relative to the current directory when possible.
+string display_path(const string &path);
+
 // One finding. Empty members do not apply.
 struct Diagnostic {
   string code;

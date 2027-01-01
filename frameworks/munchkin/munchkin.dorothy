@@ -1042,7 +1042,7 @@ impl MunchkinProgramImage {
     }
 
     func patchArg1(addr: int, val: int) {
-        this.codeArg1[addr] = val;
+        if (addr >= 0 && addr < this.codeArg1.length) { this.codeArg1[addr] = val; }
     }
 }
 
@@ -1216,7 +1216,7 @@ impl MunchkinCompiler {
     }
 
     func curToken() -> MunchkinToken {
-        if (this.pos < this.tokens.length) {
+        if (this.pos >= 0 && this.pos < this.tokens.length) {
             return this.tokens[this.pos];
         }
         return MunchkinToken(0, "", 0, 0.0, 0);
@@ -2314,7 +2314,7 @@ impl CommandContext {
     }
 
     func argValue(idx: int) -> MunchkinValue {
-        if (idx < this.args.length) {
+        if (idx >= 0 && idx < this.args.length) {
             return this.args[idx];
         }
         return MunchkinValue();
@@ -3852,6 +3852,7 @@ impl MunchkinRuntime {
     }
 
     func pathPart(entry: int, idx: int) -> string {
+        if (entry < 0 || entry >= this.pathFirst.length) { return ""; }
         return this.pathParts[this.pathFirst[entry] + idx];
     }
 

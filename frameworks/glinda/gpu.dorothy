@@ -1,0 +1,474 @@
+// Glinda: 3D renderer on the GPU, with OpenGL 1.1.
+//
+//   let gpu: GlindaGpu = GlindaGpu(640, 480);
+//   if (gpu.open("Title") == 0) { return 1; }
+//   gpu.setCamera(x, y, z, yaw, pitch);
+//   gpu.begin();
+//   gpu.drawMesh(model);
+//   gpu.drawMeshAt(model, x, y, z, yaw, scale);
+//   gpu.present();
+//   gpu.close();
+//
+// Cameras, lenses and colours mean the same as in GlindaRaster. Its spotlight and
+// haze are in light.dorothy, as they need a newer OpenGL. 2D drawing and text go
+// over the picture with the SDL_Renderer that overlay() returns:
+//
+//   let ren: pointer = gpu.overlay();
+//   gpu.begin(); gpu.drawMesh(model);
+//   text.draw(ren, 20, 20, "Hello", "body", 24, 255, 255, 255, 0);
+//   gpu.present();
+//
+// Materials with an image (map_Kd) show it, multiplied with their colour. The
+// images are BMP files. They are read when the model is first drawn, or before:
+//
+//   if (gpu.loadImages(model) == 0) { return 1; }
+//
+// A GlindaApp runs in this window after app.useWindow(gpu.window, gpu.overlay());
+// a component then calls begin() and drawMesh() in render(), and the app presents.
+import "stdio.h";
+import "string.h";
+import "SDL2/SDL.h";
+import "GL/gl.h";
+import "math.dorothy";
+import "model.dorothy";
+import "gpu.spec.dorothy";
+
+// A model that OpenGL keeps as a display list and textures.
+class GlindaGpuMesh {
+    var model: GlindaModel;
+    // model.version when the list was made
+    var version: int;
+    var list: int;
+    // The winding of the front of a face: GL_CW or GL_CCW
+    var front: int;
+    // The texture of each of model.images, or 0 if the image could not be read
+    var textures: Array<int>;
+    // 1 if all of them could be read
+    var complete: int;
+    constructor(model: GlindaModel) {
+        this.model = model; this.version = -1; this.list = 0; this.front = 2305;
+        this.textures = []; this.complete = 1;
+    }
+}
+
+class GlindaGpu {
+    var math: GlindaMath;
+    // Size of the window when it opens, and the unit of `focal`.
+    var width: int; var height: int;
+    var window: pointer; var context: pointer;
+    // Goes up with every open(), for code that keeps something in the context.
+    var opened: int;
+    // The SDL_Renderer over the picture and its own OpenGL context, so that
+    // neither side sees what the other one sets. Null until overlay() is called.
+    var renderer: pointer; var rendererContext: pointer;
+    var vsync: int;
+    var meshes: Array<GlindaGpuMesh>;
+    var camX: double; var camY: double; var camZ: double;
+    var cy: double; var sy: double; var cp: double; var sp: double;
+    var focal: double; var near: double;
+    var background: int;
+    var culling: int;
+    // 16 doubles, column by column, to hand a matrix to OpenGL.
+    var matrix: GlindaBuffer;
+
+    constructor(width: int, height: int) {
+        var i: int = 0;
+        this.math = GlindaMath();
+        this.width = width; this.height = height;
+        this.window = pointer.null; this.context = pointer.null; this.opened = 0;
+        this.renderer = pointer.null; this.rendererContext = pointer.null;
+        this.vsync = 1;
+        this.meshes = [];
+        this.camX = 0.0; this.camY = 0.0; this.camZ = 0.0;
+        this.cy = 1.0; this.sy = 0.0; this.cp = 1.0; this.sp = 0.0;
+        this.focal = width * 0.55; this.near = 0.11;
+        this.background = -16777216;
+        this.culling = 0;
+        this.matrix = GlindaBuffer();
+        while (i < 16) { this.matrix.push(0.0); i = i + 1; }
+    }
+}
+
+impl GlindaGpu {
+    // --- Settings ---
+
+    // focal: pixels per unit of x/z, in a picture of width * height; larger is
+    // a narrower view. near: nothing closer than this is drawn.
+    func setLens(focal: double, near: double) { this.focal = focal; this.near = near; }
+    // 0xAARRGGBB of the empty picture.
+    func setBackground(color: int) { this.background = color; }
+    // 1 skips the faces that are seen from behind, which is faster for closed
+    // models. 0, the initial value, also shows walls made of a single face.
+    func setCulling(on: int) { this.culling = on; }
+    // 1, the initial value, makes present() wait for the screen. Call it after
+    // open(). Some drivers ignore it.
+    func setVsync(on: int) {
+        this.vsync = on;
+        if (this.context == pointer.null) { return 0; }
+        if (this.renderer != pointer.null) {
+            SDL_RenderFlush(this.renderer);
+            SDL_GL_MakeCurrent(this.window, this.rendererContext);
+            SDL_GL_SetSwapInterval(on);
+        }
+        this.useContext();
+        SDL_GL_SetSwapInterval(on);
+    }
+
+    // --- Window ---
+
+    // Opens a window with OpenGL. Returns 1, or prints the reason and returns 0.
+    func open(title: string) -> int {
+        if (this.window != pointer.null) { return 1; }
+        // 32: SDL_INIT_VIDEO
+        if (SDL_InitSubSystem(32) != 0) {
+            printf("Glinda: Failed to init SDL: %s\n", SDL_GetError());
+            return 0;
+        }
+        // 6: SDL_GL_DEPTH_SIZE
+        SDL_GL_SetAttribute(6, 24);
+        // 17, 18: version 2.1, which SDL_Renderer wants. It would replace the
+        // window, and lose the context, if it found another one.
+        SDL_GL_SetAttribute(17, 2);
+        SDL_GL_SetAttribute(18, 1);
+        // 805240832: SDL_WINDOWPOS_CENTERED, 2: SDL_WINDOW_OPENGL
+        this.window = SDL_CreateWindow(title, 805240832, 805240832, this.width, this.height, 2);
+        if (this.window == pointer.null) {
+            printf("Glinda: Failed to create a window for OpenGL: %s\n", SDL_GetError());
+            SDL_QuitSubSystem(32);
+            return 0;
+        }
+        this.context = SDL_GL_CreateContext(this.window);
+        if (this.context == pointer.null) {
+            printf("Glinda: OpenGL is not available: %s\n", SDL_GetError());
+            this.close();
+            return 0;
+        }
+        this.opened = this.opened + 1;
+        this.setVsync(1);
+        return 1;
+    }
+    // The SDL_Renderer that draws over the picture, for GlindaText, components and
+    // the functions of SDL. Made by the first call after open(), and freed with its
+    // textures by close(). Call it before loading textures. What is drawn with it
+    // between begin() and present() appears in the order of the calls. Prints the
+    // reason and returns null if SDL cannot draw with OpenGL.
+    func overlay() -> pointer {
+        if (this.context == pointer.null) { return pointer.null; }
+        if (this.renderer != pointer.null) { return this.renderer; }
+        let driver: int = this.rendererDriver();
+        if (driver < 0) {
+            printf("Glinda: SDL has no renderer for OpenGL\n");
+            return pointer.null;
+        }
+        this.renderer = SDL_CreateRenderer(this.window, driver, 0);
+        if (this.renderer == pointer.null) {
+            printf("Glinda: Failed to create a renderer for OpenGL: %s\n", SDL_GetError());
+            this.useContext();
+            return pointer.null;
+        }
+        this.rendererContext = SDL_GL_GetCurrentContext();
+        this.setVsync(this.vsync);
+        return this.renderer;
+    }
+    // Frees everything OpenGL holds, and the window. open() may be called again.
+    func close() {
+        if (this.window == pointer.null) { return 0; }
+        while (this.meshes.length > 0) { this.release(this.meshes[0].model); }
+        if (this.renderer != pointer.null) { SDL_DestroyRenderer(this.renderer); }
+        this.renderer = pointer.null; this.rendererContext = pointer.null;
+        if (this.context != pointer.null) { SDL_GL_DeleteContext(this.context); }
+        SDL_DestroyWindow(this.window);
+        this.context = pointer.null; this.window = pointer.null;
+        SDL_QuitSubSystem(32);
+    }
+
+    // --- Drawing ---
+
+    func setCamera(x: double, y: double, z: double, yaw: double, pitch: double) {
+        this.camX = x; this.camY = y; this.camZ = z;
+        this.cy = this.math.cos(yaw); this.sy = this.math.sin(yaw);
+        this.cp = this.math.cos(pitch); this.sp = this.math.sin(pitch);
+    }
+    // Empties the picture, which fills the window even after a change of size.
+    func begin() {
+        // 0xRRGGBB. The colour is negative when its alpha is above 127.
+        let color: int = ((this.background % 16777216) + 16777216) % 16777216;
+        var w: int = 0; var h: int = 0;
+        if (this.context == pointer.null) { return 0; }
+        this.useContext();
+        SDL_GL_GetDrawableSize(this.window, &w, &h);
+        glViewport(0, 0, w, h);
+        glClearColor((color / 65536) / 255.0, ((color / 256) % 256) / 255.0, (color % 256) / 255.0, 1.0);
+        // 2929: GL_DEPTH_TEST, 2884: GL_CULL_FACE
+        glEnable(2929);
+        if (this.culling) { glEnable(2884); } else { glDisable(2884); }
+        // GL_COLOR_BUFFER_BIT + GL_DEPTH_BUFFER_BIT
+        glClear(16384 + 256);
+    }
+    // Reads the images of the model and prepares it for drawing. Call it after
+    // open(). Returns 1, also for a model without images. Prints the name of each
+    // image that cannot be read and returns 0: the model can still be drawn, and
+    // shows its plain colour there. To try again, call release() before.
+    func loadImages(model: GlindaModel) -> int {
+        var mesh: GlindaGpuMesh? = null;
+        if (this.context == pointer.null) {
+            printf("Glinda: Images can be loaded after open()\n");
+            return 0;
+        }
+        this.useContext();
+        mesh = this.prepare(model);
+        if (mesh == null) { return 0; }
+        return mesh.complete == 1;
+    }
+    // Draws the model where its file puts it.
+    func drawMesh(model: GlindaModel) { this.drawMeshAt(model, 0.0, 0.0, 0.0, 0.0, 1.0); }
+    // Scales the model, turns it around the y axis and moves its origin to
+    // (x, y, z). `yaw` turns the way the camera does: a model whose front is +z
+    // looks where a camera with the same yaw looks. `scale` is above 0.
+    // The shading of the faces is part of the model and turns with it.
+    func drawMeshAt(model: GlindaModel, x: double, y: double, z: double, yaw: double, scale: double) {
+        let c: double = this.math.cos(yaw) * scale;
+        let s: double = this.math.sin(yaw) * scale;
+        var mesh: GlindaGpuMesh? = null;
+        if (this.context == pointer.null) { return 0; }
+        if (scale <= 0.0) { return 0; }
+        this.useContext();
+        mesh = this.prepare(model);
+        if (mesh == null) { return 0; }
+        this.useCamera();
+        this.setRow(0, c, 0.0, s, x);
+        this.setRow(1, 0.0, scale, 0.0, y);
+        this.setRow(2, 0.0 - s, 0.0, c, z);
+        this.setRow(3, 0.0, 0.0, 0.0, 1.0);
+        glMultMatrixd(this.matrix.data);
+        glFrontFace(mesh.front);
+        glCallList(mesh.list);
+    }
+    // Shows the picture. Not needed in a GlindaApp, which does it after render().
+    func present() {
+        if (this.context == pointer.null) { return 0; }
+        if (this.renderer != pointer.null) { SDL_RenderPresent(this.renderer); }
+        else { SDL_GL_SwapWindow(this.window); }
+    }
+
+    // Frees what OpenGL keeps for the model. Call it when the model is no longer
+    // drawn, or when its `faces` were changed by hand; load() needs no call.
+    func release(model: GlindaModel) {
+        var i: int = 0; var at: int = 0; var texture: int = 0;
+        while (i < this.meshes.length) {
+            let mesh: GlindaGpuMesh = this.meshes[i];
+            if (mesh.model == model) {
+                this.useContext();
+                if (mesh.list != 0) { glDeleteLists(mesh.list, 1); }
+                while (at < mesh.textures.length) {
+                    texture = mesh.textures[at];
+                    // 0 is ignored
+                    glDeleteTextures(1, &texture);
+                    at = at + 1;
+                }
+                this.meshes.remove(mesh);
+                return 0;
+            }
+            i = i + 1;
+        }
+    }
+
+    // For code that calls OpenGL by itself: every call here follows this one.
+    // SDL_Renderer collects its drawing, so that is sent first; it changes back to
+    // its own context by itself.
+    func useContext() {
+        if (this.renderer != pointer.null) { SDL_RenderFlush(this.renderer); }
+        SDL_GL_MakeCurrent(this.window, this.context);
+    }
+
+    // --- Inside ---
+
+    // Number of the SDL_Renderer that uses OpenGL, or -1.
+    func rendererDriver() -> int {
+        // SDL_RendererInfo is 88 bytes and starts with a pointer to the name.
+        var info: long[11];
+        var name: pointer = pointer.null;
+        var i: int = 0;
+        while (i < SDL_GetNumRenderDrivers()) {
+            if (SDL_GetRenderDriverInfo(i, info) == 0) {
+                memcpy(&name, info, 8);
+                if (strcmp(name, "opengl") == 0) { return i; }
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // The display list of the model, made when it is first drawn and after each
+    // load(). Null if OpenGL has no room for it.
+    func prepare(model: GlindaModel) -> GlindaGpuMesh? {
+        var i: int = 0;
+        while (i < this.meshes.length) {
+            let old: GlindaGpuMesh = this.meshes[i];
+            if (old.model == model) {
+                if (old.version == model.version) { return old; }
+                this.release(model);
+            }
+            i = i + 1;
+        }
+        var mesh: GlindaGpuMesh = GlindaGpuMesh(model);
+        mesh.list = glGenLists(1);
+        if (mesh.list == 0) { printf("Glinda: OpenGL could not store a model\n"); return null; }
+        mesh.version = model.version;
+        // OBJ faces are counterclockwise from the front. The camera looks along
+        // +z, which mirrors them unless the model has flipped its z as well.
+        if (model.flipZ == 0) { mesh.front = 2304; }
+        this.meshes.push(mesh);
+        this.readImages(mesh);
+        // 4864: GL_COMPILE
+        glNewList(mesh.list, 4864);
+        this.sendFaces(mesh);
+        glEndList();
+        return mesh;
+    }
+    func readImages(mesh: GlindaGpuMesh) {
+        let paths: Array<string> = mesh.model.images;
+        var texture: int = 0;
+        var i: int = 0;
+        while (i < paths.length) {
+            texture = this.readImage(paths[i]);
+            if (texture == 0) { mesh.complete = 0; }
+            mesh.textures.push(texture);
+            i = i + 1;
+        }
+    }
+    // Makes a texture of a BMP file. Prints the reason and returns 0 if it cannot.
+    func readImage(path: string) -> int {
+        let file: pointer = SDL_RWFromFile(path, "rb");
+        var image: pointer = pointer.null;
+        var pixels: pointer = pointer.null;
+        var texture: int = 0;
+        if (file != null) {
+            // 1: closes the file
+            let read: pointer = SDL_LoadBMP_RW(file, 1);
+            if (read != null) {
+                // 376840196: SDL_PIXELFORMAT_ABGR8888, which is R, G, B, A in memory
+                image = SDL_ConvertSurfaceFormat(read, 376840196, 0);
+                SDL_FreeSurface(read);
+            }
+        }
+        if (image == null) {
+            printf("Glinda: Could not read the image %s: %s\n", path, SDL_GetError());
+            return 0;
+        }
+        var w: int = 0; var h: int = 0; var stored: int = 0;
+        // Width, height and pixels of an SDL_Surface
+        memcpy(&w, image + 16, 4);
+        memcpy(&h, image + 20, 4);
+        memcpy(&pixels, image + 32, 8);
+        glGenTextures(1, &texture);
+        // 3553: GL_TEXTURE_2D
+        glBindTexture(3553, texture);
+        // Smaller copies for images that are far away: GL_GENERATE_MIPMAP, and
+        // GL_TEXTURE_MIN_FILTER = GL_LINEAR_MIPMAP_LINEAR
+        glTexParameteri(3553, 33169, 1);
+        glTexParameteri(3553, 10241, 9987);
+        // GL_RGB, as images are opaque, from GL_RGBA and GL_UNSIGNED_BYTE
+        glTexImage2D(3553, 0, 6407, w, h, 0, 6408, 5121, pixels);
+        SDL_FreeSurface(image);
+        // 4096: GL_TEXTURE_WIDTH, which is 0 if OpenGL refused the image
+        glGetTexLevelParameteriv(3553, 0, 4096, &stored);
+        if (stored != w) {
+            printf("Glinda: OpenGL cannot store the image %s (%d x %d)\n", path, w, h);
+            glDeleteTextures(1, &texture);
+            return 0;
+        }
+        return texture;
+    }
+    // The 13 doubles of a triangle become one colour and three corners. The
+    // colour is the one GlindaRaster shows without a spotlight and haze. OpenGL
+    // multiplies it with the image. A shader gets the colour without the glow as
+    // the normal, which has no effect otherwise.
+    func sendFaces(mesh: GlindaGpuMesh) {
+        let model: GlindaModel = mesh.model;
+        let data: pointer = model.faces.data;
+        let f: GlindaBuffer = model.faces;
+        let end: int = model.count() * 13;
+        var at: int = 0;
+        var light: double = 0.0; var glow: double = 0.0;
+        // The place in imageFaces, the texture in use and the one of this triangle
+        var next: int = 0; var bound: int = 0; var texture: int = 0;
+        if (data == null) { return 0; }
+        // 4: GL_TRIANGLES
+        glBegin(4);
+        while (at < end) {
+            texture = this.textureAt(mesh, next, at / 13);
+            if (texture != bound) { this.changeTexture(texture); bound = texture; }
+            glow = this.glowOf(f.get(at + 12), texture);
+            light = 1.0 + f.get(at + 12);
+            glColor3d(this.channel(f.get(at + 9) * light), this.channel(f.get(at + 10) * light), this.channel(f.get(at + 11) * light));
+            glNormal3d(f.get(at + 9), f.get(at + 10), f.get(at + 11));
+            this.sendCorner(model, next + 2, glow, data + (at * 8));
+            this.sendCorner(model, next + 4, glow, data + (at * 8) + 24);
+            this.sendCorner(model, next + 6, glow, data + (at * 8) + 48);
+            if (model.imageFaces.get(next) == (at / 13)) { next = next + 8; }
+            at = at + 13;
+        }
+        glEnd();
+        // 3553: GL_TEXTURE_2D
+        glDisable(3553);
+    }
+    // The texture of a triangle, or 0. `next` is the place of the first entry of
+    // imageFaces that is not for a triangle before this one.
+    func textureAt(mesh: GlindaGpuMesh, next: int, face: int) -> int {
+        let images: GlindaBuffer = mesh.model.imageFaces;
+        var number: int = 0;
+        if (next >= images.length) { return 0; }
+        if (images.get(next) != face) { return 0; }
+        number = images.get(next + 1);
+        return mesh.textures[number];
+    }
+    // The emission in the form that a shader gets: see sendCorner().
+    func glowOf(emission: double, texture: int) -> double {
+        if (texture == 0) { return -1.0 - emission; }
+        return emission;
+    }
+    // Between two triangles. 0 is no texture.
+    func changeTexture(texture: int) {
+        glEnd();
+        if (texture != 0) { glEnable(3553); } else { glDisable(3553); }
+        glBindTexture(3553, texture);
+        glBegin(4);
+    }
+    // `uv` is the place of the texture coordinates in imageFaces. They have no
+    // effect without a texture. SDL gives the top row of an image first, so v is
+    // counted from there. The third coordinate is for a shader: the emission, or
+    // -1 - emission without a texture.
+    func sendCorner(model: GlindaModel, uv: int, glow: double, point: pointer) {
+        let images: GlindaBuffer = model.imageFaces;
+        glTexCoord3d(images.get(uv), 1.0 - images.get(uv + 1), glow);
+        glVertex3dv(point);
+    }
+    // 0..255 becomes 0..1. Brighter colours are cut off.
+    func channel(value: double) -> double { return this.math.floor(this.math.clamp(value, 0.0, 255.0)) / 255.0; }
+
+    // In view, x is right, y up and z the distance ahead, as in GlindaRaster.
+    func useCamera() {
+        let x: double = this.camX; let y: double = this.camY; let z: double = this.camZ;
+        let forwardX: double = this.sy * this.cp; let forwardZ: double = this.cy * this.cp;
+        let upX: double = 0.0 - (this.sy * this.sp); let upZ: double = 0.0 - (this.cy * this.sp);
+        // 5889: GL_PROJECTION. Depth is 1 - 2 * near / z: there is no far limit.
+        this.setRow(0, (2.0 * this.focal) / this.width, 0.0, 0.0, 0.0);
+        this.setRow(1, 0.0, (2.0 * this.focal) / this.height, 0.0, 0.0);
+        this.setRow(2, 0.0, 0.0, 1.0, -2.0 * this.near);
+        this.setRow(3, 0.0, 0.0, 1.0, 0.0);
+        glMatrixMode(5889);
+        glLoadMatrixd(this.matrix.data);
+        // 5888: GL_MODELVIEW
+        this.setRow(0, this.cy, 0.0, 0.0 - this.sy, (z * this.sy) - (x * this.cy));
+        this.setRow(1, upX, this.cp, upZ, 0.0 - ((x * upX) + (y * this.cp) + (z * upZ)));
+        this.setRow(2, forwardX, this.sp, forwardZ, 0.0 - ((x * forwardX) + (y * this.sp) + (z * forwardZ)));
+        this.setRow(3, 0.0, 0.0, 0.0, 1.0);
+        glMatrixMode(5888);
+        glLoadMatrixd(this.matrix.data);
+    }
+    func setRow(row: int, a: double, b: double, c: double, d: double) {
+        this.matrix.set(row, a); this.matrix.set(row + 4, b);
+        this.matrix.set(row + 8, c); this.matrix.set(row + 12, d);
+    }
+}

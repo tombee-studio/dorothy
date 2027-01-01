@@ -1,16 +1,24 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
+#include <sstream>
 #include <string>
 #include <unistd.h>
 #include <vector>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 #include "../include/check.hpp"
 #include "../include/cpu.hpp"
 #include "../include/graph.hpp"
 #include "../include/lexer.hpp"
+#include "../include/lint.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
 
@@ -22,22 +30,22 @@ using std::ifstream;
 using std::ofstream;
 using std::string;
 
-int print(int sp, int *_memory) {
+int print(int sp, Cell *_memory) {
     cout << _memory[sp];
     return 0;
 }
 
-int nl(int sp, int *_memory) {
+int nl(int sp, Cell *_memory) {
     cout << endl;
     return 0;
 }
 
-int put(int sp, int *_memory) {
+int put(int sp, Cell *_memory) {
     cout << static_cast<char>(_memory[sp]);
     return 0;
 }
 
-int input(int sp, int *_memory) {
+int input(int sp, Cell *_memory) {
     cin >> _memory[sp + 1];
     return 0;
 }
@@ -145,19 +153,170 @@ static string file_stem(const string &path) {
     return path.substr(start);
 }
 
-static int compile_windows(const string &ir_file, const string &out_file) {
-    string obj_file = ir_file + ".obj";
+// Whether the program calls OpenGL: a function named like glClear that the
+// program itself does not define. Looking for "@gl" is not enough, because a
+// header declares every function it has, and Dorothy functions such as
+// glinda_key_down or the user's own glSetup have the same prefix.
+static bool calls_opengl(const string &ir) {
+    std::set<string> defined, called;
+    std::istringstream lines(ir);
+    string line;
+    while (getline(lines, line)) {
+        bool is_definition = line.rfind("define ", 0) == 0;
+        size_t call = line.rfind("  ", 0) == 0 ? line.find(" call ") : string::npos;
+        if (!is_definition && call == string::npos) continue;
+        // The first '@' is the function; those after it are arguments.
+        size_t at = line.find('@', is_definition ? 0 : call);
+        if (at == string::npos) continue;
+        string name = line.substr(at + 1, line.find('(', at) - at - 1);
+        // See add_opengl_lookup()
+        if (name == "wglGetProcAddress") return true;
+        if (name.size() > 2 && name.compare(0, 2, "gl") == 0 && name[2] >= 'A' && name[2] <= 'Z')
+            (is_definition ? defined : called).insert(name);
+    }
+    for (auto &name : called)
+        if (!defined.count(name)) return true;
+    return false;
+}
 
+// Target::NONE is the machine that runs dorothy.
+static Target actual_target(Target target) {
+    if (target != Target::NONE) return target;
+#if defined(_WIN32)
+    return Target::WIN;
+#elif defined(__APPLE__)
+    return Target::MACOS;
+#else
+    return Target::LINUX;
+#endif
+}
+
+// opengl32.dll has only the functions of OpenGL 1.1. The newer ones belong to the
+// driver, and a program has to ask for their addresses while it runs. So for
+// Windows, each OpenGL function imported by name (import glCreateShader;) becomes
+// a function that looks up the real one and passes the arguments on as they are.
+// It returns 0 if there is none. Linux and macOS link these functions directly.
+static string add_opengl_lookup(const string &ir, Target target) {
+    if (actual_target(target) != Target::WIN) return ir;
+    const string start = "declare i64 @gl", end = "(...)";
+    std::ostringstream out, functions;
+    std::istringstream lines(ir);
+    string line;
+    while (getline(lines, line)) {
+        bool imported = line.size() > start.size() + end.size() && line.rfind(start, 0) == 0 &&
+                        line.compare(line.size() - end.size(), end.size(), end) == 0 &&
+                        line[start.size()] >= 'A' && line[start.size()] <= 'Z';
+        if (!imported) {
+            out << line << "\n";
+            continue;
+        }
+        size_t at = line.find('@') + 1;
+        string name = line.substr(at, line.size() - end.size() - at);
+        functions << "@_dorothy_gl_name." << name << " = private constant [" << name.size() + 1
+                  << " x i8] c\"" << name << "\\00\"\n"
+                  << "define internal i64 @" << name << "(...) {\n"
+                  << "  %f = call ptr @_dorothy_gl_lookup(ptr @_dorothy_gl_name." << name << ")\n"
+                  << "  %missing = icmp eq ptr %f, null\n"
+                  << "  br i1 %missing, label %none, label %found\n"
+                  << "none:\n"
+                  << "  ret i64 0\n"
+                  << "found:\n"
+                  << "  %r = musttail call i64 (...) %f(...)\n"
+                  << "  ret i64 %r\n"
+                  << "}\n";
+    }
+    if (functions.str().empty()) return ir;
+    // The header of Windows may have declared them already
+    for (const char *declaration : {"declare ptr @wglGetProcAddress(ptr)", "declare ptr @GetModuleHandleA(ptr)",
+                                    "declare ptr @GetProcAddress(ptr, ptr)"})
+        if (ir.find(declaration) == string::npos) out << declaration << "\n";
+    // Some drivers say 1, 2, 3 or -1 instead of null. The functions of OpenGL 1.1
+    // are found only in opengl32.dll.
+    out << "@_dorothy_gl_library = private constant [13 x i8] c\"opengl32.dll\\00\"\n"
+        << "define internal ptr @_dorothy_gl_lookup(ptr %name) {\n"
+        << "  %f = call ptr @wglGetProcAddress(ptr %name)\n"
+        << "  %n = ptrtoint ptr %f to i64\n"
+        << "  %n1 = add i64 %n, 1\n"
+        << "  %found = icmp ugt i64 %n1, 4\n"
+        << "  br i1 %found, label %driver, label %library\n"
+        << "driver:\n"
+        << "  ret ptr %f\n"
+        << "library:\n"
+        << "  %dll = call ptr @GetModuleHandleA(ptr @_dorothy_gl_library)\n"
+        << "  %old = call ptr @GetProcAddress(ptr %dll, ptr %name)\n"
+        << "  ret ptr %old\n"
+        << "}\n"
+        << functions.str();
+    return out.str();
+}
+
+// The linker flags for OpenGL.
+static const char *opengl_libs(Target target) {
+    switch (actual_target(target)) {
+        case Target::WIN:   return " -lopengl32";
+        case Target::MACOS: return " -framework OpenGL";
+        default:            return " -lGL";
+    }
+}
+
+// A new folder in the temporary folder of the OS for the intermediate files of one
+// build. Its name is unique, so several builds can run at the same time. The
+// destructor deletes it.
+class BuildFolder {
+    string _parent, _path;
+
+ public:
+    BuildFolder() {
+#ifdef _WIN32
+        // The narrow functions, because system() passes these paths to the tools.
+        const char *parent = getenv("TEMP");
+        if (!parent || !*parent) parent = getenv("TMP");
+        _parent = parent && *parent ? parent : ".";
+        string prefix = _parent + "/dorothy_" + std::to_string(getpid()) + "_";
+        for (int i = 0; _path.empty(); i++) {
+            string path = prefix + std::to_string(i);
+            if (_mkdir(path.c_str()) == 0) _path = path;
+            else if (errno != EEXIST) break;
+        }
+#else
+        const char *parent = getenv("TMPDIR");
+        _parent = parent && *parent ? parent : "/tmp";
+        string path = _parent + "/dorothy_XXXXXX";
+        if (mkdtemp(&path[0])) _path = path;
+#endif
+    }
+    BuildFolder(const BuildFolder &) = delete;
+    BuildFolder &operator=(const BuildFolder &) = delete;
+    ~BuildFolder() {
+        if (_path.empty()) return;
+        remove(ir_file().c_str());
+        remove(obj_file().c_str());
+        rmdir(_path.c_str());
+    }
+
+    const string &parent() const { return _parent; }
+    string ir_file() const { return _path + "/program.ll"; }
+    string obj_file() const { return _path + "/program.obj"; }
+
+    // Returns false if the folder or the file could not be written.
+    bool write_ir(const string &ir) const {
+        if (_path.empty()) return false;
+        ofstream file(ir_file());
+        file << ir;
+        file.close();
+        return !file.fail();
+    }
+};
+
+static int compile_windows(const string &ir_file, const string &obj_file,
+                           const string &out_file) {
     // Step 1: IR -> COFF object via llc
     string llc_cmd = find_llc() +
                      " --mtriple=x86_64-w64-mingw32" +
                      " -filetype=obj" +
-                     " -o " + obj_file +
-                     " " + ir_file;
-    if (system(llc_cmd.c_str()) != 0) {
-        remove(obj_file.c_str());
-        return 1;
-    }
+                     " -o \"" + obj_file +
+                     "\" \"" + ir_file + "\"";
+    if (system(llc_cmd.c_str()) != 0) return 1;
 
     string extra_libs = "";
     ifstream ifs(ir_file);
@@ -167,15 +326,14 @@ static int compile_windows(const string &ir_file, const string &out_file) {
         extra_libs = " -lmingw32 -lSDL2main -lSDL2";
     }
     if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (calls_opengl(content)) extra_libs += opengl_libs(Target::WIN);
 
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
     string gcc_cmd = find_mingw_gcc() +
-                     " -o " + out_file +
-                     " " + obj_file +
+                     " -o \"" + out_file +
+                     "\" \"" + obj_file + "\"" +
                      extra_libs;
-    int ret = system(gcc_cmd.c_str());
-    remove(obj_file.c_str());
-    return ret == 0 ? 0 : 1;
+    return system(gcc_cmd.c_str()) == 0 ? 0 : 1;
 }
 
 static int compile_unix(const string &ir_file, const string &out_file,
@@ -200,6 +358,12 @@ static int compile_unix(const string &ir_file, const string &out_file,
         }
     }
     if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (calls_opengl(content)) extra_libs += opengl_libs(target);
+    // `%` of real numbers becomes a call of fmod. Windows has it in the C library.
+#ifdef _WIN32
+    if (target != Target::NONE)
+#endif
+    extra_libs += " -lm";
 
     string cmd = find_llvm_clang() +
                  (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +
@@ -214,7 +378,10 @@ static const char kUsage[] =
     R"(Usage:
   dorothy [options] <file>                  Run <file> on the built-in VM
   dorothy check [--json] <file>             Report problems and run each example
+  dorothy lint [--json] <file>              Report code that breaks the style rules
   dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart
+  dorothy graph --flow <name> <file>        Print a flow as a Mermaid state diagram
+  dorothy graph --relation <name> <file>    Print a relation as a Mermaid ER diagram
 
 Options:
   -h, --help             Show this help
@@ -223,12 +390,14 @@ Options:
   -t, --target <target>  Build an executable for win, linux or macos
   --no-contracts         Leave out the contract checks made at run time
 
-Options for check:
+Options for check and lint:
   --json                 Print one JSON object per line
 
 Options for graph:
   --focus <name>         Show only this type or function and its direct
                          neighbors; repeat it for more
+  --flow <name>          Draw this 'spec flow' instead of the types and functions
+  --relation <name>      Draw this 'spec relation' instead
 )";
 
 static bool is_help(const string &arg) { return arg == "--help" || arg == "-h"; }
@@ -281,15 +450,64 @@ static int graph_command(int argc, char **argv) {
         } else if (arg == "--focus") {
             if (i + 1 >= argc) return usage_error("--focus requires the name of a type or function");
             options.focus.insert(argv[++i]);
+        } else if (arg == "--flow") {
+            if (i + 1 >= argc) return usage_error("--flow requires the name of a flow");
+            if (!options.flow.empty()) return usage_error("--flow can only be used once");
+            options.flow = argv[++i];
+        } else if (arg == "--relation") {
+            if (i + 1 >= argc) return usage_error("--relation requires the name of a relation");
+            if (!options.relation.empty()) return usage_error("--relation can only be used once");
+            options.relation = argv[++i];
         } else if (!take_input_file(argv[i], "graph", input_file)) {
             return 1;
         }
     }
     if (input_file == nullptr) return usage_error("graph requires a file");
+    if (!options.flow.empty() && !options.focus.empty()) return usage_error("--flow and --focus cannot be used together");
+    if (!options.relation.empty() && !(options.flow.empty() && options.focus.empty()))
+        return usage_error("--relation cannot be used together with --flow or --focus");
     return run_graph(input_file, options, cout, cerr);
 }
 
+static int lint_command(int argc, char **argv) {
+    LintOptions options;
+    const char *input_file = nullptr;
+    for (int i = 2; i < argc; i++) {
+        string arg(argv[i]);
+        if (is_help(arg)) {
+            return show_help();
+        } else if (is_version(arg)) {
+            return show_version();
+        } else if (arg == "--json") {
+            options.json = true;
+        } else if (!take_input_file(argv[i], "lint", input_file)) {
+            return 1;
+        }
+    }
+    if (input_file == nullptr) return usage_error("lint requires a file");
+    return run_lint(input_file, options, cout, cerr);
+}
+
+static void emit_program(LLVMGenCtx &ctx, const vector<Function *> &program) {
+    for (auto func : program) {
+        if (!func->isImport())
+            ctx.defined_funcs.insert(func->getName());
+    }
+    for (auto func : program) {
+        func->llvm_pre_register(ctx);
+    }
+    for (auto func : program) {
+        func->llvm_emit(ctx);
+    }
+}
+
+static int compile_error(const std::exception &e) {
+    cerr << "error: " << e.what() << endl;
+    return 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && string(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
     bool emit_llvm = false;
     Target target = Target::NONE;
@@ -327,7 +545,13 @@ int main(int argc, char **argv) {
 
     if (input_file == nullptr) return usage_error(check ? "check requires a file" : "no input file");
     if (check) {
-        options.build = [](const string &ir, const string &exe) { return compile_unix(ir, exe, Target::NONE) == 0; };
+        options.build = [](const string &ir_file, const string &exe) {
+            ifstream file(ir_file);
+            string ir((std::istreambuf_iterator<char>(file)), (std::istreambuf_iterator<char>()));
+            file.close();
+            ofstream(ir_file) << add_opengl_lookup(ir, Target::NONE);
+            return compile_unix(ir_file, exe, Target::NONE) == 0;
+        };
         return run_check(input_file, options, cout, cerr);
     }
 
@@ -338,33 +562,31 @@ int main(int argc, char **argv) {
         program = parser.parse_file(input_file);
         for (auto &warning : parser.getWarnings()) cerr << warning << endl;
     } catch (const std::exception &e) {
-        cerr << "error: " << e.what() << endl;
-        return 1;
+        return compile_error(e);
     }
 
     if (target != Target::NONE) {
-        string tmp_file = string("/tmp/dorothy_") + file_stem(input_file) + ".ll";
-        {
-            ofstream tmp(tmp_file);
-            tmp << "target triple = \"" << get_triple(target) << "\"\n\n";
-            LLVMGenCtx ctx(tmp, get_triple(target));
-            for (auto func : program) {
-                if (!func->isImport())
-                    ctx.defined_funcs.insert(func->getName());
-            }
-            for (auto func : program) {
-                func->llvm_pre_register(ctx);
-            }
-            for (auto func : program) {
-                func->llvm_emit(ctx);
-            }
+        // Generated before the folder is made, so an error here leaves no files.
+        std::ostringstream ir;
+        try {
+            ir << "target triple = \"" << get_triple(target) << "\"\n\n";
+            LLVMGenCtx ctx(ir, get_triple(target));
+            emit_program(ctx, program);
+        } catch (const std::exception &e) {
+            return compile_error(e);
+        }
+
+        BuildFolder folder;
+        if (!folder.write_ir(add_opengl_lookup(ir.str(), target))) {
+            cerr << "error: cannot write the intermediate file to the temporary folder '"
+                 << folder.parent() << "'" << endl;
+            return 1;
         }
 
         string out_file = file_stem(input_file) + get_exe_ext(target);
         int ret = (target == Target::WIN)
-                  ? compile_windows(tmp_file, out_file)
-                  : compile_unix(tmp_file, out_file, target);
-        remove(tmp_file.c_str());
+                  ? compile_windows(folder.ir_file(), folder.obj_file(), out_file)
+                  : compile_unix(folder.ir_file(), out_file, target);
         if (ret == 0) {
             cout << "output: " << out_file << endl;
         }
@@ -372,25 +594,26 @@ int main(int argc, char **argv) {
     }
 
     if (emit_llvm) {
-        LLVMGenCtx ctx(cout);
-        for (auto func : program) {
-            if (!func->isImport())
-                ctx.defined_funcs.insert(func->getName());
+        std::ostringstream ir; // so that an error leaves no partial output
+        try {
+            LLVMGenCtx ctx(ir);
+            emit_program(ctx, program);
+        } catch (const std::exception &e) {
+            return compile_error(e);
         }
-        for (auto func : program) {
-            func->llvm_pre_register(ctx);
-        }
-        for (auto func : program) {
-            func->llvm_emit(ctx);
-        }
+        cout << add_opengl_lookup(ir.str(), Target::NONE);
         return 0;
     }
 
     map<string, int> vars;
     map<string, int> functions;
     std::vector<Code> codes;
-    for (auto function : program) {
-        function->compile(codes, vars, functions, 4);
+    try {
+        for (auto function : program) {
+            function->compile(codes, vars, functions, 4);
+        }
+    } catch (const std::exception &e) {
+        return compile_error(e);
     }
     codes.insert(codes.begin(),
                  Code::makeCode(Code::CALL, functions["main"], 0));

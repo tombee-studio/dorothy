@@ -8,6 +8,7 @@ string type_text(const TypeInfo &t) {
     if (t.is_array()) name = "Array<" + type_text(t.get_element_type()) + ">";
     else if (is_trait_name(t.type_name)) name = "any " + t.type_name;
     else if (!t.type_name.empty()) name = t.type_name;
+    else if (!t.flow.empty()) name = t.flow;
     else switch (t.base_type) {
         case VarType::CHAR: name = "char"; break;
         case VarType::INT: name = "int"; break;
@@ -106,11 +107,38 @@ static bool exposes_method(const SpecList &list, const MethodInfo *method) {
     return false;
 }
 
+// The file of "file:line:column", or "".
+static string file_of(const string &location) {
+    size_t end = location.rfind(':');
+    if (end != string::npos && end > 0) end = location.rfind(':', end - 1);
+    return end == string::npos ? "" : location.substr(0, end);
+}
+
+// ===== Settings =====
+
+StereotypeRule stereotype_rule(const Settings &settings) {
+    StereotypeRule rule;
+    const string path = "architecture.requireStereotype";
+    auto architecture = settings.root.get("architecture", JsonValue::OBJECT, "architecture");
+    if (!architecture) return rule;
+    architecture->allow_only({"requireStereotype"}, "architecture");
+    auto required = architecture->get("requireStereotype", JsonValue::OBJECT, path);
+    if (!required) return rule;
+    required->allow_only({"class", "struct"}, path);
+    auto read = [&](const string &kind) {
+        auto value = required->get(kind, JsonValue::BOOLEAN, path + "." + kind);
+        return value && value->boolean ? value->location : "";
+    };
+    rule.for_class = read("class");
+    rule.for_struct = read("struct");
+    return rule;
+}
+
 // ===== SpecChecker =====
 
 SpecChecker::SpecChecker(const vector<SpecDef> &specs, const vector<Function *> &program,
-                         vector<Diagnostic> &warnings)
-    : _specs(specs), _warnings(warnings) {
+                         vector<Diagnostic> &warnings, SettingsFinder &settings)
+    : _specs(specs), _warnings(warnings), _settings(settings) {
     for (auto function : program) {
         if (dynamic_cast<ImportCHeader *>(function)) _has_c_header = true;
         else if (function->getReceiverStruct().empty()) _functions[function->getName()] = function;
@@ -164,7 +192,6 @@ vector<const SpecDef *> SpecChecker::constraints(const string &type, const strin
     return result;
 }
 
-// The file of "file:line:column", or "".
 void SpecChecker::check_declarations(bool require_spec) {
     for (auto &spec : _specs) {
         _target = spec.name;
@@ -198,16 +225,41 @@ void SpecChecker::check_declarations(bool require_spec) {
     finish();
 }
 
+// The type has a stereotype if it needs one, and its spec is one that the
+// stereotype allows. This does not depend on the implementation.
+void SpecChecker::check_role(const SpecDef &spec) {
+    const string kind = spec.is_struct ? "struct" : "class", &name = spec.stereotype.name;
+    if (name.empty()) {
+        auto settings = _settings.find(file_of(spec.location));
+        if (!settings) return;
+        auto rule = stereotype_rule(*settings);
+        const string &required = spec.is_struct ? rule.for_struct : rule.for_class;
+        if (required.empty()) return;
+        error(spec.location, "stereotype.required", kind + " " + spec.name + " requires a stereotype\n  required by " +
+              settings->file + " (architecture.requireStereotype." + kind + ")");
+        _errors.back().related.push_back(required);
+        return;
+    }
+    auto stereotype = stereotype_of(spec.name);
+    if (!stereotype) return error(spec.stereotype.location, "stereotype.unknown", "'" + name + "' is not a stereotype");
+    if (!stereotype->only_kind.empty() && stereotype->only_kind != kind)
+        error(spec.stereotype.location, "stereotype.kind", kind + " " + spec.name + " cannot have stereotype " + name +
+              ", which is for a " + stereotype->only_kind + " at " + stereotype->location);
+    if (stereotype->no_fields)
+        for (auto &field : spec.fields)
+            error(field.location, "stereotype.property", spec.name + " cannot have the property '" + field.name +
+                  "'; stereotype " + name + " has 'var none' at " + stereotype->location);
+}
+
 void SpecChecker::check_type(const SpecDef &spec) {
     const string &type = spec.name;
-    if (!spec.stereotype.name.empty() && !_stereotypes.count(spec.stereotype.name))
-        error(spec.stereotype.location, "stereotype.unknown", "'" + spec.stereotype.name + "' is not a stereotype");
+    check_role(spec);
     const char *keyword = spec.is_struct ? "struct" : "class";
     if (!is_defined(type)) return unimplemented(spec.location, string(keyword) + " " + type);
     const char *actual = is_struct(type) ? "struct" : is_class(type) ? "class" : "trait";
     if (string(actual) != keyword)
         return error(spec.location, "spec.kind", "'" + type + "' is a " + actual + "; write 'spec " + actual + " " + type + "'");
-    check_fields(spec);
+    check_fields(spec, type);
     if (spec.constructor.signature) {
         auto declared = spec.constructor.signature;
         auto constructor = is_struct(type) ? g_struct_defs.at(type).constructor : g_class_defs.at(type).constructor;
@@ -230,25 +282,47 @@ void SpecChecker::check_type(const SpecDef &spec) {
                   signature_text(actual) + "' at " + actual->location);
     }
     check_exposed(spec, type);
-    if (auto stereotype = stereotype_of(type)) check_exposed(*stereotype, type);
+    if (auto stereotype = stereotype_of(type)) {
+        check_fields(*stereotype, type);
+        check_stereotype_methods(*stereotype, type);
+        check_exposed(*stereotype, type);
+    }
 }
 
 static string field_text(const string &name, const TypeInfo &type, bool is_weak) {
     return (is_weak ? "weak var " : "var ") + name + ": " + type_text(type);
 }
 
-// The type has every property of the spec. It can have more.
-void SpecChecker::check_fields(const SpecDef &spec) {
-    for (auto &field : spec.fields) {
+// The type has every property of its spec or stereotype. It can have more.
+void SpecChecker::check_fields(const SpecDef &constraint, const string &type) {
+    bool by_role = constraint.kind == SpecDef::STEREOTYPE;
+    for (auto &field : constraint.fields) {
         string text = field_text(field.name, field.type, field.is_weak);
-        auto actual = find_field(spec.name, field.name);
+        auto actual = find_field(type, field.name);
+        const string &location = by_role ? _types.at(type)->location : field.location;
         if (!actual) {
-            unimplemented(field.location, spec.name + ": " + text);
+            unimplemented(location, type + ": " + text + (by_role ? " (stereotype " + constraint.name + ")" : ""));
             continue;
         }
         string actual_text = field_text(actual->name, actual->type_info, actual->is_weak);
         if (text != actual_text)
-            error(field.location, "spec.signature", "'" + text + "' differs from '" + actual_text + "' of " + spec.name);
+            error(location, "spec.signature", "'" + text + "'" +
+                  (by_role ? " of stereotype " + constraint.name + " at " + field.location : "") +
+                  " differs from '" + actual_text + "' of " + type);
+    }
+}
+
+// The type has every method of its stereotype. The method of a trait counts.
+void SpecChecker::check_stereotype_methods(const SpecDef &stereotype, const string &type) {
+    const string &location = _types.at(type)->location;
+    for (auto &method : stereotype.methods) {
+        string text = signature_text(method.signature);
+        auto actual = find_method(type, method.signature->name);
+        if (!actual)
+            unimplemented(location, type + ": " + text + " (stereotype " + stereotype.name + ")");
+        else if (!same_signature(method.signature, actual))
+            error(location, "spec.signature", "'" + text + "' of stereotype " + stereotype.name + " at " +
+                  method.signature->location + " differs from '" + signature_text(actual) + "' at " + actual->location);
     }
 }
 
@@ -390,6 +464,7 @@ void SpecChecker::check_code(const CodeRecord &record, const map<string, std::se
         if (fact.kind == CodeFact::WRITE_FIELD || fact.kind == CodeFact::FIELD_CALL) check_invariant_write(fact, invariants);
         if (fact.kind == CodeFact::WRITE_FIELD) check_write(fact);
         else if (fact.kind < CodeFact::WRITE_FIELD) check_uses(fact);
+        check_used(fact);
         if (fact.kind == CodeFact::CALL_METHOD) check_call(fact);
         if (fact.kind == CodeFact::ACCESS_FIELD) check_access(fact);
     }
@@ -420,6 +495,13 @@ void SpecChecker::check_names(const SpecDef &spec, const std::set<CodeFact> &fac
         for (auto &item : spec.exposes.names)
             if (item.is_impl && !is_trait_name(item.name))
                 error(item.location, "constraint.unknown", "'" + item.name + "' is not a trait");
+    for (auto &item : spec.used_by.names) {
+        const string &name = item.name; // `main` is not in every program that has the stereotype
+        auto function = _functions.find(name);
+        if (_stereotypes.count(name) || is_struct(name) || is_class(name) || name == "main" ||
+            (function != _functions.end() && !function->second->isImport())) continue;
+        error(item.location, "constraint.unknown", "'" + name + "' is not a class, struct, function or stereotype");
+    }
     check_written_fields(spec, spec.writes);
     for (auto &method : spec.methods) check_written_fields(spec, method.writes);
 }
@@ -447,6 +529,19 @@ void SpecChecker::check_uses(const CodeFact &fact) {
         error(fact.location, "uses.violation", unit_text(fact) + " uses '" + name +
               "', which is not in 'uses only' at " + constraint->location);
     }
+}
+
+// Only what `used only by` lists uses a type with that stereotype.
+void SpecChecker::check_used(const CodeFact &fact) {
+    if (fact.type.empty() || fact.type == fact.unit_type) return;
+    auto stereotype = stereotype_of(fact.type);
+    if (!stereotype || !stereotype->used_by.present) return;
+    const string &user = fact.unit_type.empty() ? fact.unit : fact.unit_type;
+    if (user.compare(0, 9, "example \"") == 0) return; // a test
+    auto role = fact.unit_type.empty() ? nullptr : stereotype_of(user);
+    if (contains(stereotype->used_by, "", user) || (role && contains(stereotype->used_by, "", role->name))) return;
+    error(fact.location, "used.violation", unit_text(fact) + " uses '" + fact.type + "', but is not in 'used only by' of stereotype " +
+          stereotype->name + " at " + stereotype->location);
 }
 
 void SpecChecker::check_write(const CodeFact &fact) {
@@ -494,7 +589,8 @@ void SpecChecker::check_access(const CodeFact &fact) {
     if (fact.type == fact.unit_type) return;
     auto spec = _types.find(fact.type);
     if (spec == _types.end()) return;
-    for (auto &field : spec->second->fields) if (field.name == fact.name) return;
+    for (auto constraint : constraints(fact.type, "")) // what a stereotype requires is a part of the spec
+        for (auto &field : constraint->fields) if (field.name == fact.name) return;
     error(fact.location, "property.access", unit_text(fact) + " refers to " + fact.type + "." + fact.name +
           ", which is not in the spec of " + fact.type + " at " + spec->second->location);
 }

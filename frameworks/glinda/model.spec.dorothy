@@ -42,6 +42,7 @@ spec class GlindaMaterial {
     var g: double;
     var b: double;
     var emission: double;
+    var image: string;
 
     uses only none;
     exposes only none;
@@ -49,16 +50,20 @@ spec class GlindaMaterial {
     constructor(name: string) { ensures this.flat == 0; }
 }
 
-// The only part that reads model files.
+// The only part that reads model files. Gives the paths of images, but leaves
+// reading them to the renderer.
 spec class GlindaModel {
     var math: GlindaMath;
     var faces: GlindaBuffer;
+    var images: Array<string>;
+    var imageFaces: GlindaBuffer;
     var points: GlindaBuffer;
     var materials: Array<GlindaMaterial>;
     var groupNames: Array<string>;
     var groupStarts: Array<int>;
     var flipZ: int;
     var tones: Array<double>;
+    var version: int;
 
     uses only {
         GlindaBuffer
@@ -69,12 +74,17 @@ spec class GlindaModel {
         fclose
         fgets
         fopen
+        memset
         printf
         sscanf
+        strchr
         strcmp
+        strcpy
+        strcspn
         strlen
         strncmp
         strrchr
+        strspn
         strtok
     }
     writes {
@@ -82,6 +92,7 @@ spec class GlindaModel {
         GlindaMaterial.emission
         GlindaMaterial.flat
         GlindaMaterial.g
+        GlindaMaterial.image
         GlindaMaterial.r
     }
     exposes only {
@@ -96,6 +107,8 @@ spec class GlindaModel {
         ensures this.flipZ == on;
     }
     func count() -> int { writes none; }
+    // Replaces the model: nothing of an earlier load() is left, even if this one
+    // fails. To show several files, use one GlindaModel for each.
     func load(directory: string, name: string) -> int { ensures result == 0 || result == 1; }
 
     example "a file that does not exist is reported" {

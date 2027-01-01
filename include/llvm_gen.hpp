@@ -22,6 +22,14 @@ struct CImportedFunc {
     bool is_variadic;
 };
 
+// C functions that the generated code declares itself, so that a program can
+// call them without importing their header.
+bool is_runtime_c_function(const std::string &name);
+
+// Whether a C function that the header declares returns a real number. Reads the
+// header with clang, once; false when clang or the header is missing.
+bool c_function_returns_real(const std::string &header_path, const std::string &name);
+
 struct LLVMGenCtx {
     std::ostream& out;
     // Output target, whose ABI C headers are read for. Empty: the default
@@ -45,7 +53,8 @@ struct LLVMGenCtx {
     std::set<std::string> func_return_class;               // func -> returns class
     std::vector<std::string> sret_field_ptrs;  // ptr regs for sret params
     std::string current_ret_struct;            // struct name if current func returns struct
-    VarType current_method_ret_type = VarType::LONG; // canonical class method return ABI
+    std::vector<std::string> struct_result;    // where the next method call writes the struct it returns
+    VarType current_method_ret_type = VarType::LONG; // declared type; `main` has LONG
     std::set<std::string> func_return_pointer;
     std::set<std::string> func_return_float;   // free functions returning float/double
     std::set<std::string> func_return_string;  // Dorothy functions returning string (+1)
@@ -58,6 +67,8 @@ struct LLVMGenCtx {
     std::map<std::string, CImportedFunc> c_imported_funcs;
     // Array variable name -> raw alloca ptr register (for provenance-safe pointer passing)
     std::map<std::string, std::string> array_data_ptrs;
+    // Fixed array variable name -> number of elements
+    std::map<std::string, int> array_lengths;
     // Array variable name -> declared element type
     std::map<std::string, VarType> array_elem_types;
     // Class support
@@ -74,6 +85,7 @@ struct LLVMGenCtx {
     // Dynamic Array support
     std::map<std::string, TypeInfo> array_var_typeinfo;
     bool array_runtime_emitted = false;
+    std::map<std::string, bool> struct_boxes;  // structs stored in arrays -> box code emitted
     bool null_check_emitted = false;
 
     std::map<std::string, TypeInfo> func_return_array;  // Dorothy functions returning Array (+1)

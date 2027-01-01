@@ -1,6 +1,6 @@
 # spec 仕様書
 
-- 状態: 草案。8つの構文、JSON 診断（8章）、`dorothy check`（9章）を実装済み
+- 状態: 草案。10の構文、プロジェクト設定による `stereotype` の必須化（5.5）、JSON 診断（8章）、`dorothy check`（9章）を実装済み
 - 対象: Dorothy 言語コア
 - 前提: [class・impl・trait 仕様書](class-impl-trait.md)
 
@@ -10,7 +10,7 @@
 
 人が `trait` と `spec` を承認し、AI または人が `class`、`struct`、`impl`、関数を書く、という分担を想定する。型のプロパティのうち、外部から参照されうるものだけを `spec` に書き、残りは実装に任せる。
 
-### 1.1 8つの構文
+### 1.1 10の構文
 
 | 構文 | 役割 | 検査 |
 |---|---|---|
@@ -22,6 +22,8 @@
 | `exposes only` | 外部に公開するメソッドと trait | 静的 |
 | `stereotype` | 静的な制約に名前を付けて再利用する | 静的 |
 | `example` | 具体例で動作を確かめる | テスト実行 |
+| `spec flow` | 業務フローの状態と、許可する遷移を定める。[spec flow 仕様書](spec-flow.md)を参照 | 静的 |
+| `spec relation` | 型の間の多重度と、重複しないプロパティを定める。[spec relation 仕様書](spec-relation.md)を参照 | 静的 |
 
 設計の説明や責務はコメントに書く。検査できないものは構文にしない。
 
@@ -99,7 +101,9 @@ impl Account {
 
 ```ebnf
 TopLevel       = ... | SpecType | SpecTrait | SpecImpl | SpecFunc
-               | Stereotype | Example ;
+               | Stereotype | Example
+               | SpecFlow       (* spec-flow.md *)
+               | SpecRelation ; (* spec-relation.md *)
 
 SpecType       = "spec" ( "class" | "struct" ) ID [ "as" ID ] "{" { TypeItem } "}" ;
 TypeItem       = Property | Uses | Writes | Exposes | Invariant
@@ -117,7 +121,9 @@ ImplItem       = Signature "{" { Ensures | Writes } "}" ;
 SpecFunc       = "spec" Signature
                  ( ";" | "{" { Requires | Ensures | Uses | Writes } "}" ) ;
 
-Stereotype     = "stereotype" ID "{" { Uses | Writes | Exposes } "}" ;
+Stereotype     = "stereotype" ID [ "for" ( "class" | "struct" ) ] "{" { RoleItem } "}" ;
+RoleItem       = Property | "var" "none" ";" | Signature ";"
+               | Uses | UsedBy | Writes | Exposes ;
 Example        = "example" STRING "{" { Statement | Expect } "}" ;
 
 Requires       = "requires" Expression ";" ;
@@ -126,15 +132,16 @@ Invariant      = "invariant" Expression ";" ;
 Expect         = "expect" Expression ";" ;
 
 Uses           = "uses" "only" ( "none" ";" | ID ";" | "{" ID { NEWLINE ID } "}" ) ;
+UsedBy         = "used" "only" "by" ( ID ";" | "{" ID { NEWLINE ID } "}" ) ;
 Writes         = "writes" ( "none" ";" | FieldRef ";" | "{" FieldRef { NEWLINE FieldRef } "}" ) ;
 FieldRef       = ( "this" | ID ) "." ID ;
 Exposes        = "exposes" "only" ( "none" ";" | Exposed ";" | "{" Exposed { NEWLINE Exposed } "}" ) ;
 Exposed        = ID | "impl" ID ;
 ```
 
-`requires`、`ensures`、`invariant`、`expect` は何度でも書け、すべてを満たさなければならない。`uses only`、`writes`、`exposes only` は、1つのブロックに1つだけ書ける。
+`requires`、`ensures`、`invariant`、`expect` は何度でも書け、すべてを満たさなければならない。`uses only`、`used only by`、`writes`、`exposes only` は、1つのブロックに1つだけ書ける。
 
-`uses only`、`writes`、`exposes only` に複数の名前を書くときは、波かっこの中に1行に1つずつ書く。`,` や `;` で区切ることはできない。空のブロックは書けず、何も許可しない場合は `none` を使う。
+`uses only`、`used only by`、`writes`、`exposes only` に複数の名前を書くときは、波かっこの中に1行に1つずつ書く。`,` や `;` で区切ることはできない。空のブロックは書けず、何も許可しない場合は `none` を使う。`used only by` に `none` は使えない。
 
 ```dorothy
 writes {
@@ -175,6 +182,7 @@ writes {
 - `;` で終えると、シグネチャだけを定める。
 - trait のデフォルト実装は、それを使う型の `impl` の一部とみなして検査する。
 - すべての `class`、`struct`、関数に `spec` が必要である。`main`、`trait`、C 関数は除く。なければ `spec.required` のエラーとし、通常のビルドでも `dorothy check` でも検査する。
+- 型の `spec` に `as` を必須とするかは、プロジェクトの設定で決める（5.5）。既定では任意である。
 
 ### 3.4 プロパティ
 
@@ -187,6 +195,7 @@ writes {
 - 型の外には、ほかの型、関数、`main`、`example` と、ほかの型や関数の契約を含む。`T` 自身の契約では、`spec` にないプロパティも使える。
 - 同じ型の別の実体のプロパティは、参照できる。
 - 値についての条件は、`ensures` か `invariant` に書く。
+- `stereotype` に書いたプロパティは、それを付けた型の `spec` にも書いたものとして扱う（5.4）。
 
 ```dorothy
 spec class Player {
@@ -238,7 +247,7 @@ spec class Player {
 - コンストラクタでは、`result` と `old` は使えない。
 - 違反の責任は**実装側**にある。
 
-結果によって条件を変えるには、`||` を使うか、2章の例のように比較の結果を式に使う。
+条件によって結果を変えるには、含意 `==>`（4.9）を使う。2章の例のように、比較の結果を式に使ってもよい。
 
 ### 4.4 invariant
 
@@ -290,16 +299,46 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 **判定できないもの**
 
 - C 関数の結果、ポインタ、配列の要素、`weak` のフィールド、文字列の連結
+- 関数のどこかで `&` を使ってアドレスを取ったローカル変数と引数。ポインタを通した書き込みは追わないので、代入や比較の直後でも値は分からないとみなす。一度ほかの変数に写せば、写した値は変わらないものとして扱う。条項の中の引数は、呼び出し時の値なので影響を受けない
 - 浮動小数点数の計算と比較
 - 定数でない値どうしの掛け算、正の定数以外での割り算
-- ループの結果のうち、変数が一方向に変わることと `i <= n` のような範囲、2つの変数の差が変わらないこと以外
+- ループの結果のうち、次の「ループ」で推論できること以外
 - 契約に書かれていない、副作用のある関数の結果
 - `as` で型が違った場合の `null`
 - 経路が多すぎるか、調べる手間が上限を超える関数
 
+**ループ**
+
+ループの条件を調べる時点でいつも成り立つこと（不変条件）は、コンパイラが推論する。手で書く構文はない。推論できるのは、整数のローカル変数と引数についての次の形である。
+
+- 変数が一方向に変わること、負にならないこと、2つの変数の差が一方向に変わること
+- `i < n` の間だけ繰り返すループでの `i <= n` のような範囲
+- 変数どうしの一次の関係。例えば `s == 2 * i + c`
+
+```dorothy
+// requires n >= 0; ensures result == 2 * n;
+func dbl(n: int) -> int {
+    var s: int = 0;
+    var i: int = 0;
+    while (i < n) { i = i + 1; s = s + 2; } // いつも s == 2 * i
+    return s;                               // i == n なので、成り立つ
+}
+```
+
+- 推論した不変条件は、ループに入る時点で成り立つことと、成り立つ状態から1回繰り返した後も成り立つことを確かめてから使う。`if` で分かれる場合は、すべての経路で確かめる。
+- 途中の `return` では、不変条件と、そこに着くまでの条件を使って `ensures` を調べる。
+- 入れ子の内側のループも同じ方法で扱う。内側の繰り返しの回数が定数なら、外側のループの関係も推論できる。回数が変数なら、結果は掛け算になるので推論できない。
+- ループの後で変数の値が1つに決まり、条項に反すれば、エラーにする。途中に `return` があるなど、その値で終わるとは限らない場合は警告にする。
+- 関係が繰り返しごとに変わるもの（`s = s + i`）、フィールド、配列の要素、`&` でポインタに渡した変数は推論できない。変数が12個を超えるループでは、一次の関係を推論しない。
+- ループが原因で判定できない場合は、そのループの位置を警告に示す。
+
+```text
+total.spec.dorothy:3:5: warning[contract.unproved]: 'result == 2 * n' in total will be checked when the program runs, because the loop at total.dorothy:4:5 changes 's'
+```
+
 分からない値でも、`if` で確かめた後は分かったことを使う。`let n: int = atoi(s); if (n > 0) a.withdraw(n);` は、コンパイル時に成り立つと分かる。
 
-**桁あふれ**: 整数は、桁あふれしないものとして検証する。桁あふれの可能性がある計算を経た条項は、成り立つと分かっても、警告なしに実行時の検査を残す。
+**桁あふれ**: まず、整数は桁あふれしないものとして検証する。その前提がないと成り立つと言えない条項は、警告を出し、実行時の検査を残す（4.13）。
 
 ### 4.7 実行時の検査の順序
 
@@ -322,6 +361,267 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 ### 4.8 実行時検査の無効化
 
 `--no-contracts` を付けると、契約の実行時検査を生成しない。条件式は純粋なので、違反のないプログラムの結果は変わらない。コンパイル時の検証は、このオプションに関係なく行う。
+
+### 4.9 含意
+
+`A ==> B` は「A のときは B」を表し、`!A || B` と同じ意味である。
+
+```dorothy
+spec func discount(total: int, member: int) -> int {
+    requires total >= 0;
+    ensures member != 0 && total >= 10000 ==> result == 20;
+    ensures member != 0 && total <  10000 ==> result == 10;
+    ensures member == 0                   ==> result == 0;
+}
+```
+
+- 値は0か1である。A が0なら B は評価せず、値は1になる。
+- **優先順位**は `||` より低く、代入の `=` より高い。上の例にかっこは要らない。
+- **右結合**である。`A ==> B ==> C` は `A ==> (B ==> C)` で、`A && B ==> C` と同じ意味になる。
+- `||` や `&&` と同じく、式を書ける場所ならどこでも使える。契約と実装で、使える演算子を変えないためである。
+- A で null でないと分かった値は、B でそのまま使える。`ensures p != null ==> result == p.hp;` と書ける。ただし `old(p.hp)` は、条件に関係なく呼び出しの前に評価するので、この書き方では使えない。
+
+### 4.10 場合分けの検査
+
+`ensures` が矛盾していないか、場合分けに漏れがないかを、`spec` だけで検査する。実装は要らず、未実装があっても、その一覧と一緒に報告する。
+
+| 結果 | 条件 | 報告 |
+|---|---|---|
+| 漏れ | どの条件にも当てはまらない入力が見つかった | `contract.incomplete`（警告） |
+| 矛盾 | どんな結果を返しても `ensures` を満たせない入力が見つかった | `contract.conflict`（エラー） |
+| 証明不能 | 漏れや矛盾がないことも、あることも示せない | `contract.undecided`（警告） |
+
+漏れと矛盾は、入力の値を1組示して報告する。
+
+```text
+shop.spec.dorothy:3:5: warning[contract.incomplete]: the cases of discount do not decide 'result' when total = 10000, member = -1
+shop.spec.dorothy:9:5: error[contract.conflict]: 'n >= 0 ==> result == 1' and 'n <= 0 ==> result == 2' of sign cannot hold together when n = 0
+```
+
+入力は、`requires` と `invariant` を満たすものだけを考える。
+
+**漏れを調べる場合**
+
+次のときだけ、場合分けとみなして調べる。
+
+- 同じ対象（`result` か `this.status` のようなプロパティ）を `==` で決める含意が2つ以上あり、決める値が2通り以上ある。
+- その対象を、条件なしの `ensures` が `==` で決めていない。
+
+一部の条件だけを書く契約も正しい。含意が1つだけの契約や、`a == 0 ==> result == 0` と `b == 0 ==> result == 0` のように同じ結果を並べた契約は、場合分けではなく個別の性質を述べていることが多いので、調べない。条件ごとに違う値を決めていれば、全体で1つの対応表を書いているとみなせる。この区別は式から読み取れるので、まとまりを示す構文は設けない。
+
+それでも、残りをわざと決めていないことがある。そのため漏れはエラーにせず、警告にとどめる。決めないことを示すには、残りの条件を書く。右辺が常に成り立つので、何も求めない。
+
+```dorothy
+ensures n > 0  ==> result == 1;
+ensures n < 0  ==> result == 2;
+ensures n == 0 ==> 1;              // 0 のときの結果は決めない
+```
+
+漏れを調べるとき、当てはまる条件として数えるのは、その対象に触れる含意と、右辺が結果に触れない含意である。
+
+**矛盾を調べる場合**
+
+- すべての `ensures` と、呼び出しの後に成り立つべき `invariant` を対象にする。含意でない条項も含む。
+- 条件が重なるだけでは報告しない。`a <= b ==> result == a` と `a >= b ==> result == b` は、重なる `a == b` で同じ結果になるので正しい。
+- その契約を満たす実装は存在しないので、エラーにする。
+- 条件なしの条項は、`ensures old(this.status) == Draft && this.status == Sent;` のように、それだけで入力を絞ることがある。このときは、絞った後の入力だけを考える。その範囲を呼び出し側が守るかは、実装の検証（4.6）で確かめる。
+
+**呼び出しで変わる値**
+
+`this.hp` は呼び出しの後の値、`old(this.hp)` は前の値である。`writes` が許さず、契約が変化を述べてもいないプロパティは、前後で同じ値とみなす。変わりうるプロパティを `old` なしで条件に使うと、入力の条件とはいえないため、証明不能になることがある。入力で場合を分けるなら `old` を付けるか、`writes` で変えないことを示す。
+
+**証明不能になるもの**
+
+- 浮動小数点数の比較、メソッドや関数の結果、配列の要素、`weak` のフィールド、定数でない値どうしの掛け算、正の定数以外での割り算に依存する条件
+- 条件の組み合わせが多すぎる契約
+
+含意を使わない契約では、確定した矛盾だけを報告する。判定できない条項は、実装の検証（4.6）で `contract.unproved` になる。
+
+同じ式は同じ値とみなすので、`this.isVip()` と `!this.isVip()` に分ければ漏れはないと分かる。浮動小数点数には、どの大小比較も成り立たない NaN がある。そのため `x >= 1.5` と `x < 1.5` では証明できず、`x >= 1.5` と `!(x >= 1.5)` と書く。
+
+`spec flow` の型の値は、そのフローの状態のどれかとみなす。整数の結果は、桁あふれしないものとして調べる。
+
+### 4.11 配列の添字とゼロ除算
+
+契約の条項とは別に、次のことをコンパイル時に検証する。方法と前提は 4.6 と同じである。
+
+| 対象 | 成り立つべきこと |
+|---|---|
+| 配列の要素の読み書き `a[i]` | `0 <= i && i < a.length` |
+| 長さを決めて宣言したローカルの配列（`var a: int[10];`）の要素 | `0 <= i && i < 10` |
+| 整数の `/` と `%` | 除数が0でない |
+
+結果は、確定した違反と、判定できない場合とで、コードを分ける。成り立つと分かれば何も出さない。
+
+| コード | 条件 |
+|---|---|
+| `array.bounds` | 範囲外になる値が見つかった |
+| `array.unproved` | 範囲内だと証明できない |
+| `division.zero` | 除数が0になる値が見つかった |
+| `division.unproved` | 除数が0でないと証明できない |
+
+```dorothy
+func get(a: int[], i: int) -> int { return a[i]; }   // array.bounds
+func div(a: int, b: int) -> int { return a / b; }    // division.zero
+func sum(a: int[]) -> int {
+    var s: int = 0;
+    var i: int = 0;
+    for (i = 0; i < a.length; i = i + 1) { s = s + a[i]; } // 成り立つ
+    return s;
+}
+```
+
+```text
+main.dorothy:1:45: warning[array.bounds]: 'a[i]' in get is out of bounds when i = -1, a.length = 0
+main.dorothy:2:44: warning[division.zero]: 'a / b' in div divides by zero when b = 0
+```
+
+- 位置は、`[`、`/`、`%` の位置である。
+- `if` で確かめるか、`requires` に条件を書けば、診断は出ない。
+- **重大度**: 既定では、どれも警告である。既存のコードを止めないためである。コードごとに `.dorothy/settings.json` の `verify.rules` でエラーにも無効にもできる（[プロジェクト設定](settings.md)）。適用する設定は、式のあるファイルの場所から決める。
+- **対象の関数**: 契約のない関数、メソッド、コンストラクタ、`main`、`example` も対象にする。契約の条項の中の式は、その契約を持つ関数の側で報告する。呼び出し側では報告しない。
+- **実行時の検査**: 証明できた場合も、配列の範囲と整数の除数の検査は省かない。この検証は、整数が桁あふれしないことなどを前提にし、契約と違って桁あふれの可能性を報告しないためである。範囲外の添字（長さを決めて宣言した配列では `&a[i]` も含む）は `IndexOutOfBoundsException`、0での除算は `ArithmeticException` を表示し、終了コード1でプログラムを終了する。VM とネイティブ、最適化の有無で結果は変わらない。
+- 1つの経路で範囲外になりうると報告した後は、そのアクセスが成功したとみなして続ける。同じ `a[i]` を何度も報告しないためである。除数も同じである。長さを決めて宣言した配列と、契約の条項の中の式では、そうみなさない。
+- C 関数の結果で分岐した先やループの中など、その経路を通るとは限らない場所は、反例があっても確定した違反とはせず、`unproved` にする。
+
+次のものは判定できない。
+
+- 配列の要素を添字にした場合と、配列の配列の内側の長さ
+- 長さが同じはずの別の配列の添字。`this.keys` の範囲で確かめた `i` を `this.values[i]` に使う場合などである。長さが等しいことを `requires` か `invariant` に書く
+- 比較の結果を `*` でつないだ条件。`&&` を使う
+- 4.6 で判定できないものに依存する場合
+
+次のものは検査しない。
+
+- `pointer` と `string` への `[ ]`。大きさが分からないので、実行時にも検査しない
+- 浮動小数点数の割り算。0で割っても停止しない
+- `-9223372036854775808 / -1` の桁あふれ。実行時には、商は `-9223372036854775808`、剰余は0になる
+- 複雑すぎてたどれない関数の残りの部分。関数の位置に `unproved` を1つ出す
+
+### 4.12 停止性
+
+`ensures` が約束するのは、関数が終わったときのことだけである。終わらない関数には、どんな `ensures` を書いても反例がない。そこで、ループと再帰が必ず終わるかを、条項とは別に検証する。
+
+| コード | 条件 |
+|---|---|
+| `termination.never` | 終わらないと確定した |
+| `termination.unproved` | `ensures` のある関数が、必ず終わると証明できない |
+
+```dorothy
+// ensures result == 7;
+func r(n: int) -> int { return r(n); }                                         // termination.never
+// ensures result == 2;
+func f(n: int) -> int { while (1 == 1) { n = n + 0; } return 1; }              // termination.never
+// ensures result == 1;
+func g(n: int) -> int { while (n != 1) { if (n % 2 == 0) n = n / 2; else n = 3 * n + 1; } return n; } // termination.unproved
+// ensures result >= 1;
+func fact(n: int) -> int { if (n <= 1) return 1; fact(n - 1); return 1; }      // 終わる
+```
+
+```text
+main.dorothy:2:32: warning[termination.never]: 'r' never returns, because it always calls itself
+main.dorothy:4:25: warning[termination.never]: the loop in f never ends
+main.dorothy:6:25: warning[termination.unproved]: 'g' may not return, because the loop at main.dorothy:6:25 may never end, and its 'ensures' only holds when it returns
+```
+
+**終わることの証明**
+
+繰り返しや再帰のたびに減り、0より小さくなる前に終わる値を、コンパイラが探す。注釈は書かない。候補にするのは次の値である。
+
+- ループでは、条件と、本体の `if` で比べている2つの値の差。`i < n` なら `n - i`
+- 再帰では、整数の引数と、本体の `if` で比べている引数どうしの差
+
+1つの値がいつも減らなくてもよい。2つの値のどちらかが減り、もう一方が増えない場合や、`ack(m - 1, k)` と `ack(m, n - 1)` のように、前の値が減るときに後の値が増える場合も証明できる。互いに呼び合う関数は、まとめて調べる。`any` を通す呼び出しでは、その trait を実装するすべての型のメソッドを呼ぶとみなす。
+
+**終わらないことの確定**
+
+- ループでは、条件が成り立つ状態でそのループに着く値があり、条件が成り立つ限り、1回繰り返した後も必ず条件が成り立つ。途中に `return` もない
+- 再帰では、どの経路でも自分か、同じように戻らない関数を呼ぶ。または、副作用のない関数が、受け取ったのと同じ値で自分を呼ぶ
+
+桁あふれで終わるかもしれない `while (n > 0) { n = n + 1; }` や、ほかのループの中か後にあるループは、確定とはしない。
+
+**報告する範囲**
+
+- `termination.unproved` は、`ensures` のある関数だけで報告する。`ensures` のない関数は、終わった後のことを約束していないからである。
+- `ensures` のある関数が、終わると証明できない関数を呼べば、呼ぶ側も報告する。間に `ensures` のない関数があっても同じである。条項の中で呼ぶ関数も含む。診断がなければ、呼ぶ先も含めて証明できたことになる。
+- `termination.never` は、`ensures` のない関数でも報告する。条件の変数を進め忘れたループや、引数を変え忘れた再帰は、契約がなくても誤りだからである。
+- **意図して終わらないループ**: `while (1 == 1)` のように、条件に定数だけを書いたループは、意図したものとみなし、`ensures` のない関数では報告しない。`while (this.running == 1)` のようなメインループは、終わると証明できないが、関数に `ensures` がなければ報告しない。印を付ける構文は設けない。
+- **位置**: 原因のループか、再帰の呼び出しの位置である。`related` に、対象の関数と最初の `ensures` の位置を示す。
+- **重大度**: 既定では、どちらも警告である。コードごとに `verify.rules` で変更できる（[プロジェクト設定](settings.md)）。適用する設定は、原因のあるファイルの場所から決める。ライブラリの中のループを、利用する側のコードで報告しないためである。
+
+この範囲は、`example/` と `frameworks/` で診断の件数を数えて決めた。すべての関数で報告すると `termination.unproved` が203件になる。イベントを待つループ、リストをたどるループ、構文解析のループなど、ほとんどは正しいコードである。`ensures` のある関数に限ると27件で、原因はすべてフレームワークの中にある。`termination.never` は、どちらの場合も0件だった。
+
+**前提**: C 関数は終わるとみなす。整数は桁あふれしないものとみなす（4.6）。「終わらない」は、関数が呼び出し元に戻らないという意味で、`exit` などでプログラムが終わる場合を含む。
+
+次のものは、終わっても証明できない。
+
+- `n = n.next` のように参照をたどるループ。輪になっていないことは分からない
+- C 関数の結果、浮動小数点数、ポインタ、掛け算（`i * i <= n`）で決まる条件
+- 条件で使う配列の長さが、ループの中で変わりうる場合。別の配列への `push` も、同じ配列かもしれないとみなす
+- 構文解析の位置のように、呼んだメソッドの中で進む値。メソッドの `ensures` に、値が増えることを書けば使える
+- 複雑すぎてたどれない関数
+
+減る値を書く `decreases` のような構文はない。
+
+### 4.13 桁あふれ
+
+整数は固定幅で、範囲を超えると折り返す。次の契約は、`n` が `int` の最大値のとき成り立たない。
+
+```dorothy
+// ensures result > n;
+func inc(n: int) -> int { return n + 1; }
+```
+
+そこで、桁あふれしないという前提がないと証明できない条項を、計算の位置とともに報告する。
+
+| コード | 条件 |
+|---|---|
+| `overflow.range` | 条項の証明に必要な計算が、型の範囲を超える値が見つかった |
+| `overflow.unproved` | 条項の証明に必要な計算が、型の範囲に収まると証明できない |
+
+```text
+main.dorothy:2:36: warning[overflow.range]: 'n + 1' in inc does not fit in int when n = 2147483647, so 'result > n' of inc will be checked when the program runs
+```
+
+`requires n < 2147483647;` のように範囲を限るか、`if` で確かめれば、診断は消え、実行時の検査もなくなる。
+
+**範囲を確かめる場所**
+
+`+`、`-`、`*` は、変数の型に関係なく `long` で計算し、格納するときに変数の型へ縮める。そのため、確かめる場所は2つある。
+
+| 場所 | 範囲 |
+|---|---|
+| `int` か `char` への格納。代入、宣言、引数、フィールド、戻り値 | `int` は -2147483648 から 2147483647、`char` は -128 から 127 |
+| `+`、`-`、`*` の結果 | `long` の -9223372036854775808 から 9223372036854775807 |
+
+- `int` どうしの計算は、途中で `int` の範囲を超えてもよい。`(a + b) / 2` を `int` に格納しても桁あふれしない。
+- `long` を `int` に格納する場合も対象である。
+- 型を書かない `let m = n + 1;` の `m` は `long` なので、`n` が `int` なら桁あふれしない。
+- 条項の中の計算も `long` で行う。`n` が `long` なら、`ensures n + 1 > n` は成り立たないことがある。
+
+**証明の方法**
+
+1. 桁あふれしないものとして関数をたどる。計算のたびに、結果が範囲に収まるかを、変数の範囲と、そこまでの条件から調べる。外部の証明器は使わない。
+2. 収まると言えない計算に頼る証明があれば、その計算の結果を「型の範囲の、分からない値」として、関数をもう一度だけたどる。それでも成り立つ条項は、桁あふれに関係なく成り立つので、何も報告せず、実行時の検査も生成しない。
+3. 2で成り立つと言えない条項には実行時の検査を残し、原因の計算を報告する。
+
+- `contract.unproved` を報告した条項については、桁あふれを報告しない。どちらの場合も、実行時に検査する。
+- 1つの計算が複数の条項に関わる場合は、1つにまとめて報告する。
+- **位置**: 演算子の位置である。演算子がなければ文の位置とする。`related` に条項の位置を示す。
+- **重大度**: 既定では、どちらも警告である。コードごとに `verify.rules` で変更できる（[プロジェクト設定](settings.md)）。適用する設定は、計算のあるファイルの場所から決める。`"off"` にしても、実行時の検査は残る。
+
+**対象**: 契約の証明に関わる計算だけを対象にする。契約のない関数の計算と、条項の成否に関係しない計算は報告しない。桁あふれは実行を止めず、すべての計算を対象にすると、`i = i + 1` のような正しいコードの大半に注釈が必要になるためである。配列の添字（4.11）と停止性（4.12）は、今も桁あふれしないことを前提にし、可能性があっても報告しない。
+
+既定を警告にしたのは、`example/` と `frameworks/` で出るのが4か所だけだったからである。`overflow.range` が2か所（`class_demo.dorothy` と `trait_demo.dorothy` の、上限のない引数を足す計算）、`overflow.unproved` が2か所（`fibonacci.dorothy` と、Glinda の `GlindaBuffer.push`）で、どれも実際に桁あふれしうる。
+
+次のものは、桁あふれしなくても証明できない。
+
+- C 関数の結果、配列の要素、契約に範囲を書いていない関数の結果を使う計算。`if` で範囲を確かめれば証明できる
+- 変数どうしの掛け算。結果は、型の範囲の分からない値とみなす（4.6）
+- 変数の関係を推論できないループ（4.6）の中の計算
+- `long` の限界に近い値どうしの、複雑な条件
+
+配列の長さは、メモリーの上限から、`int` の範囲に収まるとみなす。`-9223372036854775808 / -1` は検査しない（4.11）。
 
 ## 5. 静的な制約
 
@@ -402,7 +702,18 @@ stereotype Repository {
 
 ### 5.4 stereotype
 
-`uses only`、`writes`、`exposes only` をまとめ、名前を付ける。
+設計上の役割に名前を付け、その役割の型に共通する制約をまとめる。役割の名前と制約はプロジェクトが決める。組み込みの `stereotype` はない。
+
+| 書き方 | 意味 |
+|---|---|
+| `stereotype S for class`、`stereotype S for struct` | `S` を付けられるのは、`class` だけ、または `struct` だけである。省略すれば、どちらにも付けられる |
+| `var 名前: 型;` | `S` の型は、このプロパティを必ず持つ |
+| `var none;` | `S` の型は、外から参照できるプロパティを持たない |
+| `func 名前(引数) -> 型;` | `S` の型は、このシグネチャのメソッドを必ず持つ |
+| `uses only` | `S` の型が使ってよいもの（5.1） |
+| `used only by` | `S` の型を使ってよいもの |
+| `writes` | `S` の型が書き込んでよい、他の型のフィールドの上限（5.2） |
+| `exposes only` | `S` の型が公開するもの（5.3） |
 
 ```dorothy
 stereotype GameComponent {
@@ -422,13 +733,95 @@ spec class MoveComponent as GameComponent {
 }
 ```
 
+```dorothy
+// 保存先を知っているのは、この役割の型だけである
+stereotype Repository for class {
+    var none;
+    func count() -> int;
+    used only by {
+        ApplicationService
+        main
+    }
+}
+
+// 識別子で区別するもの
+stereotype Entity for class {
+    var id: int;
+}
+```
+
 - 1つの型に付けられるのは1つだけである。
 - `stereotype` と `spec` の制約は、**両方を満たさなければならない**。`spec` の側で制約を緩めることはできない。
 - `stereotype` の `writes` は上限を示すだけで、書き込みを許可しない。他の型への書き込みには `spec` 側の宣言も必要である。`stereotype` で省略すれば、上限はない。
 - `stereotype` の `writes` に `this` は使えない。
 - `stereotype` は別の `stereotype` を引き継げない。
-- 契約は書けない。契約は、個々の型のフィールドや引数に依存するためである。
+- 契約は書けない。契約は、個々の型のフィールドや引数に依存するためである。メソッドは `;` で終え、シグネチャだけを書く。
 - 名前は、型や trait と同じ名前空間に属する。
+
+**プロパティ**
+
+- `stereotype` に書いたプロパティは、型の `spec` に書かなくても、型の外から参照できる（3.4）。役割に共通するものを、型ごとに繰り返さずに済ませるためである。
+- 実装にない場合は未実装とし、型などが違えば `spec.signature` のエラーにする。`spec` にも同じプロパティを書いた場合は、両方が実装と一致しなければならない。
+- `var none;` は、型の `spec` にプロパティを書くことを禁じる。実装が `spec` に書かないプロパティを持つことは妨げない。`var none;` と、プロパティの宣言は、同じ `stereotype` に書けない。
+
+**メソッド**
+
+- 固有のメソッドでも、trait のメソッドでもよい。
+- 定めるのは、存在することとシグネチャだけである。外部に公開するかは `exposes only` で決まる。
+
+**used only by**
+
+`uses only` が使う側を縛るのに対し、使われる側から相手を縛る。`uses only` のない型や関数が新しく増えても、検査できる。
+
+- 名前に書けるのは、`stereotype`、`class`、`struct`、型に属さない関数（`main` を含む）である。
+- 「使った」の基準は 5.1 と同じで、直接の使用だけを検査する。違反は、使った側の位置に報告する。
+- その型自身は、書かなくても使える。同じ `stereotype` の別の型は、書かなければ使えない。
+- `main` も特別に扱わない。`main` で組み立てるなら、`main` を書く。
+- `any` を通した使用は trait の使用であり、対象にならない。`example` も対象にならない。
+- 使う側に `uses only` があれば、両方が許可していなければならない。
+
+### 5.5 stereotype の必須化
+
+どの種類の型に `as` を必須とするかは、`.dorothy/settings.json` で指定する。設定ファイルの探し方と、import したライブラリでの扱いは、[プロジェクト設定](settings.md)で定める。
+
+```json
+{
+  "architecture": {
+    "requireStereotype": {
+      "class": true,
+      "struct": false
+    }
+  }
+}
+```
+
+- `class` と `struct` は個別に指定する。省略した場合は `false` で、従来どおり任意である。
+- 必須の型の `spec` に `as` がなければ、`stereotype.required` のエラーにする。位置は `spec` の宣言で、適用する設定も、その `spec` を書いたファイルの場所から決める。
+- `spec` がない場合は `spec.required`、`as` の後が未定義の名前の場合は `stereotype.unknown` のままである。
+- 検査するのは、役割を指定したかと、実装が役割の制約を守っているかである。役割の名前や分類が責務に合っているかは、設計レビューで確認する。
+
+```text
+game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.class)
+```
+
+### 5.6 未定義の名前
+
+`spec` の有無に関係なく、宣言のない名前を使ったコードをエラーにする。関数、メソッド、コンストラクタ、`example` の本体を、実行されない部分も含めて検査し、見つかったものをすべて報告する。
+
+| 名前 | C ヘッダーの import なし | C ヘッダーの import あり |
+|---|---|---|
+| 変数 | `undefined.variable` | `undefined.variable` |
+| 関数 | `undefined.function` | 報告しない |
+
+- 変数は、同じ関数の中で宣言より後なら、宣言したブロックの外でも使える。
+- 関数は、プログラムのどこに書いても、宣言の前から使える。ただし、VM は後で宣言する関数の呼び出しに対応していないので、コードを生成するときにエラーになる。`import put;` のように名前を指定して import したものも、宣言とみなす。
+- 生成するコードが自分で宣言する C 関数（`malloc`、`realloc`、`free`、`strlen`、`strcpy`、`strcat`、`strcmp`、`puts`、`printf`、`exit`）は、import しなくても呼べる。ただし、VM では呼べない。
+- C ヘッダーの関数は、コードを生成するまで分からない。5.1 と同じ理由で、import したプログラムでは、見つからない関数を C 関数とみなす。import したファイルのどれか1つに C ヘッダーがあれば、プログラム全体がこの扱いになる。存在しない関数は、実行ファイルを作るときに分かる。
+- **C の定数、変数、マクロは使えない。** `EOF` や `stdout` などの名前はコードを生成できないので、ヘッダーを import していても `undefined.variable` にする。引数のあるマクロは関数と区別できないので、`check` では報告しない。
+- `break` と `continue` は実装していない。文として書くと、同じ名前の変数があっても `unsupported.statement` にする。予約語ではないので、変数の名前には使える。
+
+契約の条件式は、この検査の対象にしない。引数でない名前は `contract.name`、見つからない関数は `contract.impure` になる。
 
 ## 6. example
 
@@ -465,10 +858,10 @@ example "Player は位置を持つ" {
 | `spec.implementation` | `.spec.dorothy` に `impl` か通常の関数がある |
 | `spec.duplicate` | 同じ対象の `spec` が複数ある |
 | `spec.kind` | `spec` の後に `class` か `struct` がない。または、実際の型の種類と違う（3.3） |
-| `spec.signature` | シグネチャかプロパティが実装と一致しない |
+| `spec.signature` | シグネチャかプロパティが実装と一致しない。`stereotype` に書いたものを含む |
 | `spec.trait_method` | 型の `spec` に trait のメソッドを書いた |
 | `spec.required` | `class`、`struct`、関数に `spec` がない（3.3） |
-| `unimplemented` | `spec` にあるものが実装されていない |
+| `unimplemented` | `spec` か `stereotype` にあるものが実装されていない |
 | `contract.type` | 条件式が整数型ではない |
 | `contract.impure` | 条件式に代入か、純粋でない呼び出しがある |
 | `contract.name` | 引数でない名前を使った。`result`、`old`、`this` を使えない場所で使った。または引数の名前にした |
@@ -476,22 +869,44 @@ example "Player は位置を持つ" {
 | `contract.ensures` | 実装が `ensures` を満たさない（実装側の責任） |
 | `contract.invariant` | 実装が `invariant` を満たさない（実装側の責任） |
 | `contract.unproved` | コンパイル時に判定できず、実行時に検査する（警告） |
+| `contract.conflict` | どんな結果でも `ensures` を満たせない入力がある（4.10） |
+| `contract.incomplete` | 場合分けに漏れがある（警告、4.10） |
+| `contract.undecided` | 場合分けの漏れか矛盾を判定できない（警告、4.10） |
+| `array.bounds` | 配列の添字が範囲外になる値がある（警告。設定で変更できる、4.11） |
+| `array.unproved` | 配列の添字が範囲内だと証明できない（同上） |
+| `division.zero` | 整数の除数が0になる値がある（同上） |
+| `division.unproved` | 整数の除数が0でないと証明できない（同上） |
+| `termination.never` | ループか再帰が終わらないと確定した（警告。設定で変更できる、4.12） |
+| `termination.unproved` | `ensures` のある関数が必ず終わると証明できない（同上） |
+| `overflow.range` | 契約の証明に必要な計算が、型の範囲を超える値がある（警告。設定で変更できる、4.13） |
+| `overflow.unproved` | 契約の証明に必要な計算が、型の範囲に収まると証明できない（同上） |
 | `contract.old` | `old` の式が数値でも `string` でもない |
 | `contract.trait_field` | `spec trait` でフィールドを使った |
 | `invariant.expression` | `invariant` で許可されない式を使った |
 | `invariant.write` | `invariant` で使うフィールドに、許可されない経路で書き込んだ |
 | `uses.violation` | `uses only` にないものを使った |
 | `uses.unspecified` | `uses only` で許可した `trait` に `spec` がない（警告） |
+| `used.violation` | `used only by` にない型や関数が、その `stereotype` の型を使った |
 | `writes.violation` | 宣言のないフィールドに書き込んだ |
 | `property.access` | `spec` にないプロパティを、型の外から参照した（3.4） |
 | `exposes.call` | 公開していないメソッドを外部から呼んだ |
 | `exposes.trait` | `exposes only` にない trait を実装した |
 | `stereotype.unknown` | `as` の後の名前が `stereotype` ではない |
-| `constraint.unknown` | `uses only` や `writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
+| `stereotype.required` | 設定で必須とした種類の型の `spec` に `as` がない（5.5） |
+| `stereotype.kind` | `for` で指定した種類と違う型に `stereotype` を付けた |
+| `stereotype.property` | `var none;` のある `stereotype` を付けた型の `spec` にプロパティがある |
+| `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
+| `undefined.variable` | 宣言のない変数を使った（5.6） |
+| `undefined.function` | 宣言のない関数を呼んだ。C ヘッダーを import したプログラムでは報告しない（5.6） |
+| `unsupported.statement` | 実装していない `break` か `continue` を書いた（5.6） |
 | `example.no_expect` | `example` に `expect` がない |
 | `example.duplicate` | 同じファイルに同名の `example` がある |
 
+`flow.` で始まるコードは [spec flow 仕様書](spec-flow.md)の7章に、`relation.` で始まるコードは [spec relation 仕様書](spec-relation.md)の8章に示す。
+
 `requires` の `spec impl` への記述のように、3章の文法が許さないものは構文エラーとする。
+
+設定ファイルの誤りは、`settings.read`、`settings.syntax`、`settings.value` で報告する（[プロジェクト設定](settings.md)）。
 
 実行時の結果には、次のコードを使う。
 
@@ -532,9 +947,9 @@ example "Player は位置を持つ" {
 | `location` | 違反した条項か、違反しているコードの位置。`contract.requires` では呼び出しの位置 |
 | `clause` | 違反した条項。契約と `expect` の場合だけ |
 | `blame` | `caller` か `implementation`。契約の場合だけ |
-| `values` | 条項に現れる数値と `string` の値。コンパイル時のエラーでは反例の値で、文字列は省く。精度を保つため、すべて文字列で表す |
+| `values` | 条項に現れる数値と `string` の値。コンパイル時のエラーでは反例の値で、文字列は省く。`contract.conflict` と `contract.incomplete` では入力の値で、`null`、`not null`、状態の名前、文字列も示す。精度を保つため、すべて文字列で表す |
 | `example` | 実行中だった `example` の名前 |
-| `related` | 関連する位置。契約違反では、`caller` なら条項、`implementation` なら実装の位置 |
+| `related` | 関連する位置。契約違反では、`caller` なら条項、`implementation` なら実装の位置。`contract.conflict` では、矛盾する相手の条項の位置 |
 
 該当しない項目は省く。項目は後から増えることがあるので、読み取る側は知らない項目を無視する。
 
@@ -556,6 +971,8 @@ dorothy check <file> [--json]
 
 ```text
 dorothy graph <file> [--focus <名前>]...
+dorothy graph <file> --flow <名前>
+dorothy graph <file> --relation <名前>
 ```
 
 `spec` が許可している依存と書き込みを、Mermaid のフローチャートとして標準出力に書く。
@@ -569,28 +986,38 @@ dorothy graph <file> [--focus <名前>]...
 | 破線の枠 | `uses only` がなく、使う相手を制限していない |
 
 - 示すのは**許可**であり、実際に使っているかどうかではない。
-- `uses only` に書いた `stereotype` は、それを付けた型に展開する。`spec` と `stereotype` の両方に `uses only` があれば、両方が許可したものだけを示す。
+- `uses only` に書いた `stereotype` は、それを付けた型に展開する。`spec` と `stereotype` の両方に `uses only` があれば、両方が許可したものだけを示す。相手の `stereotype` の `used only by` が許可しないものも示さない。
 - C 関数、`exposes only` に書いた trait、自分自身のフィールドへの書き込みは示さない。
 - `--focus` を付けると、その型や関数と、直接つながる相手だけを示す。何度でも書ける。
+- `--flow` を付けると、フローチャートの代わりに、その `spec flow` の状態遷移図を書く（[spec flow 仕様書](spec-flow.md)の6.2）。`--focus` と同時には使えない。
+- `--relation` を付けると、その `spec relation` の ER 図を書く（[spec relation 仕様書](spec-relation.md)の7.2）。`--focus`、`--flow` と同時には使えない。
 - 静的な検査は行わないので、未実装や違反があっても出力できる。構文エラーがある場合や、使う型の宣言も `spec` も読み込めない場合は出力できない。
 
 ## 10. 保証の範囲
 
-- 契約は、コンパイル時に成り立つと分かれば、桁あふれを除いて**すべての入力**で成り立つ。`contract.unproved` の警告が出た条項は、**実際に実行した経路だけ**を実行時に確かめる。
+- 契約は、コンパイル時に成り立つと分かれば、**すべての入力**で成り立つ。`contract.unproved`、`overflow.range`、`overflow.unproved` の警告が出た条項は、**実際に実行した経路だけ**を実行時に確かめる。
+- 配列の添字とゼロ除算（4.11）に診断が出ないのは、桁あふれを除いて、範囲内であることか、除数が0でないことを証明できた場合である。`unproved` は違反があるという意味ではない。
 - `example` が確かめるのは、書いた例だけである。
-- 検証は各関数が必ず終わることを示さない。終わらない関数の `ensures` は検査されない。
+- `ensures` が成り立つのは、関数が終わったときだけである。必ず終わることは別に検証し（4.12）、証明できなければ `termination.unproved` で知らせる。診断が出なければ、C 関数が終わることと桁あふれがないことを前提に、その関数は必ず終わる。`ensures` のない関数では、終わらないと確定した場合だけを知らせる。
 - C 関数やポインタを通してオブジェクトのフィールドを変えた場合と、`invariant` が一時的に崩れたまま `this` を他の関数に渡した場合は、検証の対象外である。
 - `spec trait` の契約は、実装する型がなければ、呼び出し側の検証にだけ使われる。
 - 契約の実行時検査を含むプログラムでは、`write` と `snprintf` という名前の関数を定義できない。
 - `uses only` は名前の使用を検査する。処理の内容が責務に合っているかは判定できない。
+- 場合分けの検査（4.10）が調べるのは、`ensures` どうしの関係だけである。条件と結果の対応が業務の規則に合っているかは判定できない。
 - `spec` に書かなかった条件は検査されない。`spec` の妥当性は、人が確認する必要がある。
 - `class` を使う `example` は、LLVM ターゲットでだけ実行できる。`struct` と関数だけなら VM でも実行できる。
 
 ## 11. 実装の状況
 
-検査は通常のコンパイルでも行う。宣言と実装の照合、コードの検査、契約の検証の順に進み、問題のあった段階で、見つかったものをまとめて報告する。
+検査は通常のコンパイルでも行う。宣言と実装の照合、未定義の名前の検査（5.6）、コードの検査、契約の検証の順に進み、問題のあった段階で、見つかったものをまとめて報告する。
 
-契約の検証（`src/verify.cpp`）に、外部の証明器は使わない。整数の一次式の範囲で、反例があるかどうかを判定する。
+契約の検証（`src/verify.cpp`）と場合分けの検査（`src/cases.cpp`）に、外部の証明器は使わない。どちらも整数の一次式の範囲で、反例があるかどうかを判定する（`src/linear.cpp`）。場合分けの検査は、宣言と実装の照合より先に行う。
+
+Glinda と Munchkin では、`array.unproved` と `division.unproved` を `frameworks/.dorothy/settings.json` で無効にしている。長さの等しい配列を並べて使う所など、証明できない添字が約100か所あり、利用者には対応できないためである。動的な配列の添字は、実行時に検査される。確定した違反は、ここでも警告になる。
+
+同じ理由で、`termination.unproved` も無効にしている。メインループの `GlindaApp.run`、ファイルを読むループ、リストをたどるループなどを原因とする27件がある。そのため、利用する側の関数がこれらを呼んでいても、終わると証明できないことは報告されない。
+
+`overflow.unproved` も無効にしている。`GlindaBuffer.push` の1か所で、利用者には対応できないためである。
 
 Glinda と Munchkin には、すべてのクラスと関数に `spec` がある。5.2 の規則があるので、これらを使うコードは、設定を `setStepDt()` などのメソッドで変えるか、自分の `spec` に `writes` を書く。参照できるのは、これらの `spec` に書かれたプロパティだけである（3.4）。
 
@@ -604,8 +1031,28 @@ Glinda と Munchkin には、すべてのクラスと関数に `spec` がある�
 | `depends`、`effects`、`forbids` | `uses only` | ファイル操作などの種類をまとめて扱うこと。`stereotype` で補う |
 | `needs` | `uses only` と `example` | 「同じ `Entity` に必要」という条件の静的な検査 |
 | `assembly` | 構成する関数と `example` | 付け忘れの静的な検出 |
-| `case` | `\|\|` を使った `ensures` | 正常系と異常系の見やすさ、条件の漏れの検出 |
-| `states` | `ensures` と `example` | 遷移表と、書いた例以外の遷移の検査 |
+| `case` | 含意 `==>` を使った `ensures`（4.9） | なし。条件の漏れと矛盾も検査する（4.10） |
 | `property` | `example` | 入力の自動生成 |
 
-後から追加する場合の候補は、詳細設計で使う場面が多い `case` と `states` である。1.2 の基準で判断する。
+`states` として検討していた遷移表は、クラスに依存しない `spec flow` として採用した。
+
+`stereotype` に書く制約のうち、次のものも採用しなかった。
+
+| 制約 | 理由 | 代わりの書き方 |
+|---|---|---|
+| 型名の規則（`Cmd` で始める、など） | 名前だけの規則で、設計の制約ではない。LINT（issue #174）で扱う | LINT の設定 |
+| 複数の `stereotype` を付ける | 制約を1つの `stereotype` に書き並べれば、既存の構文で同じ検査ができる。また、`as` の1語から役割を読み取れなくなる | 組み合わせた役割に名前を付け、1つの `stereotype` にする |
+| 別の `stereotype` を引き継ぐ | 同上。加えて、役割の制約を知るために複数の宣言をたどる必要が生じる | 同上 |
+| メソッドの契約 | 条件は個々の型のフィールドや引数に依存する | `spec trait` の契約 |
+
+採用した制約が 1.2 の基準を満たす理由は、次のとおりである。
+
+| 制約 | 既存の構文で検査できない理由 | 必要になる設計の例 |
+|---|---|---|
+| `for class`、`for struct` | `spec class` か `spec struct` かは型ごとに選べ、役割としては決められない | 値オブジェクト、メッセージ、同一性を持つエンティティ |
+| `var 名前: 型;` | trait はフィールドを持てず、型の `spec` への書き忘れは検出できない | エンティティの識別子、イベントの時刻 |
+| `var none;` | `exposes only` はプロパティを対象にしない | リポジトリ、サービス、状態機械 |
+| `func ...;` | `exposes only impl A` でも実装を強制できるが、ほかの公開メソッドを一切持てなくなる | リポジトリ、コンポーネント、コマンド |
+| `used only by` | `uses only` は使う側に書くので、書いていない型や新しく増えた型からの使用を防げない | 階層構造、フレームワークの内部の型 |
+
+`case` は、条件の漏れを検出できないことから追加の候補としていた。含意と場合分けの検査で補えるので、1.2 の基準により採用しない。

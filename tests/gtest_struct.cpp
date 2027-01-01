@@ -52,7 +52,7 @@ TEST(StructTest, ParseStructReturnType) {
     SnippetParser parser;
     auto tokens = lexer.lex(
         "struct Point { var x: int; } "
-        "func getP() -> Point { var p: Point = Point(1); return p; } "
+        "func getP() -> Point { var p: Point = Point(x=1); return p; } "
         "func main() { var r: Point = getP(); return r.x; }");
     auto program = parser.parse(tokens);
     ASSERT_EQ(program.size(), 2u);
@@ -98,7 +98,7 @@ TEST(StructTest, StructParamExpandedToFields) {
     auto ir = llvm_emit_ir(
         "struct Point { var x: int; var y: int; } "
         "func getX(p: Point) { return p.x; } "
-        "func main() { var a: Point = Point(1, 2); return getX(a); }");
+        "func main() { var a: Point = Point(x=1, y=2); return getX(a); }");
     // Point{x: int, y: int} → i32 x 2
     EXPECT_NE(ir.find("define i64 @getX(i32 %param.0, i32 %param.1)"),
               std::string::npos);
@@ -108,7 +108,7 @@ TEST(StructTest, StructParamExpandedToFields) {
 TEST(StructTest, StructReturnUsesSretPattern) {
     auto ir = llvm_emit_ir(
         "struct Point { var x: int; var y: int; } "
-        "func getP() -> Point { var p: Point = Point(3, 4); return p; } "
+        "func getP() -> Point { var p: Point = Point(x=3, y=4); return p; } "
         "func main() { var r: Point = getP(); return r.x; }");
     EXPECT_NE(ir.find("define void @getP(ptr %sret.0, ptr %sret.1)"),
               std::string::npos);
@@ -118,7 +118,7 @@ TEST(StructTest, StructReturnUsesSretPattern) {
 TEST(StructTest, StructReturnCallSiteEmitsVoidCall) {
     auto ir = llvm_emit_ir(
         "struct Point { var x: int; var y: int; } "
-        "func getP() -> Point { var p: Point = Point(3, 4); return p; } "
+        "func getP() -> Point { var p: Point = Point(x=3, y=4); return p; } "
         "func main() { var r: Point = getP(); return r.x; }");
     EXPECT_NE(ir.find("call void @getP("), std::string::npos);
 }
@@ -128,7 +128,7 @@ TEST(StructTest, StructArgCallPassesFieldValues) {
     auto ir = llvm_emit_ir(
         "struct Point { var x: int; var y: int; } "
         "func getX(p: Point) { return p.x; } "
-        "func main() { var a: Point = Point(5, 6); return getX(a); }");
+        "func main() { var a: Point = Point(x=5, y=6); return getX(a); }");
     // 呼び出しは i32 型の値で行われる（ポインタではなく値渡し）
     EXPECT_NE(ir.find("call i64 @getX(i32"), std::string::npos);
 }
@@ -138,11 +138,11 @@ TEST(StructTest, StructParamAndReturn) {
     auto ir = llvm_emit_ir(
         "struct Point { var x: int; var y: int; } "
         "func scale(p: Point, f: int) -> Point {"
-        "  var r: Point = Point(p.x * f, p.y * f);"
+        "  var r: Point = Point(x=p.x * f, y=p.y * f);"
         "  return r;"
         "} "
         "func main() {"
-        "  var a: Point = Point(2, 3);"
+        "  var a: Point = Point(x=2, y=3);"
         "  var b: Point = scale(a, 10);"
         "  return b.x + b.y;"
         "}");
@@ -161,7 +161,7 @@ TEST(StructTest, ForwardReferenceStructReturn) {
         "  return r.x;"
         "} "
         "func getP() -> Point {"
-        "  var p: Point = Point(5, 6);"
+        "  var p: Point = Point(x=5, y=6);"
         "  return p;"
         "}");
     EXPECT_NE(ir.find("call void @getP("), std::string::npos);
@@ -173,7 +173,7 @@ TEST(StructTest, StructPassByValueDoesNotPassPointers) {
         "struct Pair { var a: int; var b: int; } "
         "func modify(p: Pair) { p.a = 99; return 0; } "
         "func main() {"
-        "  var x: Pair = Pair(1, 2);"
+        "  var x: Pair = Pair(a=1, b=2);"
         "  modify(x);"
         "  return x.a;"
         "}");
@@ -187,8 +187,8 @@ TEST(StructTest, MultipleStructParams) {
         "struct V2 { var x: int; var y: int; } "
         "func add(a: V2, b: V2) { return a.x + b.x; } "
         "func main() {"
-        "  var p: V2 = V2(1, 2);"
-        "  var q: V2 = V2(3, 4);"
+        "  var p: V2 = V2(x=1, y=2);"
+        "  var q: V2 = V2(x=3, y=4);"
         "  return add(p, q);"
         "}");
     // a(2 fields) + b(2 fields) = 4 i32 params
@@ -204,7 +204,7 @@ TEST(StructTest, StructReturnFuncAsReturnExprThrows) {
     EXPECT_THROW(
         llvm_emit_ir(
             "struct Point { var x: int; } "
-            "func getP() -> Point { var p: Point = Point(1); return p; } "
+            "func getP() -> Point { var p: Point = Point(x=1); return p; } "
             "func main() { return getP(); }"),
         CompileError);
 }
@@ -214,7 +214,7 @@ TEST(StructTest, StructReturnFuncAsStatementThrows) {
     EXPECT_THROW(
         llvm_emit_ir(
             "struct Point { var x: int; } "
-            "func getP() -> Point { var p: Point = Point(1); return p; } "
+            "func getP() -> Point { var p: Point = Point(x=1); return p; } "
             "func main() { getP(); return 0; }"),
         CompileError);
 }
@@ -225,7 +225,7 @@ TEST(StructTest, ReturnWrongStructTypeThrows) {
         llvm_emit_ir(
             "struct P { var x: int; } "
             "struct Q { var y: int; } "
-            "func getP() -> P { var q: Q = Q(1); return q; } "
+            "func getP() -> P { var q: Q = Q(y=1); return q; } "
             "func main() { var r: P = getP(); return r.x; }"),
         CompileError);
 }
@@ -267,7 +267,7 @@ TEST(StructTest, StructToStructCopyEmitsFieldCopy) {
     auto ir = llvm_emit_ir(
         "struct Point { var x: int; var y: int; } "
         "func main() {"
-        "  var a: Point = Point(3, 4);"
+        "  var a: Point = Point(x=3, y=4);"
         "  var b: Point = a;"
         "  return b.x;"
         "}");
@@ -280,7 +280,7 @@ TEST(StructTest, StructToStructCopyIsIndependent) {
     auto ir = llvm_emit_ir(
         "struct Pt { var x: int; var y: int; } "
         "func main() {"
-        "  var a: Pt = Pt(10, 20);"
+        "  var a: Pt = Pt(x=10, y=20);"
         "  var b: Pt = a;"
         "  a.x = 99;"
         "  return b.x;"  // b は独立したコピーなので 10 のまま
@@ -347,7 +347,7 @@ TEST(StructTest, StructToStructMismatchedTypeThrows) {
         llvm_emit_ir(
             "struct P { var x: int; } "
             "struct Q { var y: int; } "
-            "func main() { var p: P = P(1); var q: Q = p; return q.y; }"),
+            "func main() { var p: P = P(x=1); var q: Q = p; return q.y; }"),
         CompileError);
 }
 
@@ -379,7 +379,7 @@ TEST(StructTest, NestedFieldAccessEmitsLeafPath) {
         "struct Vec2 { var x: int; var y: int; } "
         "struct Rect { var origin: Vec2; var w: int; } "
         "func main() {"
-        "  var r: Rect = Rect(0, 0, 10);"
+        "  var r: Rect = Rect(w=10);"
         "  r.origin.x = 3;"
         "  return r.origin.x;"
         "}");
@@ -393,7 +393,7 @@ TEST(StructTest, NestedStructParamExpanded) {
         "struct Vec2 { var x: int; var y: int; } "
         "struct Rect { var origin: Vec2; var w: int; } "
         "func getW(r: Rect) { return r.w; } "
-        "func main() { var r: Rect = Rect(0, 0, 10); return getW(r); }");
+        "func main() { var r: Rect = Rect(w=10); return getW(r); }");
     // Rect{origin: Vec2{x,y}, w} = 3 leaf fields → i32 x3 params
     EXPECT_NE(ir.find("define i64 @getW(i32 %param.0, i32 %param.1, i32 %param.2)"),
               std::string::npos);
@@ -405,7 +405,7 @@ TEST(StructTest, NestedStructReturn) {
         "struct Vec2 { var x: int; var y: int; } "
         "struct Rect { var origin: Vec2; var w: int; } "
         "func makeRect() -> Rect {"
-        "  var r: Rect = Rect(1, 2, 10);"
+        "  var r: Rect = Rect(w=10);"
         "  return r;"
         "} "
         "func main() { var r: Rect = makeRect(); return r.w; }");
@@ -458,7 +458,7 @@ TEST(StructTest, CopyNestedSubfieldToVar) {
         "struct Vec2 { var x: int; var y: int; } "
         "struct Rect { var origin: Vec2; var w: int; } "
         "func main() {"
-        "  var r: Rect = Rect(3, 4, 10);"
+        "  var r: Rect = Rect(w=10);"
         "  var o: Vec2 = r.origin;"   // サブフィールドのコピー
         "  return o.x;"
         "}");
@@ -473,7 +473,7 @@ TEST(StructTest, NestedFieldNotFoundThrows) {
         llvm_emit_ir(
             "struct Vec2 { var x: int; var y: int; } "
             "struct Rect { var origin: Vec2; var w: int; } "
-            "func main() { var r: Rect = Rect(0, 0, 10); return r.origin.z; }"),
+            "func main() { var r: Rect = Rect(w=10); return r.origin.z; }"),
         CompileError);
 }
 
@@ -483,6 +483,75 @@ TEST(StructTest, AccessLeafFieldAsMemberThrows) {
         llvm_emit_ir(
             "struct Vec2 { var x: int; var y: int; } "
             "struct Rect { var origin: Vec2; var w: int; } "
-            "func main() { var r: Rect = Rect(0, 0, 10); return r.w.x; }"),
+            "func main() { var r: Rect = Rect(w=10); return r.w.x; }"),
         CompileError);
+}
+
+// ===== コンストラクタのない構造体の初期化（#225） =====
+
+static std::string struct_error(const std::string& source) {
+    Lexer lexer;
+    SnippetParser parser;
+    auto tokens = lexer.lex(source);
+    try {
+        parser.parse(tokens);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return "";
+}
+
+TEST(StructTest, FieldArgumentsBytecode) {
+    const std::string types =
+        "struct P { var x: int; var y: int; } "
+        "struct R { var n: int; var p: P; var q: P; } ";
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { let p: P = P(x=10, y=20); return p.x + p.y; }"), 30);
+    // 順序は自由で、書かないフィールドは 0 になる。外側の x はフィールドではない
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var x: int = 3; let p = P(y=x + 1); let q = P(y=1, x=x); "
+        "return p.x * 1000 + p.y * 100 + q.x * 10 + q.y + x - 3; }"), 431);
+    // フィールドの構造体はコピーする
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var p = P(x=1, y=2); let r = R(q=p, n=5, p=P(y=7)); p.x = 9; let s = R(p=r.q); "
+        "return r.q.x + r.q.y * 10 + r.p.y * 100 + r.n * 1000 + s.p.y * 10000; }"), 25721);
+}
+
+TEST(StructTest, FieldArgumentsAreChecked) {
+    const std::string types =
+        "struct P { var x: int; var y: int; }\n"
+        "struct R { var p: P; var s: string?; }\n"
+        "struct C { var x: int; constructor(x: int) { this.x = x; } }\n";
+    auto error = [&](const std::string& code) {
+        return struct_error(types + "func main() -> int { var x: int = 1; var z: int = 1;\n" + code + "\nreturn 0; }");
+    };
+    for (const char* code : {"let p = P(x=1, y=x);", "let p = P();", "let r = R(p=P(x=1), s=null);", "let c = C(1);"})
+        EXPECT_EQ(error(code), "") << code;
+    for (const char* code : {"let p = P(10, 20, 30);", "let p = P(1, 2);", "let p = P(1);", "let p = P(x=1, 2);",
+                             "let p = P(z=1);", "let p = P(x=1, x=2);", "let p: P = P(x == 1);"}) {
+        EXPECT_EQ(error(code).compare(0, 2, "5:"), 0) << code << "\n" << error(code);
+        EXPECT_NE(error(code).find("error[struct.field]"), std::string::npos) << code << "\n" << error(code);
+    }
+    for (const char* code : {"let r = R(p=1);", "let r = R(p=C(1));", "let p = P(x=P());"})
+        EXPECT_NE(error(code).find("error[struct.type]"), std::string::npos) << code << "\n" << error(code);
+    EXPECT_NE(error("let p = P(x=null);").find("null cannot be used as field 'x' of P"), std::string::npos);
+}
+
+// ===== 構造体の代入（#242） =====
+
+TEST(StructTest, AssignStructBytecode) {
+    const std::string types =
+        "struct P { var x: int; var y: int; constructor(x: int, y: int) { this.x = x; this.y = y; } } "
+        "struct R { var n: int; var p: P; var q: P; } "
+        "impl R { func swap(k: int) -> int { let t = this.p; this.p = this.q; this.q = t; if (k > 1) { return this.swap(k - 1); } return this.p.x; } } ";
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var p = P(1, 2); var q = P(3, 4); p = q; q.x = 9; return p.x * 10 + p.y; }"), 34);
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var r = R(n=1, p=P(2, 3)); r.q = P(4, 5); r.p = r.q; r.q.y = 7; var s = R(); s = r; r.n = 0; "
+        "return s.n * 1000 + s.p.x * 100 + s.p.y * 10 + s.q.y; }"), 1457);
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var r = R(p=P(1, 0), q=P(2, 0)); let a = r.swap(3); return a * 10 + r.q.x; }"), 21);
+    EXPECT_EQ(run_program_for_struct(types +
+        "func main() -> int { var p = P(0, 1); var i: int = 0; for (p = P(0, 2); i < 4; p = P(p.x + i, p.y * 2)) { i = i + 1; "
+        "if (i == 2) { p = P(p.x + 100, p.y); } } var z: int = 5; return p.x + p.y + z; }"), 147);
 }

@@ -192,10 +192,69 @@
           }
         },
         {
-          "match": "\\b(stereotype)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:\\{|//|$))",
+          "begin": "\\b(spec)\\s+(flow)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\{|$)",
+          "beginCaptures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "keyword.other.spec.dorothy" },
+            "3": { "name": "entity.name.type.flow.dorothy" }
+          },
+          "end": "(?<=\\})",
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "name": "keyword.other.spec.dorothy",
+              "match": "\\b(initial|terminal)\\b(?=\\s+[A-Za-z_])"
+            },
+            {
+              "name": "variable.other.enummember.dorothy",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            },
+            { "include": "#operators" }
+          ]
+        },
+        {
+          "begin": "\\b(spec)\\s+(relation)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\{|$)",
+          "beginCaptures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "keyword.other.spec.dorothy" },
+            "3": { "name": "entity.name.type.relation.dorothy" }
+          },
+          "end": "(?<=\\})",
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "name": "keyword.other.spec.dorothy",
+              "match": "\\binvariant\\s+unique\\b(?=\\s+[A-Za-z_])"
+            },
+            {
+              "name": "keyword.other.spec.dorothy",
+              "match": "\\b(by|in)\\b(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*\\.)"
+            },
+            {
+              "name": "constant.numeric.multiplicity.dorothy",
+              "match": "\\b[0-9]+(?:\\s*\\.\\.\\s*(?:[0-9]+\\b|\\*))?"
+            },
+            {
+              "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*\\.\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+              "captures": {
+                "1": { "name": "entity.name.type.class.dorothy" },
+                "2": { "name": "variable.other.property.dorothy" }
+              }
+            },
+            {
+              "name": "entity.name.type.class.dorothy",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            },
+            { "include": "#operators" }
+          ]
+        },
+        {
+          "match": "\\b(stereotype)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(for)\\s+(class|struct)\\b)?(?=\\s*(?:\\{|//|$))",
           "captures": {
             "1": { "name": "keyword.other.spec.dorothy" },
-            "2": { "name": "entity.name.type.stereotype.dorothy" }
+            "2": { "name": "entity.name.type.stereotype.dorothy" },
+            "3": { "name": "keyword.other.spec.dorothy" },
+            "4": { "name": "storage.type.class.dorothy" }
           }
         }
       ]
@@ -230,6 +289,17 @@
             "1": { "name": "keyword.other.spec.dorothy" },
             "2": { "name": "keyword.other.spec.dorothy" },
             "3": { "name": "constant.language.none.dorothy" }
+          }
+        },
+        {
+          "name": "keyword.other.spec.dorothy",
+          "match": "\\bused\\s+only\\s+by\\b"
+        },
+        {
+          "match": "\\b(var)\\s+(none)\\b(?=\\s*;)",
+          "captures": {
+            "1": { "name": "storage.type.variable.dorothy" },
+            "2": { "name": "constant.language.none.dorothy" }
           }
         },
         {
@@ -305,6 +375,10 @@
         {
           "name": "keyword.operator.arrow.dorothy",
           "match": "->"
+        },
+        {
+          "name": "keyword.operator.logical.dorothy",
+          "match": "==>"
         },
         {
           "name": "keyword.operator.comparison.dorothy",

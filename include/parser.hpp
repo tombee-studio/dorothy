@@ -7,6 +7,9 @@
 
 #include "./ast.hpp"
 #include "./contract.hpp"
+#include "./flow.hpp"
+#include "./relation.hpp"
+#include "./settings.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
 
@@ -21,6 +24,9 @@ public:
       : runtime_error(token.line ? token.location() + ": " + _Message : _Message),
         _token(token) {}
 };
+
+// The source text of the tokens from `from` up to, but not including, `to`.
+string tokens_text(const vector<Token> &tokens, int from, int to);
 
 class Parser {
   int _pos;
@@ -50,17 +56,24 @@ class Parser {
   map<string, vector<TraitMethod>> _traits;
   vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
   vector<SpecDef> _specs;
+  vector<FlowDef> _flows;
+  vector<RelationDef> _relations;
+  SpecFieldTypes _spec_fields; // only filled in when there is a flow
   vector<Diagnostic> _warnings;
+  SettingsFinder _settings;
 
   // What the names in a clause mean.
   struct ClauseScope {
     ContractSt::Kind kind = ContractSt::REQUIRES;
     bool has_this = false, is_trait = false, has_result = false, has_old = false;
     map<string, string> names; // parameters -> variables
+    string self;                 // the type of `this`, or ""
+    map<string, TypeInfo> types; // of the parameters and `result`
     // Filled in while parsing.
     bool in_old = false;
     vector<Statement *> olds;  // declarations that save the values of `old`
     map<string, string> shown; // see ContractSt::shown
+    std::set<FlowStateExp *> ambiguous; // states of several flows
   };
   // Something that gets checks around it.
   struct Checked {
@@ -86,6 +99,8 @@ public:
   vector<Function *> parse_file(const string &filepath);
   // The specs of a program, without checking that the program follows them.
   const vector<SpecDef> &parse_specs(const string &filepath);
+  const vector<FlowDef> &getFlows() const { return _flows; }
+  const vector<RelationDef> &getRelations() const { return _relations; }
   const map<string, StructDefInfo> &getStructDefs() const {
     return _struct_defs;
   }
@@ -103,6 +118,8 @@ public:
   // Every class, struct and function except `main` needs a spec. Only the tests
   // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }
+  // The file that an import in a file of the folder `base_dir` means.
+  static string resolve_path(const string &path, const string &base_dir);
 
 private:
   Token consume(vector<Token> &, Token::Type);
@@ -110,7 +127,6 @@ private:
   void parse_top_level(vector<Token> &tokens, const string &base_dir);
   void import_dorothy_file(const string &file_path, const string &base_dir,
                            Token import_tok);
-  string resolve_path(const string &path, const string &base_dir);
 
   Function *parse_function(vector<Token> &);
   void declare_type(const string &name, Token::Type keyword, bool in_spec);
@@ -135,6 +151,23 @@ private:
   SpecDef parse_spec(vector<Token> &);
   void parse_spec_items(vector<Token> &, SpecDef &, SpecMethod *method, const std::set<string> &allowed);
   SpecList parse_spec_list(vector<Token> &, const string &keyword);
+  void require_spec_file(const Token &) const;
+  // flow.cpp
+  void parse_flow(const vector<Token> &);
+  const FlowDef *find_flow(const string &name) const;
+  Expression *parse_flow_state(const vector<Token> &);
+  Expression *parse_clause_state(const vector<Token> &);
+  [[noreturn]] void reject_state(const Token &state, const FlowDef &) const;
+  void resolve_states(Expression *&left, Expression *&right);
+  void reject_ambiguous_states() const;
+  TypeInfo clause_variable_type(const string &name) const;
+  void collect_spec_fields();
+  vector<Diagnostic> check_flow_specs();
+  vector<FlowOperation> spec_operations();
+  // relation.cpp
+  void parse_relation(const vector<Token> &);
+  // cases.cpp
+  vector<Diagnostic> check_case_specs();
   // contract.cpp
   SpecClause take_clause(vector<Token> &, const ClauseScope &);
   Expression *parse_clause(const SpecClause &, ClauseScope &);
@@ -169,6 +202,7 @@ private:
 
   Expression *parse_expression(vector<Token> &);
   Expression *parse_assign(vector<Token> &);
+  Expression *parse_implies(vector<Token> &);
   Expression *parse_or(vector<Token> &);
   Expression *parse_and(vector<Token> &);
   Expression *parse_eq(vector<Token> &);

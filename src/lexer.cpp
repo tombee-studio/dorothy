@@ -68,6 +68,11 @@ void Lexer::tokenize(const string &p, int* ppos) {
     if (tokenize_keyword(p, ppos, "impl", Token::KW_IMPL)) return;
     if (tokenize_keyword(p, ppos, "<=", Token::TK_LE)) return;
     if (tokenize_keyword(p, ppos, ">=", Token::TK_GE)) return;
+    if (p.compare(*ppos, 3, "==>") == 0) {
+        *ppos += 3;
+        tokens.push_back(Token::make_operator(Token::TK_IMPLIES));
+        return;
+    }
     if (tokenize_keyword(p, ppos, "==", Token::TK_EQ)) return;
     if (tokenize_keyword(p, ppos, "!=", Token::TK_NE)) return;
     if (tokenize_keyword(p, ppos, "&&", Token::TK_AND)) return;
@@ -126,7 +131,11 @@ bool Lexer::tokenize_int(const string &p, int* ppos) {
     if (p[start] < '0' || p[start] > '9') return false;
     while (p[*ppos] >= '0' && p[*ppos] <= '9') (*ppos)++;
     string str = p.substr(start, *ppos - start);
-    tokens.push_back(Token::make_int(stoi(str)));
+    try {
+        tokens.push_back(Token::make_int(stoll(str)));
+    } catch (const std::out_of_range &) {
+        throw LexerError(("integer literal does not fit in a long: " + str).c_str());
+    }
     return true;
 }
 
@@ -144,6 +153,8 @@ bool Lexer::tokenize_str(const string &p, int* ppos) {
     if (p[*ppos] != '\"') return false;
     (*ppos)++;
     string s;
+    // A line break in the source is '\n', also in a file with CRLF.
+    auto add = [&] { if (p.compare(*ppos, 2, "\r\n") != 0) s += p[*ppos]; };
     while (p[*ppos] != '\"') {
         if (p[*ppos] == '\\') {
             (*ppos)++;
@@ -154,10 +165,10 @@ bool Lexer::tokenize_str(const string &p, int* ppos) {
                 case '\\': s += '\\'; break;
                 case '"':  s += '"';  break;
                 case '0':  s += '\0'; break;
-                default:   s += p[*ppos]; break;
+                default:   add(); break;
             }
         } else {
-            s += p[*ppos];
+            add();
         }
         (*ppos)++;
     }

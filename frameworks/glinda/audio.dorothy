@@ -219,6 +219,7 @@ impl GlindaAudio {
         return n;
     }
     func addVoice(slot: int, frames: int) {
+        if (slot < 0 || slot >= this.voiceClip.length) { return 0; }
         let clip: int = this.voiceClip[slot];
         let left: double = this.voiceLeft[slot];
         let right: double = this.voiceRight[slot];

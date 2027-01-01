@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { buildIndex, findImplementations } = require('./implementation');
+const { parse } = require('./parser');
 
 const SPEC = `import "types.dorothy";
 class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
@@ -84,6 +85,13 @@ test('コメント、文字列、uses only の名前からは飛ばない', () =
     assert.equal(jump('// func covers', 'covers'), null);
     assert.equal(jump('"func withdraw', 'withdraw'), null);
     assert.equal(jump('{ withdraw }', 'withdraw'), null);
+});
+test('stereotype の中の宣言は、実装とも spec ともみなさない', () => {
+    for (const kind of ['', ' for class', ' for struct']) {
+        const { decls, refs } = parse(`stereotype Role${kind} { var id: int; func size() -> int; used only by { Service } var none; }\nspec class A as Role { }`);
+        assert.deepEqual(decls, []);
+        assert.deepEqual(refs.map(ref => ref.name), ['A']);
+    }
 });
 test('どこまで書きかけでも止まらない', () => {
     for (const [i, file] of files.entries()) {

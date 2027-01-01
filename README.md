@@ -1,6 +1,8 @@
 # Dorothy
 
-A modern programming language that compiles to a custom bytecode VM or LLVM IR, featuring strong typing, Null-safety, reference-counted object lifecycle (ARC), and the Glinda ECS Game Framework.
+**D**orothy: **O**beys **R**ules **O**f **T**ypes, **H**onors **Y**our specs
+
+A modern programming language with strong typing and built-in [design specifications](#design-specifications-spec): you write what a type or function may do in a `spec`, and the compiler checks that the code follows it. Dorothy compiles to a custom bytecode VM or LLVM IR, and features Null-safety, reference-counted object lifecycle (ARC), and the Glinda ECS Game Framework.
 
 ## Prerequisites
 
@@ -9,6 +11,7 @@ A modern programming language that compiles to a custom bytecode VM or LLVM IR, 
 - make
 - sdl2 (optional, required for Glinda Framework / 2D games)
 - sdl2_ttf (optional, required for the text modules of the Glinda Framework, and for `make test`)
+- OpenGL (optional, required for 3D on the GPU with the Glinda Framework, and for `make test`)
 
 ## Installation
 
@@ -83,16 +86,38 @@ The exit code of the process is the return value of `main()`.
 
 ```sh
 dorothy --emit-llvm script.txt > out.ll
-clang -o program out.ll
+clang -o program out.ll -lm
 ./program
 ```
 
 Or run directly in a pipeline:
 
 ```sh
-dorothy --emit-llvm script.txt | clang -x ir - -o program
+dorothy --emit-llvm script.txt | clang -x ir - -o program -lm
 ./program
 ```
+
+### Build an executable for a target
+
+`-t` (or `--target`) builds an executable for `win`, `linux` or `macos` in the current directory:
+
+```sh
+dorothy -t linux script.txt
+./script
+```
+
+It needs the linker, C headers and libraries of that target (for `win`, `llc` and MinGW-w64). Libraries that the program uses are linked automatically:
+
+| The program uses | Windows | Linux | macOS |
+| :--- | :--- | :--- | :--- |
+| SDL2 | `-lmingw32 -lSDL2main -lSDL2` | `sdl2-config --libs` | `sdl2-config --libs` |
+| SDL2_ttf | `-lSDL2_ttf` | `-lSDL2_ttf` | `-lSDL2_ttf` |
+| The C math library (also for `%` of real numbers) | | `-lm` | `-lm` |
+| OpenGL | `-lopengl32` | `-lGL` | `-framework OpenGL` |
+
+OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
+
+Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name after the header, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
 
 ---
 
@@ -160,6 +185,17 @@ var pi = 3.14159;       // inferred as double
 | `string` | Pointer | `ptr` | Dynamically allocated null-terminated string |
 | `Array<T>` / `T[]` | Pointer | `ptr` | Dynamic heap-allocated array with element type `T` |
 
+A `char` is signed (-128 to 127) in a variable, in a fixed-size array (`char[n]`) and
+through a pointer. Indexing a `string` (`s[i]`) gives the byte as 0 to 255 instead.
+
+`%` also works with `float` and `double`. The result has the sign of the left side,
+as it does for integers: `-7.5 % 2` is `-1.5`.
+
+Expressions compute with `long` and `double`. A number is converted to the declared
+type when it is stored in a variable, field or array element, passed as an argument or
+returned: a real number loses its fraction, and an integer that is too large for the type
+wraps around. The VM and native programs give the same results.
+
 #### Raw pointers (`pointer`)
 
 `pointer` is a built-in primitive type, distinct from `long` and class references.
@@ -182,11 +218,54 @@ fields or `Array<pointer>`, and passed to imported C functions. Inferred
 `var ptr = pointer.null;` also has type `pointer`. The LLVM backend uses native
 `ptr` storage, parameters, and return values; the VM uses its own memory addresses.
 
-An unchecked nullable pointer dereference is rejected by static null analysis.
-`*ptr` uses the existing raw `long`-sized read/write operation, so use a `long`
-pointee for this operation. Pointee types, bounds, lifetime, and memory ownership
-are not tracked: pointers do not retain class instances or automatically free
-foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
+`pointer<T>` also says what it points to. `*ptr` and `ptr[i]` read and write a value
+of type `T`, and `i` counts values of that size. An inferred `var ptr = &value;`
+takes `T` from `value`:
+
+```dorothy
+var small: int = 3;
+var typed: pointer<int> = &small;
+*typed = 9;                    // writes the 4 bytes of an int
+var inferred = &small;         // pointer<int>
+```
+
+A plain `pointer` does not say what it points to, so `*ptr` and `ptr[i]` read and
+write a `long` (8 bytes in the LLVM backend). Use it only for `long` values or as an
+opaque handle: writing through a plain `pointer` to a smaller variable changes the
+memory next to it. Dorothy does not check that an address fits the `T` of the pointer
+it is stored in.
+
+Adding an integer to a `pointer<T>`, or subtracting one, moves it by that many elements, as
+in C, so `*(ptr + i)` is `ptr[i]`. The difference of two pointers to the same type is the
+number of elements between them. The value of a fixed-size array is the address of its first
+element, a `pointer<T>`:
+
+```dorothy
+var xs: int[3] = {4, 5, 6};
+var first: pointer<int> = xs;  // the same as &xs[0]
+var last = xs + 2;             // pointer<int>, to the 6
+var count = last - first;      // 2
+```
+
+A plain `pointer` is counted in bytes instead, which suits opaque memory from C, such as the
+fields of a C struct. The memory of the VM has no bytes, so the VM reports arithmetic on a plain
+`pointer` as a compile error rather than giving another result. Other arithmetic, such as
+`p * 2`, `p + 1.5` or the sum of two pointers, is a compile error (`pointer.arithmetic`).
+
+The value of a dynamic array, a `string` or an object is not an address for the program:
+`*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
+an array or an object (`operand.type`) and storing an array in a number (`array.type`).
+Use `xs[i]`, `s[i]` or a field, or a pointer to the variable (`&xs`). For a fixed-size
+array, `*xs` is the first element.
+
+Writing a class, string, or array through a `pointer<T>` releases the old value, as
+an assignment to the variable does, so memory from C must be zeroed first. A pointer
+to a struct cannot be dereferenced; point to one of its fields.
+
+An unchecked nullable pointer dereference is rejected by static null analysis, but a
+pointer that is itself read through a pointer (`**ptr`) counts as checked.
+Bounds, lifetime, and memory ownership are not tracked: pointers do not retain class
+instances or automatically free foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
 or a C pointer-returning function to obtain an address.
 
 See [example/pointer_demo.dorothy](example/pointer_demo.dorothy) for a sample that
@@ -243,6 +322,16 @@ func main() {
     return 0;
 }
 ```
+
+A function from a C header, such as `sqrt` after `import "math.h";`, takes and returns numbers of
+the types in the header. An argument is converted to the type of the parameter, as in an
+assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `float`, `double` or
+`long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
+or a real number for an address, is a compile error in the LLVM backend.
+
+Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
+and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
+an infinity or NaN.
 
 ---
 
@@ -387,7 +476,7 @@ counted and freed as soon as nothing refers to them:
   own the references they hold. Storing a new value retains it and releases the old
   one; a variable releases its value when it goes out of scope (also on `return`), and
   an object releases its fields when it is destroyed.
-- **Structs** are values. Copying a struct (`var b: P = a;`, passing it as an argument,
+- **Structs** are values. Copying a struct (`var b: P = a;`, `b = a;`, passing it as an argument,
   returning it) gives the copy its own reference to every string, class and array it
   contains, and a struct variable releases them when it goes out of scope. A struct
   field of a class is released with the object.
@@ -395,6 +484,7 @@ counted and freed as soon as nothing refers to them:
   refer to the same array. An array owns its string, class and array elements:
   `push`, `arr[i] = x` and array literals retain them; overwriting, `remove` and
   freeing the array release them (`Array<Array<T>>` is released recursively).
+  A struct element owns the references in its fields in the same way.
 - **Temporaries**: a concatenation, an array literal, or a string or array returned by
   a function is owned by the statement and freed at its end unless something stored
   it. A function returning a class, a string or an array hands the caller its own
@@ -444,6 +534,28 @@ func main() {
 }
 ```
 
+A struct without a constructor takes the values of its fields by name. The order
+is free, and a field that is left out is `0` or `null`. Values without a name, unknown
+fields and fields given twice are errors (`struct.field`), and so are values for a
+struct whose `spec` has an `invariant`, which needs a constructor.
+
+```dorothy
+struct Size {
+    var w: int;
+    var h: int;
+}
+
+func main() -> int {
+    let s: Size = Size(w=3, h=4);
+    return s.w * s.h;
+}
+```
+
+
+`p = q;` copies every field of `q` into `p`, and later changes of one do not affect
+the other. Either side can be a variable, a struct in a field (`line.start = p;`) or
+an array element. This assignment is a statement: it has no value, so `a = b = c;`
+is an error for structs (`struct.type`).
 
 #### Nested method receivers
 
@@ -477,12 +589,38 @@ func main() -> int {
 
 LLVM also supports mixed paths through class and struct fields. Classes own
 backing storage for their struct fields; nested struct methods mutate that
-storage directly. Whole struct fields inside classes cannot be assigned or
-copied as values; copy their individual fields instead. Class-valued leaves
+storage directly. Whole struct fields inside classes are assigned and copied
+as values, like struct variables. Class-valued leaves
 copied into local class references retain normal ARC ownership. As with other class features, paths containing class instances require LLVM.
 
 Nullable receivers must be proved non-null before use. Missing fields or
 methods, primitive receivers, and incorrect argument counts are compile errors.
+
+---
+
+### Fixed-Size Arrays (`T[n]`)
+
+A local variable can be an array whose length is part of the declaration. Its elements
+are in the stack frame and never move, so `&xs[i]` is allowed.
+
+```dorothy
+var xs: int[3] = {1, 2, 3};
+var ys: int[8] = {1};           // the other 7 elements are 0
+var zs: double[4];              // all elements are 0.0
+var name: char[8] = "abc";      // the characters, and 0 at the end
+```
+
+More initial values than elements is a compile error (`array.initializer`); a string
+counts the 0 at its end. The elements are numbers or plain `pointer`s, which are null without an
+initial value. An array of `string` is a compile error (`array.reference`): the program would have
+to count the references in the stack frame, also those written through a pointer to an element, and
+`Array<string>` already does this. The length is at least 1. An index is an integer
+(`array.index`), and the array as a whole cannot be assigned (`array.assign`).
+
+An index that is out of range, also in `&xs[i]`, ends the program with an
+`IndexOutOfBoundsException` and exit code 1, on the VM and in a native build, also with
+optimization. A pointer to an element does not know the length, so `p[i]` and `*(xs + i)` are
+not checked.
 
 ---
 
@@ -492,12 +630,25 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 
 - **Type Annotations**: `int[]`, `string[]`, `Array<int>`, `Array<string>`, `Array<Player>`
 - **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
+- **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
+  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
+  are a compile error (`array.element`), and so is using an array of integers as one of real numbers (`array.type`).
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
   - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise.
   - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
+  - `&arr[index]` is a compile error (`array.address`) for every element type and index. `push` can move
+    the elements, which would leave the pointer dangling, and each element is kept in an 8-byte slot whose
+    contents differ from a variable of type `T` (an `int` or `float`, for example). Copy the element to a
+    variable and write it back, or use a fixed-size array (`var xs: int[3];`), whose elements never move.
+    The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+  - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
+    `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
+    does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
+    they do for a struct in a field. `p = arr[i];` replaces an existing variable with a copy.
+    `arr.remove` does not accept structs; `dorothy check` reports this as `struct.element`.
 - **Memory**: On the LLVM target an array is freed together with the strings, objects
   and arrays it holds when its last reference goes away (see
   [Memory management](#memory-management-arc-and-weak)).
@@ -559,6 +710,7 @@ spec class Account as DomainLogic {
 - `uses only` limits the types and functions that are used directly.
 - `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
 - To give several names to one of these, write them in a block, one on each line: `exposes only {` … `}`. Commas are not allowed.
+- A `stereotype` names a role. Besides the three rules above, it can say that it is only `for class` or `for struct`, which properties and methods each type must have (`var id: int;`, `func count() -> int;`), that the types have no visible properties (`var none;`), and who may use them (`used only by ApplicationService;`).
 - `spec trait T`, `spec impl T for C` and `spec func f(...)` describe traits, implementations and functions.
 
 Contracts are proved at compile time:
@@ -580,13 +732,119 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+The compiler also checks that the index of an array is in range and that an integer is not divided by zero, in code with or without a contract:
+
+```text
+main.dorothy:3:12: warning[array.bounds]: 'a[i]' in get is out of bounds when i = -1, a.length = 0
+```
+
+`array.bounds` and `division.zero` come with values for which it goes wrong. `array.unproved` and `division.unproved` mean that the compiler cannot tell. An `if` or a `requires` that rules the values out is enough to end the warning. To make them errors, or turn them off, set `verify.rules` in `.dorothy/settings.json`, such as `{"verify": {"rules": {"array.bounds": "error"}}}`.
+
+An `ensures` only says what holds when a function returns, so the compiler also looks for a value that becomes less with every iteration or recursive call. `termination.unproved` means that a function with an `ensures` is not known to return, and `termination.never` that a loop or a recursion never ends. A loop that is endless on purpose, such as `while (1 == 1)`, gives no warning in a function without an `ensures`.
+
+A number that is too large for its type wraps around, so `n + 1` is not always larger than `n`. When a contract is only true because no calculation wraps around, `overflow.range` shows a value for which one does, and `overflow.unproved` means that the compiler cannot tell. The contract is then checked when the program runs. A limit such as `requires n < 2147483647;` ends the warning and the check.
+
+`A ==> B` means `!A || B`. Use it to write a decision table. The compiler checks the table before there is an implementation: it warns about an input that no case covers (`contract.incomplete`) and rejects cases that ask for different results for the same input (`contract.conflict`), in both cases with the values of such an input. What it cannot decide is a `contract.undecided` warning.
+
+```dorothy
+spec func discount(total: int, member: int) -> int {
+    requires total >= 0;
+    ensures member != 0 && total >= 10000 ==> result == 20;
+    ensures member != 0 && total <  10000 ==> result == 10;
+    ensures member == 0                   ==> result == 0;
+}
+```
+
 Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
+
+To require a stereotype too, put this in `.dorothy/settings.json` at the root of the project. Each source file follows the nearest settings in the directories above it, so imported libraries outside the project are not affected. See [the settings](docs/spec/settings.md) (in Japanese).
+
+```json
+{ "architecture": { "requireStereotype": { "class": true, "struct": false } } }
+```
 
 An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
 
 `dorothy graph <file> [--focus <name>]` prints a [Mermaid](https://mermaid.js.org/) flowchart of the specs, which GitHub draws in a `mermaid` code block. A solid arrow is what `uses only` allows, a dotted arrow is the fields that `writes` allows, and a dashed border marks a type or function without `uses only`. `--focus` keeps one type or function and its direct neighbors; repeat it for more.
 
+`spec flow` describes a business process without naming a class: its states and the transitions between them. A property can have the flow as its type, and the compiler compares the contracts of all types with the flow, even before they are implemented.
+
+```dorothy
+// order.spec.dorothy
+spec flow OrderFlow {
+    initial Ordered;
+    Ordered -> Paid;
+    terminal Paid;
+}
+
+spec class Order {
+    var status: OrderFlow;
+    constructor() { ensures this.status == Ordered; }
+    func pay() { requires this.status == Ordered; ensures this.status == Paid; }
+}
+```
+
+It reports states that cannot be reached or cannot end (`flow.unreachable`, `flow.dead_end`), a contract that allows a transition outside the flow (`flow.transition`), and a transition that no operation takes (`flow.missing`). When a contract does not say enough, it gives a `flow.unproved` warning instead. Code outside contracts writes a state as `OrderFlow.Paid`. `dorothy graph <file> --flow OrderFlow` prints the flow as a Mermaid state diagram. See [example/spec_demo/order.spec.dorothy](example/spec_demo/order.spec.dorothy) and the [specification](docs/spec/spec-flow.md) (in Japanese).
+
+`spec relation` describes data that spans several types: how many objects belong together, and which properties are unique.
+
+```dorothy
+// shop.spec.dorothy
+spec relation ShopData {
+    Customer 1 -> 0..* Order;   // an order has one customer, who can have any number of orders
+    Order 1 -> 1..* OrderItem;
+    invariant unique Customer.email in Shop.customers;
+}
+
+spec class Order {
+    var customer: Customer;
+    var items: OrderItem[];
+    invariant this.items.length >= 1;
+}
+```
+
+The compiler finds the properties that hold the references and compares their types, invariants and contracts with the relations, even before they are implemented. It reports a design that breaks a relation (`relation.null`, `relation.count`, `relation.unique`), a relation that no property stands for (`relation.missing`), and, as a `relation.unproved` warning, what the specs do not prove. When several properties fit, write `by Order.customer` after the relation. `dorothy graph <file> --relation ShopData` prints a Mermaid ER diagram. See [example/spec_demo/shop.spec.dorothy](example/spec_demo/shop.spec.dorothy) and the [specification](docs/spec/spec-relation.md) (in Japanese).
+
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
+
+### Style Rules (`dorothy lint`)
+
+`dorothy lint <file>` reports code that is correct but breaks a rule on how to write it, in the file and in the `.spec.dorothy` files it imports. `dorothy check` does not include these rules.
+
+```text
+shop.dorothy:4:9: warning[lint.naming]: variable 'unit_price' is not in lowerCamelCase
+shop.dorothy:9:9: warning[lint.prefer_let]: 'total' is never reassigned; declare it with 'let'
+0 errors, 2 warnings
+```
+
+With `--json`, it prints one JSON object per line, in the same form as `dorothy check --json`. The exit code is 1 when there is an error, and 0 when there are only warnings.
+
+| Rule | Reports |
+| :--- | :--- |
+| `naming` | Types not in `UpperCamelCase`; functions, variables, parameters and properties not in `lowerCamelCase` |
+| `unused_variable`, `unused_parameter`, `unused_import` | What nothing uses |
+| `unreachable` | Code after a `return` |
+| `empty_block` | An empty block without a comment |
+| `prefer_let` | A `var` that is never reassigned |
+| `max_function_lines` (60), `max_parameters` (6), `max_depth` (4) | Functions over the limit |
+
+Every rule is a warning by default. Change that, or a limit, in `.dorothy/settings.json` at the root of the project:
+
+```json
+{
+  "lint": {
+    "rules": {
+      "naming": "error",
+      "prefer_let": "off",
+      "max_parameters": { "severity": "warning", "max": 8 }
+    }
+  }
+}
+```
+
+To allow something in one place, write a comment on that line or above it: `// lint:ignore naming: the C library calls this name`. `// lint:ignore-file naming` is for the whole file.
+
+See the [specification](docs/spec/lint.md) (in Japanese).
 
 ### Control Flow
 
@@ -635,8 +893,8 @@ impl Component for Gravity {
 
 `getComponent` returns `any Component?`; `as` turns it into the class, or `null`
 if it is another one. Modules that a game can extend take an object implementing
-a trait: `GlindaAudio.setAmbient()`, `MunchkinScriptChecker.setHooks()`,
-`MunchkinScreen.setHooks()` and `MunchkinScreens.setMaker()`.
+a trait: `GlindaApp.setCloseHandler()`, `GlindaAudio.setAmbient()`,
+`MunchkinScriptChecker.setHooks()`, `MunchkinScreen.setHooks()` and `MunchkinScreens.setMaker()`.
 
 Every class and function has a `spec` in the `.spec.dorothy` file next to its
 module. Change settings with the methods it exposes, such as `setStepDt()`; code
@@ -647,8 +905,38 @@ SDL window and renderer handles use `pointer`, and components draw in
 `render(owner: Entity, ren: pointer)`. Check handles against `pointer.null`; Glinda
 explicitly destroys SDL resources and resets the handles during cleanup.
 Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
-and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
-indexing reads `long`-sized values and should not be used for SDL's byte array.
+and use `glinda_key_down(state, scancode)` to read individual bytes. Indexing a plain
+`pointer` reads `long`-sized values and should not be used for SDL's byte array.
+
+### Ending an App
+
+`GlindaApp.run` returns when the user presses Esc or closes the window, or when the
+app calls `stop()`. Both of the user's ways out can be changed:
+
+- `app.setQuitOnEscape(0)` leaves Esc to the app, for example to close a menu.
+  Read it like any other key, with `glinda_key_down(state, 41)`.
+- `app.setCloseHandler(handler)` asks `handler` each time the user tries to close
+  the window. `allowsClose` returns 1 to end `run`, or 0 to keep it going. It is
+  not asked about Esc or `stop()`.
+
+```dorothy
+class ConfirmClose {
+    var asked: int;
+    constructor() { this.asked = 0; }
+}
+
+// The first try only shows a question; the second one closes the window.
+impl GlindaCloseHandler for ConfirmClose {
+    func allowsClose(app: GlindaApp) -> int {
+        if (this.asked == 1) { return 1; }
+        this.asked = 1;
+        return 0;
+    }
+}
+
+app.setQuitOnEscape(0);
+app.setCloseHandler(ConfirmClose());
+```
 
 ### Modules
 
@@ -659,9 +947,11 @@ usage example.
 | File | Provides |
 | :--- | :--- |
 | `glinda/math.dorothy` | `GlindaMath` (sin, atan2, exp, sqrt, clamp, ...) and `GlindaRandom`, a repeatable generator |
-| `glinda/model.dorothy` | `GlindaModel`: triangles and colours from Wavefront OBJ + MTL files |
+| `glinda/model.dorothy` | `GlindaModel`: triangles and colours from a Wavefront OBJ file and its MTL files. Loading again replaces the model |
 | `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
 | `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
+| `glinda/gpu.dorothy` | `GlindaGpu`: 3D on the GPU with OpenGL. See [3D on the GPU](#3d-on-the-gpu) |
+| `glinda/light.dorothy` | `GlindaGpuLight`: the spotlight and haze of `GlindaRaster` on the GPU. See [Light](#light) |
 | `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
 | `glinda/text.dorothy` | `GlindaText`: text drawing (needs SDL2_ttf) |
 | `munchkin/munchkin.dorothy` | The Munchkin scripting runtime: scenarios as coroutines, commands defined in `.mck` |
@@ -671,6 +961,121 @@ usage example.
 A program that imports a module needing SDL2_ttf must also link it. `dorothy`
 does so itself; otherwise add `$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
 in [frameworks/munchkin/docs/SPEC.md](frameworks/munchkin/docs/SPEC.md).
+
+### 3D on the GPU
+
+`GlindaGpu` draws a `GlindaModel` with OpenGL 1.1. Cameras and lenses mean the same
+as in `GlindaRaster`, so both show the same picture, but `GlindaGpu` is faster and can
+move, turn and scale a model each time it draws it:
+
+```dorothy
+let gpu: GlindaGpu = GlindaGpu(800, 500);
+if (gpu.open("Title") == 0) { return 1; }   // prints why OpenGL cannot be used
+// Every frame:
+gpu.setCamera(x, y, z, yaw, pitch);
+gpu.begin();
+gpu.drawMesh(room);                         // where the file puts it
+gpu.drawMeshAt(robot, x, y, z, yaw, scale); // as often as you like
+gpu.present();
+// At the end:
+gpu.close();
+```
+
+- `setCulling(1)` skips faces seen from behind. It is faster for closed models, but
+  walls made of a single face disappear from one side, so it is off at first.
+- The shading of a model is fixed when it is loaded, and turns with it.
+- `load()` may replace a model at any time. Call `gpu.release(model)` when a model is
+  no longer needed; `close()` releases all of them.
+- The spotlight and haze of `GlindaRaster` are in a module of their own: see [Light](#light).
+  Images are shown only here.
+- When the program also imports `glinda.dorothy`, import `GL/gl.h` or `gpu.dorothy` before it.
+
+#### Images on Models
+
+Materials with an image (`map_Kd`) show it where the faces have texture coordinates
+(`vt`, written `v/vt` or `v/vt/vn`). `load()` reads the names; `GlindaGpu` reads the images
+when it first draws the model, or earlier with `loadImages`:
+
+```dorothy
+if (model.load("models/", "house.obj") == 0) { return 1; }
+if (gpu.open("Title") == 0) { return 1; }
+if (gpu.loadImages(model) == 0) { return 1; }   // prints the names it cannot read
+```
+
+- Images are BMP files, which SDL2 reads without another library. Convert PNG and JPEG files
+  first, for example with `magick brick.png brick.bmp`, and change the name in the MTL file.
+- A file name is relative to the folder of the MTL file and may contain spaces.
+- The image is multiplied with the colour (`Kd`), the shading and the glow (`Ke`) of the
+  material. Write `Kd 1 1 1` to show it as it is; without a `Kd` line it is a little darker.
+  It never gets brighter than in the file.
+- Images repeat outside 0 to 1. Faces without `vt`, materials without an image and images that
+  cannot be read show the plain colour. One model may mix all of them.
+- Not supported: options of `map_Kd` (`-s`, `-o` and so on; they are taken as part of the file
+  name, so `loadImages` fails), transparent images (alpha is ignored) and other maps such as
+  `map_Bump`.
+- `GlindaRaster` ignores images and shows the plain colour, as before.
+
+#### Light
+
+`GlindaGpuLight` lights the models with a shader: a spotlight, ambient light, glowing materials,
+haze and light scattered by the air. The settings have the names and meanings of `GlindaRaster`,
+and the picture is the same:
+
+```dorothy
+import "frameworks/glinda/light.dorothy";   // also imports gpu.dorothy
+
+let light: GlindaGpuLight = GlindaGpuLight(gpu);
+light.open();                               // after gpu.open()
+light.setLamp(6.0, 2.2, 1.0, 0.9, 0.7);     // reach, strength, red, green, blue
+light.setAmbient(0.15, 1.4);                // light everywhere, strength of Ke
+light.setSpotlight(400.0, 250.0, 200.0, 200.0, 0.0);
+// Every frame:
+gpu.begin();
+light.begin();                              // takes over the settings
+gpu.drawMesh(room);
+gpu.present();
+```
+
+- `open()` needs OpenGL 2.0. Without it, or if OpenGL refuses the shader, it prints why and returns
+  0. The program may go on: the models then have their plain colours, as without the light.
+- The light stays on, also in the next frames, until `light.end()`. 2D and text are not lit.
+- The spotlight is an ellipse in the picture of `gpu.width` x `gpu.height`, as in `GlindaRaster`.
+  Its first radius is 0, which is off.
+- After `gpu.close()` and another `gpu.open()`, call `light.open()` again.
+- `setShaders(vertex, fragment)` takes shaders of your own, in GLSL 1.10.
+- On Windows it needs a `dorothy` that is newer than 0.0.8.
+
+#### 2D and Text over 3D
+
+`gpu.overlay()` returns an `SDL_Renderer` for the same window. Shapes, `GlindaText` and
+components draw over the 3D picture with it, without any change:
+
+```dorothy
+let ren: pointer = gpu.overlay();           // after open(); null if SDL cannot do it
+// Every frame:
+gpu.begin();
+gpu.drawMesh(room);
+glinda_draw_rect(ren, 20, 20, 200, 16, 220, 60, 60, 255);
+text.draw(ren, 20, 40, "Health", "body", 18, 255, 255, 255, 0);
+gpu.present();
+```
+
+A `GlindaApp` can run in this window too. Call `useWindow` instead of `initSDL`, and draw
+the 3D picture in the `render` of a component that comes first in the scene:
+
+```dorothy
+if (app.useWindow(gpu.window, gpu.overlay()) != 0) { return 1; }
+app.setScene(scene);
+app.run();      // shows each frame itself: no gpu.present()
+gpu.close();    // the app leaves the window open
+```
+
+- What is drawn later covers what was drawn before, in 3D and in 2D. `begin()` empties the
+  whole window, so call it before any 2D.
+- `close()` also frees the textures made with the renderer. Make a new `GlindaText` if you
+  open the window again.
+
+The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 
 ### Prerequisites & Installation
 
@@ -705,6 +1110,28 @@ Or run the ECS feature demo:
 dorothy --emit-llvm example/glinda_demo.dorothy | clang -x ir - -o glinda_demo $(pkg-config --cflags --libs sdl2)
 ./glinda_demo
 ```
+
+Or walk through a room drawn on the GPU (on macOS, write `-framework OpenGL` for `-lGL`; on Windows, `-lopengl32`):
+
+```sh
+dorothy --emit-llvm example/glinda_3d_demo.dorothy | clang -x ir - -o glinda_3d_demo $(pkg-config --cflags --libs sdl2) -lGL
+./glinda_3d_demo
+```
+
+Or take a flashlight to a dark room:
+
+```sh
+dorothy --emit-llvm example/glinda_3d_light_demo.dorothy | clang -x ir - -o glinda_3d_light_demo $(pkg-config --cflags --libs sdl2) -lGL
+./glinda_3d_light_demo
+```
+
+Or see a health bar and a line of text over a 3D room. It needs SDL2_ttf and the path of a font:
+
+```sh
+dorothy --emit-llvm example/glinda_3d_overlay_demo.dorothy | clang -x ir - -o glinda_3d_overlay_demo $(pkg-config --cflags --libs sdl2 SDL2_ttf) -lGL
+./glinda_3d_overlay_demo /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+```
+
 ---
 
 ## Editor Support (VS Code)
@@ -782,8 +1209,11 @@ func main() -> int {
 
 Primitive struct methods work in both the VM and LLVM targets; managed class,
 string, and array features retain their existing target limitations. Struct
-method parameters can be primitive or reference types; struct values as method
-parameters or return values are currently rejected explicitly. Floating results
+method parameters can be primitive or reference types; struct values as parameters
+or return values of struct methods are currently rejected explicitly. Methods and
+constructors of a class take struct values, and its methods return them, as
+functions do: `let q: P = k.move(p);` passes and returns a copy. To use the fields
+or methods of a returned struct, store it in a variable first. Floating results
 use the VM's existing single-precision representation and a canonical `double`
 ABI in LLVM. The VM rejects implicit integer/floating representation changes at
 struct method argument and return boundaries; use floating expressions for a

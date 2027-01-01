@@ -27,13 +27,20 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/parser.cpp -o obj/parser.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/names.cpp -o obj/names.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/settings.cpp -o obj/settings.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/contract.cpp -o obj/contract.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/verify.cpp -o obj/verify.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/check.cpp -o obj/check.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/graph.cpp -o obj/graph.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/flow.cpp -o obj/flow.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/relation.cpp -o obj/relation.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/cases.cpp -o obj/cases.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/linear.cpp -o obj/linear.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/lint.cpp -o obj/lint.o
 		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
@@ -43,7 +50,7 @@ test: | obj dist
 			tests/gtest_struct.cpp \
 			tests/gtest_recursive_methods.cpp \
 			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
-			tests/gtest_contract.cpp tests/gtest_graph.cpp \
+			tests/gtest_contract.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp tests/gtest_flow.cpp tests/gtest_relation.cpp tests/gtest_cases.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \
@@ -51,6 +58,7 @@ test: | obj dist
 			tests/gtest_glinda_library.cpp \
 			tests/gtest_typechecker.cpp \
 			tests/gtest_null_safety.cpp \
+			tests/gtest_names.cpp \
 			tests/gtest_string.cpp \
 			tests/gtest_constants.cpp \
 			tests/gtest_array.cpp \
@@ -70,13 +78,20 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/parser.cpp -o obj/parser.o
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 src/names.cpp -o obj/names.o
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 src/settings.cpp -o obj/settings.o
 		g++ -c --std=c++17 src/contract.cpp -o obj/contract.o
 		g++ -c --std=c++17 src/verify.cpp -o obj/verify.o
 		g++ -c --std=c++17 src/check.cpp -o obj/check.o
 		g++ -c --std=c++17 src/graph.cpp -o obj/graph.o
+		g++ -c --std=c++17 src/flow.cpp -o obj/flow.o
+		g++ -c --std=c++17 src/relation.cpp -o obj/relation.o
+		g++ -c --std=c++17 src/cases.cpp -o obj/cases.o
+		g++ -c --std=c++17 src/linear.cpp -o obj/linear.o
+		g++ -c --std=c++17 src/lint.cpp -o obj/lint.o
 		ar -rcs Lib/libdorothy.a obj/*.o
 obj dist Lib:
 		mkdir -p $@

@@ -8,12 +8,12 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
 
 - **Syntax Highlighting**:
   - Keywords (`if`, `else`, `while`, `for`, `return`, `var`, `let`, `func`, `struct`, `class`, `trait`, `impl`, `any`, `as`, `constructor`, `import`, `null`, `this`, `weak`), with the removed `abstract`, `override` and `super` marked as errors
-  - Specs (`spec`, `stereotype`, `uses only`, `writes`, `exposes only`, `requires`, `ensures`, `invariant`, `example`, `expect`), and `old` / `result` inside `ensures`
+  - Specs (`spec`, `spec flow` with `initial` / `terminal`, `spec relation` with `by` / `invariant unique` / `in`, `stereotype`, `uses only`, `used only by`, `writes`, `exposes only`, `requires`, `ensures`, `invariant`, `example`, `expect`), and `old` / `result` inside `ensures`
   - Primitive Types (`int`, `long`, `char`, `float`, `double`, `string`, `String`, `pointer`) & User-defined Classes/Structs/Traits
   - String & Character Literals with escape sequence formatting (`\n`, `\t`, `\r`, `\"`, `\\`, etc.)
   - Function Declarations, Constructors, Method Invocations
   - Type annotations (`: Type`, `-> Type`, `Type?`, `Type[N]`)
-  - Arithmetic, Logical, Comparison, Null-safe, and Arrow operators (`->`, `==`, `!=`, `<=`, `>=`, `?`, etc.)
+  - Arithmetic, Logical, Comparison, Null-safe, and Arrow operators (`->`, `==`, `!=`, `<=`, `>=`, `==>`, `?`, etc.)
   - C Library (`printf`, `puts`, `print_int`, etc.) and SDL2 / Glinda Framework built-in symbols
 - **Code Snippets & Autocompletion**:
   - **Imports**: `import`, `import-stdio`, `import-string`, `import-sdl2`, `import-glinda`, `import-dorothy`
@@ -21,7 +21,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - **SDL2 Library**: `sdl-init`, `sdl-create-window-renderer`, `sdl-poll-event`, `sdl-keyboard-state`, `sdl-set-color`, `sdl-clear`, `sdl-present`, `sdl-delay`
   - **C Standard Library**: `printf`, `puts`, `strlen`, `strcmp`, `malloc`, `free`, `exit`
   - **Language Constructs**: `main`, `func`, `func-return`, `let`, `var`, `weak`, `class`, `struct`, `impl`, `trait`, `trait-default`, `impl-trait`, `as`, `if`, `ifelse`, `while`, `for`
-  - **Specs**: `spec-class`, `spec-struct`, `spec-trait`, `spec-impl`, `spec-func`, `stereotype`, `requires`, `ensures`, `invariant`, `uses`, `writes`, `exposes`, `example`, `expect`
+  - **Specs**: `spec-class`, `spec-struct`, `spec-trait`, `spec-impl`, `spec-func`, `spec-flow`, `spec-relation`, `unique`, `stereotype`, `stereotype-for`, `requires`, `ensures`, `ensures-cases`, `invariant`, `uses`, `used`, `var-none`, `writes`, `exposes`, `example`, `expect`
 - **Language Configurations**:
   - Comment toggling (`//` for line comment, `/* ... */` for block comment)
   - Auto-closing pairs and surrounding pairs for brackets `{}`, `[]`, `()`, and quotes `""`, `''`

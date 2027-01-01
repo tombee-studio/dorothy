@@ -152,7 +152,11 @@ spec class MunchkinScreens {
     }
     func open(name: string) -> int { ensures result == 0 || result == 1; }
     func get(name: string) -> MunchkinScreen { writes none; }
-    func current() -> MunchkinScreen { writes none; }
+    // Only after a screen was shown.
+    func current() -> MunchkinScreen {
+        writes none;
+        requires this.shown >= 0 && this.shown < this.list.length;
+    }
     func show(name: string) -> int { ensures result == 0 || result == 1; }
     func restore() { writes none; }
 }

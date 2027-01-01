@@ -1,0 +1,106 @@
+// Glinda Framework - a flashlight in a dark room, on the GPU
+//
+// Run it in the top folder of the repository, where example/models/ is found.
+// Arrow keys: walk and turn, L: light on and off, Esc: quit.
+// Without shaders the room is shown in its plain colours.
+import "stdio.h";
+import "SDL2/SDL.h";
+import "GL/gl.h";
+import "../frameworks/glinda/glinda.dorothy";
+import "../frameworks/glinda/light.dorothy";
+import "glinda_3d_light_demo.spec.dorothy";
+
+class LightDemo {
+    var math: GlindaMath;
+    var gpu: GlindaGpu; var light: GlindaGpuLight;
+    var room: GlindaModel; var robot: GlindaModel;
+    var x: double; var z: double; var yaw: double;
+    // Seconds since the start
+    var time: double;
+    var lit: int; var running: int;
+
+    constructor() {
+        this.math = GlindaMath();
+        this.gpu = GlindaGpu(800, 500);
+        this.light = GlindaGpuLight(this.gpu);
+        this.room = GlindaModel(); this.robot = GlindaModel();
+        this.x = 0.0; this.z = -1.0; this.yaw = 0.0;
+        this.time = 0.0; this.lit = 1; this.running = 1;
+    }
+}
+
+impl LightDemo {
+    func open() -> int {
+        if (this.room.load("example/models/", "demo_room.obj") == 0) { return 0; }
+        if (this.robot.load("example/models/", "demo_robot.obj") == 0) { return 0; }
+        this.gpu.setBackground(-15196120);
+        if (this.gpu.open("Glinda 3D: arrow keys to walk, L for the light") == 0) { return 0; }
+        // 0 is no reason to stop: it has printed why, and the models are still drawn.
+        this.light.open();
+        this.light.setLamp(6.0, 2.2, 1.0, 0.9, 0.7);
+        this.light.setAmbient(0.15, 1.4);
+        this.light.setHaze(0.05, 0.8, 20.0, 23.0, 30.0);
+        this.light.setScatter(0.08, 30.0);
+        return this.gpu.loadImages(this.room);
+    }
+
+    func readEvents() {
+        var event: int[24];
+        while (SDL_PollEvent(event) != 0) {
+            // 256: SDL_QUIT, 768: SDL_KEYDOWN
+            if (event[0] == 256) { this.running = 0; }
+            if (event[0] == 768) {
+                if (event[5] == 27) { this.running = 0; }
+                if (event[5] == 108) { this.lit = 1 - this.lit; }
+            }
+        }
+    }
+
+    // Moves by `dt` seconds.
+    func update(dt: double) {
+        let keys: pointer = SDL_GetKeyboardState(pointer.null);
+        // 79..82: right, left, down, up
+        let turn: double = glinda_key_down(keys, 79) - glinda_key_down(keys, 80);
+        let walk: double = glinda_key_down(keys, 82) - glinda_key_down(keys, 81);
+        this.time = this.time + dt;
+        this.yaw = this.yaw + (turn * dt * 1.8);
+        this.x = this.math.clamp(this.x + (this.math.sin(this.yaw) * walk * dt * 3.0), -5.5, 5.5);
+        this.z = this.math.clamp(this.z + (this.math.cos(this.yaw) * walk * dt * 3.0), -1.5, 13.5);
+    }
+
+    func draw() {
+        let gpu: GlindaGpu = this.gpu;
+        let light: GlindaGpuLight = this.light;
+        // The hand that holds the light is not quite still.
+        let sway: double = this.math.sin(this.time * 1.7) * 12.0;
+        gpu.setCamera(this.x, 1.6, this.z, this.yaw, -0.08);
+        gpu.begin();
+        light.setSpotlight(400.0 + sway, 250.0, 210.0, 210.0, 2.0);
+        if (this.lit) { light.begin(); } else { light.end(); }
+        gpu.drawMesh(this.room);
+        gpu.drawMeshAt(this.robot, 0.0, 0.0, 6.0, this.time * 0.5, 1.2);
+        gpu.present();
+    }
+
+    func run() {
+        var before: int = SDL_GetTicks();
+        var now: int = 0;
+        while (this.running == 1) {
+            this.readEvents();
+            now = SDL_GetTicks();
+            this.update((now - before) / 1000.0);
+            before = now;
+            this.draw();
+            SDL_Delay(1);
+        }
+        this.light.close();
+        this.gpu.close();
+    }
+}
+
+func main(argc: int, argv: pointer) -> int {
+    let demo: LightDemo = LightDemo();
+    if (demo.open() == 0) { return 1; }
+    demo.run();
+    return 0;
+}

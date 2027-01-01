@@ -336,7 +336,8 @@ TEST(ConstantsTest, LLVMConstClassAndStruct) {
             let pt: Point = Point(x=10, y=20);
             let g: Greeter = Greeter("Hello");
             g.greet("Dorothy");
+            printf("%d %d\n", pt.x, pt.y);
         }
     )";
-    EXPECT_EQ(run_llvm_stdout(src), "Hello Dorothy\n");
+    EXPECT_EQ(run_llvm_stdout(src), "Hello Dorothy\n10 20\n");
 }

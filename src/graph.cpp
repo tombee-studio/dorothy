@@ -42,6 +42,11 @@ Graph build_graph(const vector<SpecDef> &specs) {
         }
         return names;
     };
+    // `used only by` of the stereotype of a type limits what can use it.
+    auto usable = [&](const string &name, const string &user) {
+        auto it = stereotypes.find(graph.nodes.at(name).stereotype);
+        return it == stereotypes.end() || !it->second->used_by.present || names_in(it->second->used_by).count(user) > 0;
+    };
     for (auto &spec : specs) {
         if (spec.kind != SpecDef::TYPE && spec.kind != SpecDef::FUNCTION) continue;
         auto it = stereotypes.find(spec.stereotype.name);
@@ -51,10 +56,11 @@ Graph build_graph(const vector<SpecDef> &specs) {
         auto allowed = names_in(spec.uses.present || !limited ? spec.uses : stereotype->uses);
         auto limit = limited ? names_in(stereotype->uses) : allowed;
         for (auto &name : allowed)
-            if (name != spec.name && limit.count(name)) graph.uses.insert({spec.name, name});
+            if (name != spec.name && limit.count(name) && usable(name, spec.name)) graph.uses.insert({spec.name, name});
         graph.nodes[spec.name].unrestricted = !spec.uses.present && !limited;
         for (auto &item : spec.writes.names)
-            if (item.owner != "this" && item.owner != spec.name && graph.nodes.count(item.owner))
+            if (item.owner != "this" && item.owner != spec.name && graph.nodes.count(item.owner) &&
+                usable(item.owner, spec.name))
                 graph.writes[{spec.name, item.owner}].push_back(item.name);
     }
     return graph;
@@ -112,7 +118,26 @@ int run_graph(const string &file, const GraphOptions &options, std::ostream &out
     Graph graph;
     try {
         Parser parser;
-        graph = build_graph(parser.parse_specs(file));
+        auto &specs = parser.parse_specs(file);
+        if (!options.flow.empty()) {
+            for (auto &flow : parser.getFlows()) {
+                if (flow.name != options.flow) continue;
+                print_flow(flow, out);
+                return 0;
+            }
+            err << "error: '" << options.flow << "' is not a flow" << std::endl;
+            return 1;
+        }
+        if (!options.relation.empty()) {
+            for (auto &relation : parser.getRelations()) {
+                if (relation.name != options.relation) continue;
+                print_relation(relation, specs, out);
+                return 0;
+            }
+            err << "error: '" << options.relation << "' is not a relation" << std::endl;
+            return 1;
+        }
+        graph = build_graph(specs);
     } catch (const std::exception &e) {
         err << "error: " << e.what() << std::endl;
         return 1;

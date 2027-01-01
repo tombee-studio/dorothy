@@ -115,9 +115,8 @@ TEST(RecursiveMethodTest, FloatingStructRecursionUsesNativeDoubleABI) {
         "if(n == 0) { return 0.5; } return this.value(n - 1) + 0.5; } } ";
     EXPECT_EQ(run_methods_native(definitions +
         "func main() -> int { var s = Sum(); if(s.value(4) > 2.4) { return 42; } return 0; }"), 42);
-    float expected = 3.0f; int bits; std::memcpy(&bits, &expected, sizeof(bits));
     EXPECT_EQ(run_methods_vm(definitions +
-        "func main() { var s = Sum(); return s.value(4) + s.value(0); }"), bits);
+        "func main() { var s = Sum(); return s.value(4) + s.value(0); }"), 3);
 }
 
 TEST(RecursiveMethodTest, ConstructorInsideMethodRestoresCallerReceiverAndBindings) {
@@ -143,13 +142,12 @@ TEST(RecursiveMethodTest, NativeClassMethodCanConstructIndependentLocalStruct) {
         "func main() -> int { var c = C(3); return c.value(); }"), 10);
 }
 
-TEST(RecursiveMethodTest, VmRejectsUnsupportedImplicitFloatingRepresentations) {
-    EXPECT_THROW(run_methods_vm("struct S { } impl S { func value() -> double { return 1; } } "
-        "func main() { var s = S(); return s.value(); }"), CompileError);
-    EXPECT_THROW(run_methods_vm("struct S { } impl S { func value(x: double) -> double { return x; } } "
-        "func main() { var s = S(); return s.value(1); }"), CompileError);
-    EXPECT_EQ(run_methods_native("struct S { } impl S { func value(x: double) -> double { return x; } } "
-        "func main() -> int { var s = S(); if(s.value(1) > 0.9) { return 42; } return 0; }"), 42);
+TEST(RecursiveMethodTest, ArgumentsAndResultsAreConverted) {
+    const string source = "struct S { } impl S { func one() -> double { return 1; } func same(x: double) -> double { return x; } "
+        "func whole(x: int) -> int { return x; } } func main() -> int { var s = S(); if (s.one() / 2 != 0.5) { return 1; } "
+        "if (s.same(3) / 2 != 1.5) { return 2; } if (s.whole(2.5) != 2) { return 3; } return 42; }";
+    EXPECT_EQ(run_methods_vm(source), 42);
+    EXPECT_EQ(run_methods_native(source), 42);
 }
 
 TEST(RecursiveMethodTest, NativeReferenceReturnsTransferOwnership) {
@@ -241,10 +239,8 @@ TEST(NestedStructReceiverTest, FloatingRecursiveResultsKeepNestedReceiverType) {
         "struct Fraction { } impl Fraction { func value(n: int) -> double { "
         "if(n == 0) { return 0.5; } return this.value(n - 1) + 0.5; } } "
         "struct Box { var padding: int; var fraction: Fraction; } ";
-    float expected = 3.0f; int bits;
-    std::memcpy(&bits, &expected, sizeof(bits));
     EXPECT_EQ(run_methods_vm(definitions +
-        "func main() { var b = Box(); return b.fraction.value(4) + b.fraction.value(0); }"), bits);
+        "func main() { var b = Box(); return b.fraction.value(4) + b.fraction.value(0); }"), 3);
     EXPECT_EQ(run_methods_native(definitions +
         "func main() -> int { var b = Box(); "
         "if(b.fraction.value(4) + b.fraction.value(0) > 2.9) { return 42; } return 0; }"), 42);

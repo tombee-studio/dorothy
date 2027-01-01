@@ -1,0 +1,43 @@
+import "stdio.h";
+import "order.spec.dorothy";
+
+class Order {
+    var status: OrderFlow;
+    constructor() { this.status = OrderFlow.Ordered; }
+}
+
+impl Order {
+    func reserve() { this.status = OrderFlow.Reserved; }
+    func cancel() { this.status = OrderFlow.Cancelled; }
+    func isOpen() -> int { return this.status != OrderFlow.Delivered && this.status != OrderFlow.Cancelled; }
+}
+
+class Payment { constructor() {} }
+
+impl Payment {
+    func pay(order: Order, amount: int) -> int {
+        if (amount < 100) return 0;
+        order.status = OrderFlow.Paid;
+        return 1;
+    }
+}
+
+class Delivery { constructor() {} }
+
+impl Delivery {
+    func ship(order: Order) { order.status = OrderFlow.Shipped; }
+    func arrive(order: Order) { order.status = OrderFlow.Delivered; }
+}
+
+func deliver(delivery: Delivery, order: Order) {
+    delivery.ship(order);
+    delivery.arrive(order);
+}
+
+func main() {
+    let order: Order = Order();
+    order.reserve();
+    order.cancel();
+    printf("open: %d\n", order.isOpen());
+    return 0;
+}

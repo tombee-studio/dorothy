@@ -1,0 +1,146 @@
+// The design of the OpenGL renderer.
+
+spec class GlindaGpuMesh {
+    var model: GlindaModel;
+    var version: int;
+    var list: int;
+    var front: int;
+    var textures: Array<int>;
+    var complete: int;
+
+    uses only GlindaModel;
+    exposes only none;
+
+    constructor(model: GlindaModel) { ensures this.list == 0; }
+}
+
+// The only part that talks to OpenGL. Draws models it is given; the only files
+// it reads are their images.
+spec class GlindaGpu {
+    var math: GlindaMath;
+    var width: int;
+    var height: int;
+    var window: pointer;
+    var context: pointer;
+    var opened: int;
+    var renderer: pointer;
+    var meshes: Array<GlindaGpuMesh>;
+    var focal: double;
+    var near: double;
+
+    uses only {
+        GlindaBuffer
+        GlindaGpuMesh
+        GlindaMath
+        GlindaModel
+        glBegin
+        glBindTexture
+        glCallList
+        glClear
+        glClearColor
+        glColor3d
+        glDeleteLists
+        glDeleteTextures
+        glDisable
+        glEnable
+        glEnd
+        glEndList
+        glFrontFace
+        glGenLists
+        glGenTextures
+        glGetTexLevelParameteriv
+        glLoadMatrixd
+        glMatrixMode
+        glMultMatrixd
+        glNewList
+        glNormal3d
+        glTexCoord3d
+        glTexImage2D
+        glTexParameteri
+        glVertex3dv
+        glViewport
+        memcpy
+        printf
+        SDL_ConvertSurfaceFormat
+        SDL_CreateRenderer
+        SDL_CreateWindow
+        SDL_DestroyRenderer
+        SDL_DestroyWindow
+        SDL_FreeSurface
+        SDL_GetError
+        SDL_GetNumRenderDrivers
+        SDL_GetRenderDriverInfo
+        SDL_GL_CreateContext
+        SDL_GL_DeleteContext
+        SDL_GL_GetCurrentContext
+        SDL_GL_GetDrawableSize
+        SDL_GL_MakeCurrent
+        SDL_GL_SetAttribute
+        SDL_GL_SetSwapInterval
+        SDL_GL_SwapWindow
+        SDL_InitSubSystem
+        SDL_LoadBMP_RW
+        SDL_QuitSubSystem
+        SDL_RenderFlush
+        SDL_RenderPresent
+        SDL_RWFromFile
+        strcmp
+    }
+    writes {
+        GlindaGpuMesh.complete
+        GlindaGpuMesh.front
+        GlindaGpuMesh.list
+        GlindaGpuMesh.textures
+        GlindaGpuMesh.version
+    }
+    exposes only {
+        setLens
+        setBackground
+        setCulling
+        setVsync
+        open
+        overlay
+        close
+        setCamera
+        begin
+        loadImages
+        drawMesh
+        drawMeshAt
+        present
+        release
+        useContext
+    }
+
+    invariant this.vsync == 0 || this.vsync == 1;
+
+    constructor(width: int, height: int) {
+        requires width > 0 && height > 0;
+        ensures this.width == width && this.height == height;
+    }
+    func setLens(focal: double, near: double);
+    func setBackground(color: int) {
+        writes this.background;
+        ensures this.background == color;
+    }
+    func setCulling(on: int) {
+        requires on == 0 || on == 1;
+        writes this.culling;
+        ensures this.culling == on;
+    }
+    func setVsync(on: int) {
+        requires on == 0 || on == 1;
+        writes this.vsync;
+        ensures this.vsync == on;
+    }
+    func open(title: string) -> int { ensures result == 0 || result == 1; }
+    func overlay() -> pointer;
+    func close();
+    func setCamera(x: double, y: double, z: double, yaw: double, pitch: double);
+    func begin() { writes none; }
+    func loadImages(model: GlindaModel) -> int { ensures result == 0 || result == 1; }
+    func drawMesh(model: GlindaModel);
+    func drawMeshAt(model: GlindaModel, x: double, y: double, z: double, yaw: double, scale: double);
+    func present() { writes none; }
+    func release(model: GlindaModel);
+    func useContext() { writes none; }
+}

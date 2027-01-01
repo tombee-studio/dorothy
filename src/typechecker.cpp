@@ -115,6 +115,7 @@ void TypeChecker::check_stmt(const Statement *stmt,
             }
         }
         if (t == VarType::INFERRED) t = VarType::LONG;
+        if (dynamic_cast<const DeclArrayVar *>(decl)) t = VarType::POINTER; // the address of the first element
         var_types[decl->getId()] = t;
 
     } else if (auto *expr_st = dynamic_cast<const ExpressionSt *>(stmt)) {

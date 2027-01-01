@@ -232,6 +232,33 @@
     ],
     "description": "Specify a function (.spec.dorothy)"
   },
+  "Spec of a Flow": {
+    "prefix": "spec-flow",
+    "body": [
+      "spec flow ${1:FlowName} {",
+      "\tinitial ${2:Start};",
+      "",
+      "\t${2:Start} -> ${3:End};${0}",
+      "",
+      "\tterminal ${3:End};",
+      "}"
+    ],
+    "description": "Specify the states and transitions of a process (.spec.dorothy)"
+  },
+  "Spec of Relations": {
+    "prefix": "spec-relation",
+    "body": [
+      "spec relation ${1:RelationName} {",
+      "\t${2:Customer} ${3:1} -> ${4:0..*} ${5:Order};${0}",
+      "}"
+    ],
+    "description": "Specify how many objects of two types belong together (.spec.dorothy)"
+  },
+  "Unique Property": {
+    "prefix": "unique",
+    "body": ["invariant unique ${1:Type}.${2:property} in ${3:Type}.${4:array};"],
+    "description": "A property that is different in every object of a set (spec relation)"
+  },
   "Stereotype": {
     "prefix": "stereotype",
     "body": [
@@ -240,6 +267,17 @@
       "}"
     ],
     "description": "Define rules shared by several specs (.spec.dorothy)"
+  },
+  "Stereotype for One Kind of Type": {
+    "prefix": "stereotype-for",
+    "body": [
+      "stereotype ${1:RoleName} for ${2|class,struct|} {",
+      "\tvar ${3:property}: ${4:int};",
+      "\tfunc ${5:methodName}(${6:params}) -> ${7:int};",
+      "\tused only by ${0:RoleName};",
+      "}"
+    ],
+    "description": "Define a role: the kind of type, what each type must have, and who may use it (.spec.dorothy)"
   },
   "Requires": {
     "prefix": "requires",
@@ -255,6 +293,14 @@
     ],
     "description": "Condition that holds on return; result and old(...) can be used"
   },
+  "Ensures cases": {
+    "prefix": "ensures-cases",
+    "body": [
+      "ensures ${1:n > 0} ==> result == ${2:1};",
+      "ensures ${3:n <= 0} ==> result == ${4:0};"
+    ],
+    "description": "Result for each condition; the compiler looks for gaps and conflicts"
+  },
   "Invariant": {
     "prefix": "invariant",
     "body": [
@@ -268,6 +314,20 @@
       "uses only ${1:none};"
     ],
     "description": "The only types and functions that may be used"
+  },
+  "Used Only By": {
+    "prefix": "used",
+    "body": [
+      "used only by ${1:RoleName};"
+    ],
+    "description": "The only types and functions that may use the types of a stereotype"
+  },
+  "No Properties": {
+    "prefix": "var-none",
+    "body": [
+      "var none;"
+    ],
+    "description": "The types of a stereotype have no properties that other code can refer to"
   },
   "Writes": {
     "prefix": "writes",

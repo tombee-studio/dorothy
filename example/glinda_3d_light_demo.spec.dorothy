@@ -1,0 +1,23 @@
+// The design of the demo of the light.
+
+// A dark room to walk through with a flashlight.
+spec class LightDemo {
+    uses only {
+        GlindaGpu
+        GlindaGpuLight
+        GlindaMath
+        GlindaModel
+        glinda_key_down
+        SDL_Delay
+        SDL_GetKeyboardState
+        SDL_GetTicks
+        SDL_PollEvent
+    }
+    exposes only {
+        open
+        run
+    }
+
+    func open() -> int { ensures result == 0 || result == 1; }
+    func run();
+}

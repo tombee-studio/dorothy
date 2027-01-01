@@ -1,0 +1,80 @@
+// Compares the speed of GlindaGpu and GlindaRaster: the same ball, camera and
+// size of picture. Takes a few seconds. See docs/glinda-gpu.md for results.
+import "stdio.h";
+import "SDL2/SDL.h";
+import "../frameworks/glinda/gpu.dorothy";
+import "../frameworks/glinda/raster.dorothy";
+import "glinda_3d_bench.spec.dorothy";
+
+// A ball of rings * rings * 4 triangles around (0, 0, 3).
+func makeBall(model: GlindaModel, rings: int) {
+    let math: GlindaMath = GlindaMath();
+    let step: double = 3.141592653589793 / rings;
+    var i: int = 0; var j: int = 0; var k: int = 0; var corner: int = 0;
+    var up: double = 0.0; var around: double = 0.0;
+    while (i < rings) {
+        j = 0;
+        while (j < (rings * 2)) {
+            k = 0;
+            while (k < 6) {
+                // Two triangles: corners 0 1 2 and 0 2 3 of a patch
+                corner = k; if (k > 2) { corner = k - 2; } if (k == 3) { corner = 0; }
+                up = (i + (corner / 2)) * step;
+                around = (j + (((corner + 1) / 2) % 2)) * step;
+                model.faces.push(math.sin(up) * math.cos(around));
+                model.faces.push(math.cos(up));
+                model.faces.push((math.sin(up) * math.sin(around)) + 3.0);
+                if ((k % 3) == 2) {
+                    model.faces.push(math.floor((i * 200.0) / rings)); model.faces.push(math.floor((j * 100.0) / rings)); model.faces.push(120.0);
+                    model.faces.push(0.0);
+                }
+                k = k + 1;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+}
+
+// Milliseconds since `start`, a value of SDL_GetPerformanceCounter().
+func printTime(label: string, start: long, frames: int) {
+    let ticks: double = SDL_GetPerformanceCounter() - start;
+    let rate: double = SDL_GetPerformanceFrequency();
+    printf("  %-22s %9.3f ms\n", label, ((ticks * 1000.0) / rate) / frames);
+}
+
+func compareSpeed(width: int, height: int, rings: int) -> int {
+    let model: GlindaModel = GlindaModel();
+    let gpu: GlindaGpu = GlindaGpu(width, height);
+    let raster: GlindaRaster = GlindaRaster(width, height);
+    var start: long = 0; var i: int = 0;
+    makeBall(model, rings);
+    if (gpu.open("Glinda 3D benchmark") == 0) { return 0; }
+    gpu.setVsync(0);
+    printf("%d x %d, %d triangles, %s\n", width, height, model.count(), glGetString(7937));
+    start = SDL_GetPerformanceCounter();
+    while (i < 10) { raster.begin(); raster.drawMesh(model); i = i + 1; }
+    printTime("GlindaRaster", start, 10);
+    // glFinish() waits until the picture is really drawn.
+    start = SDL_GetPerformanceCounter();
+    gpu.begin(); gpu.drawMesh(model); glFinish();
+    printTime("GlindaGpu, first frame", start, 1);
+    i = 0;
+    while (i < 20) { gpu.begin(); gpu.drawMesh(model); glFinish(); i = i + 1; }
+    start = SDL_GetPerformanceCounter();
+    i = 0;
+    while (i < 300) { gpu.begin(); gpu.drawMesh(model); glFinish(); i = i + 1; }
+    printTime("GlindaGpu", start, 300);
+    gpu.close();
+    return 1;
+}
+
+func main(argc: int, argv: pointer) -> int {
+    if (compareSpeed(640, 480, 16) == 0) { return 1; }
+    compareSpeed(640, 480, 50);
+    compareSpeed(640, 480, 160);
+    compareSpeed(1280, 720, 16);
+    compareSpeed(1280, 720, 50);
+    compareSpeed(1280, 720, 160);
+    return 0;
+}

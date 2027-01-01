@@ -72,9 +72,19 @@ spec class Scene {
     }
 }
 
+// The app is passed to the handler, so that no handler has to keep it.
+spec trait GlindaCloseHandler { }
+
+spec class GlindaAlwaysClose {
+    uses only GlindaApp;
+    exposes only impl GlindaCloseHandler;
+}
+
 // The only part of the core that owns SDL resources.
 spec class GlindaApp {
     uses only {
+        GlindaAlwaysClose
+        GlindaCloseHandler
         Scene
         printf
         SDL_CreateRenderer
@@ -94,7 +104,10 @@ spec class GlindaApp {
         setScene
         setBackgroundColor
         setFrameDelay
+        setQuitOnEscape
+        setCloseHandler
         initSDL
+        useWindow
         stop
         run
         cleanup
@@ -104,6 +117,7 @@ spec class GlindaApp {
     constructor(w: int, h: int) {
         requires w > 0 && h > 0;
         ensures this.running == 0;
+        ensures this.quitOnEscape == 1;
     }
     func setScene(s: Scene) {
         writes this.scene;
@@ -125,10 +139,27 @@ spec class GlindaApp {
         writes this.frameDelay;
         ensures this.frameDelay == ms;
     }
+    func setQuitOnEscape(on: int) {
+        requires on == 0 || on == 1;
+        writes this.quitOnEscape;
+        ensures this.quitOnEscape == on;
+    }
+    func setCloseHandler(handler: any GlindaCloseHandler) { writes this.closeHandler; }
     func initSDL(title: string) -> int {
         writes {
             this.window
             this.renderer
+            this.borrowed
+            this.running
+        }
+        ensures result == 0 || result == 1;
+        ensures result == 1 || this.running == 1;
+    }
+    func useWindow(window: pointer, renderer: pointer) -> int {
+        writes {
+            this.window
+            this.renderer
+            this.borrowed
             this.running
         }
         ensures result == 0 || result == 1;

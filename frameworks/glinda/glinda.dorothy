@@ -156,9 +156,24 @@ func glinda_key_down(state: pointer, scancode: int) -> int {
     return key;
 }
 
+// Decides what happens when the user tries to close the window. Implement it and
+// pass it to app.setCloseHandler().
+trait GlindaCloseHandler {
+    // Called each time the user tries to close the window. 1 ends run(), 0 keeps
+    // it going; the app can still end later with app.stop().
+    func allowsClose(app: GlindaApp) -> int { return 1; }
+}
+
+// The handler of an app that sets none: closing the window always ends run().
+class GlindaAlwaysClose {}
+
+impl GlindaCloseHandler for GlindaAlwaysClose {}
+
 class GlindaApp {
     var window: pointer;
     var renderer: pointer;
+    // 1 if the window and the renderer belong to someone else.
+    var borrowed: int;
     var running: int;
     var screenWidth: int;
     var screenHeight: int;
@@ -167,10 +182,13 @@ class GlindaApp {
     var bgR: int;
     var bgG: int;
     var bgB: int;
+    var quitOnEscape: int;
+    var closeHandler: any GlindaCloseHandler;
 
     constructor(w: int, h: int) {
         this.window = pointer.null;
         this.renderer = pointer.null;
+        this.borrowed = 0;
         this.running = 0;
         this.screenWidth = w;
         this.screenHeight = h;
@@ -179,6 +197,8 @@ class GlindaApp {
         this.bgR = 24;
         this.bgG = 24;
         this.bgB = 32;
+        this.quitOnEscape = 1;
+        this.closeHandler = GlindaAlwaysClose();
     }
 }
 
@@ -197,6 +217,15 @@ impl GlindaApp {
         this.frameDelay = ms;
     }
 
+    // 1, the initial value, ends run() when Esc is pressed; 0 leaves the key to the app.
+    func setQuitOnEscape(on: int) {
+        this.quitOnEscape = on;
+    }
+
+    func setCloseHandler(handler: any GlindaCloseHandler) {
+        this.closeHandler = handler;
+    }
+
     func initSDL(title: string) -> int {
         let init_res: int = SDL_Init(32);
         if (init_res < 0) {
@@ -205,6 +234,7 @@ impl GlindaApp {
             return 1;
         }
 
+        this.borrowed = 0;
         this.window = SDL_CreateWindow(title, 100, 100, this.screenWidth, this.screenHeight, 4);
         if (this.window == pointer.null) {
             let err_win: string = "Glinda: Failed to create window: %s\n";
@@ -229,6 +259,19 @@ impl GlindaApp {
         return 0;
     }
 
+    // Runs in a window made elsewhere, such as that of GlindaGpu, instead of the
+    // one initSDL() makes. Its owner closes it after run(). Returns 0, or 1 if
+    // there is no window or renderer.
+    func useWindow(window: pointer, renderer: pointer) -> int {
+        if (window == pointer.null) { return 1; }
+        if (renderer == pointer.null) { return 1; }
+        this.window = window;
+        this.renderer = renderer;
+        this.borrowed = 1;
+        this.running = 1;
+        return 0;
+    }
+
     func stop() {
         this.running = 0;
     }
@@ -239,11 +282,13 @@ impl GlindaApp {
             while (SDL_PollEvent(event) != 0) {
                 let eventType: int = event[0];
                 if (eventType == 256) {
-                    this.running = 0;
+                    if (this.closeHandler.allowsClose(this) != 0) {
+                        this.running = 0;
+                    }
                 }
                 if (eventType == 768) {
                     let keycode: int = event[5];
-                    if (keycode == 27) {
+                    if (keycode == 27 && this.quitOnEscape == 1) {
                         this.running = 0;
                     }
                 }
@@ -268,6 +313,11 @@ impl GlindaApp {
     }
 
     func cleanup() {
+        if (this.borrowed == 1) {
+            this.renderer = pointer.null;
+            this.window = pointer.null;
+            return 0;
+        }
         if (this.renderer != pointer.null) {
             SDL_DestroyRenderer(this.renderer);
             this.renderer = pointer.null;

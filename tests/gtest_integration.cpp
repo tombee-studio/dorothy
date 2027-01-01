@@ -9,6 +9,7 @@
 #include "../include/cpu.hpp"
 #include "../include/lexer.hpp"
 #include "../include/parser.hpp"
+#include "dorothy_runner.hpp"
 #include "snippet_parser.hpp"
 
 static int run_program(const std::string& source) {
@@ -189,13 +190,6 @@ TEST(IntegrationTest, ArrayReadWrite) {
 
 // --- 変数型 ---
 
-// float のビット表現を int として取得するヘルパー
-static int float_bits(float f) {
-    int bits;
-    memcpy(&bits, &f, sizeof(float));
-    return bits;
-}
-
 TEST(IntegrationTest, CharVariableAssignment) {
     // char は 1 バイト整数。値の代入と参照が正しく動作する
     EXPECT_EQ(run_program(
@@ -204,42 +198,41 @@ TEST(IntegrationTest, CharVariableAssignment) {
 }
 
 TEST(IntegrationTest, LongVariableAssignment) {
-    // long は 8 バイト整数。VM では int 幅で扱われるが代入・返却は正常
+    // long は 8 バイト整数
     EXPECT_EQ(run_program(
         "func main() { var l: long = 999; return l; }"),
         999);
 }
 
 TEST(IntegrationTest, FloatZeroValue) {
-    // 0.0 のビット表現は 0 なので、float 変数に 0.0 を代入して返すと 0 になる
+    // main の戻り値は終了コードなので、実数は整数に変換される
     EXPECT_EQ(run_program(
         "func main() { var x: float = 0.0; return x; }"),
-        float_bits(0.0f));
+        0);
 }
 
 TEST(IntegrationTest, FloatAddition) {
-    // 1.0 + 1.0 = 2.0 のビット表現と一致することを確認
     EXPECT_EQ(run_program(
         "func main() { var x: float = 1.0; var y: float = 1.0; return x + y; }"),
-        float_bits(2.0f));
+        2);
 }
 
 TEST(IntegrationTest, FloatSubtraction) {
     EXPECT_EQ(run_program(
         "func main() { var x: float = 5.0; var y: float = 2.0; return x - y; }"),
-        float_bits(3.0f));
+        3);
 }
 
 TEST(IntegrationTest, FloatMultiplication) {
     EXPECT_EQ(run_program(
         "func main() { var x: float = 2.0; var y: float = 3.0; return x * y; }"),
-        float_bits(6.0f));
+        6);
 }
 
 TEST(IntegrationTest, FloatDivision) {
     EXPECT_EQ(run_program(
         "func main() { var x: float = 9.0; var y: float = 3.0; return x / y; }"),
-        float_bits(3.0f));
+        3);
 }
 
 TEST(IntegrationTest, CharFunctionArg) {
@@ -287,7 +280,7 @@ TEST(IntegrationTest, LetConstAssignThrows) {
 TEST(IntegrationTest, VarFloatWithInit) {
     EXPECT_EQ(run_program(
         "func main() { var f: float = 2.0; return f * f; }"),
-        float_bits(4.0f));
+        4);
 }
 
 TEST(IntegrationTest, MultipleTypedVariables) {
@@ -329,4 +322,82 @@ TEST(IntegrationTest, AssociativityKeepsPrecedence) {
     EXPECT_EQ(eval_vm("-2 - 3 + 10"), 5);
     EXPECT_EQ(eval_vm("10 - -3 - 2"), 11);
     EXPECT_EQ(eval_vm("-20 / 2 * -3"), 30);
+}
+
+// --- #223: 代入を式の値として使う ---
+
+static void expect_both(const std::string& source, int expected) {
+    EXPECT_EQ(run_program(source), expected) << "VM: " << source;
+    EXPECT_EQ(run_dorothy(source), expected) << "native: " << source;
+}
+
+static std::string with_n(const std::string& body) {
+    return "func main() -> int { var n: int = 3; " + body + " }";
+}
+
+TEST(AssignValueTest, IssueExamples) {
+    expect_both(with_n("if ((n = 4)) { } return n;"), 4);
+    expect_both(with_n("if ((n = 0)) { return 9; } return n;"), 0);
+    expect_both(with_n("var m: int = 0; m = (n = 4); return m * 10 + n;"), 44);
+    expect_both(with_n("return (n = 4);"), 4);
+}
+
+TEST(AssignValueTest, OtherVariablesKeepTheirValues) {
+    const std::string vars = "var a: int = 1; var b: int = 2; ";
+    const std::string sum = " return a * 100 + b * 10 + n;";
+    expect_both(with_n(vars + "if ((n = 4)) { }" + sum), 124);
+    expect_both(with_n(vars + "a = b = n = 1;" + sum), 111);
+    expect_both(with_n(vars + "b = 1 + (n = 4);" + sum), 154);
+    expect_both(with_n(vars + "if (a && (n = 4)) { b = 5; }" + sum), 154);
+    expect_both(with_n(vars + "if (a && (n = 0)) { b = 5; }" + sum), 120);
+    expect_both(with_n(vars + "if (0 || (n = 4)) { b = 5; }" + sum), 154);
+    expect_both(with_n(vars + "if (a || (n = 4)) { b = 5; }" + sum), 153);
+    expect_both(with_n(vars + "while ((n = n - 1)) { b = b + 1; }" + sum), 140);
+    expect_both("func sub(x: int, y: int) -> int { return x - y; } " +
+                with_n(vars + "b = sub((n = 7), (a = 1));" + sum), 167);
+}
+
+TEST(AssignValueTest, FieldsAndElements) {
+    expect_both("struct P { var x: int; var y: int; constructor() { this.x = 1; this.y = 2; } } "
+                "func main() -> int { var p = P(); var n: int = 0; "
+                "n = (p.x = 4); if ((p.y = 5)) { n = n + 1; } "
+                "return n * 10 + p.x + p.y; }", 59);
+    expect_both("func main() -> int { var xs: int[3]; var n: int = 0; "
+                "n = (xs[1] = 4); xs[0] = (xs[2] = 2); "
+                "return n * 10 + xs[0] + xs[1] + xs[2]; }", 48);
+}
+
+TEST(AssignValueTest, FloatingPointValue) {
+    expect_both("func main() -> int { var a: double = 0.0; var b: double = 0.0; "
+                "b = (a = 1.5) + 1.0; if (b == 2.5) { return 7; } return 1; }", 7);
+}
+
+// VM では、関数のローカル変数のアドレスから呼び出し時のスタックの深さが分かる。
+TEST(AssignValueTest, StatementsKeepTheStackDepth) {
+    auto growth = [](const std::string& statement) {
+        return run_program(
+            "struct P { var x: int; constructor() { this.x = 1; } } "
+            "func depth() -> int { var x: int = 0; return &x; } "
+            "func main() -> int { var p = P(); var xs: int[3]; var i: int = 0; "
+            "var n: int = 0; var before: int = 0; before = depth(); " +
+            statement + " return before - depth(); }");
+    };
+    EXPECT_EQ(growth(""), 0);
+    EXPECT_EQ(growth("n = 1;"), 0);
+    EXPECT_EQ(growth("n = i = 1;"), 0);
+    EXPECT_EQ(growth("p.x = 1;"), 0);
+    EXPECT_EQ(growth("xs[1] = 1;"), 0);
+    EXPECT_EQ(growth("n + 1;"), 0);
+    EXPECT_EQ(growth("depth();"), 0);
+    EXPECT_EQ(growth("if ((n = 1)) { }"), 0);
+    EXPECT_EQ(growth("if (i || (n = 1)) { }"), 0);
+    EXPECT_EQ(growth("while (i < 5) { i = i + 1; }"), 0);
+    EXPECT_EQ(growth("for (i = 0; i < 5; i = i + 1) { n = i; p.x = i; xs[1] = i; }"), 0);
+}
+
+// 1 回に 1 語でも残れば、VM のスタック (STACK_SIZE 語) を使い切る回数。
+TEST(AssignValueTest, LongLoopsDoNotExhaustTheStack) {
+    const std::string limit = std::to_string(STACK_SIZE + 10);
+    EXPECT_EQ(run_program("func main() -> int { var i: int = 0; var n: int = 0; "
+                          "for (i = 0; i < " + limit + "; i = i + 1) { n = i; } return i - n; }"), 1);
 }

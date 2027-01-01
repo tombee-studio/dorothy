@@ -102,6 +102,95 @@ static VMStructReceiver vm_struct_receiver(Expression *expression) {
     throw CompileError("VM method receiver must be a struct variable, this, or a struct field");
 }
 
+// Convert the number in a register to another type, with the size of that type.
+static void convert(vector<Code>& ofs, int reg, VarType from, VarType to) {
+    if (from == to) return;
+    if (is_float_type(to) && !is_float_type(from)) {
+        ofs.push_back(Code::makeCode(Code::ITOF, reg, (int)to));
+        return;
+    }
+    if (is_float_type(from) && !is_float_type(to)) ofs.push_back(Code::makeCode(Code::FTOI, reg, 0));
+    if (to == VarType::CHAR || to == VarType::INT || to == VarType::FLOAT)
+        ofs.push_back(Code::makeCode(Code::NARROW, reg, (int)to));
+}
+
+// Evaluate a condition and leave in register 2 whether it is not zero. Unlike its
+// bits, the real number -0.0 is zero.
+static void compile_truth(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                   int offset, Expression* condition) {
+    bool real = is_float_type(condition->compile_type(vars));
+    condition->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    if (!real) return;
+    ofs.push_back(Code::makeCode(Code::MOVEI, 3, 0)); // the bits of 0.0
+    ofs.push_back(Code::makeCode(Code::FNE, 0, 0));
+}
+
+// The types of the functions compiled so far are kept in `functions`, and copied
+// to the variables of each function, where compile_type finds the results.
+static void reset_vars(map<string, int>& vars, const map<string, int>& functions, int slots) {
+    vars.clear();
+    vars["."] = slots;
+    for (auto it = functions.lower_bound("$ret:"); it != functions.end() && it->first.compare(0, 5, "$ret:") == 0; ++it)
+        vars.insert(*it);
+}
+
+// Whether a variable, or a field of a struct variable or `this`, holds a struct.
+static bool vm_is_struct(Expression *expression, const map<string, int> &vars) {
+    if (auto variable = dynamic_cast<Variable *>(expression)) {
+        auto type = vars.find("$t:" + variable->getVarName());
+        return type != vars.end() && type->second == (int)VarType::STRUCT;
+    }
+    auto member = dynamic_cast<MemberAccess *>(expression);
+    if (!member || !(dynamic_cast<ThisExpr *>(member->getObject()) || vm_is_struct(member->getObject(), vars))) return false;
+    const auto &definition = g_struct_defs.at(vm_struct_receiver(member->getObject()).type);
+    int field = definition.fieldIndex(member->getMember());
+    return field >= 0 && definition.fields[field].type == VarType::STRUCT;
+}
+
+// Push the address of one leaf of a struct value.
+static void vm_push_leaf(const VMStructReceiver &value, int leaf, vector<Code> &ofs, map<string, int> &vars) {
+    bool hidden = value.root == "$this" && vars.count("$thisptr");
+    if (hidden) {
+        map<string, int> unused;
+        Variable("$thisptr").compile(ofs, vars, unused, 0);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    } else {
+        ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
+    }
+    ofs.push_back(Code::makeCode(Code::PUSHI, (hidden ? 0 : vars.at(value.root)) + value.offset + leaf, 0));
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
+    ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+}
+
+// Copy the struct value of an expression into existing storage.
+static void vm_store_struct(const VMStructReceiver &target, Expression *value, vector<Code> &ofs,
+                            map<string, int> &vars, map<string, int> &functions, int offset) {
+    VMStructReceiver source;
+    if (dynamic_cast<StructInit *>(value)) {
+        string id = "$value." + to_string(vars.size());
+        InitializedDeclVar(id, VarType::STRUCT, false, value, target.type).compile(ofs, vars, functions, offset);
+        source = {id, target.type, 0};
+    } else {
+        source = vm_struct_receiver(value);
+    }
+    if (source.type != target.type)
+        throw CompileError(("cannot copy struct '" + source.type +
+                            "' into variable of type '" + target.type + "'").c_str());
+    int leaves = count_leaves(target.type);
+    for (int leaf = 0; leaf < leaves; ++leaf) {
+        vm_push_leaf(target, leaf, ofs, vars);
+        vm_push_leaf(source, leaf, ofs, vars);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
+        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+    }
+}
+
 void DeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                       map<string, int>& functions, int offset) {
     if (!vars[_id]) {
@@ -163,31 +252,7 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
     if (_type == VarType::STRUCT) {
         // Copy the selected value's leaves, including a nested hidden receiver.
         if (!dynamic_cast<StructInit *>(_init)) {
-            auto source = vm_struct_receiver(_init);
-            if (source.type != _struct_name)
-                throw CompileError(("cannot copy struct '" + source.type +
-                                    "' into variable of type '" + _struct_name + "'").c_str());
-            int leaves = count_leaves(_struct_name);
-            for (int fi = 0; fi < leaves; ++fi) {
-                if (source.root == "$this" && vars.count("$thisptr")) {
-                    Variable("$thisptr").compile(ofs, vars, functions, offset);
-                    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-                    ofs.push_back(Code::makeCode(Code::PUSHI, source.offset + fi, 0));
-                } else {
-                    ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-                    ofs.push_back(Code::makeCode(Code::PUSHI, vars.at(source.root) + source.offset + fi, 0));
-                }
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-                ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
-                ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-                ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-                ofs.push_back(Code::makeCode(Code::PUSHI, vars.at(_id) + fi, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-            }
+            vm_store_struct({_id, _struct_name, 0}, _init, ofs, vars, functions, offset);
             return;
         }
 
@@ -199,6 +264,22 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
         // Constructors remain inline, but their receiver and parameter bindings
         // must not replace an enclosing recursive method's call-frame bindings.
         const auto ctor = sdef.constructor;
+        for (auto &field : si->getFieldArgs()) {
+            // Another name for the variable, which may be constant.
+            string alias = "$init:" + _id;
+            vars[alias] = vars.at(_id);
+            g_var_struct_types[alias] = _struct_name;
+            Variable self(alias);
+            MemberAccess target(&self, field.first);
+            int index = sdef.fieldIndex(field.first);
+            if (index < 0) throw CompileError(("no field '" + field.first + "' in struct " + _struct_name).c_str());
+            if (sdef.fields[index].type == VarType::STRUCT) {
+                vm_store_struct(vm_struct_receiver(&target), field.second, ofs, vars, functions, offset);
+                continue;
+            }
+            Assign(&target, field.second).compile(ofs, vars, functions, offset);
+            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        }
         if (!ctor) return;
         auto saved_vars = vars;
         auto saved_types = g_var_struct_types;
@@ -225,11 +306,12 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
                 ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+                convert(ofs, 3, si->getArgs()[pi]->compile_declared_type(vars), ctor->params[pi].second);
                 ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
             }
             compile_call_site(ofs, _struct_name, si->location);
             int param_end = vars["."];
-            vars.clear(); vars["."] = param_end; vars["$this"] = receiver_slot;
+            reset_vars(vars, functions, param_end); vars["$this"] = receiver_slot;
             g_var_struct_types.clear(); g_var_struct_types["$this"] = _struct_name;
             g_this_struct = _struct_name;
             for (int pi = 0; pi < (int)slots.size(); ++pi) {
@@ -247,6 +329,12 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
         return;
     }
 
+    VarType init_type = _init->compile_declared_type(vars), type = _type;
+    if (type == VarType::INFERRED) {
+        type = canonical_type(init_type);
+        if (is_float_type(type)) vars["$t:" + _id] = (int)type;
+    }
+
     // Primitive: push address, compile init, store
     ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
     ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
@@ -255,8 +343,16 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     _init->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    convert(ofs, 3, init_type, type);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+}
+
+// The variable of a fixed array holds the address of the first element.
+static void set_array_type(map<string, int>& vars, const string& id, VarType element, int length) {
+    vars["$n:" + id] = length;
+    vars["$t:" + id] = (int)VarType::POINTER;
+    vars["$e:" + id] = (int)element;
 }
 
 void DeclArrayVar::print(ostream& os, int tab) {
@@ -268,6 +364,7 @@ void DeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                            map<string, int>& functions, int offset) {
     if (!vars[_id]) {
         DeclVar::compile(ofs, vars, functions, offset);
+        set_array_type(vars, _id, _type, _num);
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
         ofs.push_back(Code::makeCode(Code::PUSHI, _num, 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
@@ -277,6 +374,7 @@ void DeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
         ofs.push_back(Code::makeCode(Code::POP, 2, 0));
         ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
         ofs.push_back(Code::makeCode(Code::MOVE, 1, 3));
+        ofs.push_back(Code::makeCode(Code::CLEAR, 3, _num));
         vars["."] += _num;
         return;
     }
@@ -297,38 +395,25 @@ void InitializedDeclArrayVar::print(ostream& os, int tab) {
 
 void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                       map<string, int>& functions, int offset) {
-    if (!vars[_id]) {
-        DeclVar::compile(ofs, vars, functions, offset);
-        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-        ofs.push_back(Code::makeCode(Code::PUSHI, _num, 0));
+    DeclArrayVar::compile(ofs, vars, functions, offset); // elements without a value are 0
+    for (int i = 0; i < _values.size(); i++) {
+        ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
+        ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHI, i, 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::ADD, 0, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        _values[i]->compile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        convert(ofs, 3, _values[i]->compile_declared_type(vars), _type);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
         ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-        ofs.push_back(Code::makeCode(Code::MOVE, 1, 3));
-        for (int i = 0; i < _values.size(); i++) {
-            ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHI, 1, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-            ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
-            ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHI, i, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-            ofs.push_back(Code::makeCode(Code::ADD, 0, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
-            _values[i]->compile(ofs, vars, functions, offset);
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-            ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-        }
-        vars["."] += _num;
-        return;
     }
-    throw CompileError((string("redeclared variable: ") + _id).c_str());
 }
 
 void DeclVarSt::print(ostream& os, int tab) {
@@ -360,8 +445,7 @@ void IfSt::compile(vector<Code>& ofs, map<string, int>& vars,
                    map<string, int>& functions, int offset) {
     int jumpToElse;
     int jumpFromTrue;
-    _cond->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    compile_truth(ofs, vars, functions, offset, _cond);
     ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
     jumpToElse = ofs.size() - 1;
     _truest->compile(ofs, vars, functions, offset);
@@ -388,8 +472,7 @@ void WhileSt::compile(vector<Code>& ofs, map<string, int>& vars,
                       map<string, int>& functions, int offset) {
     int jumpToBottom = 0;
     int top = ofs.size() - 1 + offset;
-    _cond->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    compile_truth(ofs, vars, functions, offset, _cond);
     ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
     jumpToBottom = ofs.size() - 1;
     _body->compile(ofs, vars, functions, offset);
@@ -414,13 +497,14 @@ void ForSt::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
     int jumpToBottom = 0;
     _init->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     int top = ofs.size() + offset - 1;
-    _cond->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    compile_truth(ofs, vars, functions, offset, _cond);
     ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
     jumpToBottom = ofs.size() - 1;
     _body->compile(ofs, vars, functions, offset);
     _proceed->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::JMP, top, 0));
     ofs[jumpToBottom].op1 = ofs.size() - 1 + offset;
 }
@@ -495,8 +579,13 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
     vector<DeclVar *> args = _args;
     DeclVar receiver("$thisptr");
     if (!_receiver_struct.empty()) args.insert(args.begin(), &receiver);
-    vars.clear();
-    vars["."] = 0;
+    // `forward` has the same signature.
+    for (const string& name : {_id, forward}) {
+        functions["$ret:" + name] = (int)_ret_type;
+        for (size_t i = 0; i < _args.size(); i++)
+            functions["$param:" + name + ":" + to_string(i)] = (int)_args[i]->getType();
+    }
+    reset_vars(vars, functions, 0);
     g_var_struct_types.clear();
     g_this_struct.clear();
     functions[_id] = ofs.size() - 1 + offset;
@@ -530,10 +619,11 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
         }
     }
     if (!_receiver_struct.empty()) {
-        vars["$method-return-type"] = (int)_ret_type;
         g_this_struct = _receiver_struct;
         g_var_struct_types["$this"] = _receiver_struct;
     }
+    // The result of `main` is the exit code, whatever its type is.
+    vars["$return-type"] = (int)(_id == "main" ? VarType::INT : _ret_type);
     _body->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::PUSHI, 0, 0));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
@@ -585,12 +675,10 @@ void ReturnSt::print(ostream& os, int tab) {
 
 void ReturnSt::compile(vector<Code>& ofs, map<string, int>& vars,
                        map<string, int>& functions, int offset) {
-    auto method_return = vars.find("$method-return-type");
-    if (method_return != vars.end() &&
-        is_float_type((VarType)method_return->second) != is_float_type(_exp->compile_type(vars)))
-        throw CompileError("VM struct methods require matching integer/floating return representations");
     _exp->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    auto return_type = vars.find("$return-type");
+    if (return_type != vars.end()) convert(ofs, 2, _exp->compile_declared_type(vars), (VarType)return_type->second);
     ofs.push_back(Code::makeCode(Code::MOVE, 1, 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::MOVE, 0, 3));
@@ -606,6 +694,8 @@ void ExpressionSt::print(ostream& os, int tab) {
 void ExpressionSt::compile(vector<Code>& ofs, map<string, int>& vars,
                            map<string, int>& functions, int offset) {
     _exp->compile(ofs, vars, functions, offset);
+    // Every expression leaves one value; a statement does not use it.
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
 }
 
 void Assign::print(ostream& os, int tab) {
@@ -619,17 +709,49 @@ void Assign::compile(vector<Code>& ofs, map<string, int>& vars,
     const string& varname = _leftside->getVarName();
     if (!varname.empty() && vars.count("$const:" + varname))
         throw CompileError(("cannot assign to constant: " + varname).c_str());
+    if (vm_is_struct(_leftside, vars)) {
+        vm_store_struct(vm_struct_receiver(_leftside), _expr, ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::PUSHI, 0, 0)); // dropped by the statement
+        return;
+    }
     _leftside->lcompile(ofs, vars, functions, offset);
     _expr->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    convert(ofs, 3, _expr->compile_declared_type(vars), _leftside->compile_declared_type(vars));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+    ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
 }
 
 void Assign::lcompile(vector<Code>&, map<string, int>&, map<string, int>&,
                       int) {
     print(cerr, 0);
     throw CompileError("can't compile as left side");
+}
+
+// Push the result of `op`, or of `real_op` when one of the operands is real.
+static void compile_binary(vector<Code>& ofs, map<string, int>& vars,
+                           map<string, int>& functions, int offset,
+                           Expression* left, Expression* right,
+                           Code::Mnemonic op, Code::Mnemonic real_op) {
+    VarType left_type = left->compile_type(vars), right_type = right->compile_type(vars);
+    bool real = promote_canonical(left_type, right_type) == VarType::DOUBLE;
+    left->compile(ofs, vars, functions, offset);
+    right->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    if (real) {
+        convert(ofs, 2, left_type, VarType::DOUBLE);
+        convert(ofs, 3, right_type, VarType::DOUBLE);
+    }
+    ofs.push_back(Code::makeCode(real ? real_op : op, 0, 0));
+    ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+}
+
+static void check_vm_address(const PointerArithmetic& pointers) {
+    if (pointers.kind != PointerArithmetic::NONE && pointers.bytes)
+        throw CompileError((pointers.position + "arithmetic on a plain 'pointer' counts bytes, which the memory of the VM "
+                            "does not have; use 'pointer<T>' to count elements").c_str());
 }
 
 void AddExp::print(ostream& os, int tab) {
@@ -640,16 +762,8 @@ void AddExp::print(ostream& os, int tab) {
 
 void AddExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FADD, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode("ADD 0 0"));
-    }
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    check_vm_address(pointers);
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::ADD, Code::FADD);
 }
 
 void AddExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -670,16 +784,8 @@ void SubExp::print(ostream& os, int tab) {
 
 void SubExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FSUB, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode("SUB 0 0"));
-    }
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    check_vm_address(pointers);
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::SUB, Code::FSUB);
 }
 
 void SubExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -700,16 +806,7 @@ void MulExp::print(ostream& os, int tab) {
 
 void MulExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FMUL, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode(Code::MUL, 0, 0));
-    }
-    ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::MUL, Code::FMUL);
 }
 
 void MulExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -730,16 +827,7 @@ void DivExp::print(ostream& os, int tab) {
 
 void DivExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FDIV, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode("DIV 0 0"));
-    }
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::DIV, Code::FDIV);
 }
 
 void DivExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -760,12 +848,7 @@ void ModExp::print(ostream& os, int tab) {
 
 void ModExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("MOD 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::MOD, Code::FMOD);
 }
 
 void ModExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -786,12 +869,7 @@ void EQExp::print(ostream& os, int tab) {
 
 void EQExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("EQ 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::EQ, Code::FEQ);
 }
 
 void EQExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -812,12 +890,7 @@ void NEExp::print(ostream& os, int tab) {
 
 void NEExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("NE 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::NE, Code::FNE);
 }
 
 void NEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -848,8 +921,7 @@ void LogicalExp::compile(vector<Code>& ofs, map<string, int>& vars,
                          map<string, int>& functions, int offset) {
     // Leave out the code after the returned jump when the operand is 0.
     auto jump_if_zero = [&](Expression *operand) {
-        operand->compile(ofs, vars, functions, offset);
-        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        compile_truth(ofs, vars, functions, offset, operand);
         ofs.push_back(Code::makeCode(Code::JNE, 0, 0));
         return ofs.size() - 1;
     };
@@ -897,12 +969,7 @@ void LTExp::print(ostream& os, int tab) {
 
 void LTExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("LT 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::LT, Code::FLT);
 }
 
 void LTExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -923,12 +990,7 @@ void LEExp::print(ostream& os, int tab) {
 
 void LEExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("LE 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::LE, Code::FLE);
 }
 
 void LEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -949,12 +1011,7 @@ void GTExp::print(ostream& os, int tab) {
 
 void GTExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("GT 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::GT, Code::FGT);
 }
 
 void GTExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -975,12 +1032,7 @@ void GEExp::print(ostream& os, int tab) {
 
 void GEExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("GE 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::GE, Code::FGE);
 }
 
 void GEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -1009,7 +1061,7 @@ void IntExp::print(ostream& os, int tab) { os << _int_val; }
 
 void IntExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    ofs.push_back(Code::makeCode("PUSHI " + to_string(_int_val) + " 0"));
+    ofs.push_back(Code::makeCode(Code::PUSHI, _int_val, 0));
 }
 
 void IntExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -1021,9 +1073,8 @@ void FloatExp::print(ostream& os, int tab) { os << _float_val; }
 
 void FloatExp::compile(vector<Code>& ofs, map<string, int>& vars,
                        map<string, int>& functions, int offset) {
-    float f = (float)_float_val;
-    int bits;
-    memcpy(&bits, &f, sizeof(float));
+    int64_t bits;
+    memcpy(&bits, &_float_val, sizeof(bits));
     ofs.push_back(Code::makeCode(Code::PUSHI, bits, 0));
 }
 
@@ -1051,13 +1102,21 @@ void ArrayIndex::print(ostream& os, int tab) {
     os << "]";
 }
 
+VarType ArrayIndex::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType ArrayIndex::compile_declared_type(map<string, int>& vars) const {
+    if (_has_pointee) return _pointee.base_type;
+    auto array = dynamic_cast<const Variable *>(_pointer);
+    auto element = array ? vars.find("$e:" + array->getVarName()) : vars.end();
+    return element != vars.end() ? (VarType)element->second : VarType::LONG;
+}
+
 void ArrayIndex::compile(vector<Code>& codes, map<string, int>& vars,
                          map<string, int>& functions, int offset) {
-    _pointer->compile(codes, vars, functions, offset);
-    _index->compile(codes, vars, functions, offset);
-    codes.push_back(Code::makeCode(Code::POP, 3, 0));
+    lcompile(codes, vars, functions, offset);
     codes.push_back(Code::makeCode(Code::POP, 2, 0));
-    codes.push_back(Code::makeCode(Code::ADD, 0, 0));
     codes.push_back(Code::makeCode(Code::LOAD, 2, 2));
     codes.push_back(Code::makeCode(Code::PUSHR, 2, 0));
 }
@@ -1067,6 +1126,10 @@ void ArrayIndex::lcompile(vector<Code>& ofs, map<string, int>& vars,
     _pointer->compile(ofs, vars, functions, offset);
     _index->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    // The length of a fixed array is known; that of the memory at a pointer is not.
+    auto array = _has_pointee ? nullptr : dynamic_cast<const Variable *>(_pointer);
+    auto length = array ? vars.find("$n:" + array->getVarName()) : vars.end();
+    if (length != vars.end()) ofs.push_back(Code::makeCode(Code::CHECK, length->second, 0));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::ADD, 0, 0));
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
@@ -1113,8 +1176,12 @@ VarType Variable::llvm_etype(LLVMGenCtx& ctx) const {
 }
 
 VarType Variable::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType Variable::compile_declared_type(map<string, int>& vars) const {
     auto it = vars.find("$t:" + _id);
-    return (it != vars.end()) ? canonical_type((VarType)it->second) : VarType::LONG;
+    return (it != vars.end()) ? (VarType)it->second : VarType::LONG;
 }
 
 void Variable::compile(vector<Code>& codes, map<string, int>& vars,
@@ -1165,12 +1232,32 @@ static int pending_call(map<string, int>& functions, const string& name) {
     return functions.at(key);
 }
 
+VarType CallFuncExp::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType CallFuncExp::compile_declared_type(map<string, int>& vars) const {
+    auto it = vars.find("$ret:" + _id);
+    return it != vars.end() ? (VarType)it->second : VarType::LONG;
+}
+
+// Push the value of an argument as the type of its parameter.
+static void compile_argument(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                             int offset, Expression* argument, VarType type) {
+    argument->compile(ofs, vars, functions, offset);
+    VarType from = argument->compile_declared_type(vars);
+    if (from == type) return;
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    convert(ofs, 3, from, type);
+    ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
+}
+
 void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
                           map<string, int>& functions, int offset) {
-    if (_args.size() > 0) {
-        for (auto arg : _args) {
-            arg->compile(ofs, vars, functions, offset);
-        }
+    for (size_t i = 0; i < _args.size(); i++) {
+        auto param = functions.find("$param:" + _id + ":" + to_string(i));
+        compile_argument(ofs, vars, functions, offset, _args[i], param != functions.end() ?
+                         (VarType)param->second : _args[i]->compile_declared_type(vars));
     }
     int address = functions[_id];
     if (!address && functions.count("$forward:" + _id)) address = pending_call(functions, _id);
@@ -1184,8 +1271,7 @@ void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
         }
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     } else {
-        throw CompileError(
-            format("undefined function: %s", _id.c_str()).c_str());
+        throw CompileError(((location.empty() ? "" : location + ": ") + "undefined function: " + _id).c_str());
     }
 }
 
@@ -1241,21 +1327,24 @@ void MemberAccess::lcompile(vector<Code>& codes, map<string, int>& vars,
 }
 
 VarType MemberAccess::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType MemberAccess::compile_declared_type(map<string, int>& vars) const {
     const string& varname = _object->getVarName();
     auto it = g_var_struct_types.find(varname);
     if (it == g_var_struct_types.end()) return VarType::LONG;
     try {
-        // Use get_flat_index to validate the path, then derive type via struct walk
-        VarType t = VarType::LONG;
-        const string& path = getFieldPath();
-        size_t dot = path.find('.');
-        string head = (dot == string::npos) ? path : path.substr(0, dot);
-        const auto& sdef = g_struct_defs[it->second];
-        int fidx = sdef.fieldIndex(head);
-        if (fidx < 0) return VarType::LONG;
-        if (dot == string::npos) return canonical_type(sdef.fields[fidx].type);
-        // Recurse into sub-struct - simplified: just return LONG for deep paths
-        return VarType::LONG;
+        string path = getFieldPath(), struct_name = it->second;
+        while (true) {
+            size_t dot = path.find('.');
+            const auto& sdef = g_struct_defs[struct_name];
+            int fidx = sdef.fieldIndex(path.substr(0, dot));
+            if (fidx < 0) return VarType::LONG;
+            if (dot == string::npos) return sdef.fields[fidx].type;
+            struct_name = sdef.fields[fidx].struct_name;
+            path = path.substr(dot + 1);
+        }
     } catch (...) {
         return VarType::LONG;
     }
@@ -1276,7 +1365,29 @@ void ThisExpr::lcompile(vector<Code>& codes, map<string, int>& vars,
     throw CompileError("'this' cannot be used as a standalone lvalue");
 }
 
-// ===== StructInit::print =====
+// ===== StructInit =====
+
+vector<pair<string, Expression *>> StructInit::getFieldArgs() const {
+    vector<pair<string, Expression *>> result;
+    auto def = g_struct_defs.find(_struct_name);
+    if (def == g_struct_defs.end()) return result;
+    auto constructor = def->second.constructor;
+    if (constructor && !constructor->implicit) return result;
+    for (auto arg : _args) {
+        auto assign = dynamic_cast<Assign *>(arg);
+        auto field = assign ? dynamic_cast<Variable *>(assign->getLeftSide()) : nullptr;
+        result.push_back({field ? field->getVarName() : "", field ? assign->getExpr() : arg});
+    }
+    return result;
+}
+
+vector<Expression *> StructInit::getValues() const {
+    auto fields = getFieldArgs();
+    if (fields.empty()) return _args;
+    vector<Expression *> result;
+    for (auto &field : fields) result.push_back(field.second);
+    return result;
+}
 
 void StructInit::print(ostream& os, int tab) {
     os << _struct_name << "(";
@@ -1323,9 +1434,6 @@ void CallMethodExp::compile(vector<Code>& codes, map<string, int>& vars,
     auto it = def.methods.find(_method_name);
     if (it == def.methods.end()) throw CompileError(("unknown struct method: " + _method_name).c_str());
     if (_args.size() != it->second->params.size()) throw CompileError("incorrect struct method argument count");
-    for (size_t i = 0; i < _args.size(); ++i)
-        if (is_float_type(it->second->params[i]->getType()) != is_float_type(_args[i]->compile_type(vars)))
-            throw CompileError("VM struct methods require matching integer/floating argument representations");
 
     if (receiver.root == "$this" && vars.count("$thisptr"))
         Variable("$thisptr").compile(codes, vars, functions, offset);
@@ -1337,7 +1445,8 @@ void CallMethodExp::compile(vector<Code>& codes, map<string, int>& vars,
         codes.push_back(Code::makeCode(Code::SUB, 0, 0));
         codes.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     }
-    for (auto arg : _args) arg->compile(codes, vars, functions, offset);
+    for (size_t i = 0; i < _args.size(); ++i)
+        compile_argument(codes, vars, functions, offset, _args[i], it->second->params[i]->getType());
     string function = def.name + "." + callee();
     int address = functions.count(function) ? functions.at(function) : 0;
     if (!address) address = pending_call(functions, function);
@@ -1351,11 +1460,15 @@ void CallMethodExp::lcompile(vector<Code>&, map<string, int>&, map<string, int>&
     throw CompileError("cannot use method call as lvalue");
 }
 
-VarType CallMethodExp::compile_type(map<string, int> &) const {
+VarType CallMethodExp::compile_type(map<string, int> &vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType CallMethodExp::compile_declared_type(map<string, int> &) const {
     auto receiver = vm_struct_receiver(_object);
     const auto &def = g_struct_defs.at(receiver.type);
     auto method = def.methods.find(_method_name);
-    return method == def.methods.end() ? VarType::LONG : canonical_type(method->second->ret_type);
+    return method == def.methods.end() ? VarType::LONG : method->second->ret_type;
 }
 
 VarType CallMethodExp::llvm_etype(LLVMGenCtx& ctx) const {

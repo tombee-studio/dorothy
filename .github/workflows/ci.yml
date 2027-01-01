@@ -29,12 +29,14 @@ jobs:
       - uses: actions/checkout@v4
 
       # SDL2, SDL2_ttf and the font are for the Glinda and Munchkin tests, some
-      # of which skip themselves when SDL2_ttf or the font is missing.
-      - name: Install GoogleTest, Clang and SDL2
+      # of which skip themselves when SDL2_ttf or the font is missing. Mesa draws
+      # the OpenGL tests of Glinda without a GPU.
+      - name: Install GoogleTest, Clang, SDL2 and OpenGL
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libgtest-dev clang \
-            libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core
+            libsdl2-dev libsdl2-ttf-dev fonts-dejavu-core \
+            libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri
 
       # The tests spend nearly all of their time in the compiler, which is about ten
       # times slower without optimization. GoogleTest reads these variables and
@@ -89,3 +91,12 @@ jobs:
           output=$(./dist/hello.exe | tr -d '\r')
           echo "$output"
           test "$output" = "Hello, Dorothy!"
+
+      # A function newer than OpenGL 1.1, which opengl32.dll does not have. Without
+      # a window there is no driver to ask, so the program gets 0.
+      - name: Look up a function of OpenGL
+        run: |
+          echo 'import "GL/gl.h"; import glCreateShader; func main() -> int { return glCreateShader(35633); }' > dist/gl.dorothy
+          ./dist/dorothy.exe --emit-llvm dist/gl.dorothy > dist/gl.ll
+          clang -Wno-override-module dist/gl.ll -o dist/gl.exe -lopengl32
+          ./dist/gl.exe
