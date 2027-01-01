@@ -38,6 +38,7 @@ struct VerifyInput {
   SettingsFinder &settings;
   const StrictContracts &strict;
   vector<Diagnostic> &warnings;
+  map<string, Proof> &proofs; // filled in, by the location of the clause
 };
 
 // The severity ("off", "warning" or "error") of what is found about array

@@ -57,7 +57,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' '--strict' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
+                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -149,6 +149,13 @@ expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy
 expect 0 'define' 'warning[contract.unproved]' --emit-llvm "$tmp/unproved.dorothy"
 expect 1 '' "unknown option '--strict'" --strict "$a"
 
+# The proved share of the contracts comes last
+expect 0 '' 'contracts: none' check "$a"
+expect 0 'warning[contract.unproved]' 'contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 1 function without a contract' check "$tmp/unproved.dorothy"
+expect 0 'f: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved)' '0 errors' check --stats "$tmp/unproved.dorothy"
+expect 0 '"contracts":{"proved":1,"unproved":1,"overflow":0,"violated":0,"percent":50,' '' check --json "$tmp/unproved.dorothy"
+expect 1 '' "unknown option '--stats'" --stats "$a"
+
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do
     echo "func main() -> int { var a: int = 3; return a $op ; }" >"$tmp/operand.dorothy"
@@ -192,8 +199,8 @@ expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.doro
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then
     expect 0 '' '1 of 1 example passed' check "$tmp/example.dorothy"
-    expect 0 '' '' check --json "$tmp/example.dorothy"
-    expect 0 '' '' check "$tmp/example.dorothy" --json
+    expect 0 '{"code":"contract.summary","severity":"info",' '' check --json "$tmp/example.dorothy"
+    expect 0 '{"code":"contract.summary","severity":"info",' '' check "$tmp/example.dorothy" --json
 else
     echo 'clang not found: skipped dorothy check'
 fi

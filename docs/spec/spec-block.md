@@ -656,6 +656,57 @@ lib/l.spec.dorothy:1:55: warning[contract.unproved]: 'result > 0' in f will be c
 
 型や関数ごとに例外を認める構文はない。
 
+### 4.15 証明できた割合
+
+`dorothy check` は、契約の検証結果の集計を最後に表示する。警告のない契約が、証明できたのか、そもそも書かれていないのかを区別するためである。
+
+```text
+contracts: 8 proved, 1 unproved, 0 may overflow, 0 violated (88% proved); 6 of 13 functions without a contract
+```
+
+| 表示 | 意味 |
+|---|---|
+| `proved` | すべての入力で成り立つ |
+| `unproved` | 証明できない。実行時に検査する |
+| `may overflow` | 桁あふれのため、実行時の検査が残る（4.13） |
+| `violated` | 仕様違反 |
+| `functions without a contract` | 実行時に検査しうる条項が1つもない関数、メソッド、コンストラクタ。`main`、C 関数、`example` は数えない |
+
+**数え方**
+
+- ソースに書いた条項1つを1と数える。`invariant` が関わるメソッドや、`requires` を満たすべき呼び出しがいくつあっても、1つである。結果が分かれる場合は、`violated`、`unproved`、`may overflow`、`proved` の順に、先に当てはまるものとする。
+- `spec trait` の条項も1つと数え、実装するすべての型で成り立つときだけ `proved` とする。実装する型がなければ、`ensures` は数えない。
+- 呼び出しが1つもない `requires` は、違反しようがないので `proved` とする。
+- `main` の `requires` と、配列の `length` を使う `invariant` は、警告がなくても実行時の検査が残るので `unproved` とする（4.14）。
+- `verify.rules` で `"off"` にした桁あふれも数える。
+- import したファイルも含め、読み込んだすべての条項を数える。場合分けの検査（4.10）と `spec flow` の結果は含めない。
+- 割合は、全体に対する `proved` の割合で、端数は切り捨てる。100% になるのは、すべて証明できたときだけである。
+
+条項が1つもなければ、割合の代わりに `contracts: none` と表示する。検証の前の段階でエラーになれば、`contracts: not verified because of the errors above` と表示する。
+
+`--stats` を付けると、型と関数ごとの内訳を標準出力に示す。メソッドと `invariant` は型にまとめる。
+
+```text
+Order: 5 proved, 1 unproved, 0 may overflow, 0 violated (83% proved); 0 of 4 functions without a contract
+Payment: none; 1 of 1 function without a contract
+```
+
+`--json` では、`code` が `contract.summary`、`severity` が `info` の1行を最後に加える。問題の報告ではないので、終了コードには影響しない。`contracts` に件数を、その中の `units` に型と関数ごとの内訳を示す。条項がなければ `percent` を省く。検証できなかった場合は、この行を書かない。
+
+```json
+{
+  "code": "contract.summary",
+  "severity": "info",
+  "message": "contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 1 function without a contract",
+  "contracts": {
+    "proved": 1, "unproved": 1, "overflow": 0, "violated": 0, "percent": 50, "functions": 1, "withoutContract": 0,
+    "units": [
+      { "name": "f", "proved": 1, "unproved": 1, "overflow": 0, "violated": 0, "percent": 50, "functions": 1, "withoutContract": 0 }
+    ]
+  }
+}
+```
+
 ## 5. 静的な制約
 
 ### 5.1 uses only
@@ -913,6 +964,7 @@ example "Player は位置を持つ" {
 | `termination.unproved` | `ensures` のある関数が必ず終わると証明できない（同上） |
 | `overflow.range` | 契約の証明に必要な計算が、型の範囲を超える値がある（警告。設定で変更できる、4.13） |
 | `overflow.unproved` | 契約の証明に必要な計算が、型の範囲に収まると証明できない（同上） |
+| `contract.summary` | 契約の検証結果の集計。`--json` の最後の行で、問題の報告ではない（4.15） |
 | `contract.old` | `old` の式が数値でも `string` でもない |
 | `contract.trait_field` | `spec trait` でフィールドを使った |
 | `invariant.expression` | `invariant` で許可されない式を使った |
@@ -974,7 +1026,7 @@ example "Player は位置を持つ" {
 | 項目 | 内容 |
 |---|---|
 | `code` | 7章のコード。コードのないエラーは `compile` |
-| `severity` | `error`、`warning`、`unimplemented` のいずれか |
+| `severity` | `error`、`warning`、`unimplemented` のいずれか。最後の集計の行だけは `info`（4.15） |
 | `target` | 対象の型、メソッド、関数、`example` の名前 |
 | `message` | 人が読むための説明 |
 | `location` | 違反した条項か、違反しているコードの位置。`contract.requires` では呼び出しの位置 |
@@ -989,7 +1041,7 @@ example "Player は位置を持つ" {
 ## 9. コマンド
 
 ```text
-dorothy check <file> [--json] [--strict]
+dorothy check <file> [--json] [--strict] [--stats]
 ```
 
 1. ファイルと、そこから import されるすべてのファイルを読み込む。

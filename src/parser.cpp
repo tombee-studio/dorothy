@@ -217,6 +217,9 @@ void Parser::reset() {
     _warnings.clear();
     _settings = SettingsFinder();
     _main_file.clear();
+    _units.clear();
+    _proofs.clear();
+    _summary = ContractSummary();
     _example_tokens.clear();
     _examples.clear();
     _invariant_fields.clear();
@@ -269,15 +272,22 @@ void Parser::check_program() {
     auto checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     check_names(checked);
+    find_units();
     weave_contracts();
     checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     CodeRecord record;
     check_null_safety(checked, &record);
     checker.check_code(record, _invariant_fields);
-    verify_contracts({checked, _contracts, record,
-                      [&](const string &type, const string &name) { return checker.effects_of(type, name); },
-                      _settings, strict, _warnings});
+    try {
+        verify_contracts({checked, _contracts, record,
+                          [&](const string &type, const string &name) { return checker.effects_of(type, name); },
+                          _settings, strict, _warnings, _proofs});
+    } catch (const SpecError &) {
+        summarize_contracts();
+        throw;
+    }
+    summarize_contracts();
     bool needed = false;
     for (auto &contract : _contracts)
         for (auto clauses : {&contract.second.requires_, &contract.second.ensures, &contract.second.entry, &contract.second.exit})

@@ -394,6 +394,8 @@ Options for check and lint:
   --json                 Print one JSON object per line
 
 Options for check:
+  --stats                Show how many clauses of the contracts of each type and
+                         function are proved; --json always includes this
   --strict               Treat a contract that is not proved at compile time as an
                          error; 'verify.strict' in the settings does the same
 
@@ -528,6 +530,8 @@ int main(int argc, char **argv) {
         } else if (check) {
             if (arg == "--json") {
                 options.json = true;
+            } else if (arg == "--stats") {
+                options.stats = true;
             } else if (arg == "--strict") {
                 options.strict = true;
             } else if (!take_input_file(argv[i], "check", input_file)) {

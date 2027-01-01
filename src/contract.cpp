@@ -528,6 +528,78 @@ void Parser::weave_contracts() {
     }
 }
 
+// ===== Summary =====
+
+void ContractCounts::add(const ContractCounts &o) {
+    proved += o.proved; overflow += o.overflow; unproved += o.unproved; violated += o.violated;
+    functions += o.functions; without += o.without;
+}
+
+string ContractCounts::text() const {
+    string out = "none";
+    if (clauses()) {
+        out = to_string(proved) + " proved, " + to_string(unproved) + " unproved, " + to_string(overflow) +
+              " may overflow, " + to_string(violated) + " violated (" + to_string(percent()) + "% proved)";
+    }
+    if (functions) out += "; " + to_string(without) + " of " + to_string(functions) + (functions == 1 ? " function" : " functions") + " without a contract";
+    return out;
+}
+
+string ContractCounts::json() const {
+    string out = "\"proved\":" + to_string(proved) + ",\"unproved\":" + to_string(unproved) + ",\"overflow\":" + to_string(overflow) +
+                 ",\"violated\":" + to_string(violated);
+    if (clauses()) out += ",\"percent\":" + to_string(percent());
+    return out + ",\"functions\":" + to_string(functions) + ",\"withoutContract\":" + to_string(without);
+}
+
+string ContractSummary::json() const {
+    string list; // the names are identifiers
+    for (auto &unit : units) list += (list.empty() ? "{" : ",{") + ("\"name\":\"" + unit.first) + "\"," + unit.second.json() + "}";
+    return "{\"code\":\"contract.summary\",\"severity\":\"info\",\"message\":\"contracts: " + total.text() + "\",\"contracts\":{" +
+           total.json() + ",\"units\":[" + list + "]}}";
+}
+
+void Parser::find_units() {
+    for (auto function : _functions)
+        if (!function->isImport() && !function->generated && function->getReceiverStruct().empty() && function->getName() != "main")
+            _units[function->getName()].insert(function->getName());
+    auto add = [&](const string &type, const map<string, MethodInfo *> &methods, const ConstructorInfo *constructor) {
+        auto &unit = _units[type];
+        if (constructor) unit.insert(type + ".constructor");
+        for (auto &method : methods)
+            if (method.second->class_name == type && method.second->body) unit.insert(type + "." + method.first);
+    };
+    for (auto &entry : g_class_defs) if (!entry.second.is_trait) add(entry.first, entry.second.methods, entry.second.constructor);
+    for (auto &entry : g_struct_defs) add(entry.first, entry.second.methods, entry.second.constructor);
+}
+
+// A clause counts once, where it is written.
+void Parser::summarize_contracts() {
+    _summary.verified = true;
+    auto count = [&](const string &unit, const vector<SpecClause> &clauses) {
+        for (auto &clause : clauses) {
+            auto proof = _proofs.find(clause.location);
+            if (proof == _proofs.end()) continue; // nothing has to satisfy it
+            auto &counts = _summary.units[unit];
+            (proof->second == Proof::PROVED ? counts.proved : proof->second == Proof::OVERFLOW_ ? counts.overflow :
+             proof->second == Proof::UNPROVED ? counts.unproved : counts.violated)++;
+        }
+    };
+    for (auto &spec : _specs) {
+        count(spec.name, spec.invariants);
+        count(spec.name, spec.constructor.requires_);
+        count(spec.name, spec.constructor.ensures);
+        for (auto &method : spec.methods) { count(spec.name, method.requires_); count(spec.name, method.ensures); }
+    }
+    for (auto &unit : _units)
+        for (auto &function : unit.second) {
+            auto &counts = _summary.units[unit.first];
+            counts.functions++;
+            if (!_contracts.count(function)) counts.without++;
+        }
+    for (auto &unit : _summary.units) _summary.total.add(unit.second);
+}
+
 // An invariant can only use what changes through `this`: the fields, those of
 // struct values in them, and the length of arrays.
 void Parser::collect_invariant_fields(const Expression *exp, const string &type, const string &location) {

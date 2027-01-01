@@ -2733,6 +2733,27 @@ class Verifier {
         d.message = (labels.count(name) ? labels.at(name) : "'" + name + "'") + " is too complex to follow, so the contracts it uses will be checked when the program runs";
         found.warnings.push_back(d);
     }
+    void record_proofs() {
+        std::set<string> violated, unproved, overflow, kept;
+        for (auto &d : found.errors) if (!d.clause.empty()) violated.insert(d.blame == "caller" ? d.related.at(0) : d.location);
+        for (auto &d : found.warnings) if (!d.clause.empty()) unproved.insert(d.blame == "caller" ? d.related.at(0) : d.location);
+        for (auto &o : found.overflows) for (auto clause : o.second) overflow.insert(clause->location);
+        for (auto clause : found.kept) kept.insert(clause->location);
+        kept.insert(found.kept_requires.begin(), found.kept_requires.end());
+        auto record = [&](const ContractSt *clause, bool checked) {
+            const string &at = clause->location;
+            checked = checked || kept.count(at);
+            in.proofs[at] = violated.count(at) ? Proof::VIOLATED : !checked ? Proof::PROVED :
+                            overflow.count(at) && !unproved.count(at) ? Proof::OVERFLOW_ : Proof::UNPROVED;
+        };
+        for (auto &contract : in.contracts) {
+            auto &c = contract.second;
+            for (auto clause : c.requires_) record(clause, contract.first == "main");
+            // Nothing implements the contract of the trait itself; see its types.
+            if (!is_trait_name(c.self)) for (auto clause : c.ensures) record(clause, false);
+            for (auto clause : c.exit) record(clause, checked_on_entry(clause));
+        }
+    }
     // The clauses that are checked when the program runs although nothing was said
     // about them. Only Strict Contracts mode asks for this.
     void report_silent_checks() {
@@ -2840,6 +2861,7 @@ public:
             for (auto clause : c.entry)
                 clause->needed = found.kept_invariants.count(c.self) > 0 || checked_on_entry(clause);
         }
+        record_proofs();
         report_silent_checks();
         for (auto &d : found.warnings) {
             in.strict.judge(d, d.location.empty() ? place_of(d.target) : d.location);

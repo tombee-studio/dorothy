@@ -492,7 +492,7 @@ example "fails" { let a: Account = Account(100); let r: int = a.withdraw(200); e
     EXPECT_TRUE(contains(text.err, "1 error, 1 of 2 examples passed")) << text.err;
     auto json = check(kAccount, code, true);
     EXPECT_TRUE(contains(json.out, "\"code\":\"example.failed\"") && contains(json.out, "\"values\":{\"r\":\"0\"}")) << json.out;
-    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 1);
+    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 2); // with the summary of the contracts
 }
 
 TEST(CheckTest, CrashesAndTimeouts) {
@@ -1084,4 +1084,71 @@ TEST(StrictTest, TooComplexToFollowKeepsOtherContracts) {
     EXPECT_FALSE(contains(calls.out, "n > 1")) << calls.out;
     auto example = check_strict(spec, g + main + "func f(a: int[]) -> int { return 1; } example \"long\" { let a: int[] = make(); " + body + "expect g(r) == 1; }", true);
     EXPECT_TRUE(contains(example.out, "error[contract.unproved]: example \"long\" is too complex")) << example.out;
+}
+
+// ===== The proved share =====
+
+namespace {
+string counts(const string &spec, const string &code, const map<string, string> &files = {}) {
+    auto result = check_strict(spec, code, false, files);
+    size_t start = result.err.find("contracts: ");
+    return start == string::npos ? result.err : result.err.substr(start + 11, result.err.find('\n', start) - start - 11);
+}
+const string kMain = " func main() { return 0; }";
+} // namespace
+
+TEST(SummaryTest, CountsEachResult) {
+    EXPECT_EQ(counts(kUnknownSpec + inc("").replace(10, 1, "k") + "spec func g() -> int { ensures result == 1; ensures result > 0; } spec func h() { }",
+                     kUnknown + "func k(n: int) -> int { return n + 1; } func g() -> int { return 2; } func h() { }"),
+              "1 proved, 1 unproved, 1 may overflow, 1 violated (25% proved); 1 of 4 functions without a contract");
+}
+
+TEST(SummaryTest, WithoutContracts) {
+    EXPECT_EQ(counts("", kMain), "none");
+    EXPECT_EQ(counts("spec func h() { }", "func h() { }" + kMain), "none; 1 of 1 function without a contract");
+    EXPECT_EQ(counts("", "func main( {"), "not verified because of the errors above");
+}
+
+TEST(SummaryTest, OneHundredPercentMeansAll) {
+    string spec = "spec func f(a: int[]) -> int { ensures result > 0; ";
+    for (int i = 0; i < 200; ++i) spec += "ensures 1 == 1; ";
+    EXPECT_EQ(counts(spec + "}", kUnknown).substr(0, 63), "200 proved, 1 unproved, 0 may overflow, 0 violated (99% proved)");
+}
+
+// However many methods and calls an invariant or `requires` concerns, it is one clause.
+TEST(SummaryTest, AClauseCountsOnce) {
+    EXPECT_EQ(counts(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(20); return a.balance; }"),
+              "5 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 2 functions without a contract");
+    EXPECT_EQ(counts(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(0); return a.balance; }"),
+              "4 proved, 0 unproved, 0 may overflow, 1 violated (80% proved); 0 of 2 functions without a contract");
+}
+
+TEST(SummaryTest, TraitsCountTheWorstType) {
+    const string spec = "spec trait T { func f() -> int { ensures result == 1; } } ";
+    const string trait = "trait T { func f() -> int; } class A { var n: int; } class B { var n: int; } impl T for A { func f() -> int { return 1; } } ";
+    EXPECT_EQ(counts(spec, "trait T { func f() -> int; }" + kMain), "none"); // nothing implements it
+    EXPECT_EQ(counts(spec + "spec class A { } spec class B { }", trait + kMain).substr(0, 9), "1 proved,");
+    EXPECT_EQ(counts(spec + "spec class A { } spec class B { }", trait + "impl T for B { func f() -> int { return 2; } }" + kMain).substr(0, 64),
+              "0 proved, 0 unproved, 0 may overflow, 1 violated (0% proved); 0 ");
+}
+
+// The settings do not hide what is not proved.
+TEST(SummaryTest, RulesThatAreOff) {
+    EXPECT_EQ(counts(inc(""), kInc + kMain, {{kSettings, "{\"verify\": {\"rules\": {\"overflow.range\": \"off\"}}}"}}).substr(0, 42),
+              "0 proved, 0 unproved, 1 may overflow, 0 vi");
+    EXPECT_EQ(counts("spec func main(n: int) { requires n > 0; }", "func main(n: int) { return 0; }").substr(0, 22), "0 proved, 1 unproved, ");
+}
+
+TEST(SummaryTest, JsonAndUnits) {
+    const string spec = kUnknownSpec + "spec func h() { }", code = kUnknown + "func h() { }";
+    auto json = check(spec, code, true);
+    EXPECT_EQ(json.err, "");
+    size_t last = json.out.rfind("{\"code\":\"contract.summary\",\"severity\":\"info\",\"message\":\"contracts: 0 proved, 1 unproved, ");
+    ASSERT_NE(last, string::npos) << json.out;
+    EXPECT_EQ(json.out.find('\n', last), json.out.size() - 1);
+    EXPECT_TRUE(contains(json.out, "\"contracts\":{\"proved\":0,\"unproved\":1,\"overflow\":0,\"violated\":0,\"percent\":0,\"functions\":2,\"withoutContract\":1,\"units\":["
+                                   "{\"name\":\"f\",\"proved\":0,\"unproved\":1,\"overflow\":0,\"violated\":0,\"percent\":0,\"functions\":1,\"withoutContract\":0},"
+                                   "{\"name\":\"h\",\"proved\":0,\"unproved\":0,\"overflow\":0,\"violated\":0,\"functions\":1,\"withoutContract\":1}]}}")) << json.out;
+    parse_json(json.out.substr(last), "summary.json"); // throws when it is not valid
+    EXPECT_FALSE(contains(check("", "func main( {", true).out, "contract.summary"));
 }
