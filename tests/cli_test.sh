@@ -319,6 +319,10 @@ if command -v clang >/dev/null 2>&1; then
     echo 'import "same.dorothy"; example "two" { expect write(10) == 10; }' >"$tmp/broken.dorothy"
     expect 0 'contract.unproved' '1 of 1 example passed' check "$tmp/same.dorothy"
     expect 1 "'result < 10' of write does not hold" '1 error' check "$tmp/broken.dorothy"
+    # Two calls that return strings are compared and added by their text
+    echo 'spec func same(text: string) -> string;' >"$tmp/result.spec.dorothy"
+    echo 'import "result.spec.dorothy"; func same(text: string) -> string { return text + ""; } example "text" { expect same("x") == same("x"); expect same("x") < same("y"); expect same("x") + same("y") == "xy"; }' >"$tmp/result.dorothy"
+    expect 0 '' '1 of 1 example passed' check "$tmp/result.dorothy"
 else
     echo 'clang not found: skipped dorothy check'
 fi

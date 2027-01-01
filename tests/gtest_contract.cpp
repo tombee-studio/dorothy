@@ -572,6 +572,15 @@ TEST(ContractTest, ChecksEverythingAtRunTimeWithoutProofs) {
     EXPECT_EQ(run(kAccount, kWithdraw + "func main() -> int { var a: Account = Account(100); a.withdraw(30); return a.balance; }", true, false), 70);
 }
 
+// A call that returns a string stands for its text on both sides of an operator (#334).
+TEST(ContractTest, ChecksTheTextOfTwoCallsAtRunTime) {
+    const string spec = "spec func f(s: string) -> string; spec func g(s: string) -> string {\n"
+                        "requires f(s) == f(\"x\"); ensures result == f(s) + f(\"!\") && result != old(f(s)); }";
+    const string code = "func f(s: string) -> string { return s + \"\"; } func g(s: string) -> string { return s + \"!\"; }\n";
+    EXPECT_EQ(run(spec, code + "func main() -> int { if (g(\"x\") == \"x!\") { return 7; } return 2; }", true, false), 7);
+    EXPECT_EQ(run(spec, code + "func main() -> int { g(\"y\"); return 7; }", true, false), 1);
+}
+
 TEST(ContractTest, ChecksWritesThroughPointersAtRunTime) {
     const string spec = "spec func f(n: int) -> int { ensures result == 1; }";
     const string code = "func f(n: int) -> int { var x: int = 0; let p: pointer = &x; x = 1; *p = n; return x; }";
