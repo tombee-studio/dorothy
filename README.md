@@ -153,6 +153,9 @@ let greeting = "Hello";  // Type inferred as string
 maxUsers = 200; // Compile Error: cannot assign to constant 'maxUsers'
 ```
 
+The fields and the elements of a constant cannot be assigned either (`constant.assign`). For a fixed-size
+array this includes `*xs = 1` and `*(xs + 1) = 1`.
+
 #### Variables (`var`)
 Variables can be reassigned:
 
@@ -160,6 +163,10 @@ Variables can be reassigned:
 var count: int = 0;
 count = count + 1;
 ```
+
+Only a variable, a field, an element or `*p` can be assigned. Anything else on the left of `=`, such as
+`1 = n` or `xs.length = 3`, is a compile error (`assign.target`), and so is the address of a value that is
+not stored, such as `&(n + 1)` (`address.target`).
 
 #### Type Inference
 Type annotations can be omitted when an initializer expression is provided:
@@ -264,6 +271,9 @@ A plain `pointer` is counted in bytes instead, which suits opaque memory from C,
 fields of a C struct. The memory of the VM has no bytes, so the VM reports arithmetic on a plain
 `pointer` as a compile error rather than giving another result. Other arithmetic, such as
 `p * 2`, `p + 1.5` or the sum of two pointers, is a compile error (`pointer.arithmetic`).
+
+Pointers can be compared with each other, with `null` and with integers, but not with a real number
+(`operand.type`).
 
 The value of a dynamic array, a `string` or an object is not an address for the program:
 `*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
@@ -702,6 +712,11 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
     they do for a struct in a field. `p = arr[i];` replaces an existing variable with a copy.
     `arr.remove` does not accept structs; `dorothy check` reports this as `struct.element`.
+- **Comparison**: `==` and `!=` tell whether both sides are the same array, not whether the elements are
+  equal. The same holds for instances of a class. Both can also be compared with `null`, a plain
+  `pointer` and an address that a C function returned, and an instance with a `long`, which can hold its
+  address. Any other comparison is a compile error (`operand.type`): `a < b`, `a == 1`, or two arrays or
+  classes of different types. Compare `a.length`, an element or a field instead.
 - **Memory**: On the LLVM target an array is freed together with the strings, objects
   and arrays it holds when its last reference goes away (see
   [Memory management](#memory-management-arc-and-weak)).

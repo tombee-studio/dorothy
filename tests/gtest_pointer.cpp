@@ -281,6 +281,42 @@ static string pointer_error(const string &source) {
     try { pointer_ir(source); } catch (const CompileError &e) { return e.what(); }
     return "";
 }
+// #349: a value that is not stored somewhere
+TEST(PointerTest, OnlyPlacesAreAssignedAndHaveAnAddress) {
+    const string start = "struct P { var x: int; } func num() -> int { return 1; }\n"
+                         "func main() -> int { var n: int = 2; var s: string = \"b\"; var xs: int[] = [1]; var p: pointer = &n;\n";
+    const std::pair<string, vector<string>> wrong[] = {
+        {"error[assign.target]", {"1 = n;", "n + 1 = 2;", "num() = 1;", "\"a\" = s;", "&n = 1;", "null = 1;", "(n == 1) = 2;", "-n = 1;", "!n = 1;",
+                                  "let t = (\"a\") = s;", "(n = 1) = 2;", "xs.size() = 2;", "xs.length = 3;", "if (1 = n) { }", "while (1 = n) { }",
+                                  "for (1 = n; n < 3; n = n + 1) { }"}},
+        {"error[address.target]", {"p = &1;", "p = &(n + 1);", "p = &num();"}}};
+    for (auto &entry : wrong)
+        for (auto &statement : entry.second)
+            EXPECT_EQ(pointer_error(start + statement + " return 0; }").compare(0, 4 + entry.first.size(), "3:1: " + entry.first, 0, 4 + entry.first.size()), 0)
+                << statement << "\n" << pointer_error(start + statement + " return 0; }");
+    EXPECT_EQ(pointer_error(start + "var v = P(x = 1); n = v.x = xs[0] = *(&n + 0) = 5; (n) = 1; if ((n = 2) == 2) { p = &v.x; } return 0; }"), "");
+}
+// #339: comparisons that would only compare addresses
+TEST(PointerTest, ValuesOfDifferentKindsAreNotCompared) {
+    const string start = "import \"stdlib.h\"; trait T { } class K { var x: int; } class L { var x: int; } impl T for K { }\n"
+                         "func main() -> int { var n: int = 2; let p = &n; var h: long = 1; let k = K(); let a = [1]; let t: any T = k; let z: K? = null;\n";
+    const std::pair<string, vector<string>> wrong[] = {
+        {"has no order", {"a < a", "a >= [1]", "k > k", "k <= 1", "1 < a", "t < t", "z < k"}},
+        {"cannot be compared with an integer", {"a == 1", "n != a", "a == h", "k == n", "1 + 1 == k", "t == 1", "k == abs(1)"}},
+        {"cannot be compared with a real number", {"a == 1.5", "k != 1.5", "p < 1.5", "1.5 == p", "p >= atof(\"1\")"}},
+        {"cannot be compared with a pointer to something else", {"a == p", "p != k"}},
+        {"cannot be compared with an instance of class", {"a == k", "k == L()"}},
+        {"they are never the same array", {"a == [\"a\"]", "a == [1.5]", "[a] == a", "[k] == [L()]"}}};
+    for (auto &entry : wrong)
+        for (auto &comparison : entry.second) {
+            const string message = pointer_error(start + "let r = " + comparison + "; return 0; }");
+            EXPECT_EQ(message.find("3:1: error[operand.type]: "), 0u) << comparison << "\n" << message;
+            EXPECT_NE(message.find(entry.first), string::npos) << comparison << "\n" << message;
+        }
+    for (const string comparison : {"a == a", "a != [1]", "[a] == [a]", "k == K()", "t == k", "z != k", "k == null", "a != null", "p == null", "p < &n", "p == 0", "p != h",
+                                    "k == malloc(1)", "a == malloc(1)", "h == k", "z == pointer.null"})
+        EXPECT_EQ(pointer_error(start + "h = k; let r = " + comparison + "; return 0; }"), "") << comparison;
+}
 static void expect_no_element_address(const string &before, const string &statement) {
     string message = pointer_error(before + "\nfunc main() -> int {\n" + statement + "\nreturn 0; }");
     EXPECT_EQ(message.compare(0, 2, "3:"), 0) << statement << "\n" << message;

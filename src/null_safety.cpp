@@ -306,6 +306,11 @@ class NullChecker {
         if (fields) for (auto &f : *fields) if (f.name == name) return &f;
         return nullptr;
     }
+    // Only these are stored somewhere, so they can be assigned and have an address.
+    static bool has_place(const Expression *e) {
+        return dynamic_cast<const Variable *>(e) || dynamic_cast<const MemberAccess *>(e) ||
+               dynamic_cast<const ArrayIndex *>(e) || dynamic_cast<const Access *>(e);
+    }
     Value member(const MemberAccess *m, Flow &f, bool writing) {
         Value obj;
         if (constructor && dynamic_cast<ThisExpr *>(m->getObject()))
@@ -314,7 +319,10 @@ class NullChecker {
         else obj = expr(m->getObject(), f);
         demand(obj, "receiver of ." + m->getMember());
         stored_struct(m->getObject(), obj);
-        if (obj.type.base_type == VarType::ARRAY && m->getMember() == "length") return {type(VarType::LONG)};
+        if (obj.type.base_type == VarType::ARRAY && m->getMember() == "length") {
+            if (writing) type_error("assign.target", "the length of an array cannot be assigned, and has no address; 'push' and 'remove' change it");
+            return {type(VarType::LONG)};
+        }
         auto info = field(obj.type, m->getMember());
         if (!info) {
             if (obj.type.base_type == VarType::CLASS || obj.type.base_type == VarType::STRUCT)
@@ -427,17 +435,20 @@ class NullChecker {
         type_error("operand.type", description(v.type) + " cannot be used as " + where + ", which is a number" +
                    (v.type.base_type == VarType::STRING ? "; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof'" : ""));
     }
-    // Whether `v` can be used like a string: as the address of characters that end with a 0. C functions
-    // return addresses as integers, and a plain `pointer` may be the address of anything.
-    bool is_text(const Value &v) const {
-        if (v.type.base_type == VarType::POINTER)
-            return v.type.generic_args.empty() || v.type.get_element_type().base_type == VarType::CHAR;
+    // Whether `v` may be the address of anything, as a plain `pointer` is. C functions return addresses as integers.
+    bool is_address(const Value &v) const {
+        if (v.type.base_type == VarType::POINTER) return v.type.generic_args.empty();
         if (v.type.base_type == VarType::LONG)
             for (auto &name : v.c_values) {
                 auto result = c_function_result(c_headers, name);
                 if (result == CResult::ADDRESS || result == CResult::UNKNOWN) return true;
             }
-        return v.type.base_type == VarType::STRING;
+        return false;
+    }
+    // Whether `v` can be used like a string: as the address of characters that end with a 0.
+    bool is_text(const Value &v) const {
+        return v.type.base_type == VarType::STRING || is_address(v) ||
+               (v.type.base_type == VarType::POINTER && v.type.get_element_type().base_type == VarType::CHAR);
     }
     // How to make a string from `v`, which is not one.
     string to_string_advice(const Value &v) const {
@@ -463,6 +474,47 @@ class NullChecker {
         if (t == VarType::LONG && other.c_values.empty() && !constant(e->children()[&other == &right], ignored))
             advice += ". If it is the address of a text from C, declare it as 'pointer<char>'";
         type_error("operand.type", description(other.type) + " cannot be " + (sum ? "added to" : "compared with") + " a string" + advice);
+    }
+    static bool is_object(const Value &v) {
+        return !v.null_literal && (v.type.base_type == VarType::ARRAY || v.type.base_type == VarType::CLASS);
+    }
+    // Whether a value of type `a` can be the same object as one of type `b`. `check_any` checks `any Trait`.
+    static bool same_kind(const TypeInfo &a, const TypeInfo &b) {
+        if (a.base_type != b.base_type) return false;
+        if (a.base_type == VarType::ARRAY)
+            return a.generic_args.empty() || b.generic_args.empty() || same_kind(a.get_element_type(), b.get_element_type());
+        return a.base_type != VarType::CLASS || a.type_name == b.type_name || is_any(a) || is_any(b);
+    }
+    // The operands of a comparison (`order` is for all but `==` and `!=`) without a string. Arrays and
+    // objects are compared by their addresses, which says nothing about their order, or about another value.
+    void comparable(const Expression *e, Value left, Value right, bool order) const {
+        if (left.null_literal || right.null_literal) return;
+        const bool first = is_object(left);
+        if (!first && !is_object(right)) {
+            if (left.type.base_type != VarType::POINTER && right.type.base_type != VarType::POINTER) return;
+            settle(left); settle(right);
+            if (is_float(left.type.base_type) || is_float(right.type.base_type))
+                type_error("operand.type", "a pointer cannot be compared with a real number");
+            return;
+        }
+        auto &object = first ? left : right, &other = first ? right : left;
+        const bool array = object.type.base_type == VarType::ARRAY;
+        if (order)
+            type_error("operand.type", description(object.type) + " has no order; only '==' and '!=' can compare it. Compare " +
+                       (array ? "its length or its elements" : is_any(object.type) ? "the results of its methods" : "its fields") + " instead");
+        if (same_kind(left.type, right.type) || is_address(other)) return;
+        auto source = e->children()[first];
+        // Any `long` can keep the address of an object, but not the one of an array.
+        if (!array && other.type.base_type == VarType::LONG && other.c_values.empty() &&
+            (has_place(source) || dynamic_cast<const CallFuncExp *>(source) || dynamic_cast<const CallMethodExp *>(source))) return;
+        settle(other);
+        if (array && other.type.base_type == VarType::ARRAY)
+            type_error("operand.type", "two arrays with different types of elements cannot be compared; they are never the same array");
+        Wide ignored;
+        type_error("operand.type", description(object.type) + " cannot be compared with " +
+                   (other.type.base_type == VarType::POINTER ? "a pointer to something else" : description(other.type)) +
+                   (array && other.type.base_type == VarType::LONG && !constant(source, ignored) ?
+                    "; use its length or an element. If it is an address from C, declare it as 'pointer'" : ""));
     }
     // A string would be true whenever it is not null, also when it is empty.
     void condition(const Expression *e, Flow &f) {
@@ -493,6 +545,8 @@ class NullChecker {
     }
     // The type of the storage whose address is `&target`.
     TypeInfo addressed(const Expression *target, Flow &f) {
+        if (!has_place(target))
+            type_error("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
         if (auto m = dynamic_cast<const MemberAccess *>(target)) return member(m, f, true).type;
         if (auto variable = binding(target, f))
             return variable->fixed_array ? type(VarType::LONG) : variable->type;
@@ -631,6 +685,8 @@ class NullChecker {
         }
         if (auto a = dynamic_cast<const Assign *>(e)) {
             auto lhs = a->getLeftSide();
+            if (!has_place(lhs))
+                type_error("assign.target", "only a variable, a field, an element or '*p' can be assigned; use '==' to compare");
             TypeInfo target;
             string untyped;
             bool byte = false; // of a string
@@ -876,6 +932,8 @@ class NullChecker {
         }
         auto children = e->children();
         bool comparison = dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e);
+        bool order = dynamic_cast<const LTExp *>(e) || dynamic_cast<const LEExp *>(e) ||
+                     dynamic_cast<const GTExp *>(e) || dynamic_cast<const GEExp *>(e);
         Value left{type(VarType::LONG)}, right = left;
         bool real = false;
         for (size_t i = 0; i < children.size(); ++i) {
@@ -883,7 +941,7 @@ class NullChecker {
             not_struct(children[i], value, "an operand");
             if (comparison && i && is_any(value.type)) check_any(left, value.type, "comparison");
             else if (comparison && i && is_any(left.type)) check_any(value, left.type, "comparison");
-            if (!comparison && reference(value.type.base_type)) demand(value, "operand");
+            if (!comparison && reference(value.type.base_type) && !(order && is_object(value))) demand(value, "operand");
             if (arithmetic(e) && (value.type.base_type == VarType::ARRAY || value.type.base_type == VarType::CLASS))
                 type_error("operand.type", description(value.type) + " cannot be used in arithmetic");
             if (!comparison && value.null_literal) error("null is only valid as a nullable reference or in a null comparison");
@@ -891,6 +949,7 @@ class NullChecker {
             (i ? right : left) = value;
         }
         if (children.size() == 2) string_operands(e, left, right, dynamic_cast<const AddExp *>(e));
+        if (comparison || order) comparable(e, left, right, order);
         if (comparison && (left.null_literal || right.null_literal)) {
             auto &other = left.null_literal ? right : left;
             settle(other);

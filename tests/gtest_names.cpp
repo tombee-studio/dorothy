@@ -102,6 +102,13 @@ TEST(Names, ReportsAssignmentsToConstants) {
               "2:26 constant.assign\n2:79 constant.assign\n");
     EXPECT_EQ(errors_in(in_main("let text: char[3] = \"ab\"; text[0] = 99; text = null;")), "2:27 constant.assign\n2:41 constant.assign\n");
     EXPECT_EQ(errors_in(in_main("let xs: int[2] = {1, 2}; let p: pointer<int> = xs; *p = xs[1];")), "");
+    // #349: through an address of the constant, but not through a pointer that is stored
+    for (string target : {"*xs", "*(xs + 1)", "*(1 + xs)", "*(xs + n - 1)", "(xs + 1)[0]", "*&xs[1]", "*&n", "(&n)[0]"})
+        EXPECT_EQ(errors_in(in_main("let xs: int[2] = {1, 2}; let n: int = 1;\n" + target + " = 3;")),
+                  "3:" + std::to_string(target.find_first_of("xn") + 1) + " constant.assign\n") << target;
+    for (string target : {"*p", "*(p + 1)", "(p + 1)[0]", "*(p + (xs - p))", "*ys", "*(ys + xs[0])", "**q", "*q[0]"})
+        EXPECT_EQ(errors_in(in_main("let xs: int[2] = {1, 2}; var ys: int[2] = {1, 2}; let p: pointer<int> = ys;\n"
+                                    "let q: pointer<pointer<int>> = &p; " + target + " = 3;")), "") << target;
     EXPECT_EQ(errors_in("func f(let n: int, m: int) { m = 1; n = 2; }\n" + in_main("")), "1:37 constant.assign\n");
     const string types = "struct P { var x: int; } class K { var p: P; constructor() { let q = 1; q = 2; this.p.x = 1; } }\n";
     const string constructor = "1:73 constant.assign\n";
