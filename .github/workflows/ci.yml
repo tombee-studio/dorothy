@@ -93,6 +93,25 @@ jobs:
         run: make test-z3
 
   # ------------------------------------------------------------------ #
+  # The VS Code extension. Its tests need only Node.js, and also read    #
+  # the specs of example/ and frameworks/.                               #
+  # ------------------------------------------------------------------ #
+  vscode:
+    name: VS Code extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run the tests
+        working-directory: editors/vscode
+        run: npm test
+
+  # ------------------------------------------------------------------ #
   # The CLI on Windows. The GoogleTest suite needs POSIX (sys/wait.h,    #
   # mkstemp), so this checks the command line and the Z3 part only.      #
   # ------------------------------------------------------------------ #

@@ -107,6 +107,7 @@ test('このリポジトリのすべての spec から、実装が見つかる',
     const root = path.join(__dirname, '../../..');
     const all = ['example', 'frameworks'].flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true })
         .filter(name => name.endsWith('.dorothy')).map(name => path.join(root, dir, name)))
+        .filter(file => fs.statSync(file).isFile()) // frameworks/.dorothy は設定のフォルダー
         .map(file => ({ path: '/' + path.relative(root, file).split(path.sep).join('/'), text: fs.readFileSync(file, 'utf8') }));
     const index = buildIndex(all);
     let count = 0;
