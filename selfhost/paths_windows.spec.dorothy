@@ -1,0 +1,37 @@
+// The design of the paths on Windows. See #311.
+
+spec class WindowsPaths {}
+
+spec func driveOf(path: string) -> string;
+spec func toWide(text: string, codePage: int) -> pointer;
+spec func fromWide(wide: pointer) -> string;
+
+example "a full path has no dots and no '/'" {
+    let paths: WindowsPaths = WindowsPaths();
+    expect paths.full("C:/Windows/./System32//..") == "C:\\Windows";
+    expect paths.full("C:/no folder/no file") == "";
+    expect paths.full("") == "";
+}
+
+example "the folder of a path ends before the last separator" {
+    let paths: WindowsPaths = WindowsPaths();
+    expect folderOf("main.dorothy", paths) == "";
+    expect folderOf("C:\\lib/list.dorothy", paths) == "C:\\lib";
+    expect paths.join("C:\\lib", "list.dorothy") == "C:\\lib\\list.dorothy";
+    expect paths.join("C:\\lib", "/list.dorothy") == "C:/list.dorothy";
+    expect paths.join("C:\\lib", "C:list.dorothy") == "C:\\lib\\list.dorothy";
+    expect paths.join("C:\\lib", "D:list.dorothy") == "D:list.dorothy";
+    expect paths.join("C:\\lib", "//server/list.dorothy") == "//server/list.dorothy";
+}
+
+example "a path is shown without the current folder" {
+    let paths: WindowsPaths = WindowsPaths();
+    expect shownPath(paths.full(".") + "\\lib\\list.dorothy", paths) == "lib/list.dorothy";
+    expect shownPath("C:\\no folder\\list.dorothy", paths) == "C:\\no folder\\list.dorothy";
+}
+
+example "a path can have every character" {
+    let wide: pointer = toWide("é日本", 65001);
+    expect fromWide(wide) == "é日本";
+    free(wide);
+}

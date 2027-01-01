@@ -85,6 +85,12 @@ spec class As {
 spec class ArrayLiteral {
     var elements: Array<any Expression>;
 }
+spec class State {
+    var at: Token;
+    var flow: string;
+    var name: string;
+    var value: int;
+}
 
 spec trait Statement {
     func start() -> Token { }
@@ -129,26 +135,4 @@ spec class For {
     var condition: any Expression;
     var next: any Expression;
     var body: any Statement;
-}
-
-spec trait Item {
-    func name() -> string { }
-}
-spec class Function {
-    var at: Token;
-    var parameters: Array<Variable>;
-    var result: Type?;
-    var body: any Statement;
-}
-spec class ImportFunction {
-    var at: Token;
-}
-spec class ImportHeader {
-    var at: Token;
-}
-spec class Program {
-    var items: Array<any Item>;
-    var types: StringMap;
-    var functions: StringMap;
-    var files: Array<Array<Token>>;
 }

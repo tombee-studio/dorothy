@@ -205,7 +205,7 @@ shapes.push(Square(3));
 
 null を許す場合は `any Shape?` と書く。使う前に null でないと証明する規則は、`class` と同じである。
 
-`==` と `!=` は、同じ実体を指すかどうかを比べる。`any Shape` どうし、`any Shape` と `Shape` を実装した `class`、`null` との比較ができる。`Array` の `remove` もこの比較に従う。`class` の参照と同じく、`<` などの大小比較と、数値との比較はエラーにする（`operand.type`）。
+`==` と `!=` は、同じ実体を指すかどうかを比べる。`any Shape` どうし、`any Shape` と `Shape` を実装した `class`、`null` との比較ができる。`Array` の `remove` もこの比較に従う（`string` の要素は、`==` と同じく内容で探す。`null` は `null` だけに一致する）。`class` の参照と同じく、`<` などの大小比較と、数値との比較はエラーにする（`operand.type`）。
 
 ### 6.3 as による型の確認
 

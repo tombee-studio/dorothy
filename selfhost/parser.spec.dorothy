@@ -1,16 +1,18 @@
-// The design of the parser. See #310. The examples are in parser_examples.spec.dorothy.
+// The design of the parser. See #310 and #311. The examples are in parser_examples.spec.dorothy.
 
 spec class Parser {
-    writes {
-        Program.files
-        Program.items
+    exposes only {
+        parseFile
+        addMethods
     }
-    exposes only parseFile;
 
     func parseFile();
+    func addMethods();
 }
 
 spec func missingValue(type: Type) -> string;
 spec func typeOfValue(value: any Expression) -> Type;
 spec func bytesOf(literal: Token, areChars: int) -> Array<any Expression>;
 spec func isComparison(kind: int) -> int;
+spec func addSlots(type: Definition, target: Definition);
+spec func moveToFront(list: Array<Token>, number: int);

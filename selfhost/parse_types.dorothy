@@ -1,0 +1,304 @@
+// The part of the parser for types: their names, and the definitions of classes, structs and
+// traits. See parser.dorothy.
+import "string.h";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // --- Internal: the names that a file declares ---
+
+    // Makes the names of the types known, since a type can be used before its definition.
+    func declareNames() {
+        var i: int = 0;
+        while (i < this.end) {
+            this.moveTo(i);
+            if (this.atWord("spec")) {
+                i = this.declareSpec(i);
+            } else if (this.kind == kwClass() || this.kind == kwStruct() || this.kind == kwTrait()) {
+                this.declareType(this.kind, 0);
+            } else if (this.kind == kwAbstract() || this.kind == kwOverride() || this.kind == kwSuper()) {
+                this.failWithCode(this.token(), "removed.keyword",
+                                  "'" + spellingOf(this.kind) + "' was removed; use 'trait' and 'impl'");
+            }
+            i = i + 1;
+        }
+        this.moveTo(0);
+    }
+    // At the word `spec` with this number. Returns the number of the last token that it read.
+    func declareSpec(number: int) -> int {
+        this.advance();
+        if (this.kind == kwClass() || this.kind == kwStruct()) { this.declareType(this.kind, 1); }
+        // The states can be used anywhere in the file, so they are needed now.
+        if (this.atWord("flow")) { this.moveTo(number); this.parseFlow(); return this.at - 1; }
+        if (this.kind == kwClass() || this.kind == kwStruct() || this.kind == kwTrait()) { return number + 1; }
+        return number;
+    }
+    // At the word `class`, `struct` or `trait`. What the program declares takes the place of what
+    // a spec declares.
+    func declareType(kind: int, inSpec: int) {
+        let types: StringMap = this.program.types;
+        if (this.kindAfter(1) != tkId()) { return 0; }
+        let at: Token = this.tokens[this.at + 1];
+        let known: long = types.get(at.text, 0);
+        if (known == tyFlow()) { this.failAt(at, "redefinition of type '" + at.text + "'"); }
+        if (inSpec) {
+            if (known == 0) { types.set(at.text, kind); this.program.onlySpecs.set(at.text, 1); }
+            return 0;
+        }
+        if (this.program.onlySpecs.remove(at.text) || known == 0) { types.set(at.text, kind); return 0; }
+        // A name with two definitions is an error, but only at the second one. Until then, it is
+        // a class or a trait rather than a struct.
+        if (known == kwStruct() && kind != kwStruct()) { types.set(at.text, kind); }
+    }
+
+    // --- Internal: the names of types ---
+
+    func parseType() -> Type {
+        let word: Token = this.token();
+        var type: Type = simpleType(this.kind);
+        if (isTypeWord(this.kind)) {
+            this.advance();
+        } else if (this.accept(tkId())) {
+            type = this.namedType(word);
+        } else {
+            this.fail("expected type name");
+        }
+        let arguments: Array<Type>? = this.parseTypeArguments();
+        let isNullable: int = this.accept('?');
+        if (arguments != null || isNullable) {
+            type = Type(type.kind, type.name, type.isAny, isNullable || type.isNullable, arguments);
+        }
+        while (this.kind == '[' && this.kindAfter(1) == ']') {
+            this.advance();
+            this.advance();
+            type = arrayOf(type);
+        }
+        return type;
+    }
+    // The type with this name, which is the token before the current one.
+    func namedType(word: Token) -> Type {
+        let name: string = word.text;
+        let kind: long = this.program.types.get(name, 0);
+        // `any` is only special before the name of a trait.
+        if (name == "any" && this.kind == tkId()) {
+            let target: Token = this.take();
+            if (this.program.types.get(target.text, 0) != kwTrait()) {
+                this.failWithCode(target, "any.unknown_trait", "'" + target.text + "' is not a trait");
+            }
+            return Type(kwClass(), target.text, 1, 0, null);
+        }
+        if (kind == kwTrait()) {
+            this.failWithCode(word, "any.missing", "'" + name + "' is a trait; write 'any " + name + "'");
+        }
+        if (name == "Array") { return simpleType(tyArray()); }
+        if (kind == tyFlow()) {
+            if (this.kind == '?') {
+                this.failWithCode(this.token(), "flow.state", "a state of '" + name + "' cannot be null");
+            }
+            return Type(kwInt(), name, 0, 0, null);
+        }
+        if (kind != 0) { return Type(kind, name, 0, 0, null); }
+        // The parameter of a generic type.
+        if (strlen(name) == 1 && name[0] >= 'A' && name[0] <= 'Z') { return Type(kwClass(), name, 0, 0, null); }
+        this.failAt(word, "unknown type '" + name + "'");
+        return simpleType(tyAuto());
+    }
+    // In `let p: pointer<char>=q;`, the '>=' is the end of the type and a '='.
+    func acceptEndOfArguments() -> int {
+        if (this.kind != tkGe()) { return this.accept('>'); }
+        // The token itself stays as it is, because the default method of a trait is parsed again
+        // for each type that uses it.
+        this.splitAt = this.at;
+        this.kind = '=';
+        this.split = this.split + 1;
+        return 1;
+    }
+    func parseTypeArguments() -> Array<Type>? {
+        if (!this.accept('<')) { return null; }
+        let arguments: Array<Type> = [this.parseType()];
+        while (!this.acceptEndOfArguments()) {
+            this.expect(',', "expected ',' or '>' in generic type argument list");
+            arguments.push(this.parseType());
+        }
+        return arguments;
+    }
+
+    // --- Internal: definitions ---
+
+    func parseStruct() {
+        this.advance();
+        let name: Token = this.takeKind(tkId(), "expected struct name");
+        if (this.program.defined.has(name.text)) { this.failRedefined(name); }
+        this.expect('{', "expected '{' in struct definition");
+        let type: Definition = Definition(name, kwStruct());
+        while (this.kind != '}') {
+            if (this.kind == kwVar()) {
+                this.addField(type, this.parseField(0), "struct " + name.text);
+            } else if (this.kind == kwConstructor()) {
+                if (type.maker != null) { this.fail("duplicate constructor in struct " + name.text); }
+                type.setMaker(this.parseConstructor(type));
+            } else {
+                this.rejectMethod(name.text);
+                this.fail("expected field or constructor in struct body");
+            }
+        }
+        this.advance();
+        this.program.define(type);
+    }
+    func parseClass() {
+        this.advance();
+        let name: Token = this.takeKind(tkId(), "expected class name");
+        if (this.program.defined.has(name.text)) { this.failRedefined(name); }
+        if (this.kind == ':') {
+            this.failWithCode(this.token(), "class.inheritance", "class '" + name.text +
+                              "' cannot inherit; use a trait and 'impl Trait for " + name.text + "'");
+        }
+        this.expect('{', "expected '{' in class definition");
+        let type: Definition = Definition(name, kwClass());
+        this.program.types.set(name.text, kwClass());
+        while (this.kind != '}' && this.kind != tkEof()) { this.parseTypeMember(type); }
+        this.expect('}', "expected '}' to close class");
+        this.program.define(type);
+    }
+    // In the body of a class.
+    func parseTypeMember(type: Definition) {
+        let isWeak: int = this.accept(kwWeak());
+        if (isWeak && this.kind != kwVar()) { this.fail("expected 'var' after 'weak'"); }
+        if (this.kind == kwVar()) {
+            let field: Field = this.parseField(isWeak);
+            this.addField(type, field, "class " + type.name());
+            if (isWeak) { this.checkWeak(field); }
+        } else if (this.kind == kwConstructor()) {
+            if (type.maker != null) { this.fail("duplicate constructor in class '" + type.name() + "'"); }
+            type.setMaker(this.parseConstructor(type));
+        } else {
+            this.rejectMethod(type.name());
+            this.fail("unexpected token in class body");
+        }
+    }
+    func failRedefined(name: Token) { this.failAt(name, "redefinition of type '" + name.text + "'"); }
+
+    // var name: type;
+    func parseField(isWeak: int) -> Field {
+        this.advance();
+        let name: Token = this.takeKind(tkId(), "expected field name");
+        this.expect(':', "expected ':' in field declaration");
+        let type: Type = this.parseType();
+        this.expect(';', "expected ';' after field declaration");
+        return Field(name, type, isWeak);
+    }
+    func addField(type: Definition, field: Field, place: string) {
+        if (type.field(field.at.text) != null) {
+            this.failAt(field.at, "duplicate field '" + field.at.text + "' in " + place);
+        }
+        type.addField(field);
+    }
+    func checkWeak(field: Field) {
+        if (field.type.isAny) {
+            this.failWithCode(field.at, "any.weak", "weak field '" + field.at.text + "' cannot have an 'any' type");
+        }
+        if (field.type.kind != kwClass() || !field.type.isNullable) {
+            this.failAt(field.at, "weak field '" + field.at.text + "' must have a nullable class type");
+        }
+    }
+    // constructor(parameters) { ... }
+    func parseConstructor(type: Definition) -> Function {
+        let at: Token = this.take();
+        let parameters: Array<Variable> = this.parseParameters();
+        var i: int = 0;
+        while (type.kind == kwStruct() && i < parameters.length) {
+            if (parameters[i].type.kind == kwStruct()) { this.fail("struct types cannot be used as constructor parameters"); }
+            i = i + 1;
+        }
+        let maker: Function = Function(at, "constructor", type.name(), parameters, null);
+        let body: any Statement? = this.parseBlock();
+        if (body == null) { this.fail("expected constructor body"); }
+        maker.setBody(body);
+        return maker;
+    }
+    // Types hold data only, so a `func` in the body of a class or a struct is an error.
+    func rejectMethod(type: string) {
+        let word: Token = this.token();
+        if (!this.accept(kwFunc())) { return 0; }
+        let name: Token = this.token();
+        if (this.kind == kwConstructor()) {
+            this.fail("constructors must not use the 'func' keyword; use 'constructor(...)' instead");
+        }
+        if (name.text == type) {
+            this.fail("constructors must be declared with 'constructor(...)', not 'func " + type + "(...)'");
+        }
+        this.failWithCode(word, "class.method", "method '" + name.text + "' must be written in 'impl " + type + " { ... }'");
+    }
+
+    // --- Internal: traits ---
+
+    func parseTrait() {
+        this.advance();
+        let name: Token = this.takeKind(tkId(), "expected trait name");
+        let program: Program = this.program;
+        if (program.defined.has(name.text) || program.types.get(name.text, 0) != kwTrait()) { this.failRedefined(name); }
+        if (this.kind == ':') {
+            this.failWithCode(this.token(), "trait.inheritance", "a trait cannot inherit from another one");
+        }
+        this.expect('{', "expected '{' in trait definition");
+        let type: Definition = Definition(name, kwTrait());
+        while (!this.accept('}')) {
+            if (this.kind != kwFunc()) {
+                this.failWithCode(this.token(), "trait.member", "a trait can only contain 'func'");
+            }
+            this.addDeclaration(type, this.takeSlice());
+        }
+        this.checkDefaults(type);
+        program.define(type);
+    }
+    func addDeclaration(type: Definition, slice: Slice) {
+        let method: Function = this.parserOf(slice).parseMethod(type.name());
+        let other: Function? = type.method(method.name);
+        if (other != null) {
+            this.failWithCode(slice.start(), "impl.duplicate_method", "'" + method.name + "' is already declared in trait " +
+                              type.name() + " at " + other.at.location());
+        }
+        if (slice.hasBody) { type.addDeclaration(method, slice); } else { type.addDeclaration(method, null); }
+    }
+    // The type behind `this` is unknown in a default method, so it can only be the receiver of the
+    // trait's own methods.
+    func checkDefaults(type: Definition) {
+        var i: int = 0;
+        while (i < type.bodies.length) {
+            let body: Slice? = type.bodies[i];
+            if (body != null) { this.checkThis(type, body); }
+            i = i + 1;
+        }
+    }
+    func checkThis(type: Definition, body: Slice) {
+        var i: int = body.first;
+        while (i < body.end) {
+            if (this.tokens[i].kind == kwThis() && !this.callsMethodOf(type, i + 1, body.end)) {
+                this.failWithCode(this.tokens[i], "trait.default_this",
+                                  "a default method can only use 'this' to call methods of trait " + type.name());
+            }
+            i = i + 1;
+        }
+    }
+    // Whether `.name(` of a method of the type is at this number.
+    func callsMethodOf(type: Definition, at: int, end: int) -> int {
+        if (at + 2 >= end) { return 0; }
+        if (this.tokens[at].kind != '.' || this.tokens[at + 1].kind != tkId()) { return 0; }
+        return this.tokens[at + 2].kind == '(' && type.method(this.tokens[at + 1].text) != null;
+    }
+    // func name(parameters) -> type { ... }, or with a ';' instead of the body.
+    func parseMethod(owner: string) -> Function {
+        let at: Token = this.token();
+        this.accept(kwFunc());
+        let name: Token = this.takeKind(tkId(), "expected method name");
+        let method: Function = this.parseSignature(at, name.text, owner);
+        let body: any Statement? = this.parseBlock();
+        if (body == null) { this.expect(';', "expected method body"); }
+        method.setBody(body);
+        return method;
+    }
+}

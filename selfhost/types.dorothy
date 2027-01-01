@@ -13,7 +13,7 @@ class Type {
     // A type with a reserved word has the kind of that word, from kwChar() to kwPointer(). The
     // others are kwClass(), kwStruct(), tyArray(), tyFixedArray() and tyAuto().
     var kind: int;
-    // Of the class, struct or trait, or "".
+    // Of the class, struct or trait, or of the flow of a kwInt(), or "".
     var name: string;
     // 1 for `any Trait`, which is a kwClass() with the name of the trait.
     var isAny: int;
@@ -53,6 +53,15 @@ impl Type {
         if (this.isNullable && this.kind != kwPointer()) { return text + "?"; }
         return text;
     }
+    // In the messages about the signature of a method. Two types with the same text are the same
+    // there, so it does not say what a pointer points to.
+    func shortText() -> string {
+        if (this.kind == kwPointer()) { return "pointer"; }
+        var text: string = this.baseText();
+        if (this.kind == tyArray()) { text = "Array<" + this.element().shortText() + ">"; }
+        if (this.isNullable) { return text + "?"; }
+        return text;
+    }
     // --- Internal: without the arguments and the '?' ---
     func baseText() -> string {
         if (this.isAny) { return "any " + this.name; }
@@ -69,6 +78,9 @@ func tyArray() -> int { return 1000; }
 func tyFixedArray() -> int { return 1001; }
 // Of a variable without a type, until the types are checked.
 func tyAuto() -> int { return 1002; }
+
+// Not the kind of a Type, but of a name in Program.types: a value of a flow is a kwInt().
+func tyFlow() -> int { return 1003; }
 
 // A type that is only a reserved word, or tyAuto().
 func simpleType(kind: int) -> Type { return Type(kind, "", 0, kind == kwPointer(), null); }

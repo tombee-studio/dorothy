@@ -156,6 +156,10 @@ impl Parser {
     // A name, or a call of a function or a constructor.
     func parseNamed(at: Token) -> any Expression {
         let name: string = at.text;
+        if (this.program.flows.length > 0) {
+            let state: any Expression? = this.parseFlowState();
+            if (state != null) { return state; }
+        }
         if (this.kindAfter(1) != '(') {
             this.advance();
             return Name(at, name);

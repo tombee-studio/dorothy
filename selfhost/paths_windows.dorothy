@@ -1,0 +1,78 @@
+// The paths on Windows. See paths.dorothy.
+//
+// The functions of Windows that end with W take UTF-16, so that a path can have every character.
+// They are imported by name, because windows.h is large.
+import "locale.h";
+import "stdlib.h";
+import "string.h";
+import "text.dorothy";
+import "paths.dorothy";
+import "paths_windows.spec.dorothy";
+import GetFileAttributesW;
+import GetFullPathNameW;
+import MultiByteToWideChar;
+import WideCharToMultiByte;
+
+class WindowsPaths {
+    // With this, fopen() takes UTF-8. 2 is LC_CTYPE.
+    constructor() { setlocale(2, ".UTF-8"); }
+}
+
+impl Paths for WindowsPaths {
+    func full(path: string) -> string {
+        var full: string = "";
+        let wide: pointer = toWide(path, 65001);
+        let length: int = GetFullPathNameW(wide, 0, null, null); // with the 0 at the end
+        let found: pointer = malloc(length * 2 + 2);
+        if (found == null) { outOfMemory(); }
+        if (GetFullPathNameW(wide, length, found, null) > 0) {
+            let attributes: int = GetFileAttributesW(found);
+            if (attributes != -1) { full = fromWide(found); } // -1: there is no such file
+        }
+        free(found);
+        free(wide);
+        return full;
+    }
+    func join(folder: string, path: string) -> string {
+        let drive: string = driveOf(path);
+        let part: string = rest(path, strlen(drive));
+        let isRooted: int = part[0] == '/' || part[0] == '\';
+        if (folder == "" || (drive != "" && (isRooted || drive != driveOf(folder)))) { return path; }
+        // "\\server\folder" is absolute, and "\folder" is on the same drive.
+        if (isRooted && (part[1] == '/' || part[1] == '\')) { return path; }
+        if (isRooted) { return driveOf(folder) + part; }
+        return folder + "\\" + part;
+    }
+    func separator() -> int { return '\'; }
+    func argument(text: string) -> string {
+        let wide: pointer = toWide(text, 0);
+        let result: string = fromWide(wide);
+        free(wide);
+        return result;
+    }
+}
+
+// The "C:" that a path starts with, or "".
+func driveOf(path: string) -> string {
+    if (path[0] == 0 || path[1] != ':') { return ""; }
+    return substr(path, 0, 2);
+}
+
+// A copy in UTF-16, for free(). The code page is 65001 for UTF-8, or 0 for that of the system.
+func toWide(text: string, codePage: int) -> pointer {
+    let length: int = MultiByteToWideChar(codePage, 0, text, -1, null, 0);
+    let wide: pointer = malloc(length * 2 + 2);
+    if (wide == null) { outOfMemory(); }
+    MultiByteToWideChar(codePage, 0, text, -1, wide, length);
+    return wide;
+}
+func fromWide(wide: pointer) -> string {
+    let length: int = WideCharToMultiByte(65001, 0, wide, -1, null, 0, null, null);
+    var bytes: pointer<char> = malloc(length + 1);
+    if (bytes == null) { outOfMemory(); return ""; }
+    WideCharToMultiByte(65001, 0, wide, -1, bytes, length, null, null);
+    bytes[length] = 0;
+    let text: string = "" + bytes;
+    free(bytes);
+    return text;
+}

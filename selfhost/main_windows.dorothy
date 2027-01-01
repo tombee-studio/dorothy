@@ -1,0 +1,5 @@
+// The compiler written in Dorothy, for Windows. See compiler.dorothy.
+import "paths_windows.dorothy";
+import "compiler.dorothy";
+
+func main(argc: int, argv: pointer<string>) -> int { return run(argc, argv, WindowsPaths()); }

@@ -629,6 +629,7 @@ int main(int argc, char **argv) {
     }
 
     if (emit_conditions) proof::condition_log = &cout;
+    if (target != Target::NONE) set_c_target(get_triple(target));
     Parser parser;
     parser.setEmitRuntimeChecks(emit_runtime_checks);
     parser.setVerify(verify);

@@ -920,4 +920,4 @@ func main() -> int {
 --- @ let r = sqrt(f(s));
 --- @ let r = sqrt(s + s);
 --- error
-5:13: argument 1 of the C function 'sqrt' is a real number, not a string
+5:13: error[operand.type]: a string cannot be used as argument 1 of the C function 'sqrt', which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)

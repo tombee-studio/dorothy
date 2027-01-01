@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）を移した。コンパイラ本体の入口は `selfhost/main.dorothy` で、工程を移すたびに広げる
+- 状態: 字句解析（#309）と構文解析（#310、#311）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -200,15 +200,15 @@ impl Evaluator {
 
 ### 5.5 構文木（#310）
 
-構文木は `selfhost/ast.dorothy`、型は `selfhost/types.dorothy` にある。後のすべての工程が、同じ木を読む。
+構文木は `selfhost/ast.dorothy`、型は `selfhost/types.dorothy`、関数とファイルと型の表は `selfhost/program.dorothy`（5.6）にある。後のすべての工程が、同じ木を読む。
 
 **形**
 
 | trait | 節 |
 |---|---|
-| `Expression` | `IntLiteral` `RealLiteral` `StringLiteral` `NullLiteral` `This` `Name` `Binary` `Unary` `Assign` `Call` `CallMethod` `Member` `Index` `NewClass` `NewStruct` `As` `ArrayLiteral` |
+| `Expression` | `IntLiteral` `RealLiteral` `StringLiteral` `NullLiteral` `This` `Name` `Binary` `Unary` `Assign` `Call` `CallMethod` `Member` `Index` `NewClass` `NewStruct` `As` `ArrayLiteral` `State`（`Flow.State`） |
 | `Statement` | `Declare` `Evaluate` `Block` `If` `While` `For` `Return` |
-| `Item`（ファイルの直下） | `Function` `ImportFunction` `ImportHeader`。`class` などは #311 で加える |
+| `Item`（ファイルの直下） | `Function` `ImportFunction` `ImportHeader` |
 
 - **trait を 3 つに分けた。** `if` の条件に文を入れるような誤りを、型の検査で見つけられる。種類は `as` で調べる。`any` の値から trait への変換はないので、1 つの `Node` にまとめると、すべての場所で `as` が要る。
 - **C++ 版の 51 個のクラスを減らした。** 二項演算と比較は `Binary` の 1 つにし、`operator` で分ける。後の工程の多くは、演算子によらず両辺を同じように調べるためである。`-x` は C++ 版と同じ `0 - x` にする。
@@ -225,17 +225,64 @@ impl Evaluator {
 | `Name.variable` | #312 | 宣言した `Variable`。後の工程は、スコープをたどり直さずに済む。 |
 | `Variable.type` | #312 | 型を書かない宣言は `tyAuto()` で作り、決まった型に置き換える。 |
 | `CallMethod.name` | #320 | 実際に呼ぶメソッド（C++ 版の `target`）。書いた名前は `at.text` に残る。 |
-| `Program` の表 | #311 以降 | C++ 版の大域変数の代わり。今は、`items`、型の名前の `types`、関数の名前の `functions`、読んだトークンの `files` がある。 |
+| `Program` の表 | #311 以降 | C++ 版の大域変数の代わり。5.6 に書く。 |
 
 - C++ 版は工程ごとに式の型を求め直す。Dorothy 版は #312 で 1 回だけ求める。求める処理を 1 つのファイルにまとめることは、#312 の範囲である。
-- **検証器のメッセージに要る元の文字列は、作らずに番号で持つ。** `Binary` と `Index` の `start`、`center`、`end` は、`Program.files` のトークンの番号である。C++ 版は `+`、`/`、`a[i]` のすべてで文字列を作るが、使うのは警告を出すときだけである。
+- **検証器のメッセージに要る元の文字列は、作らずに番号で持つ。** `Binary` と `Index` の `start`、`center`、`end` は、そのファイルの `SourceFile.tokens` の番号である。C++ 版は `+`、`/`、`a[i]` のすべてで文字列を作るが、使うのは警告を出すときだけである。
 - 型は作った後で変えないので、いくつもの節で共有する。違う型が要るときは、新しい `Type` を作る。
 
 **構文解析の分け方**
 
-`Parser` は 1 つの `class` で、メソッドを 3 つのファイルに分けた。`parser.dorothy` にトークン、ファイルの直下、関数、型、`parse_statements.dorothy` に文、`parse_expressions.dorothy` に式がある。#311 は `parseOther()` に `class` などを加え、名前を `Program.types` に登録する。登録した名前を使う処理（型の名前、`any`、`as`、`Point(x=1)`）は、もう入っている。
+`Parser` は 1 つの `class` で、メソッドを 7 つのファイルに分けた。
+
+| ファイル | 内容 |
+|---|---|
+| `parser.dorothy` | トークン、ファイルの直下、関数 |
+| `parse_expressions.dorothy`、`parse_statements.dorothy` | 式、文 |
+| `parse_types.dorothy` | 型の書き方、`class`、`struct`、`trait` |
+| `parse_impls.dorothy` | `impl`。全ファイルを読んだ後に、メソッドを型に加え、vtable の順番を決める |
+| `parse_specs.dorothy` | `spec flow` と `Flow.State`。ほかの `spec` は範囲だけを残す |
+| `load.dorothy` | ファイルの読み込みと `import` |
+
+メソッドの本体は、C++ 版と同じく、後から別の `Parser` で読む。トークンはコピーせず、範囲（`Slice`）で持つ。default のメソッドは採用する型ごとに読み直すので、`Parser` はトークンの配列を書き換えない。`position: 12` の番号は、範囲の先頭から数える。
 
 入れ子の深さは再帰の深さになり、上限はない（#345 で決める）。
+
+### 5.6 プログラムと型の表（#311）
+
+`selfhost/program.dorothy` の `Program` 1 つに、読んだものがすべて入る。
+
+| フィールド | 内容 |
+|---|---|
+| `items`、`functions` | 関数と C の `import`（LLVM IR に出す順）と、関数の名前から番号を引く表。`struct` のメソッドは最後に加わる |
+| `types` | 型の名前 → 種類。定義より前で使えるように、ファイルを読み始めるときに登録する。flow は `tyFlow()` |
+| `onlySpecs` | `types` のうち、`spec` にしかない名前 |
+| `definitions`、`defined` | `class`、`struct`、`trait` の定義と、名前から番号を引く表。`definition(name)` で引く |
+| `flows` | `spec flow`。状態は値として式に書けるので、`spec` の中でこれだけを先に読む |
+| `files`、`loaded` | 読んだファイル（`.spec.dorothy` も含む、読んだ順）と、その絶対パス |
+| `specs`、`examples` | #319 と #321 が読む `spec`、`stereotype`、`example` の範囲。読んだ順 |
+
+- **`class`、`struct`、`trait` は、同じ `Definition` で表す。** C++ 版は `struct` だけ別の表にしている。違いは `kind` で分ける。
+- **メソッドとコンストラクターも `Function` で表す。** `owner` が型、`fromTrait` が採用した trait の名前である。`trait` の宣言には本体がない（`body` が `null`）。
+- **vtable の順番は `Definition.slots` にある。** 先頭は、すべての trait（名前順）のメソッドで、どの class でも同じ位置になる。採用していない trait の位置は `null` である。
+- **default のメソッドは、採用した型ごとに別の木を持つ。** 型の検査（#312）が、型ごとに違う結果を木に書けるようにするためである。trait の `defaults` にも木があるが、構文を確かめるためのもので、コードにはならない。
+- フィールドの書き換えは、その型のメソッド（`addField()` など）で行う。ほかの型のフィールドを直接書くと、`spec` に `writes` が要るためである。
+- `spec relation` の中は、まだ読まない。構文の誤りは #321 で報告する。
+
+### 5.7 パス（#311）
+
+OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまとめた。Dorothy には条件付きのコンパイルがないので、OS ごとの実装を別のファイルに書き、入口のファイルが選ぶ。
+
+| ファイル | 内容 |
+|---|---|
+| `paths_posix.dorothy`（Linux、macOS） | `access` と `realpath` |
+| `paths_windows.dorothy` | `GetFullPathNameW` など。`windows.h` は大きいので、`import GetFullPathNameW;` のように名前で使う |
+| `main.dorothy`、`main_windows.dorothy` | 実装を選び、`compiler.dorothy` の `run()` を呼ぶ |
+
+- 同じ名前の関数を OS ごとに書く方法もあるが、どちらか一方を `import` しないと、そのファイルだけの `dorothy check` ができない。trait なら、OS によらないモジュールを単独で調べられ、example では代わりの実装を使える。
+- ファイルは、正規化した絶対パスで区別する。同じファイルは、書き方が違っても 1 度しか読まない。
+- エラーに出すパスは、今のフォルダーより下なら、そこからの相対パス（区切りは `/`）、それ以外は絶対パスである。
+- パスは、Windows でも UTF-8 で持つ。コマンドの引数は、システムの文字コードから直す。C++ 版は、日本語を含むパスを Windows で開けない（#359）。
 
 ## 6. 検討事項の推奨案
 
@@ -282,6 +329,15 @@ C++ 版は、予約語と記号を 1 つずつ順に試し、トークンごと�
 | Linux: メモリ | 387 MB | 238 MB | 0.62 倍 |
 | Windows: 時間 | 0.97 秒 | 0.61 秒 | 0.63 倍 |
 | Windows: メモリ | 383 MB | 253 MB | 0.66 倍 |
+
+`class` や `import` を含む構文解析の全体（#311）も目標を満たした。Munchkin（`frameworks/munchkin/check.dorothy`、`import` するファイルと `spec` を含む）をそのまま 41 回読んだ結果と、型と関数の名前を変えて 20 個並べたプログラムを 7 回読んだ結果である。
+
+| 測ったもの | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
+|---|---|---|---|
+| Linux: そのまま | 55 ミリ秒、25 MB | 20 ミリ秒、15 MB | 0.37 倍、0.59 倍 |
+| Linux: 20 個 | 1.34 秒、223 MB | 0.54 秒、175 MB | 0.41 倍、0.78 倍 |
+| Windows: そのまま | 78 ミリ秒、26 MB | 39 ミリ秒、14 MB | 0.50 倍、0.55 倍 |
+| Windows: 20 個 | 1.20 秒、223 MB | 0.60 秒、197 MB | 0.50 倍、0.88 倍 |
 
 証明器（#322）は、プログラムの検証条件に答える時間で測った。条件の読み込みは比べるためだけの処理なので、読み込みだけをする版の時間を引いた。Linux での 5 回の最短である。
 

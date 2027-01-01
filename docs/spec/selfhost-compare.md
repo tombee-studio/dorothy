@@ -13,7 +13,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）と `--emit-ast`（#310）を受け取る。次のようにビルドして比べる。
+今の Dorothy 版は `--emit-tokens`（#309）と `--emit-ast`（#310、#311）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
@@ -21,9 +21,9 @@ clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
 
-`--emit-ast` は、`class`、`struct`、`trait`、`impl` と、ほかの `.dorothy` ファイルの `import` がまだ読めず、`'class' is not supported yet` のようなエラーになる（#311）。`import "x.spec.dorothy";` は読み飛ばす。
+`.spec.dorothy` の中は、`spec flow` だけを読む。ほかの `spec` と `example` は読み飛ばすので、その中の誤りは Dorothy 版では出ない（#319、#321）。
 
-`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を続けて行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。
+`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。
 
 1 つ目のコンパイラを基準に、プログラムごとの標準出力、標準エラー、終了コードを比べる。違えば、最初に違う行を示す。
 

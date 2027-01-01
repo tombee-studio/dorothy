@@ -1,0 +1,26 @@
+// The design of the paths on Linux and macOS. See #311.
+
+spec class PosixPaths {}
+
+example "a full path has no dots and no double separators" {
+    let paths: PosixPaths = PosixPaths();
+    expect paths.full("/./dev/..//dev/null") == "/dev/null";
+    expect paths.full("/no folder/no file") == "";
+    expect paths.full("") == "";
+}
+
+example "the folder of a path ends before the last separator" {
+    let paths: PosixPaths = PosixPaths();
+    expect folderOf("main.dorothy", paths) == "";
+    expect folderOf("lib//list.dorothy", paths) == "lib";
+    expect folderOf("/main.dorothy", paths) == "/";
+    expect paths.join("lib", "list.dorothy") == "lib/list.dorothy";
+    expect paths.join("lib", "/list.dorothy") == "/list.dorothy";
+    expect paths.join("", "list.dorothy") == "list.dorothy";
+}
+
+example "a path is shown without the current folder" {
+    let paths: PosixPaths = PosixPaths();
+    expect shownPath(paths.full(".") + "/lib/list.dorothy", paths) == "lib/list.dorothy";
+    expect shownPath("/no folder/list.dorothy", paths) == "/no folder/list.dorothy";
+}

@@ -10,31 +10,48 @@ tmp=$(mktemp -d dist/selfhost.XXXXXX) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 failed=0
 
+# The files that only one system can use. See selfhost/paths.dorothy.
+case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*) entry=main_windows other_paths=paths_posix ;;
+    *) entry=main other_paths=paths_windows ;;
+esac
+
+# The parts of this test that take long run at the same time, but never more than two of them.
+
 # ===== The specs =====
 
-# A check also covers what the file imports, so this takes only the files that no other one imports.
-for module in selfhost/*.dorothy; do
-    case $module in *.spec.dorothy) continue ;; esac
-    if grep -q "^import \"${module#selfhost/}\"" selfhost/*.dorothy; then continue; fi
-    if "$dorothy" check "$module" >"$tmp/log" 2>&1; then
-        echo "check $module: $(tail -n 1 "$tmp/log")"
-    else
-        failed=1
-        echo "FAILED: dorothy check $module"
-        cat "$tmp/log"
-    fi
-done
+# A check also covers what the file imports, so this takes only the files that no other one
+# imports. The main files only join the modules, so they would only check everything again.
+checks() {
+    result=0
+    modules=$(ls selfhost/*.dorothy | grep -v -e '/main[.]dorothy$' -e '/main_windows[.]dorothy$' -e "/$other_paths[.]")
+    for module in $modules; do
+        case $module in *.spec.dorothy) continue ;; esac
+        if grep -q "^import \"${module#selfhost/}\"" $modules; then continue; fi
+        if "$dorothy" check "$module" >"$tmp/check" 2>&1; then
+            echo "check $module: $(tail -n 1 "$tmp/check")"
+        else
+            result=1
+            echo "FAILED: dorothy check $module"
+            cat "$tmp/check"
+        fi
+    done
+    return $result
+}
+checks >"$tmp/checks.log" 2>&1 &
+checks=$!
 
 # ===== The output =====
 
-"$dorothy" --no-verify --emit-llvm selfhost/main.dorothy >"$tmp/main.ll" 2>"$tmp/log" &&
+"$dorothy" --no-verify --emit-llvm "selfhost/$entry.dorothy" >"$tmp/main.ll" 2>"$tmp/log" &&
     clang -O2 -Wno-override-module "$tmp/main.ll" -o "$tmp/dorothy.exe" 2>"$tmp/log" ||
-    { echo "FAILED: building selfhost/main.dorothy"; cat "$tmp/log"; exit 1; }
+    { echo "FAILED: building selfhost/$entry.dorothy"; cat "$tmp/log"; wait; exit 1; }
 
 # program <name> <text>: a program that is not a good file to keep in the repository.
 # The text is a format of printf.
-mkdir "$tmp/programs"
-program() { printf "$2" >"$tmp/programs/$1.dorothy"; }
+mkdir -p "$tmp/characters" "$tmp/programs/lib/example"
+folder=$tmp/characters
+program() { printf "$2" >"$folder/$1.dorothy"; }
 program byte_zero 'a \000 b'
 program byte_zero_in_name 'ab\000cd'
 program byte_zero_in_comment '// a\000b\nx'
@@ -59,6 +76,7 @@ program operators '= == ! != < <= > >= & && || - -> . .. + * / %% , ; : ? ( ) { 
 program vertical_bar 'a | b'
 
 # The same for the syntax tree: every form, and every message about the syntax.
+folder=$tmp/programs
 program tree_empty ''
 program tree_operators 'func f() { return a = b = c ==> d ==> e || f && g == h != i < j; x - -1 - 2 * !a %% *b / &c; }'
 program tree_comparisons 'func f() { a <= b; a >= b; a > b; (a == b) == c; }'
@@ -133,33 +151,175 @@ program error_main_pointer_body 'func main() -> pointer<int> { + }'
 program error_main_twice 'func main() -> int { } func main() -> int { }'
 program error_removed_word 'func f() { super.a(); }'
 
-sh selfhost/compare.sh --stage tokens "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$tmp/programs" || failed=1
+# Classes, structs and traits.
+program tree_class 'class A { weak var a: A?; constructor(let b: int, c: A) { this.a = c; } var d: any T; } trait T { } class B { }'
+program tree_struct 'func f(s: S) -> S { return S(a=1); } struct S { var a: int; constructor() { } var b: S[]; } impl S { func z() { } func b(x: int) { } }'
+program tree_trait 'trait T { func c(x: T2) -> any T; func b() { this.c(1); } } class T2 { } impl T for T2 { func c(y: T2) -> any T { } }'
+program tree_slots 'trait U { func u(); func a() { } } class A { } class B { } trait T { func t() { } } impl B { func m() { } } impl U for B { func u() { } } impl B { func l() { } } impl T for A { } impl T for B { }'
+program tree_struct_trait 'impl T for S { func b() { } } struct S { } trait T { func a() { } func b(); } func f() { }'
+program tree_default_value_after_type 'trait T { func m(x: int) { let p: pointer<char>=x; } } class A { } class B { } impl T for A { } impl T for B { }'
+program tree_generic 'class A { var a: T; var b: A<int, T>; } func f(x: Z) { }'
+program error_struct_name 'struct 1 { }'
+program error_struct_open 'struct S var'
+program error_struct_end 'struct S { var a: int;'
+program error_struct_twice 'struct S { } class S { }'
+program error_struct_field_twice 'struct S { var a: int; var a: int; }'
+program error_struct_constructor_twice 'struct S { constructor() { } constructor() { } }'
+program error_struct_constructor_parameter 'struct A { } struct S { constructor(a: A) { } }'
+program error_struct_constructor_body 'struct S { constructor(); }'
+program error_struct_member 'struct S { 1 }'
+program error_struct_method 'struct S { func m() { } }'
+program error_class_name 'class { }'
+program error_class_open 'class A var'
+program error_class_end 'class A { var a: int;'
+program error_class_twice 'class A { } class A { }'
+program error_class_after_struct 'struct A { } func f() { return A(1 2); } class A { }'
+program error_class_parent 'class A { } class B: A { }'
+program error_class_weak 'class A { weak a: A?; }'
+program error_class_weak_any 'trait T { } class A { weak var a: any T?; }'
+program error_class_weak_type 'class A { weak var a: A; }'
+program error_class_constructor_twice 'class A { constructor() { } constructor() { } }'
+program error_class_constructor_word 'class A { func constructor() { } }'
+program error_class_constructor_name 'class A { func A() { } }'
+program error_class_constructor_body 'class A { constructor() }'
+program error_class_method 'class A { func m() { } }'
+program error_class_member 'class A { ; }'
+program error_field_name 'class A { var 1: int; }'
+program error_field_colon 'class A { var a; }'
+program error_field_end 'class A { var a: int }'
+program error_field_type 'class A { var a: Unknown; }'
+program error_trait_name 'trait 1 { }'
+program error_trait_twice 'trait T { } trait T { }'
+program error_trait_and_class 'class T { } trait T { }'
+program error_trait_parent 'trait T: U { }'
+program error_trait_open 'trait T;'
+program error_trait_member 'trait T { var a: int; }'
+program error_trait_end 'trait T { func m();'
+program error_trait_method_name 'trait T { func 1(); }'
+program error_trait_method_end 'trait T { func m() }'
+program error_trait_method_open 'trait T { func m() {'
+program error_trait_method_twice 'trait T { func m(); func m() { } }'
+program error_trait_method_body 'trait T { func m() { x = 1 2; } }'
+program error_trait_this 'trait T { func m() { return this; } }'
+program error_trait_this_field 'trait T { func m() { this.a; } }'
+program error_trait_this_method 'trait T { func m() { this.a(); } func b(); }'
+program error_trait_without_any 'trait T { } func f(a: T) { }'
+program error_any_class 'class A { } func f(a: any A) { }'
+program error_impl_name 'impl 1 { }'
+program error_impl_type_name 'impl T for 1 { }'
+program error_impl_open 'impl A;'
+program error_impl_member 'impl A { var a: int; }'
+program error_impl_without_body 'class A { } impl A { func m(); }'
+program error_impl_end 'impl A { func m() { }'
+program error_impl_method_end 'impl A { func m() { '
+program error_impl_method_body 'class A { } impl A { func m() { } func n() { x = 1 2; } }'
+program error_impl_method_number 'class A { } impl A { func m() { let p: pointer<char>=(1 2; } }'
+program error_impl_method_position 'class A { } impl A { func m(a: int) { let p: pointer<char>=q; ) } }'
+program error_impl_method_last 'class A { } impl A { func m() { return 1 } } func f() { }'
+program error_impl_type 'impl A { }'
+program error_impl_type_trait 'trait T { } impl T { }'
+program error_impl_trait 'class A { } impl T for A { }'
+program error_impl_trait_class 'class A { } class B { } impl B for A { }'
+program error_impl_twice 'class A { } trait T { } impl T for A { } impl T for A { }'
+program error_impl_extra 'class A { } trait T { } impl T for A { func m() { } }'
+program error_impl_signature 'class A { } trait T { func m(a: pointer<int>, b: Array<A?>, c: any T?, d: Array) -> A?; } impl T for A { func m(a: pointer<int>?, b: A, c: any T, d: double) { } }'
+program error_impl_result 'class A { } trait T { func m() -> int; } impl T for A { func m() { } }'
+program error_impl_parameters 'class A { } trait T { func m(a: int); } impl T for A { func m(a: int, b: int) { } }'
+program error_impl_missing 'class A { } trait T { func a(x: A); func b() { } func c() -> string; } impl T for A { }'
+program error_impl_method_twice 'class A { } impl A { func m() { } } impl A { func m() { } }'
+program error_impl_default_twice 'class A { } trait T { func m() { } } impl A { func m() { } } impl T for A { }'
+program error_impl_constructor 'class A { } impl A { func A() { } }'
+program error_impl_struct_parameter 'struct S { } impl S { func m(a: S) { } }'
+program error_impl_struct_result 'struct S { } impl S { func m() -> S { } }'
+program error_spec_outside 'spec class A { }'
+program error_stereotype_outside 'stereotype A { }'
+program error_flow_outside 'spec flow F { }'
+program error_example_name 'example 1 { }'
+program error_example_end 'example "a" { '
+program tree_example 'example "a" { expect 1 == 1; } func f() { }'
 
-# The syntax tree of every program that does not need a later step (#311).
-set --
-for program in $(find example frameworks selfhost "$tmp/programs" -type f -name '*.dorothy' ! -name '*.spec.dorothy' | sort); do
-    "$tmp/dorothy.exe" --emit-ast "$program" >/dev/null 2>"$tmp/log"
-    grep -q 'is not supported yet$' "$tmp/log" || set -- "$@" "$program"
+# A design and a program that imports it.
+design() {
+    program "$1.spec" "$2"
+    program "$1" "import \"$1.spec.dorothy\"; $3"
+}
+design tree_spec 'spec class A { func m(); } stereotype E { } example "a" { } spec func f(); spec trait B { }' 'func f(a: A, b: B) { }'
+design tree_spec_impl 'spec class A { }' 'impl A { func m() { + } }'
+design tree_spec_replaced 'spec class A { } spec struct B { } class A { } struct C { }' 'trait B { } func f(a: A, b: any B) { } impl A { func m() { } }'
+design tree_flow 'spec flow F { A -> B; terminal B; initial initial; initial -> A; }' 'class C { var a: F; } func f(a: F[]) -> F { return F.initial == F . A; }'
+design error_spec_impl 'impl A { }'
+design error_spec_function 'func f() { }'
+design error_spec_end 'spec class A { '
+design error_flow_name 'spec flow 1 { }'
+design error_flow_open 'spec flow F'
+design error_flow_item 'spec flow F { ; }'
+design error_flow_state 'spec flow F { initial 1; }'
+design error_flow_initial_end 'spec flow F { initial A B; }'
+design error_flow_transition 'spec flow F { A B; }'
+design error_flow_next 'spec flow F { A -> ; }'
+design error_flow_end 'spec flow F { A -> B }'
+design error_flow_initial_twice 'spec flow F { initial A; initial A; }'
+design error_flow_terminal_twice 'spec flow F { terminal A; terminal A; }'
+design error_flow_transition_twice 'spec flow F { A -> B; A -> C; A -> B; }'
+design error_flow_twice 'spec flow F { A -> B; } spec flow F { A -> B; }'
+design error_flow_class 'spec class F { } spec flow F { A -> B; }'
+design error_flow_redefined 'spec flow F { A -> B; }' 'class F { }'
+design error_flow_null 'spec flow F { A -> B; }' 'func f(a: F?) { }'
+design error_flow_unknown 'spec flow F { A -> B; }' 'func f() { F.C; }'
+design error_flow_state_name 'spec flow F { A -> B; }' 'func f() { F.1; }'
+
+# Files in other folders, which are looked for in the folder of the file and in the current one.
+root=$(pwd -W 2>/dev/null || pwd)
+program lib/first 'import "second.dorothy"; import "../lib/first.dorothy"; func first() { }'
+program lib/second 'import "./first.dorothy"; import "../import_folders.dorothy"; class Second { }'
+program lib/wrong 'import "second.dorothy"; func wrong( { }'
+program lib/example/primes 'func near() { }'
+program lib/near 'import "example/primes.dorothy";'
+program lib/lost '\n  import "lost/first.dorothy";'
+program import_folders 'import "lib/first.dorothy"; import "./lib/../lib//second.dorothy"; func f(a: Second) { }'
+program import_current_folder 'import "example/primes.dorothy"; import "./example/../example/primes.dorothy";'
+program import_near 'import "lib/near.dorothy"; import "example/primes.dorothy";'
+program import_absolute "import \"$root/$tmp/programs/lib/first.dorothy\"; import \"lib/first.dorothy\";"
+program import_wrong 'import "lib/wrong.dorothy";'
+program import_lost 'import "lib/lost.dorothy";'
+program import_lost_absolute 'import "/no folder/first.dorothy";'
+program import_twice_function 'import "lib/first.dorothy"; func first() { }'
+
+# The same file by other paths, and one that is not below the current folder.
+outside=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp" "$outside"' EXIT
+printf 'import "lib/first.dorothy"; import "example/primes.dorothy"; func f() { + }' >"$outside/outside.dorothy"
+mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
+
+# compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
+compare() {
+    stage=$1
+    shift
+    sh selfhost/compare.sh --stage "$stage" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
+        "$root/$tmp/programs/import_folders.dorothy" "./$tmp/programs/lib/../import_wrong.dorothy" \
+        "$outside/outside.dorothy" "$outside/lib/first.dorothy"
+}
+
+# The tests of the language, as far as this version goes, take about as long as the rest together.
+sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" >"$tmp/language.log" 2>&1 &
+language=$!
+wait "$checks" || failed=1
+cat "$tmp/checks.log"
+compare tokens "$tmp/characters" || failed=1
+compare ast "$tmp/characters" "$tmp/programs" || failed=1
+wait "$language" || failed=1
+cat "$tmp/language.log"
+
+for stage in tokens ast; do
+    "$dorothy" --emit-$stage "$tmp/missing.dorothy" >"$tmp/want" 2>&1
+    "$tmp/dorothy.exe" --emit-$stage "$tmp/missing.dorothy" >"$tmp/log" 2>&1
+    code=$?
+    if [ "$code" -ne 1 ] || ! cmp -s "$tmp/want" "$tmp/log"; then
+        failed=1
+        echo "FAILED: --emit-$stage with a file that does not exist (exit code $code)"
+        cat "$tmp/want" "$tmp/log"
+    fi
 done
-sh selfhost/compare.sh --stage ast "$dorothy" "$tmp/dorothy.exe" "$@" || failed=1
-
-# The tests of the language, as far as this version goes: 3 means that something is not supported yet.
-# A program in trait.txt uses a class before its declaration (#311).
-set --
-for file in tests/language/*.txt; do
-    [ "$file" = tests/language/trait.txt ] || set -- "$@" "$file"
-done
-sh tests/language_test.sh --stage syntax "$tmp/dorothy.exe" "$@"
-case $? in 0 | 3) ;; *) failed=1 ;; esac
-
-"$dorothy" --emit-tokens "$tmp/missing.dorothy" >"$tmp/want" 2>&1
-"$tmp/dorothy.exe" --emit-tokens "$tmp/missing.dorothy" >"$tmp/log" 2>&1
-code=$?
-if [ "$code" -ne 1 ] || ! cmp -s "$tmp/want" "$tmp/log"; then
-    failed=1
-    echo "FAILED: a file that does not exist (exit code $code)"
-    cat "$tmp/want" "$tmp/log"
-fi
 
 [ "$failed" -ne 0 ] || echo "OK"
 exit "$failed"

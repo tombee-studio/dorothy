@@ -7,7 +7,6 @@
 //     if (call != null) { ... call.name ... call.arguments ... }
 //
 // A node only refers to what is inside it, never to what it is in.
-import "string_map.dorothy";
 import "token.dorothy";
 import "types.dorothy";
 import "ast.spec.dorothy";
@@ -101,7 +100,7 @@ class Binary {
     var at: Token; // the operator
     var left: any Expression;
     var right: any Expression;
-    // The numbers of its first token, of `at` and of the token after it. With Program.files they
+    // The numbers of its first token, of `at` and of the token after it. With SourceFile.tokens they
     // give the source text of the parts, for messages.
     var start: int;
     var center: int;
@@ -213,7 +212,7 @@ class Index {
     var at: Token; // the '['
     var object: any Expression;
     var index: any Expression;
-    // The numbers of its first token, of `at` and of the token after it. With Program.files they
+    // The numbers of its first token, of `at` and of the token after it. With SourceFile.tokens they
     // give the source text of the parts, for messages.
     var start: int;
     var center: int;
@@ -292,6 +291,23 @@ class ArrayLiteral {
 }
 impl Expression for ArrayLiteral {
     func parts() -> Array<any Expression> { return this.elements; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// The state of a `spec flow`, written as Flow.state. Its value is its number in the flow.
+class State {
+    var at: Token; // the name of the state
+    var flow: string;
+    var name: string;
+    var value: int;
+    var type: Type?;
+
+    constructor(at: Token, flow: string, name: string, value: int) {
+        this.at = at; this.flow = flow; this.name = name; this.value = value; this.type = null;
+    }
+}
+impl Expression for State {
     func type() -> Type? { return this.type; }
     func setType(type: Type) { this.type = type; }
 }
@@ -402,62 +418,4 @@ class For {
 }
 impl Statement for For {
     func start() -> Token { return this.at; }
-}
-
-// --- The program ---
-
-// What a file contains besides types.
-trait Item {
-    // The name that it declares, or the path of a header.
-    func name() -> string;
-}
-
-class Function {
-    var at: Token; // the name
-    var parameters: Array<Variable>;
-    var result: Type?; // null if the source does not have it, which means `long`
-    var body: any Statement;
-
-    constructor(at: Token, parameters: Array<Variable>, result: Type?, body: any Statement) {
-        this.at = at; this.parameters = parameters; this.result = result; this.body = body;
-    }
-}
-impl Item for Function {
-    func name() -> string { return this.at.text; }
-}
-
-// `import puts;`
-class ImportFunction {
-    var at: Token; // the name
-
-    constructor(at: Token) { this.at = at; }
-}
-impl Item for ImportFunction {
-    func name() -> string { return this.at.text; }
-}
-
-// `import "stdio.h";`
-class ImportHeader {
-    var at: Token; // the path
-
-    constructor(at: Token) { this.at = at; }
-}
-impl Item for ImportHeader {
-    func name() -> string { return this.at.text; }
-}
-
-// One object for all stages of the compiler, instead of the global variables of the C++ version.
-class Program {
-    // In the order of the source, which is also that of the LLVM IR.
-    var items: Array<any Item>;
-    // The name of each class, struct and trait -> kwClass(), kwStruct() or kwTrait().
-    var types: StringMap;
-    // The name of each function with a body -> its number in items.
-    var functions: StringMap;
-    // The tokens of each file.
-    var files: Array<Array<Token>>;
-
-    constructor() {
-        this.items = []; this.types = StringMap(); this.functions = StringMap(); this.files = [];
-    }
 }

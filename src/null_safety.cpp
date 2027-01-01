@@ -352,6 +352,40 @@ class NullChecker {
             } else expr(args[i], f);
         }
     }
+    void c_argument_count(const CallFuncExp *call, const CImportedFunc &callee) {
+        // A header can leave out the parameters, as in `int f();`.
+        const size_t known = callee.param_types.size(), given = call->getArgs().size();
+        if (!known || given == known || (given > known && callee.is_variadic)) return;
+        if (!call->location.empty()) location = call->location;
+        type_error("argument.count", "the C function '" + call->getId() + "' takes " + (callee.is_variadic ? "at least " : "") +
+                   std::to_string(known) + (known == 1 ? " argument, not " : " arguments, not ") + std::to_string(given));
+    }
+    // The argument `i` of a C function. C would read an address as a number, and a number as an address.
+    void c_argument(const CallFuncExp *call, const CImportedFunc &callee, size_t i, Value v) {
+        const string statement = location;
+        if (!call->location.empty()) location = call->location;
+        const string where = "argument " + std::to_string(i + 1) + " of the C function '" + call->getId() + "'";
+        const string &wanted = callee.param_types[i];
+        const bool address = wanted == "ptr", real = !address && wanted[0] != 'i';
+        if (address || real) settle(v);
+        const auto t = v.type.base_type;
+        if (v.null_literal) {
+        } else if (address) {
+            if (is_float(t)) type_error("operand.type", where + " is an address, not a real number");
+            // Only for a text, as other parameters take numbers too, such as an offset in OpenGL or -1 for a handle.
+            Wide value = 0;
+            const bool fixed = constant(call->getArgs()[i], value);
+            if (callee.texts.count(i) && (fixed ? value != 0 : t == VarType::INT || t == VarType::CHAR))
+                type_error("operand.type", where + " is the address of a text, not " + (t == VarType::CHAR ? "one character"
+                           "; write the character to a 'char[2]', with a 0 after it" : fixed ? "an integer" :
+                           "an 'int'; keep an address in a 'pointer' or a 'long', which have room for it"));
+        } else if (real && t == VarType::POINTER) {
+            type_error("operand.type", where + " is a real number, not an address");
+        } else if (t != VarType::POINTER && reference(t)) {
+            compatible(v, type(real ? VarType::DOUBLE : VarType::INT), where);
+        }
+        location = statement;
+    }
     // The name of a method of a dynamic array, and the number of its arguments.
     void array_method(const CallMethodExp *call) {
         const string &name = call->getMethodName();
@@ -779,13 +813,17 @@ class NullChecker {
                 t.base_type = fn->getRetType(); t.type_name = fn->getRetStructName(); t.is_nullable = fn->isRetNullable();
                 return {t, !t.is_nullable};
             }
-            for (auto arg : c->getArgs()) {
+            auto callee = c_function(c_headers, c->getId());
+            if (callee) c_argument_count(c, *callee);
+            for (size_t i = 0; i < c->getArgs().size(); ++i) {
+                auto arg = c->getArgs()[i];
                 auto v = expr(arg, f);
                 not_struct(arg, v, "argument to external function " + c->getId());
                 if (is_any(v.type))
                     type_error("any.c_argument", "'" + text(v.type) + "' cannot be passed to external function " + c->getId());
                 if (!v.null_literal && reference(v.type.base_type) && v.type.base_type != VarType::POINTER)
                     demand(v, "argument to external function " + c->getId());
+                if (callee && i < callee->param_types.size()) c_argument(c, *callee, i, v);
             }
             invalidate(f);
             if (expected && expected->base_type == VarType::POINTER)

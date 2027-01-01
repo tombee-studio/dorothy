@@ -1055,7 +1055,7 @@ func total(n: long) -> long {
 
 **検査するのは直接の使用だけである。** `Invoice` が `Helper` を使い、`Helper` が `fopen` を呼ぶ場合、`Invoice` の違反にはならない。ただし、`Helper` を使うこと自体が `Invoice` の `uses only` で許可されていなければならない。許可した相手が何をするかは、相手の `spec` で縛る。相手の `trait` に `spec` がなければ、`uses.unspecified` の警告を出す。C 関数は、この警告の対象にしない。
 
-C ヘッダーの関数は、コードを生成するまで分からない。そのため、C ヘッダーを import したプログラムでは、見つからない名前を C 関数とみなし、どこからも呼ばれていなければ `constraint.unknown` の警告を出す。
+この検査は、C ヘッダーの中身を読まない。そのため、C ヘッダーを import したプログラムでは、見つからない名前を C 関数とみなし、どこからも呼ばれていなければ `constraint.unknown` の警告を出す。
 
 ```dorothy
 stereotype Repository {
@@ -1222,18 +1222,37 @@ game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stere
 | 名前 | C ヘッダーの import なし | C ヘッダーの import あり |
 |---|---|---|
 | 変数 | `undefined.variable` | `undefined.variable` |
-| 関数 | `undefined.function` | 報告しない |
+| 関数 | `undefined.function` | どのヘッダーも宣言していなければ `undefined.function` |
 
 - 変数は、同じ関数の中で宣言より後なら、宣言したブロックの外でも使える。
 - 関数は、プログラムのどこに書いても、宣言の前から使える。VM とネイティブのどちらでも呼び出せるので、2つの関数が互いを呼ぶこともできる。`import put;` のように名前を指定して import したものも、宣言とみなす。
 - 生成するコードが自分で宣言する C 関数（`malloc`、`realloc`、`free`、`strlen`、`strcpy`、`strcat`、`strcmp`、`puts`、`printf`、`exit`）は、import しなくても呼べる。ただし、VM では呼べない。
-- C ヘッダーの関数は、コードを生成するまで分からない。5.1 と同じ理由で、import したプログラムでは、見つからない関数を C 関数とみなす。import したファイルのどれか1つに C ヘッダーがあれば、プログラム全体がこの扱いになる。存在しない関数は、実行ファイルを作るときに分かる。
-- **C の定数、変数、マクロは使えない。** `EOF` や `stdout` などの名前はコードを生成できないので、ヘッダーを import していても `undefined.variable` にする。引数のあるマクロは関数と区別できないので、`check` では報告しない。
+- C ヘッダーの関数は、ヘッダーを clang で読んで調べる。`check` は動かしているコンピューターの、`-t` を付けたビルドはその対象のヘッダーを読む。import したファイルのどれか1つに C ヘッダーがあれば、その関数はプログラム全体で使える。clang で読めないヘッダーが1つでもあれば、そこで宣言しているかもしれないので、見つからない関数を報告しない。
+- **C の定数、変数、マクロは使えない。** `EOF` や `stdout` などの名前はコードを生成できないので、ヘッダーを import していても `undefined.variable` にする。引数のあるマクロの呼び出しは `undefined.function` になる。
 - `break` と `continue` は実装していない。文として書くと、同じ名前の変数があっても `unsupported.statement` にする。予約語ではないので、変数の名前には使える。
 
 同じ検査で、`let` の変数（定数）への代入も `constant.assign` にする。定数のフィールドと要素への代入（`k.n = 2`、`xs[0] = 2`）も含む。長さを決めて宣言した配列は値がその配列のアドレスなので、`*xs = 2` や `*(xs + 1) = 2` も要素への代入である。変数に入れたポインタを通した代入（`*p = 2`）は、定数の変更とみなさない。内側のブロックで同じ名前の変数を宣言した場合は、そのブロックの中だけ、内側の宣言に従う。
 
 契約の条件式は、この検査の対象にしない。引数でない名前は `contract.name`、見つからない関数は `contract.impure` になる。
+
+### 5.7 C 関数の引数
+
+C 関数を呼ぶときは、ヘッダーで宣言した仮引数と比べる。C は、渡されたアドレスを数値として、数値をアドレスとして読むので、誤りに気付けないまま違う値になるか、異常終了する。`import 名前;` だけで宣言した関数は、仮引数が分からないので調べない。
+
+| 仮引数 | エラーにする引数 |
+|---|---|
+| 整数、実数 | `string`、動的配列、`class` のインスタンス。実数では、ポインタも |
+| アドレス | 実数 |
+| `char *` | 上に加えて、0 以外の整数の定数と、`int` と `char` の値 |
+
+引数の数が違えば `argument.count`、型が違えば `operand.type`（動的配列は `array.type`）にする。
+
+アドレスの仮引数に渡す整数は、次の理由で、確かに誤りだと分かるものだけをエラーにする。
+
+- **`long` の値は、どのアドレスにも渡せる。** C 関数が返したアドレスは `long` の変数に入れられるので、数かアドレスかを型では区別できない。数の入った `long` を渡す誤りは見つからない。
+- **`char *` には、`int` と `char` の値を渡せない。** アドレスは `int` に収まらない。`strcmp(s[0], "a")` のように、文字列の代わりに1文字を渡す誤りが多い。
+- **`void *`、関数、構造体などのアドレスには、どの整数も渡せる。** C では、ここに数を渡す正しい使い方がある。例えば、OpenGL の `glVertexAttribPointer` のオフセット、SQLite の `SQLITE_TRANSIENT`（-1）、Windows の無効なハンドル（-1）である。
+- **型に別の名前を付けた `char *` は、`void *` と同じに扱う。** Windows の `LPCSTR` には、番号を渡す関数がある。
 
 ## 6. example
 
@@ -1311,7 +1330,8 @@ example "Player は位置を持つ" {
 | `stereotype.property` | `var none;` のある `stereotype` を付けた型の `spec` にプロパティがある |
 | `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
 | `undefined.variable` | 宣言のない変数を使った（5.6） |
-| `undefined.function` | 宣言のない関数を呼んだ。C ヘッダーを import したプログラムでは報告しない（5.6） |
+| `undefined.function` | 宣言のない関数を呼んだ（5.6） |
+| `argument.count` | C 関数の引数の数が、ヘッダーの宣言と違う（5.7） |
 | `function.duplicate` | `import 名前;` で C 関数として宣言した名前の関数を、プログラムでも定義した |
 | `array.method` | 動的配列にないメソッドを呼んだ。または引数の個数が違う |
 | `constant.assign` | `let` の変数か、そのフィールドや要素に代入した（5.6） |

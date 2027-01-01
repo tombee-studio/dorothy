@@ -2,10 +2,12 @@
 // selfhost/compare.sh compares it with the output of the C++ version. The form is described in
 // docs/spec/selfhost-compare.md.
 import "text.dorothy";
+import "string_map.dorothy";
 import "buffer.dorothy";
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
+import "program.dorothy";
 import "syntax_dump.spec.dorothy";
 
 // Adds one line for each token.
@@ -52,7 +54,12 @@ func addQuoted(token: Token, out: Buffer) {
 // Adds one line for each node of the tree. What a node contains is one level deeper.
 func addTree(program: Program, out: Buffer) {
     let writer: TreeWriter = TreeWriter(out);
+    let names: Array<string> = program.defined.sorted();
     var i: int = 0;
+    while (i < names.length) { writer.type(program.definition(names[i]), 1); i = i + 1; }
+    i = 0;
+    while (i < names.length) { writer.type(program.definition(names[i]), 0); i = i + 1; }
+    i = 0;
     while (i < program.items.length) { writer.item(program.items[i]); i = i + 1; }
 }
 
@@ -70,7 +77,16 @@ impl TreeWriter {
         let name: ImportFunction? = node as ImportFunction;
         if (function != null) { this.function(function); }
         if (header != null) { this.begin("include - "); addQuoted(header.at, this.out); this.end(); }
-        if (name != null) { this.line("import " + name.at.location() + " ", name.name()); }
+        if (name != null) { this.line("import " + name.at.location() + " ", name.label()); }
+    }
+    // Only if it is a struct, or only if it is not.
+    func type(type: Definition?, isStruct: int) {
+        if (type == null || (type.kind == kwStruct()) != isStruct) { return 0; }
+        this.line(spellingOf(type.kind) + " " + type.at.location() + " ", type.name());
+        this.depth = this.depth + 1;
+        this.members(type);
+        this.methods(type);
+        this.depth = this.depth - 1;
     }
 
     // --- Internal: lines ---
@@ -96,20 +112,70 @@ impl TreeWriter {
 
     // --- Internal: declarations ---
 
+    func members(type: Definition) {
+        let maker: Function? = type.maker;
+        var i: int = 0;
+        this.traits(type);
+        while (i < type.fields.length) {
+            let field: Field = type.fields[i];
+            if (field.isWeak) { this.begin("weak-field - "); } else { this.begin("field - "); }
+            this.out.add(field.at.text + " " + field.type.text());
+            this.end();
+            i = i + 1;
+        }
+        if (maker != null) { this.line("constructor -", ""); this.inside(maker); }
+    }
+    func traits(type: Definition) {
+        let names: StringMap = StringMap();
+        var i: int = 0;
+        while (i < type.traits.length) { names.set(type.traits[i].text, i); i = i + 1; }
+        let sorted: Array<string> = names.sorted();
+        i = 0;
+        while (i < sorted.length) {
+            let at: Token = type.traits[names.get(sorted[i], 0)];
+            this.line("impl " + at.location() + " ", at.text);
+            i = i + 1;
+        }
+    }
+    // The methods of a struct are sorted by name. The others have the order of the vtable.
+    func methods(type: Definition) {
+        let names: Array<string> = type.numbers.sorted();
+        var i: int = 0;
+        while (type.kind == kwStruct() && i < names.length) { this.method("method ", type.method(names[i])); i = i + 1; }
+        i = 0;
+        while (i < type.slots.length) { this.method("method ", type.slots[i]); i = i + 1; }
+        i = 0;
+        while (i < type.defaults.length) { this.method("default ", type.defaults[i]); i = i + 1; }
+    }
+    func method(word: string, node: Function?) {
+        if (node == null) { this.line("no-method -", ""); return 0; }
+        var fromTrait: string = node.fromTrait;
+        if (fromTrait == "") { fromTrait = "-"; }
+        this.line(word + node.at.location() + " " + node.name + " " + fromTrait + " ", resultOf(node));
+        this.inside(node);
+    }
     func function(node: Function) {
-        var result: string = "-";
-        let type: Type? = node.result;
+        if (node.owner != "") {
+            this.line("struct-method " + node.at.location() + " " + node.owner + ".", node.name);
+        } else {
+            this.line("func " + node.at.location() + " " + node.name + " ", resultOf(node));
+            this.inside(node);
+        }
+    }
+    // The parameters and the body.
+    func inside(node: Function) {
         let body: Block? = node.body as Block;
         var i: int = 0;
-        if (type != null) { result = type.text(); }
-        this.line("func " + node.at.location() + " " + node.name() + " ", result);
         this.depth = this.depth + 1;
         while (i < node.parameters.length) { this.parameter(node.parameters[i]); i = i + 1; }
         // The C++ version does not keep the position of this block.
-        this.line("block -", "");
-        this.depth = this.depth + 1;
-        if (body != null) { this.statements(body.statements); }
-        this.depth = this.depth - 2;
+        if (body != null) {
+            this.line("block -", "");
+            this.depth = this.depth + 1;
+            this.statements(body.statements);
+            this.depth = this.depth - 1;
+        }
+        this.depth = this.depth - 1;
     }
     func parameter(variable: Variable) {
         if (variable.isConstant) { this.begin("let-param - "); } else { this.begin("param - "); }
@@ -204,6 +270,7 @@ impl TreeWriter {
         let object: NewClass? = node as NewClass;
         let record: NewStruct? = node as NewStruct;
         let target: As? = node as As;
+        let state: State? = node as State;
         if (name != null) { this.placed("name ", name.at, name.name); return 1; }
         if (member != null) { this.line("member - ", member.name); return 1; }
         if (call != null) { this.placed("call ", call.at, call.name); return 1; }
@@ -211,6 +278,7 @@ impl TreeWriter {
         if (object != null) { this.placed("new-class ", object.at, object.name); return 1; }
         if (record != null) { this.placed("new-struct ", record.at, record.name); return 1; }
         if (target != null) { this.line("as - ", target.name); return 1; }
+        if (state != null) { this.placed("state ", state.at, state.flow + "." + state.name); return 1; }
         return 0;
     }
     func operation(node: any Expression) {
@@ -232,6 +300,12 @@ impl TreeWriter {
     }
 }
 
+// "-" if the source does not have it.
+func resultOf(node: Function) -> string {
+    let result: Type? = node.result;
+    if (result == null) { return "-"; }
+    return result.text();
+}
 func wordOf(node: any Statement) -> string {
     if ((node as Evaluate) != null) { return "expr "; }
     if ((node as Block) != null) { return "block "; }

@@ -12,7 +12,7 @@ namespace {
 
 class NameChecker {
     std::set<string> _functions;
-    bool _has_c_header = false;
+    vector<string> _c_headers;
     // The variables of the function so far. Both backends can use one anywhere
     // after its declaration, also after the block that declares it.
     std::map<string, const DeclVar *> _variables;
@@ -84,9 +84,10 @@ class NameChecker {
     }
 
     void function(const string &name, const string &location) {
-        // The functions of a C header are only known when code is generated.
-        if (_has_c_header || _functions.count(name) || is_runtime_c_function(name)) return;
-        error(location, "undefined.function", "undefined function '" + name + "'");
+        // A header that clang cannot read may declare any function.
+        if (_functions.count(name) || c_function(_c_headers, name) || !c_headers_are_known(_c_headers)) return;
+        error(location, "undefined.function", "undefined function '" + name + "'" +
+              (_c_headers.empty() ? "" : "; no C header that the program imports declares it, and a C macro cannot be called"));
     }
 
     void expr(const Expression *e) {
@@ -187,7 +188,7 @@ class NameChecker {
 public:
     void check(const vector<Function *> &program) {
         for (auto f : program) {
-            if (dynamic_cast<ImportCHeader *>(f)) _has_c_header = true;
+            if (auto header = dynamic_cast<ImportCHeader *>(f)) _c_headers.push_back(header->getHeaderPath());
             else _functions.insert(f->getName());
         }
         // `import name;` declares a C function, so the program cannot define it too.

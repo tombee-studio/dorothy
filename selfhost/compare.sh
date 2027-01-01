@@ -78,8 +78,16 @@ else
     trap 'exit 2' HUP INT TERM
 fi
 
-# Adds a name for the files with the output to each line, after a tab.
-named() { sed 'h; s/[^A-Za-z0-9_.-]/_/g; x; G; s/\n/	/'; }
+# Adds a name for the files with the output to each line, after a tab. No two lines have the same
+# name, also where the file system does not distinguish 'a' and 'A'.
+named() {
+    awk '{
+        name = $0
+        gsub(/[^A-Za-z0-9_.-]/, "_", name)
+        count = seen[tolower(name)]++
+        print $0 "\t" name (count ? "." count : "")
+    }'
+}
 
 # One program on each line: its path, and the name.
 for path in "$@"; do
@@ -154,11 +162,6 @@ END
     esac
 }
 
-# Most files with errors are empty, and starting `cmp` takes long on Windows.
-same() {
-    { [ ! -s "$1" ] && [ ! -s "$2" ]; } || cmp -s "$1" "$2"
-}
-
 # first_difference <file> <file>: the first line that differs, in both.
 first_difference() {
     awk 'BEGIN {
@@ -209,12 +212,13 @@ result=0
 tab='	'
 echo "stage${tab}program${tab}reference seconds${tab}reference KB${tab}other seconds${tab}other KB" >"$work/times.txt"
 for stage in $stages; do
-    mkdir -p "$work/$stage" || exit 2
     count=0
     different=0
     skipped=0
     list=$work/programs.txt what=program
     [ "$stage" != c-functions ] || list=$work/headers.txt what=header
+    mkdir -p "$work/$stage/reference" "$work/$stage/other" || exit 2
+    : >"$work/codes.txt"
     while IFS=$tab read -r program name; do
         case $stage:$program in
             tokens:*) ;;
@@ -226,36 +230,45 @@ for stage in $stages; do
                 [ -s "$conditions" ] || continue ;;
             proofs:*) conditions=$program ;;
         esac
-        count=$((count + 1))
-        equal=yes
-        a=$work/$stage/$name.reference
-        b=$work/$stage/$name.other
-        run "$reference" "$a"
+        run "$reference" "$work/$stage/reference/$name"
         code_a=$code
         times="$seconds$tab$memory"
-        run "$other" "$b"
+        run "$other" "$work/$stage/other/$name"
         echo "$stage$tab$program$tab$times$tab$seconds$tab$memory" >>"$work/times.txt"
+        echo "$code_a$tab$code$tab$name$tab$program" >>"$work/codes.txt"
+    done <"$list"
 
+    # One call for all files, because starting a program for each of them takes long on Windows.
+    # The names have no spaces: " a.out b.err ".
+    unequal=" $(cd "$work/$stage" && diff -rq reference other | sed 's/ differ$//; s/.*[/]//' | tr '\n' ' ') "
+    while IFS=$tab read -r code_a code name program; do
+        count=$((count + 1))
+        equal=yes
+        a=$work/$stage/reference/$name
+        b=$work/$stage/other/$name
         if [ "$code_a" -ne "$code" ]; then
             differs "exit code: reference $code_a, other $code"
         elif [ "$code" -gt 1 ]; then
             differs "exit code: both $code, so both crashed"
         fi
-        if ! same "$a.err" "$b.err"; then
-            differs 'standard error:'
-            first_difference "$a.err" "$b.err"
-        fi
-        if [ "$stage" != errors ] && ! same "$a.out" "$b.out"; then
-            differs 'standard output:'
-            first_difference "$a.out" "$b.out"
-        fi
+        case $unequal in
+            *" $name.err "*)
+                differs 'standard error:'
+                first_difference "$a.err" "$b.err" ;;
+        esac
+        case $stage:$unequal in
+            errors:*) ;;
+            *" $name.out "*)
+                differs 'standard output:'
+                first_difference "$a.out" "$b.out" ;;
+        esac
         if [ "$equal" = no ]; then
             different=$((different + 1))
         elif [ "$stage" = c-functions ] && [ ! -s "$a.out" ]; then
             skipped=$((skipped + 1))
             echo "SKIPPED: $stage $program: clang found no functions, so the header may be missing"
         fi
-    done <"$list"
+    done <"$work/codes.txt"
     [ "$count" -gt 0 ] || fail "no ${what}s for the stage '$stage'"
     [ "$different" -eq 0 ] || result=1
 
@@ -277,5 +290,5 @@ for stage in $stages; do
             print "  other:     " usage(time_b, peak_b, missing[5], missing[6])
         }' "$work/times.txt"
 done
-rm -f "$work/time" "$work/conditions.txt" "$work/programs.txt" "$work/headers.txt"
+rm -f "$work/time" "$work/codes.txt" "$work/conditions.txt" "$work/programs.txt" "$work/headers.txt"
 exit $result

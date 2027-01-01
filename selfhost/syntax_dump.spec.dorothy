@@ -6,11 +6,16 @@ spec func addQuoted(token: Token, out: Buffer);
 spec func addTree(program: Program, out: Buffer);
 
 spec class TreeWriter {
-    exposes only item;
+    exposes only {
+        item
+        type
+    }
 
     func item(node: any Item);
+    func type(type: Definition?, isStruct: int);
 }
 
+spec func resultOf(node: Function) -> string;
 spec func wordOf(node: any Statement) -> string;
 spec func isArithmetic(operator: int) -> int;
 spec func wordOfOperator(operator: int) -> string;

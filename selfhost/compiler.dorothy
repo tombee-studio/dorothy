@@ -1,0 +1,41 @@
+// The command line of the compiler written in Dorothy. So far it can only print the tokens of a
+// file, or the syntax tree of a program:
+//
+//     dorothy-selfhost --emit-tokens main.dorothy
+//     dorothy-selfhost --emit-ast main.dorothy
+import "stdio.h";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "paths.dorothy";
+import "program.dorothy";
+import "load.dorothy";
+import "syntax_dump.dorothy";
+import "compiler.spec.dorothy";
+
+// What main() returns. The arguments are those of main().
+func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
+    let errors: Diagnostics = Diagnostics();
+    let out: Buffer = Buffer();
+    if (argv == null || argc != 3) { errors.fail("", "", "use --emit-tokens <file> or --emit-ast <file>"); return 1; }
+    let option: string = argv[1];
+    let path: string = paths.argument(argv[2]);
+    if (option == "--emit-tokens") {
+        printTokens(path, paths, out, errors);
+    } else if (option == "--emit-ast") {
+        let program: Program = Program();
+        loadProgram(path, paths, program, errors);
+        addTree(program, out);
+    } else {
+        errors.fail("", "", "unknown option '" + option + "'");
+    }
+    printf("%s", out.bytes);
+    return 0;
+}
+
+func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let full: string = paths.full(path);
+    if (full == "") { errors.fail("", "", "file not found: " + path); }
+    let file: SourceFile? = readSource(full, "", paths, errors);
+    if (file == null) { errors.fail("", "", "cannot open file: " + path); return 0; }
+    addTokens(file.tokens, out);
+}

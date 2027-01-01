@@ -1,0 +1,29 @@
+// The paths on Linux and macOS. See paths.dorothy.
+import "stdlib.h";
+import "unistd.h";
+import "text.dorothy";
+import "paths.dorothy";
+import "paths_posix.spec.dorothy";
+
+class PosixPaths {}
+
+impl Paths for PosixPaths {
+    // A realpath() of macOS accepts a path whose last part does not exist, and needs a buffer.
+    func full(path: string) -> string {
+        if (access(path, 0) != 0) { return ""; }
+        // PATH_MAX is 4096 on Linux, and less on macOS.
+        let buffer: pointer<char> = malloc(4096);
+        if (buffer == null) { outOfMemory(); }
+        var full: string = "";
+        let found: pointer<char> = realpath(path, buffer);
+        if (found != null) { full = "" + found; }
+        free(buffer);
+        return full;
+    }
+    func join(folder: string, path: string) -> string {
+        if (folder == "" || path[0] == '/') { return path; }
+        return folder + "/" + path;
+    }
+    func separator() -> int { return '/'; }
+    func argument(text: string) -> string { return text; }
+}

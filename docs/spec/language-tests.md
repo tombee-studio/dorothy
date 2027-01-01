@@ -41,7 +41,7 @@ run: 1981 programs, 1980 passed, 1 failed
 
 ### まだ対応していないとき
 
-**まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。C++ 版にこの文のエラーはない。`tests/selfhost_test.sh` も同じ文で見分ける。
+**まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。C++ 版にこの文のエラーはない。構文（`--stage syntax`）には、Dorothy 版でも未対応のものがない（#311）。
 
 工程のオプションを受け取れないコンパイラでは、始める前に確かめて、終了コード 2 で終わる。エラーを期待するテストが、オプションの誤りで成功することはない。
 

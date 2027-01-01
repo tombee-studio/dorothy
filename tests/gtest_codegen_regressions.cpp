@@ -64,12 +64,13 @@ static string function_ir(const string &ir, const string &name) {
 TEST(CodegenRegressionTest, CompileErrorRestoresOutputStream) {
     Lexer lexer;
     SnippetParser parser;
-    auto tokens = lexer.lex("import \"stdlib.h\"; func main() -> int { abs(); return 0; }");
+    auto tokens = lexer.lex("import \"stdlib.h\"; func main() -> int { abs(1); return 0; }");
     auto program = parser.parse(tokens);
     std::ostringstream out;
     LLVMGenCtx ctx(out);
     for (auto function : program) ctx.defined_funcs.insert(function->getName());
     for (auto function : program) function->llvm_pre_register(ctx);
+    ctx.c_imported_funcs.at("abs").param_types = {"i32", "i32"}; // the checks find all errors of the program itself
     EXPECT_ANY_THROW(for (auto function : program) function->llvm_emit(ctx));
     ctx.out << "after";
     EXPECT_NE(out.str().find("after"), string::npos);
