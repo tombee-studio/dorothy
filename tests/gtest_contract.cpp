@@ -492,7 +492,7 @@ example "fails" { let a: Account = Account(100); let r: int = a.withdraw(200); e
     EXPECT_TRUE(contains(text.err, "1 error, 1 of 2 examples passed")) << text.err;
     auto json = check(kAccount, code, true);
     EXPECT_TRUE(contains(json.out, "\"code\":\"example.failed\"") && contains(json.out, "\"values\":{\"r\":\"0\"}")) << json.out;
-    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 2); // with the summary of the contracts
+    EXPECT_EQ(std::count(json.out.begin(), json.out.end(), '\n'), 3); // with the line about Z3 and the summary of the contracts
 }
 
 TEST(CheckTest, CrashesAndTimeouts) {
