@@ -148,6 +148,8 @@ bool must_end(const vector<Step> &steps) {
 const size_t kMostWork = 60000; // for one method; well under a second
 const size_t kMostInference = 30000; // the same, for relations between variables
 const size_t kMostRelated = 12; // variables of one loop
+const char *const kUnclear = "it depends on a contract with several cases";
+const int kExactRounds = 3; // see follow_exactly()
 const long long kNewObject = 1LL << 40; // ids of objects made by the code
 const long long kLiteral = 1LL << 50;   // ids of the contents of strings
 
@@ -178,8 +180,8 @@ struct State : Facts { // what is known on a path
     int overflow = 0;    // the same for what is known here; the first one
     bool returned = false;
     bool uncertain = false; // in an iteration that may never happen, or behind one
-    bool settled = false;   // settle() has replaced a variable
     string doubt;           // why this path may never be taken, or ""
+    std::set<int> unclear;  // atoms about which more is known than the facts say; see assumed()
     std::set<string> needs; // recursive calls that have returned, by the name of the unit
     Value result;
 };
@@ -217,8 +219,9 @@ class Verifier {
     // `prover` for those whose answers are reported.
     const Prover &quick, &prover;
     bool helped = false, unaided = false; // whether `prover` changed how the code is followed, and must not
-    vector<Atom> atoms;
-    vector<Role> roles; // of the atoms
+    mutable vector<Atom> atoms;
+    mutable vector<Role> roles; // of the atoms
+    mutable map<vector<int>, int> products; // the atoms that are products, by factors
     map<string, long long> literals;
     long long objects = kNewObject;
     map<string, const Function *> functions;
@@ -230,6 +233,8 @@ class Verifier {
     size_t inference = 0; // the work spent on relations
     bool thorough = false; // whether to look for relations between loop variables
     bool strict = false;   // a number that may wrap around is not known
+    bool exact = false;    // follow only what certainly can happen; see confirm()
+    bool doubted = false;  // a clause does not hold on a path that may never be taken
     vector<Site> sites;
     mutable int relied = 0; // State::overflow where a clause was proved or a path was left out
     string statement;      // the location of the one that is executed
@@ -280,10 +285,58 @@ class Verifier {
 
     // ----- Values -----
 
-    int new_atom(const string &tag, long long low, long long high) {
+    int new_atom(const string &tag, long long low, long long high) const {
         atoms.push_back({tag, low, high});
         roles.push_back({});
         return (int)atoms.size() - 1;
+    }
+    // The atom for the product of two atoms. The same product is the same atom.
+    int product_atom(int a, int b) const {
+        vector<int> factors;
+        for (int id : {a, b}) {
+            auto &more = atoms[id].factors;
+            if (more.empty()) factors.push_back(id); else factors.insert(factors.end(), more.begin(), more.end());
+        }
+        if (factors.size() > 4) throw TooComplex();
+        std::sort(factors.begin(), factors.end());
+        auto known = products.find(factors);
+        if (known != products.end()) return known->second;
+        const int id = new_atom("", kNoLow, kNoHigh);
+        for (int factor : factors) {
+            if (atoms[id].tag.empty()) atoms[id].tag = atoms[factor].tag;
+            roles[id].loop = roles[id].loop || roles[factor].loop;
+        }
+        atoms[id].factors = factors;
+        return products[factors] = id;
+    }
+    // Multiplies as if there were no limit. Returns false if that is too complex.
+    bool multiply(const Lin &x, const Lin &y, Lin &out) const {
+        if (x.terms.size() * y.terms.size() > 16) return false;
+        try {
+            Lin rest = x;
+            rest.constant = 0;
+            out = combine(scaled(y, x.constant), rest, y.constant);
+            for (auto &a : x.terms)
+                for (auto &b : y.terms) out = combine(out, scaled(atom(product_atom(a.first, b.first)), a.second), b.second);
+            return true;
+        } catch (const TooComplex &) { return false; }
+    }
+    bool is_product(int id) const { return !atoms[id].factors.empty(); }
+    // Writes the value instead of the atom, also inside of products.
+    Lin rewritten(const Lin &l, int id, const Lin &value) const {
+        Lin out = replaced(l, id, value);
+        for (auto &term : l.terms) {
+            const auto factors = atoms[term.first].factors;
+            if (std::find(factors.begin(), factors.end(), id) == factors.end()) continue;
+            Lin product = number(1), next;
+            bool possible = true;
+            for (int factor : factors) {
+                possible = possible && multiply(product, factor == id ? value : atom(factor), next);
+                product = next;
+            }
+            try { if (possible) out = replaced(out, term.first, product); } catch (const TooComplex &) {} // it is still true
+        }
+        return out;
     }
     Value unknown(VarType base, const string &type, bool nullable, const string &tag, const TypeInfo &info = {}) {
         Value v;
@@ -326,26 +379,27 @@ class Verifier {
     bool possible(const State &s, const Lin &about) const {
         auto c = condition(s);
         c.subject = atoms_in(about);
+        c.wants_example = false;
         return quick.prove(c).kind != Verdict::PROVED;
     }
-    static void substitute(State &s, int id, const Lin &value) {
-        auto change = [&](Value &v) { v.e = replaced(v.e, id, value); };
+    void substitute(State &s, int id, const Lin &value) const {
+        auto change = [&](Value &v) { v.e = rewritten(v.e, id, value); };
         for (auto &v : s.vars) change(v.second);
         for (auto &v : s.entry) change(v.second);
         change(s.result);
         map<Slot, Value> heap;
         for (auto &entry : s.heap) {
             Slot slot = entry.first;
-            slot.object = replaced(slot.object, id, value);
+            slot.object = rewritten(slot.object, id, value);
             change(entry.second);
             heap[slot] = entry.second;
         }
         s.heap = heap;
         std::set<Lin> valid;
-        for (auto &l : s.valid) valid.insert(replaced(l, id, value));
+        for (auto &l : s.valid) valid.insert(rewritten(l, id, value));
         s.valid = valid;
-        for (auto &l : s.le) l = replaced(l, id, value);
-        for (auto &l : s.ne) l = replaced(l, id, value);
+        for (auto &l : s.le) l = rewritten(l, id, value);
+        for (auto &l : s.ne) l = rewritten(l, id, value);
     }
     // These return false when the state becomes impossible.
     bool assume_le(State &s, const Lin &l) const {
@@ -373,8 +427,12 @@ class Verifier {
                 return assume_le(s, scaled(l, -1));
             }
         int chosen = -1;
-        for (auto &term : l.terms) // prefer to get rid of what is not known
-            if (std::abs(term.second) == 1 && (chosen < 0 || atoms[chosen].tag.empty())) chosen = term.first;
+        std::set<int> inside; // factors, which cannot be written as something with themselves
+        for (auto &term : l.terms) inside.insert(atoms[term.first].factors.begin(), atoms[term.first].factors.end());
+        for (bool product : {false, true}) // prefer to get rid of what is not known
+            for (auto &term : l.terms)
+                if (chosen < 0 || (is_product(chosen) == product && atoms[chosen].tag.empty()))
+                    if (std::abs(term.second) == 1 && is_product(term.first) == product && !inside.count(term.first)) chosen = term.first;
         if (chosen < 0) {
             s.le.push_back(l);
             return assume_le(s, scaled(l, -1));
@@ -398,6 +456,7 @@ class Verifier {
         if (l.is_constant()) return l.constant <= 0;
         auto c = condition(s); // only a question, which does not depend on State::overflow
         c.against.le.push_back(combine(number(1), l, -1));
+        c.wants_example = false;
         return quick.prove(c).kind == Verdict::PROVED;
     }
     bool always_zero(const State &s, const Lin &l) const { return always_le(s, l) && always_le(s, scaled(l, -1)); }
@@ -461,9 +520,9 @@ class Verifier {
         while (at < sites.size() && !same_site(sites[at], site)) at++;
         if (at == sites.size()) sites.push_back(site);
         // What is assumed about a loop while looking for its invariants may be wrong.
-        if (!sites[at].certain && !relating && !simple) {
+        if (!sites[at].certain && !relating && !simple && !exact) {
             describe(c, s);
-            verdict = conclude(c, verdict);
+            verdict = concluded(c, s, verdict);
             if (verdict.kind == Verdict::VIOLATED) {
                 vector<pair<string, Value>> values;
                 sites[at].certain = true;
@@ -640,6 +699,7 @@ class Verifier {
             Lin difference = combine(slot.object, other.object, -1);
             State same = s, different = s;
             if (!assume_eq(same, difference)) continue;
+            for (auto &term : difference.terms) if (same.doubt.empty()) same.doubt = different.doubt = atoms[term.first].tag;
             separate(same, pinned, member, out);
             if (assume_ne(different, difference)) separate(different, pinned, member, out);
             return limit(out.size());
@@ -821,12 +881,31 @@ class Verifier {
             can_fail = assume(f, true);
         }
         if (can_be && can_fail)
-            for (auto &term : d.terms) if (t.doubt.empty()) t.doubt = f.doubt = atoms[term.first].tag;
+            for (auto &term : d.terms) if (t.doubt.empty()) t.doubt = f.doubt = s.unclear.count(term.first) ? kUnclear : atoms[term.first].tag;
         if (can_be) yes.push_back(t);
         if (can_fail) no.push_back(f);
     }
     void limit(size_t states) const { if (states > 256) throw TooComplex(); }
 
+    // The states after assuming something in `s`, which may have several cases.
+    // If some of them may be impossible, a violation in one is not certain. But
+    // all values that the cases are not about are certain, so follow_exactly()
+    // goes on without the cases.
+    States assumed(const State &s, States yes) const {
+        bool certain = true;
+        for (auto &y : yes) certain = certain && y.doubt == s.doubt;
+        if (yes.size() == 1) yes[0].doubt = s.doubt; // it is a fact, not a choice
+        else if (exact && !certain) {
+            State open = s;
+            std::set<Lin> known(s.le.begin(), s.le.end());
+            known.insert(s.ne.begin(), s.ne.end());
+            for (auto &y : yes) for (auto list : {&y.le, &y.ne}) for (auto &l : *list) if (!known.count(l)) for (int id : atoms_in(l)) open.unclear.insert(id);
+            yes = {open};
+        }
+        vector<Lin> rows, different;
+        for (auto &y : yes) if (!y.unclear.empty()) relevant(condition(y), y.unclear, rows, different);
+        return yes;
+    }
     States assuming(States states, const vector<ContractSt *> &clauses, const map<string, Value> &scope, Checking whose = OTHER_CLAUSE) {
         Evaluating clause_mode(checking, whose);
         for (auto clause : clauses) {
@@ -836,7 +915,7 @@ class Verifier {
                 enter(inner, scope);
                 States yes, no;
                 branch(clause->getCond(), inner, yes, no);
-                for (auto &y : yes) { leave(y); next.push_back(y); }
+                for (auto &y : assumed(inner, yes)) { next.push_back(y); leave(next.back()); }
             }
             states = next;
             limit(states.size());
@@ -1082,10 +1161,15 @@ class Verifier {
     // An atom with the limits of value / divisor, where the divisor is positive.
     int quotient_atom(const string &tag, const Lin &value, long long divisor) {
         Wide low = value.constant, high = value.constant;
+        bool limited = true;
         for (auto &term : value.terms) {
-            const Wide a = term.second * atoms[term.first].lowest(), b = term.second * atoms[term.first].highest();
+            auto limits = [&](int id) { return Limits{atoms[id].lowest(), atoms[id].highest()}; };
+            const Limits known = is_product(term.first) ? limits_of(atoms[term.first].factors, limits) : limits(term.first);
+            limited = limited && known.low > -kUnlimited && known.high < kUnlimited;
+            const Wide a = term.second * known.low, b = term.second * known.high;
             low += std::min(a, b); high += std::max(a, b);
         }
+        if (!limited) { low = LLONG_MIN; high = LLONG_MAX; }
         low /= divisor; high /= divisor;
         const int id = new_atom(tag, kNoLow, kNoHigh);
         atoms[id].least = (long long)std::max<Wide>(low, LLONG_MIN);
@@ -1108,6 +1192,8 @@ class Verifier {
                 auto v = arithmetic(s, a, b, x.is_constant() ? scaled(y, x.constant) : scaled(x, y.constant), e);
                 return out.push_back({s, v});
             }
+            Lin product;
+            if (multiply(x, y, product)) { auto v = arithmetic(s, a, b, product, e); return out.push_back({s, v}); }
             return out.push_back({s, unknown(VarType::LONG, "", true, "it multiplies two values that are not constant")});
         }
         bool remainder = dynamic_cast<const ModExp *>(e);
@@ -1294,7 +1380,12 @@ class Verifier {
                 auto inside = [&](const vector<ContractSt *> &clauses) {
                     for (auto clause : clauses) {
                         States next;
-                        for (auto &state_ : after) { States no; branch(clause->getCond(), state_, next, no); }
+                        for (auto &state_ : after) {
+                            States yes, no;
+                            branch(clause->getCond(), state_, yes, no);
+                            yes = assumed(state_, yes);
+                            next.insert(next.end(), yes.begin(), yes.end());
+                        }
                         after = next;
                     }
                 };
@@ -1443,19 +1534,49 @@ class Verifier {
     // ----- Obligations -----
 
     // The number in a counterexample, or "" when it does not fit in a `long`.
-    static string number_in(const Value &v, const Model &model) {
-        try { return to_string(value_in(v.e, model)); } catch (const TooComplex &) { return ""; }
+    string number_in(const Value &v, const Model &model) const {
+        try {
+            Lin e = v.e;
+            for (auto &term : v.e.terms) {
+                Lin product = number(1);
+                for (int factor : atoms[term.first].factors) product = scaled(product, value_in(atom(factor), model));
+                if (is_product(term.first)) e = replaced(e, term.first, product);
+            }
+            return to_string(value_in(e, model));
+        } catch (const TooComplex &) { return ""; }
     }
-    static string shown(const Value &v, const Model &model) {
+    string shown(const Value &v, const Model &model) {
         const string n = number_in(v, model);
         if (!is_reference(v.base)) return n;
         return n == "0" ? "null" : "";
     }
+    // Whether this unit does not assume the invariants, so that what goes wrong
+    // may only do so in an object that never exists. confirm() assumes them.
+    bool without_invariants() const { return !exact && weak.count(unit); }
     // Why a counterexample on this path may not be real.
-    static void describe(Condition &c, const State &s) {
+    void describe(Condition &c, const State &s) const {
         c.vague = s.vague;
         c.doubt = s.doubt; // the path itself may be impossible
+        if (c.doubt.empty() && without_invariants()) c.doubt = "an invariant of " + unit_type + " may not hold when '" + unit + "' is called";
         c.replaced = &s.replaced_;
+    }
+    // What the answer `v` means where the facts are those of `s`. A prover only
+    // looks at the facts that have something to do with the question, so a
+    // counterexample does not show that the program can get there.
+    Verdict concluded(Condition &c, const State &s, Verdict v, bool *doubted = nullptr) const {
+        const string doubt = c.doubt;
+        c.doubt.clear();
+        if (conclude(c, v).kind == Verdict::VIOLATED) {
+            Condition path = c;
+            for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) path.subject.insert(term.first);
+            const auto taken = prover.prove(path);
+            if (taken.kind == Verdict::PROVED) return taken;
+            if (taken.kind == Verdict::UNPROVED) c.doubt = taken.reason;
+            else if (doubted && !doubt.empty()) *doubted = true;
+            for (int id : v.involved) if (s.unclear.count(id)) c.doubt = kUnclear;
+        }
+        if (!doubt.empty()) c.doubt = doubt;
+        return conclude(c, v);
     }
     static Diagnostic diagnostic(const Origin &origin) {
         Diagnostic d;
@@ -1517,16 +1638,15 @@ class Verifier {
             for (auto &l : *list) {
                 if (!known.count(l)) collect(l, c.subject);
             }
+        describe(c, before);
         c.vague = failing.vague;
-        // What the clause itself assumed about an unknown value is no knowledge.
-        c.replaced = &before.replaced_;
-        if (before.settled) c.doubt = before.doubt;
-        if (c.doubt.empty() && clause->getKind() == ContractSt::INVARIANT && weak.count(unit)) c.doubt = "it may not hold when '" + unit + "' is called";
+        // What the clause itself assumed about an unknown value is no knowledge, so `replaced` is of `before`.
+        if (before.doubt.empty() && clause->getKind() == ContractSt::INVARIANT && without_invariants()) c.doubt = "it may not hold when '" + unit + "' is called";
         const bool caller = clause->getKind() == ContractSt::REQUIRES;
         c.origin = {caller ? site : clause->location, clause->target, clause->clause};
         const string related = caller ? clause->location : clause->related;
         if (!related.empty()) c.origin.related.push_back(related);
-        const auto verdict = conclude(c, prover.prove(c));
+        const auto verdict = concluded(c, failing, prover.prove(c), &doubted);
         if (verdict.kind == Verdict::PROVED) return;
         keep(clause);
         if (strict) return blame(c, clause, verdict.involved);
@@ -1605,7 +1725,7 @@ class Verifier {
             c.against = failure;
             c.origin = risk.origin;
             describe(c, s);
-            const auto verdict = conclude(c, prover.prove(c));
+            const auto verdict = concluded(c, s, prover.prove(c), without_invariants() ? &doubted : nullptr);
             if (verdict.kind == Verdict::PROVED) continue;
             any = true;
             const bool certain = verdict.kind == Verdict::VIOLATED;
@@ -2015,7 +2135,7 @@ class Verifier {
     }
     // Whether the program certainly can get to this state.
     bool happens(const State &s, Model *model = nullptr) const {
-        if (!s.vague.empty() || !s.doubt.empty()) return false;
+        if (!s.vague.empty() || !s.doubt.empty() || without_invariants()) return false;
         auto c = condition(s);
         for (auto list : {&s.le, &s.ne}) for (auto &l : *list) for (auto &term : l.terms) c.subject.insert(term.first);
         const auto verdict = quick.prove(c);
@@ -2243,13 +2363,12 @@ class Verifier {
                 bool useful = false, old = false;
                 for (auto &term : l.terms) {
                     useful = useful || (roles[term.first].loop && std::abs(term.second) == 1);
-                    old = old || s.replaced_.count(term.first);
+                    old = old || s.replaced_.count(term.first) || is_product(term.first);
                 }
                 if (useful && !old) { found = l; break; }
             }
             if (found.is_constant()) return true;
             if (!assume_eq(s, found)) return false;
-            s.settled = true;
         }
     }
     // Reports a loop that certainly never ends: its condition can be true where
@@ -2295,8 +2414,25 @@ class Verifier {
             return never(s, l.location, values, "the loop in " + label_of(unit) + " never ends", "");
         }
     }
+    // The first iterations of a loop. Later ones, and what follows them, are left out.
+    States follow_exactly(const Loop &l, States states) {
+        States out;
+        for (int round = 0; !states.empty() && round <= kExactRounds; ++round) {
+            States begin, next;
+            for (auto &s : states) if (l.cond) branch(l.cond, s, begin, out); else begin.push_back(s);
+            if (round < kExactRounds)
+                for (auto &end : exec(l.body, begin)) {
+                    if (end.returned) { out.push_back(end); continue; }
+                    for (auto &r : eval(l.step, end)) next.push_back(r.first);
+                }
+            states = next;
+            limit(out.size() + states.size());
+        }
+        return out;
+    }
     // One iteration stands for all of them.
     States loop(Loop l, const States &states) {
+        if (exact) return follow_exactly(l, states);
         assigned(l.cond, l.names); assigned(l.step, l.names); assigned(l.body, l.names);
         loops = true;
         auto &everywhere = mentioned(unit);
@@ -2380,7 +2516,7 @@ class Verifier {
                 s.vars[p->getId()] = s.entry[p->getId()] = v;
             }
             States states{s};
-            if (!weak.count(name)) states = assuming(states, info.entry, s.vars, OWN_CLAUSE);
+            if (!without_invariants()) states = assuming(states, info.entry, s.vars, OWN_CLAUSE);
             states = assuming(states, info.requires_, s.vars, OWN_CLAUSE);
             // The values for `old`, which the body cannot change.
             States ready;
@@ -2438,6 +2574,7 @@ class Verifier {
         std::swap(all, found);
         loops = false;
         relied = 0;
+        doubted = false;
         bool complete = follow_unit(name, type, constructor);
         const bool followed = complete;
         endings[name] = ending;
@@ -2481,6 +2618,7 @@ class Verifier {
                 for (auto &assumed : second.assumed) first.assumed[assumed.first].insert(assumed.second.begin(), assumed.second.end());
             }
         }
+        if (!only_risks && doubted) confirm(name, type, constructor, first);
         if (!only_risks && relied) without_assuming(name, type, constructor, loops && relations, first);
         found = all;
         add_risks(name, first.risks, followed);
@@ -2495,6 +2633,33 @@ class Verifier {
         found.kept.insert(first.kept.begin(), first.kept.end());
         found.kept_requires.insert(first.kept_requires.begin(), first.kept_requires.end());
         found.kept_invariants.insert(first.kept_invariants.begin(), first.kept_invariants.end());
+    }
+    // A clause may not hold on a path that the program may never take, such as
+    // after a loop that always returns, or only if an invariant does not hold.
+    // Follows the unit again, where the invariants hold, but only for a few
+    // iterations of each loop. What is found in this way is certain, even if
+    // the unit is too complex to be followed to its end.
+    void confirm(const string &name, const string &type, bool constructor, Outcome &first) {
+        const auto before = weak;
+        const int site = relied;
+        found = Outcome();
+        exact = true;
+        follow_unit(name, type, constructor);
+        exact = false;
+        weak = before;
+        relied = site;
+        for (auto &d : found.errors) {
+            auto same = std::remove_if(first.warnings.begin(), first.warnings.end(), [&](const Diagnostic &open) {
+                return open.location == d.location && open.clause == d.clause && open.target == d.target;
+            });
+            if (same == first.warnings.end()) continue;
+            first.warnings.erase(same, first.warnings.end());
+            first.errors.push_back(d);
+        }
+        if (!weak.count(name)) return;
+        for (auto &d : found.risks)
+            for (auto &open : first.risks)
+                if (d.code.find(".unproved") == string::npos && open.location == d.location && open.clause == d.clause) open = d;
     }
     // Integers were treated as if they had no limit. Follows the unit again,
     // where the result of a calculation that may wrap around is not known, and
@@ -2741,13 +2906,14 @@ class Verifier {
                 string callee;
                 if (fact->kind == CodeFact::USE_FUNCTION) callee = fact->name;
                 if (fact->kind == CodeFact::CALL_METHOD) callee = fact->type + "." + fact->name;
+                // An invariant may not hold in the middle of this unit.
+                if (fact->kind == CodeFact::CALL_METHOD && fact->on_this && fact->type == unit_type && in.contracts.count(callee) &&
+                    !in.contracts.at(callee).entry.empty()) weak.insert(callee);
                 if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) callee = fact->type + ".constructor";
                 auto contract = in.contracts.find(callee);
                 if (contract == in.contracts.end()) continue;
                 for (auto clause : contract->second.requires_) { keep(clause); relevant = true; }
             }
-        for (auto &contract : in.contracts)
-            if (unit_type == contract.second.self && !contract.second.entry.empty()) weak.insert(contract.first);
         if (!relevant) return;
         Diagnostic d;
         d.severity = "warning"; d.code = "contract.unproved"; d.target = name;

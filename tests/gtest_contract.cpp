@@ -285,8 +285,126 @@ TEST(ContractTest, LeavesTheUnknownToRunTime) {
     proved(kAccount, c + kWithdraw + "func main() { let a: Account = Account(100); let n: int = atoi(\"4\"); if (n > 0) a.withdraw(n); return 0; }");
     left_to_run_time("spec func f(x: float) -> float { ensures result >= x; }", "func f(x: float) -> float { return x + 1.0; }",
                      "floating-point");
-    left_to_run_time("spec func f(a: int, b: int) -> int { ensures result == a; }", "func f(a: int, b: int) -> int { return a * b; }",
-                     "multiplies two values");
+}
+
+// ===== Paths that may never be taken =====
+
+namespace {
+const string kZero = "spec func f(n: int) -> int { ensures result == 0; }";
+string f_with(const string &body) { return "import \"stdlib.h\"; func f(n: int) -> int { " + body + " }"; }
+string count_to(const string &end, const string &body) { return "var i: int = 0; while (i < " + end + ") { " + body + " i = i + 1; } "; }
+const string kFails = "error[contract.ensures]: 'result == 0' in f does not hold when result = 1";
+}
+
+TEST(PathTest, MayNeverBeTaken) {
+    left_to_run_time(kZero, f_with(count_to("10", "if (i == 5) return 0;") + "return 1;"), "may end before that");
+    left_to_run_time(kZero, f_with("if (atoi(\"1\") < 0) return 1; return 0;"), "because it depends on the C function 'atoi'");
+    left_to_run_time(kZero, "func f(n: int) -> int { let a: int[] = [1, 2]; if (a[0] == 2) return 1; return 0; }", "elements of arrays");
+    left_to_run_time("spec func g(n: int) { requires n > 0; } " + kZero,
+                     "func g(n: int) { return 0; } func f(n: int) -> int { " + count_to("10", "if (i == 7) { g(0); }") + "return 0; }",
+                     "'n > 0' of g will be checked when the program runs, because the loop at");
+    // The contract allows a result that the code never gives.
+    left_to_run_time("class C { var n: int; constructor() { this.n = 0; } } spec class C { func g() -> int { writes this.n; ensures result == 0 || result == 1; } } " + kZero,
+                     "impl C { func g() -> int { this.n = 5; return 0; } } func f(n: int) -> int { let c: C = C(); return c.g(); }", "the contract of 'C.g'");
+}
+
+// What goes wrong in the first iterations, or without any, is certain.
+TEST(PathTest, IsTakenForSure) {
+    found(kZero, f_with("if (n > 5) return 1; return 0;"), kFails);
+    found(kZero, f_with(count_to("n", "if (i == 2) return 1;") + "return 0;"), kFails);
+    found(kZero, f_with(count_to("n", "if (i == 5) return 0;") + "return 1;"), kFails);
+    found(kZero, f_with(count_to("3", "n = n + 1;") + "return 1;"), kFails);
+    found(kZero, "func f(n: int) -> int { var i: int = 0; while (i < 2) { var j: int = 0; while (j < 2) { if (j == 1 && i == 1) return 1; j = j + 1; } i = i + 1; } return 0; }", kFails);
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(0); return 0; }",
+          "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); var i: int = 0; while (i < 3) { a.withdraw(0); i = i + 1; } return 0; }",
+          "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
+}
+
+// ===== Methods that are too complex to follow =====
+
+namespace {
+const string kLamp = "class Lamp { var on: int; constructor() { this.on = 0; } }\n"
+                     "spec class Lamp { var on: int; invariant this.on == 0 || this.on == 1; constructor() { ensures this.on == 0; }\n"
+                     "func set(on: int) { requires on == 0 || on == 1; writes this.on; ensures this.on == on; } func again(); func busy(a: int[]) -> int; }";
+// `busy` has too many paths; `rest` is the end of it.
+string lamp(const string &again, const string &rest = "") {
+    string body;
+    for (int i = 0; i < 9; ++i) body += "if (a[" + std::to_string(i) + "] > 0) { n = n + a[" + std::to_string(i) + "]; } ";
+    return "impl Lamp { func set(on: int) { this.on = on; } func again() { " + again + " }\n"
+           "func busy(a: int[]) -> int { var n: int = 0; " + body + rest + " return n; } }";
+}
+}
+
+TEST(TooComplexTest, DoesNotChangeOtherMethods) {
+    const string result = verify(kLamp, lamp("this.set(this.on);"));
+    EXPECT_TRUE(contains(result, "'Lamp.busy' is too complex to follow")) << result;
+    EXPECT_FALSE(contains(result, "error[")) << result;
+    EXPECT_FALSE(contains(result, "on == 0 || on == 1")) << result;
+    found(kLamp, lamp("this.set(5);"), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5");
+    found(kLamp, lamp("this.set(this.on + 1);"), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2");
+}
+
+// An invariant may not hold where it calls a method.
+TEST(TooComplexTest, TheMethodsThatItCallsDoNotAssumeTheInvariants) {
+    const string rest = "this.on = 7; this.again(); this.on = 0;";
+    left_to_run_time(kLamp, lamp("this.set(this.on);", rest), "'on == 0 || on == 1' of Lamp.set will be checked when the program runs, because "
+                                                              "an invariant of Lamp may not hold when 'Lamp.again' is called");
+    found(kLamp, lamp("this.set(5);", rest), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 5");
+    found(kLamp, lamp("this.set(this.on + 1);", rest), "error[contract.requires]: 'on == 0 || on == 1' of Lamp.set does not hold when on = 2");
+    // Through another method, and on another object, where the invariants do hold.
+    string more = kLamp;
+    more.insert(more.find("func again();"), "func more(); ");
+    left_to_run_time(more, lamp("this.more();", rest) + " impl Lamp { func more() { this.set(this.on); } }",
+                     "an invariant of Lamp may not hold when 'Lamp.more' is called");
+    const string other = verify(kLamp, lamp("this.set(this.on);", "let l: Lamp = Lamp(); l.again();"));
+    EXPECT_FALSE(contains(other, "on == 0 || on == 1")) << other;
+}
+
+// ===== Products of values that are not constant =====
+
+namespace {
+string two(const string &clauses) { return "spec func f(a: int, b: int) -> long { " + clauses + " }"; }
+string times(const string &body) { return "func f(a: int, b: int) -> long { " + body + " }"; }
+}
+
+TEST(ProductTest, UsesTheSigns) {
+    proved(two("ensures result >= 0;"), times("return a * a;"));
+    proved(two("requires a >= 0 && b >= 0; ensures result >= 0;"), times("return a * b;"));
+    proved(two("requires a < 0; ensures result < 0;"), times("if (b <= 0) return a; return a * b;"));
+    proved(two("requires a >= b && b > 0; ensures result >= a && result > 0;"), times("return a * b;"));
+    proved(two("requires a >= 0 && a < 100; ensures result >= 0 && result < 1000000;"), times("return a * a * a;"));
+    found(two("ensures result > 0;"), times("return a * a;"), "error[contract.ensures]: 'result > 0' in f does not hold when result = 0");
+    found(two("requires a >= 0; ensures result >= 0;"), times("return a * b;"), "error[contract.ensures]");
+    found(two("ensures result == a;"), times("return a * b;"), "error[contract.ensures]");
+}
+
+TEST(ProductTest, TheSameProductIsTheSameValue) {
+    proved(two("ensures result == b * a;"), times("return a * b;"));
+    proved(two("ensures result == 0;"), times("let p = a * b; return a * b - p;"));
+    proved(two("ensures result == a * a - b * b;"), times("return (a + b) * (a - b);"));
+    // Also when one of the values turns out to be another one later.
+    proved(two("ensures result == 0;"), times("let p = a * b; if (a != b + 1) return 0; return p - b * b - b;"));
+    proved(two("ensures result == 0;"), times("let p = a * b; if (p != 6) return 0; return a * b - 6;"));
+}
+
+TEST(ProductTest, LeavesTheRestToRunTime) {
+    const string c = "import \"stdlib.h\"; ";
+    const string one = "spec func f(s: string) -> long { ensures result ";
+    const string code = c + "func f(s: string) -> long { let n: int = atoi(s); return n * n; }";
+    proved(one + ">= 0; }", code);
+    left_to_run_time(one + "> 3; }", code, "because it depends on the C function 'atoi'");
+}
+
+// As for sums, the result is a number without a limit, and where it may not fit is reported.
+TEST(ProductTest, MayNotFit) {
+    const string square = "func f(n: int) -> int { return n * n; }";
+    found("spec func f(n: int) -> int { ensures result >= 0; }", square,
+          "warning[overflow.range]: 'n * n' in f does not fit in int when n = 2147483647, so 'result >= 0' of f will be checked when the program runs");
+    proved("spec func f(n: int) -> int { requires n > -1000 && n < 1000; ensures result >= 0; }", square);
+    found("spec func f(n: long) -> long { ensures result >= 0; }", "func f(n: long) -> long { return n * n; }",
+          "warning[overflow.range]: 'n * n' in f does not fit in long when n = ");
+    EXPECT_EQ(run("spec func f(n: int) -> int { ensures result >= 0; }", square + "func main() { if (f(3) != 9) return 2; return f(50000); }"), 1);
 }
 
 // A variable whose address is taken has no known value, whatever is assigned to it.
@@ -443,7 +561,7 @@ TEST(ContractTest, RunTimeChecksKeepObjectsAlive) {
 class Node { var name: string; constructor(name: string) { this.name = name; } }
 trait Named { func pick(n: int, a: Node, b: Node) -> Node; }
 class Chooser { var last: Node?; constructor() { } }
-spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name != ""; } }
+spec trait Named { func pick(n: int, a: Node, b: Node) -> Node { requires n * n >= n; ensures n * n >= 0 && result.name + "!" != "!"; } }
 )";
     const string code = R"(
 impl Named for Chooser { func pick(n: int, a: Node, b: Node) -> Node { this.last = a; if (n > 0) return Node(a.name + "!"); return b; } }
@@ -460,7 +578,7 @@ func main() {
     return total;
 }
 )";
-    left_to_run_time(spec, code, "multiplies");
+    left_to_run_time(spec, code, "strings");
     EXPECT_EQ(run(spec, code), 99);
 }
 
@@ -556,7 +674,7 @@ TEST(StructValueTest, MethodsOfClasses) {
                         "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; requires n < 100; requires p.x < 100; ensures result.x == p.x + n; } }\n";
     const string code = "struct P { var x: int; constructor(x: int) { this.x = x; } } class K { constructor() {} }\n";
     const string good = "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n); return q; } }\n";
-    left_to_run_time(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "result.x == p.x + n");
+    found(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "error[contract.ensures]: 'result.x == p.x + n'");
     proved(spec, code + good + "func main() -> int { let k = K(); let q = k.up(P(4), 1); return q.x; }");
     const string use = "import \"stdlib.h\"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi(\"";
     EXPECT_EQ(run(spec, code + good + use + "3\")); return q.x * 10 + p.x; }"), 74);

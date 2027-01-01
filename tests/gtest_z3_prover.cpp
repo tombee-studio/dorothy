@@ -96,12 +96,53 @@ TEST(Z3ProverOffTest, LeavesTheResultsAsTheyAre) {
     EXPECT_FALSE(contains(check("", "func {").err, "Z3"));
 }
 
+TEST(Z3ProverOffTest, LeavesSomeProductsToRunTime) {
+    Z3Off off;
+    auto result = check("spec func f(x: int, y: int) -> long { ensures result != 49; }", "func f(x: int, y: int) -> long { return x * x; }");
+    EXPECT_EQ(result.code, 0);
+    EXPECT_TRUE(contains(result.out, "warning[contract.unproved]")) << result.out;
+    EXPECT_TRUE(contains(result.out, "because it multiplies two values that are not constant")) << result.out;
+}
+
 TEST_F(Z3ProverTest, ProvesMore) {
     auto result = check(ensures(kNone), kF);
     EXPECT_EQ(result.out, "");
     EXPECT_TRUE(contains(result.err, "contracts: 1 proved, 0 unproved, ")) << result.err;
     EXPECT_TRUE(contains(result.err, ") settled 1 of 1 condition that the built-in prover left open\n")) << result.err;
     EXPECT_TRUE(contains(check(ensures("result == 0"), kF).err, ") was not needed\n"));
+}
+
+// Whether a path can be taken is a question for Z3 as well.
+const string kPath = "func f(x: int, y: int) -> int { if (!" ;
+TEST_F(Z3ProverTest, FindsPathsThatAreImpossible) {
+    EXPECT_EQ(check(ensures("result == 0"), kPath + kNone + ") return 1; return 0; }").out, "");
+    auto one = check(ensures("result == 0"), kPath + kOne + ") return 1; return 0; }");
+    EXPECT_TRUE(contains(one.out, "error[contract.ensures]: 'result == 0' in f does not hold when result = 1")) << one.out;
+}
+TEST(Z3ProverOffTest, LeavesPathsThatMayBeImpossibleToRunTime) {
+    Z3Off off;
+    for (auto &path : {kNone, kOne}) {
+        auto result = check(ensures("result == 0"), kPath + path + ") return 1; return 0; }");
+        EXPECT_EQ(result.code, 0);
+        EXPECT_TRUE(contains(result.out, "warning[contract.unproved]")) << result.out;
+        EXPECT_TRUE(contains(result.out, "because the condition is too complex")) << result.out;
+    }
+}
+
+// What the built-in prover cannot tell about products.
+TEST_F(Z3ProverTest, MultipliesValues) {
+    EXPECT_EQ(check("spec func f(x: int, y: int) -> long { requires x > -1000 && x < 1000 && y > -1000 && y < 1000; ensures x * x + y * y >= 2 * (x * y); }",
+                    "func f(x: int, y: int) -> long { return 0; }").out, "");
+    auto index = check("spec func g(x: int, y: int, w: int, h: int) -> long { requires x >= 0 && x < w && y >= 0 && y < h; ensures result >= 0 && result < w * h; }",
+                       "func g(x: int, y: int, w: int, h: int) -> long { return y * w + x; }");
+    EXPECT_EQ(index.out, "");
+    auto wrong = check("spec func f(x: int, y: int) -> long { ensures result != 49; }", "func f(x: int, y: int) -> long { return x * x; }");
+    EXPECT_TRUE(contains(wrong.out, "error[contract.ensures]: 'result != 49' in f does not hold when result = 49")) << wrong.out;
+    const string sum = "spec func f(n: int, s: long) -> long { requires n >= 0 && n < 1000 && s > 0 && s < 1000000 && s * 2 == n * (n + 1); ensures result * 2 == (n + 1) * (n + 2); }";
+    EXPECT_EQ(check(sum, "func f(n: int, s: long) -> long { return s + n + 1; }").out, "");
+    auto large = check("spec func f(x: long, y: long) -> long { requires x > 4000000000 && y == x + 1; ensures result == x * y; }",
+                       "func f(x: long, y: long) -> long { return x * y; }");
+    EXPECT_TRUE(contains(large.out, "[overflow.range]: 'x * y' in f does not fit in long when x = ")) << large.out;
 }
 
 TEST_F(Z3ProverTest, ShowsTheCounterexampleWithTheNamesOfVariables) {
@@ -206,6 +247,20 @@ TEST_F(Z3ProverTest, AgreesWithTheBuiltInProver) {
     }
     EXPECT_GT(answers[Verdict::PROVED], 20);
     EXPECT_GT(answers[Verdict::VIOLATED], 20);
+}
+
+TEST(Z3ProverOffTest, WritesProducts) {
+    vector<Atom> atoms(3, Atom{"", kNoLow, kNoHigh});
+    atoms[2].factors = {0, 0, 1};
+    const Facts none;
+    Condition c(atoms, none);
+    c.against.le = {atom(2)};
+    std::set<int> ids;
+    const string limits = " (- 9223372036854775808)))\n(assert (<= ";
+    EXPECT_EQ(to_smt(c, ids), "(declare-const a0 Int)\n(assert (>= a0" + limits + "a0 9223372036854775807))\n"
+                              "(declare-const a1 Int)\n(assert (>= a1" + limits + "a1 9223372036854775807))\n"
+                              "(define-fun a2 () Int (* a0 a0 a1))\n(assert (<= (+ 0 (* 1 a2)) 0))\n");
+    EXPECT_EQ(ids, (std::set<int>{0, 1, 2}));
 }
 
 // ===== Limits =====
