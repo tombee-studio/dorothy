@@ -141,11 +141,10 @@ bool Lexer::tokenize_int(const string &p, int* ppos) {
 
 bool Lexer::tokenize_char(const string &p, int* ppos) {
     if (p[*ppos] != '\'') return false;
-    (*ppos)++;
-    tokens.push_back(Token::make_int(p[*ppos]));
-    (*ppos)++;
-    if (p[*ppos] != '\'') exit(-1);
-    (*ppos)++;
+    if (*ppos + 2 >= (int)p.size() || p[*ppos + 2] != '\'')
+        throw LexerError("a character literal must be one ASCII character between single quotes, as in 'a'");
+    tokens.push_back(Token::make_int(p[*ppos + 1]));
+    *ppos += 3;
     return true;
 }
 
@@ -155,9 +154,13 @@ bool Lexer::tokenize_str(const string &p, int* ppos) {
     string s;
     // A line break in the source is '\n', also in a file with CRLF.
     auto add = [&] { if (p.compare(*ppos, 2, "\r\n") != 0) s += p[*ppos]; };
-    while (p[*ppos] != '\"') {
+    auto check_end = [&] {
+        if (*ppos >= (int)p.size()) throw LexerError("this string literal has no closing '\"'");
+    };
+    for (check_end(); p[*ppos] != '\"'; check_end()) {
         if (p[*ppos] == '\\') {
             (*ppos)++;
+            check_end();
             switch (p[*ppos]) {
                 case 'n':  s += '\n'; break;
                 case 't':  s += '\t'; break;

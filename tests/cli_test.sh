@@ -55,6 +55,9 @@ echo 'spec func first() -> int;' >"$tmp/later/first.spec.dorothy"
 echo 'import "first.spec.dorothy"; func first() -> int { return second() + 1; }' >"$tmp/later/first.dorothy"
 echo 'spec func second() -> int;' >"$tmp/later/main.spec.dorothy"
 echo 'import "first.dorothy"; import "main.spec.dorothy"; func main() -> int { return first(); } func second() -> int { return 4; }' >"$tmp/later/main.dorothy"
+echo 'func main() -> int { let s: string = "abc; return 0; }' >"$tmp/text.dorothy"
+printf '%s' 'func main() -> int { let s: string = "abc\' >"$tmp/backslash.dorothy"
+echo "func main() -> int { let c: char = 'ab'; return 0; }" >"$tmp/character.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -134,6 +137,18 @@ expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/c
 
 # The VM calls a function that is declared later, also in the file that imports the caller
 expect 5 '' '' "$tmp/later/main.dorothy"
+
+# A literal that is not closed
+for file in text backslash; do
+    message="no closing '\"'"
+    expect 1 '' "$file.dorothy:1:38: this string literal has $message" "$tmp/$file.dorothy"
+    expect 1 "$file.dorothy:1:38: error" '1 error' check "$tmp/$file.dorothy"
+    expect 1 '"location":"' '1 error' check --json "$tmp/$file.dorothy"
+    expect 1 "$file.dorothy:1:38\"" '1 error' lint --json "$tmp/$file.dorothy"
+done
+expect 1 '' 'character.dorothy:1:36: a character literal must be' "$tmp/character.dorothy"
+expect 1 'character.dorothy:1:36"' '1 error' check --json "$tmp/character.dorothy"
+expect 1 'character.dorothy:1:36"' '1 error' lint --json "$tmp/character.dorothy"
 
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"
