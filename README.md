@@ -329,6 +329,11 @@ assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `floa
 `long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
 or a real number for an address, is a compile error in the LLVM backend.
 
+An unsigned result of up to 32 bits is never negative: an `unsigned int` function that returns
+`4294967295` gives that number, not `-1`. To compare an error value written as `-1` in C, store the
+result in an `int` first, which keeps the 32 bits. An `unsigned long` result of 64 bits does not fit
+in a `long`, so a value above `9223372036854775807` becomes negative.
+
 Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
 and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
 an infinity or NaN.

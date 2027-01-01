@@ -20,6 +20,7 @@ struct CImportedFunc {
     std::string ret_type;            // LLVM return type: "i32", "i64", "ptr", "void", etc.
     std::vector<std::string> param_types;  // LLVM types for known (non-variadic) params
     bool is_variadic;
+    bool ret_unsigned = false;       // widen the returned integer without a sign
 };
 
 // C functions that the generated code declares itself, so that a program can

@@ -25,9 +25,11 @@ static string trim_str(const string& s) {
     return (a == string::npos) ? "" : s.substr(a, b - a + 1);
 }
 
-// C type name -> LLVM type for one output target: `long` and every typedef of
-// the header, as clang reports them for that target.
-using CTypeMap = std::map<string, string>;
+// The types of a header, as clang reports them for one output target.
+struct CTypeMap {
+    std::map<string, string> llvm;       // `long` and every typedef -> LLVM type
+    std::set<string> unsigned_typedefs;
+};
 
 // Convert a C type string (e.g. "const char *restrict") to an LLVM type.
 static string c_type_to_llvm(string t, const CTypeMap& target_types) {
@@ -47,8 +49,8 @@ static string c_type_to_llvm(string t, const CTypeMap& target_types) {
         if (t.rfind(tag, 0) == 0) return "i32";
     // Widths that depend on the target
     if (t == "long int") t = "long";
-    auto known = target_types.find(t);
-    if (known != target_types.end()) return known->second;
+    auto known = target_types.llvm.find(t);
+    if (known != target_types.llvm.end()) return known->second;
     // Widths that are the same on every supported target
     if (t == "void")   return "void";
     if (t == "_Bool" || t == "bool") return "i1";
@@ -60,6 +62,17 @@ static string c_type_to_llvm(string t, const CTypeMap& target_types) {
     if (t == "float")  return "float";
     if (t == "double" || t == "long double") return "double";
     return "i32";  // int, enums and unknown types
+}
+
+// Whether a C type string is an unsigned integer, also through a typedef.
+static bool is_unsigned_c_type(const string& t, const CTypeMap& target_types) {
+    if (t.find_first_of("*[(") != string::npos) return false;
+    std::istringstream words(t);
+    for (string word, previous; words >> word; previous = word) {
+        bool tag = previous == "struct" || previous == "enum" || previous == "union";
+        if (word == "unsigned" || (!tag && target_types.unsigned_typedefs.count(word))) return true;
+    }
+    return false;
 }
 
 // Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}
@@ -729,13 +742,14 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
             if (func_name == kLongSizeProbe) {
                 size_t bracket = type_str.find('[');
                 if (bracket != string::npos)
-                    target_types["long"] = "i" + to_string(8 * atoi(type_str.c_str() + bracket + 1));
+                    target_types.llvm["long"] = "i" + to_string(8 * atoi(type_str.c_str() + bracket + 1));
             } else if (func_name == kLongDoubleProbe) {
                 size_t bracket = type_str.find('[');
                 if (bracket != string::npos)
-                    target_types["long double"] = long_double_type(atoi(type_str.c_str() + bracket + 1));
+                    target_types.llvm["long double"] = long_double_type(atoi(type_str.c_str() + bracket + 1));
             } else {
-                target_types[func_name] = c_type_to_llvm(type_str, target_types);
+                target_types.llvm[func_name] = c_type_to_llvm(type_str, target_types);
+                if (is_unsigned_c_type(type_str, target_types)) target_types.unsigned_typedefs.insert(func_name);
             }
             continue;
         }
@@ -756,6 +770,7 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         auto parsed_sig = parse_c_func_type(type_str, target_types);
         CImportedFunc info;
         info.ret_type = parsed_sig.first;
+        info.ret_unsigned = is_unsigned_c_type(type_str.substr(0, type_str.find('(')), target_types);
         info.is_variadic = false;
         for (const auto& p : parsed_sig.second) {
             if (p == "...") info.is_variadic = true;
@@ -933,8 +948,8 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
         return r;
     }
     if (ret == "i8" || ret == "i16" || ret == "i32") {
-        string r = ctx.fresh("sext");
-        ctx.out << "  " << r << " = sext " << ret << " " << tmp << " to i64\n";
+        string op = info.ret_unsigned ? "zext" : "sext", r = ctx.fresh(op);
+        ctx.out << "  " << r << " = " << op << " " << ret << " " << tmp << " to i64\n";
         return r;
     }
     if (ret == "ptr") {

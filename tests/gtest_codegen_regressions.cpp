@@ -383,3 +383,32 @@ TEST(CHeaderTargetTest, LongDoubleFollowsTheTarget) {
         EXPECT_NE(ir.find("declare " + expected.second + " @twice(" + expected.second + ")"), string::npos) << expected.first << ir;
     }
 }
+
+// #266: an unsigned result of 32 bits or less is widened without a sign.
+TEST(CHeaderTargetTest, UnsignedResultsAreNotNegative) {
+    TempHeader header(
+        "typedef unsigned char Uint8;\n"
+        "typedef unsigned int uint32;\n"
+        "typedef const uint32 color;\n"
+        "typedef uint32 *address;\n"
+        "unsigned char u8(void);\n"
+        "unsigned short u16(void);\n"
+        "unsigned u32(void);\n"
+        "Uint8 t8(void);\n"
+        "color t32(void);\n"
+        "int s32(unsigned a);\n"
+        "address p32(void);\n"
+        "enum color { RED } e32(void);\n");
+    for (auto target : {kLinux, kWindows, kMacOS})
+        for (auto &call : std::map<string, string>{{"u8()", "zext i8"}, {"u16()", "zext i16"}, {"u32()", "zext i32"},
+                                                   {"t8()", "zext i8"}, {"t32()", "zext i32"}, {"s32(1)", "sext i32"},
+                                                   {"p32()", "ptrtoint ptr"}, {"e32()", "sext i32"}}) {
+            string ir = emit_ir(header.import() + "func main() -> int { var x: long = " + call.first + "; return 0; }\n", target);
+            EXPECT_NE(function_ir(ir, "main").find(call.second), string::npos) << call.first << function_ir(ir, "main");
+        }
+    const string start = "import \"arpa/inet.h\";\nfunc main() -> int { ";
+    EXPECT_EQ(run_native(start + "var x: long = htonl(128); if (x > 0) { return 42; } return 1; }"), 42);
+    EXPECT_EQ(run_native(start + "if (htonl(128) == 2147483648 && htons(128) == 32768) { return 42; } return 1; }"), 42);
+    // An `int` keeps the same 32 bits, as in C.
+    EXPECT_EQ(run_native(start + "var x: int = inet_addr(\"-\"); if (x == -1 && inet_addr(\"-\") == 4294967295) { return 42; } return 1; }"), 42);
+}
