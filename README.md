@@ -222,6 +222,12 @@ opaque handle: writing through a plain `pointer` to a smaller variable changes t
 memory next to it. Dorothy does not check that an address fits the `T` of the pointer
 it is stored in.
 
+The value of a dynamic array, a `string` or an object is not an address for the program:
+`*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
+an array or an object (`operand.type`) and storing an array in a number (`array.type`).
+Use `xs[i]`, `s[i]` or a field, or a pointer to the variable (`&xs`). For a fixed-size
+array, `*xs` is the first element.
+
 Writing a class, string, or array through a `pointer<T>` releases the old value, as
 an assignment to the variable does, so memory from C must be zeroed first. A pointer
 to a struct cannot be dereferenced; point to one of its fields.
@@ -286,6 +292,10 @@ func main() {
     return 0;
 }
 ```
+
+Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
+and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
+an infinity or NaN.
 
 ---
 
@@ -549,6 +559,28 @@ copied into local class references retain normal ARC ownership. As with other cl
 
 Nullable receivers must be proved non-null before use. Missing fields or
 methods, primitive receivers, and incorrect argument counts are compile errors.
+
+---
+
+### Fixed-Size Arrays (`T[n]`)
+
+A local variable can be an array whose length is part of the declaration. Its elements
+are in the stack frame and never move, so `&xs[i]` is allowed.
+
+```dorothy
+var xs: int[3] = {1, 2, 3};
+var ys: int[8] = {1};           // the other 7 elements are 0
+var zs: double[4];              // all elements are 0.0
+var name: char[8] = "abc";      // the characters, and 0 at the end
+```
+
+More initial values than elements is a compile error (`array.initializer`); a string
+counts the 0 at its end. The length is at least 1. An index is an integer
+(`array.index`), and the array as a whole cannot be assigned (`array.assign`).
+
+An index that is out of range, also in `&xs[i]`, ends the program with an
+`IndexOutOfBoundsException` and exit code 1, on the VM and in a native build, also with
+optimization. A pointer to an element does not know the length, so `p[i]` is not checked.
 
 ---
 

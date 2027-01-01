@@ -323,6 +323,9 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
     if (ctx.array_runtime_emitted) return;
     ctx.array_runtime_emitted = true;
 
+    // Clears fixed-size arrays.
+    ctx.out << "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n\n";
+
     emit_null_check_runtime(ctx);
 
     if (!ctx.c_imported_funcs.count("malloc")) {
@@ -357,9 +360,17 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
 
     ctx.out << "@.str.bounds_err = private unnamed_addr constant [38 x i8] c\"IndexOutOfBoundsException: index %ld\\0A\\00\", align 1\n\n";
 
-    ctx.out << "define void @_dorothy_panic_bounds(i64 %idx) {\n"
+    ctx.out << "define void @_dorothy_panic_bounds(i64 %idx) noreturn cold {\n"
             << "entry:\n"
             << "  %p = call i32 (ptr, ...) @printf(ptr @.str.bounds_err, i64 %idx)\n"
+            << "  call void @exit(i32 1)\n"
+            << "  unreachable\n"
+            << "}\n\n";
+
+    ctx.out << "@.str.division_err = private unnamed_addr constant [39 x i8] c\"ArithmeticException: division by zero\\0A\\00\", align 1\n\n";
+    ctx.out << "define void @_dorothy_panic_division() noreturn cold {\n"
+            << "entry:\n"
+            << "  %p = call i32 (ptr, ...) @printf(ptr @.str.division_err)\n"
             << "  call void @exit(i32 1)\n"
             << "  unreachable\n"
             << "}\n\n";
@@ -991,12 +1002,14 @@ static void forget_binding(LLVMGenCtx& ctx, const string& id) {
     ctx.array_var_typeinfo.erase(id);
     ctx.array_elem_types.erase(id);
     ctx.array_data_ptrs.erase(id);
+    ctx.array_lengths.erase(id);
 }
 
 static void clear_array_vars(LLVMGenCtx& ctx) {
     ctx.array_var_typeinfo.clear();
     ctx.array_elem_types.clear();
     ctx.array_data_ptrs.clear();
+    ctx.array_lengths.clear();
 }
 
 // Allocate all leaf allocas for a struct variable (recursive).
@@ -2503,7 +2516,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             ctx.struct_field_ptrs = saved.struct_field_ptrs; ctx.struct_var_types = saved.struct_var_types;
             ctx.struct_subfield_types = saved.struct_subfield_types; ctx.class_var_types = saved.class_var_types;
             ctx.class_var_nullable = saved.class_var_nullable; ctx.array_var_typeinfo = saved.array_var_typeinfo;
-            ctx.array_data_ptrs = saved.array_data_ptrs; ctx.array_elem_types = saved.array_elem_types;
+            ctx.array_data_ptrs = saved.array_data_ptrs; ctx.array_lengths = saved.array_lengths; ctx.array_elem_types = saved.array_elem_types;
             ctx.this_var = saved.this_var; ctx.this_class = saved.this_class; ctx.this_ptr_reg = saved.this_ptr_reg;
             ctx.scopes = saved.scopes;
         };
@@ -2528,7 +2541,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             ctx.vars.clear(); ctx.var_types.clear(); ctx.const_vars.clear();
             ctx.struct_field_ptrs.clear(); ctx.struct_var_types.clear(); ctx.struct_subfield_types.clear();
             ctx.class_var_types.clear(); ctx.class_var_nullable.clear(); ctx.array_var_typeinfo.clear();
-            ctx.array_data_ptrs.clear(); ctx.array_elem_types.clear();
+            ctx.array_data_ptrs.clear(); ctx.array_lengths.clear(); ctx.array_elem_types.clear();
             ctx.this_var = receiver; ctx.this_class.clear(); ctx.this_ptr_reg.clear();
             ctx.struct_field_ptrs[receiver] = saved.struct_field_ptrs[_id];
             ctx.struct_var_types[receiver] = _struct_name;
@@ -2576,7 +2589,19 @@ void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
 
 // ===== DeclArrayVar =====
 
+// Like other variables, the elements without an initial value are 0 or null.
 void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
+    allocate(ctx);
+    clear(ctx);
+}
+
+void DeclArrayVar::clear(LLVMGenCtx& ctx) const {
+    int size = _type == VarType::CHAR ? 1 : _type == VarType::INT || _type == VarType::FLOAT ? 4 : 8;
+    ctx.out << "  call void @llvm.memset.p0.i64(ptr " << ctx.array_data_ptrs.at(_id) << ", i8 0, i64 "
+            << (long long)_num * size << ", i1 false)\n";
+}
+
+void DeclArrayVar::allocate(LLVMGenCtx& ctx) {
     forget_binding(ctx, _id);
     int n = ctx.counter++;
     string tstr = llvm_type_str(_type);
@@ -2591,13 +2616,15 @@ void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
     ctx.vars[_id] = ptr;
     ctx.var_types[_id] = VarType::LONG;  // pointer (address) is i64
     ctx.array_data_ptrs[_id] = data;     // raw alloca ptr for provenance-safe access
+    ctx.array_lengths[_id] = _num;
     ctx.array_elem_types[_id] = _type;   // element type (e.g. i32, i8)
 }
 
 // ===== InitializedDeclArrayVar =====
 
 void InitializedDeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
-    DeclArrayVar::llvm_emit(ctx);
+    allocate(ctx);
+    if ((int)_values.size() < _num) clear(ctx);
 
     // Use the raw alloca pointer directly to preserve LLVM pointer provenance.
     string arr_ptr = ctx.array_data_ptrs[_id];
@@ -2662,6 +2689,7 @@ void Block::llvm_emit(LLVMGenCtx& ctx) {
         restore_entry(ctx.class_var_nullable, saved.class_var_nullable, id);
         restore_entry(ctx.array_var_typeinfo, saved.array_var_typeinfo, id);
         restore_entry(ctx.array_data_ptrs, saved.array_data_ptrs, id);
+        restore_entry(ctx.array_lengths, saved.array_lengths, id);
         restore_entry(ctx.array_elem_types, saved.array_elem_types, id);
         if (saved.const_vars.count(id)) ctx.const_vars.insert(id);
         else ctx.const_vars.erase(id);
@@ -3320,6 +3348,50 @@ string Assign::llvm_rval(LLVMGenCtx& ctx) {
 
 // ===== Binary arithmetic =====
 
+// The value of an integer literal, also of a negative one (`0 - n`).
+static bool integer_literal(const Expression* e, long long& value) {
+    if (auto number = dynamic_cast<const IntExp *>(e)) {
+        value = number->getValue();
+        return true;
+    }
+    auto difference = dynamic_cast<const SubExp *>(e);
+    long long left, right;
+    if (!difference || !integer_literal(difference->getLeft(), left) || !integer_literal(difference->getRight(), right)) return false;
+    value = left - right;
+    return true;
+}
+
+// Ends the program with a call of `panic` if the i1 `bad` is true.
+static void emit_panic_if(LLVMGenCtx& ctx, const string& bad, const string& panic) {
+    string error_label = ctx.freshLabel("check.failed"), ok_label = ctx.freshLabel("check.ok");
+    ctx.out << "  br i1 " << bad << ", label %" << error_label << ", label %" << ok_label << "\n";
+    ctx.startBlock(error_label);
+    ctx.out << "  call void " << panic << "\n  unreachable\n";
+    ctx.startBlock(ok_label);
+}
+
+// LLVM does not define a division by 0, or of the smallest integer by -1. The
+// first ends the program, and the second wraps around as in the VM.
+static string emit_division(LLVMGenCtx& ctx, const string& op, const string& l, const string& r, const Expression* divisor) {
+    long long value;
+    if (integer_literal(divisor, value) && value != 0 && value != -1) {
+        string reg = ctx.fresh();
+        ctx.out << "  " << reg << " = " << op << " i64 " << l << ", " << r << "\n";
+        return reg;
+    }
+    string zero = ctx.fresh("div.zero"), negate = ctx.fresh("div.negate"), safe = ctx.fresh("div.by"),
+           quotient = ctx.fresh("div"), negated = ctx.fresh("div.negated"), reg = ctx.fresh();
+    ctx.out << "  " << zero << " = icmp eq i64 " << r << ", 0\n";
+    emit_panic_if(ctx, zero, "@_dorothy_panic_division()");
+    ctx.out << "  " << negate << " = icmp eq i64 " << r << ", -1\n"
+            << "  " << safe << " = select i1 " << negate << ", i64 1, i64 " << r << "\n"
+            << "  " << quotient << " = " << op << " i64 " << l << ", " << safe << "\n";
+    if (op == "srem") return quotient; // the remainder is 0 for both 1 and -1
+    ctx.out << "  " << negated << " = sub i64 0, " << l << "\n"
+            << "  " << reg << " = select i1 " << negate << ", i64 " << negated << ", i64 " << quotient << "\n";
+    return reg;
+}
+
 static string emitBinOp(LLVMGenCtx& ctx, Expression* left, Expression* right,
                         const string& iop, const string& fop) {
     string l = left->llvm_rval(ctx);
@@ -3334,6 +3406,7 @@ static string emitBinOp(LLVMGenCtx& ctx, Expression* left, Expression* right,
         ctx.out << "  " << reg << " = " << fop << " double " << l << ", " << r << "\n";
         return reg;
     }
+    if (iop == "sdiv" || iop == "srem") return emit_division(ctx, iop, l, r, right);
     string reg = ctx.fresh();
     ctx.out << "  " << reg << " = " << iop << " i64 " << l << ", " << r << "\n";
     return reg;
@@ -3698,6 +3771,16 @@ string Variable::llvm_lval(LLVMGenCtx& ctx) {
 
 // ===== ArrayIndex =====
 
+// Ends the program if `value` is not an index of the fixed array `array`.
+static void emit_bounds_check(LLVMGenCtx& ctx, const string& array, const Expression* index, const string& value) {
+    int length = ctx.array_lengths.at(array);
+    long long literal;
+    if (integer_literal(index, literal) && literal >= 0 && literal < length) return;
+    string bad = ctx.fresh("out.of.bounds");
+    ctx.out << "  " << bad << " = icmp uge i64 " << value << ", " << length << "\n"; // unsigned: also below 0
+    emit_panic_if(ctx, bad, "@_dorothy_panic_bounds(i64 " + value + ")");
+}
+
 VarType ArrayIndex::llvm_declared_type(LLVMGenCtx& ctx) const {
     if (_has_pointee) return _pointee.base_type;
     if (_pointer->llvm_declared_type(ctx) == VarType::POINTER) return VarType::LONG;
@@ -3763,6 +3846,7 @@ string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
         ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
     }
     string idx = _index->llvm_rval(ctx);
+    if (it != ctx.array_data_ptrs.end()) emit_bounds_check(ctx, varname, _index, idx);
     string elem_ptr = ctx.fresh("elem.ptr");
     ctx.out << "  " << elem_ptr << " = getelementptr " << tstr << ", ptr " << arr_ptr
             << ", i64 " << idx << "\n";
@@ -3803,6 +3887,7 @@ string ArrayIndex::llvm_lval(LLVMGenCtx& ctx) {
         ctx.out << "  " << arr_ptr << " = inttoptr i64 " << base << " to ptr\n";
     }
     string idx = _index->llvm_rval(ctx);
+    if (it != ctx.array_data_ptrs.end()) emit_bounds_check(ctx, varname, _index, idx);
     string elem_ptr = ctx.fresh("elem.ptr");
     ctx.out << "  " << elem_ptr << " = getelementptr " << tstr << ", ptr " << arr_ptr
             << ", i64 " << idx << "\n";

@@ -32,13 +32,13 @@ static int pointer_vm(const string &source) {
     codes.insert(codes.begin()+3, Code::makeCode(Code::EXIT, 0, 0));
     CPU cpu; cpu.set(codes); return cpu.exe();
 }
-static int pointer_native(const string &source) {
+static int pointer_native(const string &source, const string &flags = "") {
     auto ir = pointer_ir(source);
     char ll[] = "/tmp/dorothy_pointer_XXXXXX.ll", bin[] = "/tmp/dorothy_pointer_XXXXXX";
     close(mkstemps(ll,3)); close(mkstemp(bin));
     { std::ofstream out(ll); out << ir; }
     string errors = string(bin)+".err";
-    int status = system(("clang -Wno-override-module " + string(ll) + " -o " + bin + " 2>" + errors).c_str());
+    int status = system(("clang -Wno-override-module " + flags + " " + string(ll) + " -o " + bin + " 2>" + errors).c_str());
     if (status) {
         std::ifstream in(errors); std::ostringstream message; message << in.rdbuf();
         remove(ll); remove(bin); remove(errors.c_str());
@@ -392,6 +392,124 @@ TEST(FixedArrayTest, InitialValuesInAFunctionWithParameters) {
 TEST(FixedArrayTest, InitialValuesInALoop) {
     pointer_both("func main() -> int { var sum: int = 0; var i: int = 0; while (i < 3) { var xs: int[2] = {i, i * 10}; "
         "sum = sum + xs[0] + xs[1]; i = i + 1; } return sum + i; }", 36);
+}
+
+// ===== #247: the value of an array, a string or an object is not an address =====
+
+static void expect_error_at_line_3(const string &code, const string &statement) {
+    string message = pointer_error("class Node { var x: int; var xs: int[]; constructor() { this.x = 1; this.xs = [1]; } } func node() -> Node { return Node(); } "
+                                   "func list() -> int[] { return [1]; } func take(n: long) -> int { return 0; }\n"
+                                   "func main() -> int { var xs: int[] = [1, 2, 3]; var s: string = \"abc\"; var a = Node(); var d: double = 1.0; var n: long = 0;\n" +
+                                   statement + "\nreturn 0; }");
+    EXPECT_EQ(message.compare(0, 2, "3:"), 0) << statement << "\n" << message;
+    EXPECT_NE(message.find("error[" + code + "]"), string::npos) << statement << "\n" << message;
+}
+TEST(ManagedValueTest, CannotBeDereferenced) {
+    for (const string use : {"n = *xs;", "*xs = 5;", "return *xs;", "if (*xs) { }", "n = *list();", "n = *[1, 2];", "n = *a.xs;", "*a.xs = 1;",
+                             "var ys: int[][] = [[1]]; n = *ys[0];", "var p: pointer<int[]> = &xs; n = **p;", "var q = &*xs;", "let ys: int[] = [1]; n = *ys;",
+                             "n = *s;", "*s = 1;", "n = *\"abc\";", "n = *(s + \"d\");", "n = *a;", "*a = 1;", "n = *node();", "n = *d;", "n = *1.5;"})
+        expect_error_at_line_3("pointer.dereference", use);
+}
+TEST(ManagedValueTest, CannotBecomeANumber) {
+    for (const string use : {"n = *(xs + 1);", "n = *(1 + xs);", "var m = xs - 8;", "n = xs * 1;", "n = *(a + 16);"}) expect_error_at_line_3("operand.type", use);
+    for (const string use : {"n = xs;", "var m: long = xs;", "take(xs);", "return xs;", "a.x = xs;", "var m: long[1] = {xs};"}) expect_error_at_line_3("array.type", use);
+    for (const string use : {"n = a[0];", "a[0] = 1;", "n = d[0];"}) expect_error_at_line_3("array.receiver", use);
+}
+TEST(ManagedValueTest, AddressesStillWork) {
+    pointer_both("func main() -> int { var xs: int[2] = {4, 5}; *xs = *xs + 2; return *xs * 10 + xs[1]; }", 65);
+    for (const string body : {"var xs: int[] = [1, 2]; var p: pointer<int[]> = &xs; (*p)[1] = 6; var ys: int[] = *p; if (ys[1] != 6) { return 1; } *p = [42]; return xs[0];",
+                              "var s: string = \"abc\"; var p: pointer<string> = &s; *p = *p + \"d\"; if (s[3] != 100) { return 1; } return 42;",
+                              "var n: long = 42; var p: long = &n; return *p;"})
+        EXPECT_EQ(pointer_native("func main() -> int { " + body + " }"), 42) << body;
+}
+
+// ===== #245: indices of fixed arrays and divisors are checked at run time =====
+
+// Runs the body of `main` on the VM and natively, with and without optimization.
+static void each_backend(const string &body, int code, const string &output) {
+    const string source = "func main() -> int { var xs: int[3] = {5, 6, 7}; var i: int = 0; var n: int = 0; " + body + " return 42; }";
+    for (const string backend : {"VM", "-O0", "-O2"}) {
+        SCOPED_TRACE(backend + ": " + body);
+        testing::internal::CaptureStdout(); // also of the processes that it starts
+        int result = -1;
+        try { result = backend == "VM" ? pointer_vm(source) : pointer_native(source, backend); } catch (const std::exception &e) { ADD_FAILURE() << e.what(); }
+        EXPECT_EQ(testing::internal::GetCapturedStdout(), output);
+        EXPECT_EQ(result, code);
+    }
+}
+static void stops_at_index(const string &body, const string &index) { each_backend(body, 1, "IndexOutOfBoundsException: index " + index + "\n"); }
+static void stops_at_zero(const string &body) { each_backend(body, 1, "ArithmeticException: division by zero\n"); }
+
+TEST(RuntimeCheckTest, IndicesOfFixedArrays) {
+    stops_at_index("i = 3; n = xs[i];", "3");
+    stops_at_index("i = -1; n = xs[i];", "-1");
+    stops_at_index("for (i = 0; i < 9; i = i + 1) { xs[i] = 1; }", "3");
+    stops_at_index("i = -2; xs[i] = 1;", "-2");
+    stops_at_index("xs[3] = 1;", "3");
+    stops_at_index("n = xs[0 - 1];", "-1");
+    stops_at_index("i = 3; var p = &xs[i];", "3");
+    stops_at_index("n = xs[xs[0]];", "5");
+    stops_at_index("var ys: char[2]; ys[xs[1]] = 1;", "6");
+    stops_at_index("var ys: double[2]; if (ys[i + 2] == 0.0) { return 2; }", "2");
+    each_backend("for (i = 0; i < 3; i = i + 1) { xs[i] = xs[2 - i]; } if (xs[0] + xs[2] != 14) { return 1; }", 42, "");
+    each_backend("i = 3; if (i < 3 && xs[i]) { return 1; }", 42, "");
+    each_backend("var p = &xs[1]; if (p[i] != 6) { return 1; }", 42, ""); // the length is not known here
+}
+TEST(RuntimeCheckTest, TheLengthIsThatOfTheVariableInScope) {
+    for (const string flags : {"-O0", "-O2"})
+        EXPECT_EQ(pointer_native("func get(xs: int[], i: int) -> int { return xs[i]; } func main() -> int { var i: int = 4; var xs: int[5] = {1, 2, 3, 4, 42}; "
+                                 "if (1) { var xs: int[6]; xs[i + 1] = 3; } if (1) { var xs: int[] = [1, 2, 3, 4, 5, 6, 7]; if (xs[6] != 7) { return 2; } } "
+                                 "if (get([0, 0, 0, 0, 0, 0, 3], 6) != 3) { return 3; } if (xs[i] != 42) { return 4; } return xs[i + 1]; }", flags), 1);
+    pointer_both("struct P { var v: int; constructor(xs: pointer<int>) { this.v = 0; if (xs != null) { this.v = xs[2]; } } } "
+                 "func main() -> int { var ys: int[3] = {1, 2, 42}; var xs: int[1]; var p = P(&ys[0]); return p.v + xs[0]; }", 42);
+}
+TEST(RuntimeCheckTest, Divisors) {
+    stops_at_zero("i = 5 / n;");
+    stops_at_zero("i = 5 % n;");
+    stops_at_zero("i = 5 / 0;");
+    stops_at_zero("i = 5 % (xs[0] - 5);");
+    stops_at_zero("if (5 / n) { return 2; }");
+    each_backend("if (n != 0 && 5 / n) { return 1; }", 42, "");
+    each_backend("n = -4; if (9 / n != -2 || 9 % n != 1 || -9 / 4 != -2 || -9 % 4 != -1) { return 1; }", 42, "");
+    each_backend("n = -1; if (7 / n != -7 || 7 % n != 0 || 7 / -1 != -7 || 7 % -1 != 0) { return 1; }", 42, "");
+    // The smallest `int` and `long` by -1.
+    each_backend("var x: int = 1; for (i = 0; i < 31; i = i + 1) { x = x * 2; } n = -1; i = x / n; if (i != x || x % n != 0) { return 1; }", 42, "");
+    EXPECT_EQ(pointer_native("func main() -> int { var x: long = 1; var i: int = 0; for (i = 0; i < 63; i = i + 1) { x = x * 2; } var n: int = -1; "
+                             "if (x / n != x || x % n != 0) { return 1; } return 42; }", "-O2"), 42);
+    // A real number is not checked.
+    each_backend("var d: double = 1.0; if (d / n < 100.0) { return 1; }", 42, "");
+}
+TEST(RuntimeCheckTest, WhatIsKnownBeforeIsAnError) {
+    for (const string array : {"var ys: int[2] = {1, 2};", "var ys: int[] = [1, 2];"})
+        for (const string use : {"n = ys[1.0];", "ys[d] = 1;", "n = ys[\"a\"];", "n = ys[xs];"})
+            expect_error_at_line_3("array.index", array + " " + use);
+    for (const string use : {"ys = zs;", "ys = 5;", "ys = &n;"})
+        expect_error_at_line_3("array.assign", "var ys: int[2] = {1, 2}; var zs: int[2]; " + use);
+}
+
+// #253: elements without an initial value are 0, and there cannot be too many values.
+TEST(FixedArrayTest, MissingInitialValuesAreZero) {
+    // `dirty` leaves other values on the stack.
+    pointer_each_type("func dirty() -> int { var xs: @T[9] = {@9, @9, @9, @9, @9, @9, @9, @9, @9}; return xs[3]; } "
+        "func main() -> int { dirty(); var xs: @T[5] = {@1, @2}; if (xs[0] != @1 || xs[1] != @2) { return 1; } "
+        "if (xs[2] != @0 || xs[3] != @0 || xs[4] != @0) { return 2; } var ys: @T[2] = {}; if (ys[0] != @0 || ys[1] != @0) { return 3; } "
+        "var zs: @T[2]; if (zs[0] != @0 || zs[1] != @0) { return 4; } return 42; }");
+    // Each time the declaration runs.
+    pointer_both("func main() -> int { var sum: int = 0; var i: int = 0; while (i < 3) { var xs: int[3] = {i}; var ys: int[1]; "
+        "xs[2] = xs[2] + 1; ys[0] = ys[0] + 1; sum = sum * 10 + xs[2] + ys[0]; i = i + 1; } return sum; }", 222);
+    pointer_both("func main() -> int { var xs: char[6] = \"abc\"; if (xs[2] != 99) { return 1; } return xs[3] + xs[4] + xs[5]; }", 0);
+}
+TEST(FixedArrayTest, TooManyInitialValuesAreAnError) {
+    for (const string &declaration : vector<string>{"var xs: int[2] = {1, 2, 3};", "let xs: int[2] = {1, 2, 3};", "var xs: char[2] = \"ab\";",
+                                                    "if (1) { var xs: double[2] = {1.0, 2.0, 3.0}; }"}) {
+        string message = pointer_error("func main() -> int {\n" + declaration + " return 0; }");
+        EXPECT_NE(message.find("error[array.initializer]: array 'xs' has 2 elements, but 3 initial values"), string::npos) << declaration << "\n" << message;
+        EXPECT_EQ(message.find("2:"), 0) << message;
+    }
+    pointer_both("func main() -> int { var xs: char[3] = \"ab\"; return xs[1]; }", 98);
+    EXPECT_NE(pointer_error("func main() -> int { var xs: int[0]; return 0; }").find("error[array.length]"), string::npos);
+    // More than the stack of the VM holds.
+    EXPECT_THROW(pointer_vm("func main() -> int { var xs: char[300000]; return xs[0]; }"), CantAccessToBadFieldException);
 }
 
 // #238: the VM also computes with the type of the elements.

@@ -48,6 +48,7 @@ class CPU {
  private:
     void run(Code);
     void contract(Code);
+    void stop(const std::string &message);
     int allocate(int size);
 };
 
