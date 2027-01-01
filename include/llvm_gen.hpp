@@ -26,6 +26,10 @@ struct CImportedFunc {
 // call them without importing their header.
 bool is_runtime_c_function(const std::string &name);
 
+// Whether a C function that the header declares returns a real number. Reads the
+// header with clang, once; false when clang or the header is missing.
+bool c_function_returns_real(const std::string &header_path, const std::string &name);
+
 struct LLVMGenCtx {
     std::ostream& out;
     // Output target, whose ABI C headers are read for. Empty: the default

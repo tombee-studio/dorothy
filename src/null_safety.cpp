@@ -1,4 +1,5 @@
 #include "../include/contract.hpp"
+#include "../include/llvm_gen.hpp"
 #include "../include/typechecker.hpp"
 #include <set>
 
@@ -42,6 +43,7 @@ struct Value {
     TypeInfo type;
     bool nonnull = true;
     bool null_literal = false;
+    std::set<string> c_calls; // C functions that make the number real if their result is (see settle)
 };
 struct Binding {
     TypeInfo type; // of an element when the variable is a fixed-size array
@@ -59,6 +61,7 @@ struct Flow {
 
 class NullChecker {
     map<string, Function *> functions;
+    vector<string> c_headers;
     map<DeclVar *, TypeInfo> inferred;
     string context, owner;
     string location; // of the statement or method being checked
@@ -327,8 +330,17 @@ class NullChecker {
         if (v.type.base_type == VarType::CLASS || is_float(v.type.base_type))
             type_error("array.receiver", description(v.type) + " has no elements to use with '[ ]'");
     }
+    // The type of a C result is read from the headers only where it matters,
+    // because that runs clang.
+    void settle(Value &v) const {
+        for (auto &name : v.c_calls)
+            for (auto &header : c_headers)
+                if (c_function_returns_real(header, name)) v.type = type(VarType::DOUBLE);
+        v.c_calls.clear();
+    }
     void index(const Expression *e, Flow &f) {
         auto v = expr(e, f);
+        settle(v);
         not_struct(e, v, "an index");
         if (managed(v.type) || is_float(v.type.base_type))
             type_error("array.index", description(v.type) + " cannot be used as an index; it must be an integer");
@@ -502,6 +514,10 @@ class NullChecker {
                 }
                 if (value.nonnull && !value.null_literal && !path(m).empty()) f.fields.insert(path(m));
             }
+            if (is_number(target.base_type)) { // the value of the left side
+                value.type = target;
+                value.c_calls.clear();
+            }
             return value;
         }
         if (auto c = dynamic_cast<const ClassInit *>(e)) {
@@ -546,7 +562,7 @@ class NullChecker {
             invalidate(f);
             if (expected && expected->base_type == VarType::POINTER)
                 return {type(VarType::POINTER), false}; // foreign return may be a null address
-            return {type(VarType::LONG)};
+            return {type(VarType::LONG), true, false, {c->getId()}};
         }
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);
@@ -606,6 +622,7 @@ class NullChecker {
                 bool real = false;
                 for (auto item : a->getElements()) {
                     auto v = expr(item, f);
+                    settle(v);
                     real = real || is_float_type(v.type.base_type);
                     if (t.generic_args.empty()) t.generic_args.push_back(v.type);
                     if (v.type.base_type == VarType::STRUCT || t.generic_args[0].base_type == VarType::STRUCT)
@@ -669,9 +686,15 @@ class NullChecker {
         }
         if (dynamic_cast<const StringExp *>(e) || (dynamic_cast<const AddExp *>(e) &&
             (left.type.base_type == VarType::STRING || right.type.base_type == VarType::STRING))) return {type(VarType::STRING)};
-        if (arithmetic(e) && (left.type.base_type == VarType::POINTER || right.type.base_type == VarType::POINTER))
+        if (arithmetic(e) && (left.type.base_type == VarType::POINTER || right.type.base_type == VarType::POINTER)) {
+            settle(left); settle(right);
             return pointer_arithmetic(e, left, right);
+        }
         if (dynamic_cast<const FloatExp *>(e) || (real && arithmetic(e))) return {type(VarType::DOUBLE)};
+        if (arithmetic(e)) {
+            left.c_calls.insert(right.c_calls.begin(), right.c_calls.end());
+            return {type(VarType::LONG), true, false, left.c_calls};
+        }
         return {type(VarType::LONG)};
     }
     static bool is_float(VarType t) { return t == VarType::FLOAT || t == VarType::DOUBLE; }
@@ -680,7 +703,9 @@ class NullChecker {
             for (auto child : e->children()) if (floating(child, f)) return true;
             return false;
         }
-        return is_float(expr(e, f).type.base_type);
+        auto value = expr(e, f);
+        settle(value);
+        return is_float(value.type.base_type);
     }
     // The variables and fields in a clause that can be read safely before it
     // is evaluated.
@@ -872,6 +897,7 @@ class NullChecker {
             if (auto init = dynamic_cast<InitializedDeclVar *>(decl)) {
                 auto v = expr(init->getInit(), f, t.base_type == VarType::INFERRED ? nullptr : &t);
                 if (t.base_type == VarType::INFERRED) {
+                    settle(v);
                     if (v.null_literal && v.type.base_type != VarType::POINTER)
                         error("cannot infer a type from null; declare an explicit nullable type");
                     t = v.type;
@@ -955,7 +981,10 @@ public:
     // `name$body` is what the user wrote as `name`.
     static string source_name(const string &name) { return name.substr(0, name.find('$')); }
     void check(const vector<Function *> &program) {
-        for (auto f : program) functions[f->getName()] = f;
+        for (auto f : program) {
+            functions[f->getName()] = f;
+            if (auto header = dynamic_cast<ImportCHeader *>(f)) c_headers.push_back(header->getHeaderPath());
+        }
         for (auto &entry : g_class_defs) {
             const auto &c = entry.second;
             owner = c.name; context = owner + ".constructor"; location = c.location;

@@ -861,3 +861,47 @@ TEST(PointerArithmeticTest, OtherOperationsAreErrors) {
         EXPECT_NE(message.find("error[pointer.arithmetic]"), string::npos) << use << "\n" << message;
     }
 }
+
+// #261: numbers are converted to the types that a C header declares, and back.
+static void expect_c(const string &statements, int expected = 42) {
+    EXPECT_EQ(pointer_native("import \"math.h\"; import \"stdlib.h\"; func main() -> int { " + statements + " }"), expected) << statements;
+}
+TEST(CNumberTest, Arguments) {
+    expect_c("return sqrt(1764);");
+    expect_c("return abs(-42.5);");
+    expect_c("var n: int = 1764; var c: char = 2; if (pow(c, 3) != 8.0) { return 1; } return sqrt(n);");
+    expect_c("if (sqrtf(16) != 4.0 || sqrtf(6.25) != 2.5) { return 1; } if (labs(-7.9) != 7) { return 2; } "
+             "if (ldexp(3, 2.9) != 12.0) { return 3; } if (ldexp(1.5, 1) != 3.0) { return 4; } return 42;");
+    // `long double` has a size of its own on most targets.
+    expect_c("var x: double = sqrtl(2); if (x < 1.414 || x > 1.415) { return 1; } if (fabsl(-2.5) != 2.5) { return 2; } return 42;");
+}
+TEST(CNumberTest, RealResults) {
+    expect_c("var x: double = sqrt(2.0); if (x < 1.414 || x > 1.415) { return 1; } var n: int = sqrt(6.25); if (n != 2) { return 2; } return 42;");
+    expect_c("var x = sqrt(6.25); var p = &x; if (*p != 2.5) { return 1; } *p = 0.5; if (x != 0.5) { return 2; } "
+             "var y = 1 + sqrtf(6.25) * 2; var q = &y; if (*q != 6.0) { return 3; } y = y / 4; if (y != 1.5) { return 4; } return 42;");
+    expect_c("if (!sqrt(0.25)) { return 1; } if (sqrt(0.25)) { } else { return 2; } if (sqrt(0.0)) { return 3; } "
+             "var i: int = 0; while (sqrt(0.25) && i < 3) { i = i + 1; } return 39 + i;");
+    expect_c("var xs = [sqrt(6.25), 1]; if (xs[0] != 2.5 || xs[1] != 1.0) { return 1; } var ys: Array<double> = [sqrt(6.25)]; ys.push(sqrt(2.25)); "
+             "if (ys[0] != 2.5 || ys[1] != 1.5) { return 2; } var zs: float[2] = {sqrt(6.25)}; zs[1] = sqrt(2.25); "
+             "if (zs[0] != 2.5 || zs[1] != 1.5) { return 3; } return 42;");
+    expect_c("var n: int = 0; var y = (n = sqrt(6.25)); var p = &y; if (*p != 2) { return 1; } return 42;");
+    EXPECT_EQ(pointer_native("import \"math.h\"; class P { var x: double; constructor(x: double) { this.x = x; } } struct S { var y: float; } "
+        "func root(x: double) -> double { return sqrt(x); } func main() -> int { var p = P(sqrt(6.25)); var s = S(y=sqrt(2.25)); "
+        "if (p.x != 2.5 || s.y != 1.5) { return 1; } var r = root(sqrt(39.0625)); if (r != 2.5) { return 2; } return 42; }"), 42);
+}
+TEST(CNumberTest, WhatIsNotANumber) {
+    const string start = "import \"math.h\"; import \"stdlib.h\";\nfunc main() -> int { var xs: int[3] = {1, 2, 42};\n";
+    for (auto &use : vector<vector<string>>{
+             {"return xs[sqrt(4.0)];", "error[array.index]"}, {"return *(&xs[0] + sqrt(1.0));", "error[pointer.arithmetic]"},
+             {"free(1.5);", "argument 1 of the C function 'free' is an address"}, {"return sqrt();", "takes 1 argument, not 0"},
+             {"return sqrt(1.0, 2.0);", "takes 1 argument, not 2"}}) {
+        string message = pointer_error(start + use[0] + " return 0; }");
+        EXPECT_EQ(message.compare(0, 2, "3:"), 0) << use[0] << "\n" << message;
+        EXPECT_NE(message.find(use[1]), string::npos) << use[0] << "\n" << message;
+    }
+}
+// An element of a fixed-size array is passed, not the whole array.
+TEST(CNumberTest, AddressesInAnArgument) {
+    expect_c("var xs: long[2]; xs[1] = calloc(1, 8); var p: pointer<long> = realloc(xs[1], 16); if (p == null) { return 1; } "
+             "if (*p != 0) { return 2; } xs[1] = 0; free(xs[1]); free(p); return 42;");
+}

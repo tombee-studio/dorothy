@@ -373,3 +373,13 @@ TEST(CHeaderTargetTest, NarrowTypesAreConverted) {
     EXPECT_NE(ir.find("icmp ne i64 2, 0"), string::npos) << ir;
     EXPECT_NE(ir.find("zext i1"), string::npos) << ir;
 }
+
+// The size of a `long double` depends on the target as well.
+TEST(CHeaderTargetTest, LongDoubleFollowsTheTarget) {
+    TempHeader header("long double twice(long double a);\n");
+    string source = header.import() + "func main() -> int { var x: double = twice(1.5); return x; }\n";
+    for (auto &expected : std::map<const char *, string>{{kLinux, "x86_fp80"}, {kWindows, "x86_fp80"}, {kMacOS, "double"}, {"aarch64-linux-gnu", "fp128"}}) {
+        string ir = emit_ir(source, expected.first);
+        EXPECT_NE(ir.find("declare " + expected.second + " @twice(" + expected.second + ")"), string::npos) << expected.first << ir;
+    }
+}
