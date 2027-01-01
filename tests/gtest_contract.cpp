@@ -154,7 +154,85 @@ TEST(ContractTest, Loops) {
     const string spec = "spec func sum(n: int) -> int { requires n >= 0; ensures result == n; }";
     proved(spec, "func sum(n: int) -> int { var i: int = 0; while (i < n) { i = i + 1; } return i; }");
     proved(spec, "func sum(n: int) -> int { var i: int = 0; var t: int = 0; for (i = 0; i < n; i = i + 1) { t = t + 1; } return t; }");
-    left_to_run_time(spec, "func sum(n: int) -> int { var i: int = 0; while (i < n) { i = i + 2; } return i; }", "a loop changes 'i'");
+    left_to_run_time(spec, "func sum(n: int) -> int { var i: int = 0; while (i < n) { i = i + 2; } return i; }",
+                     "main.dorothy:2:43 changes 'i'");
+}
+
+const string kTwice = "spec func f(n: int) -> int { requires n >= 0; ensures result == 2 * n; }";
+string counting(const string &body, const string &end = "return s;") {
+    return "func f(n: int) -> int { var s: int = 0; var i: int = 0;\nwhile (i < n) { " + body + " }\n" + end + " }";
+}
+
+TEST(ContractTest, LoopRelations) {
+    proved(kTwice, counting("i = i + 1; s = s + 2;"));
+    proved(kTwice, counting("s = s + 2; i = i + 1;"));
+    proved(kTwice, counting("i = i + 1; if (i > 3) { s = s + 2; } else { s = 2 * i; }"));
+    proved(kTwice, counting("i = i + 1; s = i; s = s + i;"));
+    // From other first values, downwards, and with a relation without a unit factor.
+    proved("spec func f(n: int, c: int) -> int { requires n >= 0; ensures result == 3 * n + c; }",
+           "func f(n: int, c: int) -> int { var s: int = c; var i: int = n; while (i > 0) { i = i - 1; s = s + 3; } return s; }");
+    proved("spec func f(n: int) -> int { ensures result == 0; }",
+           "func f(n: int) -> int { var x: int = 0; var y: int = 0; while (y < n) { x = x + 3; y = y + 2; } return 2 * x - 3 * y; }");
+    // One loop after another.
+    proved(kTwice, counting("i = i + 1; s = s + 1;", "while (i > 0) { i = i - 1; s = s + 1; } return s;"));
+    // Also for what a loop calls.
+    proved("spec func g(k: int) -> int { requires k == 1; } spec func f(n: int) -> int { }",
+           "func g(k: int) -> int { return k; }\n" + counting("g(s - 2 * i + 1); i = i + 1; s = s + 2;"));
+}
+
+TEST(ContractTest, LoopsThatBreakAContract) {
+    found(kTwice, counting("i = i + 1; s = s + 3;"), "error[contract.ensures]: 'result == 2 * n' in f does not hold when result = 3, n = 1");
+    found(kTwice, counting("i = i + 1; s = s + 2;", "return s + 1;"), "error[contract.ensures]");
+    found("spec func f(n: int) -> int { requires n >= 0; ensures result == 6 * n + 1; }",
+          counting("var j: int = 0; while (j < 3) { j = j + 1; s = s + 2; } i = i + 1;"), "error[contract.ensures]");
+}
+
+// A relation that only holds before the loop, or in some of the iterations, must not be used.
+TEST(ContractTest, LoopsWithoutARelation) {
+    const string loop = "main.dorothy:3:1 changes 's'";
+    left_to_run_time(kTwice, counting("i = i + 1; s = s + i;"), loop);
+    left_to_run_time(kTwice, counting("i = i + 1; if (i > 3) { s = s + 3; } else { s = s + 2; }"), loop);
+    left_to_run_time(kTwice, counting("i = i + 1; s = 2 * s + 2;"), loop);
+    // The last loop is the one that is not understood.
+    left_to_run_time(kTwice, counting("i = i + 1;", "while (i > 0) { s = s + i; i = i - 1; } return s;"), "main.dorothy:4:1 changes 's'");
+    // Something else may change the variable.
+    left_to_run_time(kTwice, "func f(n: int) -> int { var s: int = 0; var i: int = 0; let p: pointer = &s;\n"
+                             "while (i < n) { i = i + 1; s = s + 2; *p = 7; } return s; }", "main.dorothy:3:1 changes 's'");
+}
+
+TEST(ContractTest, LoopsWithReturn) {
+    proved(kTwice, counting("if (i == 5) return s + 2 * (n - 5); i = i + 1; s = s + 2;"));
+    proved(kTwice, "func f(n: int) -> int { var s: int = 0; var i: int = 0; while (1 == 1) { if (i == n) return s; i = i + 1; s = s + 2; } return 0; }");
+    left_to_run_time(kTwice, counting("if (i == 5) return s; i = i + 1; s = s + 2;"), "main.dorothy:3:1 changes");
+    // The loop never ends with i = 10, and `i` is never 3, so these are no counterexamples.
+    left_to_run_time("spec func f() -> int { ensures result == 0; }",
+                     "func f() -> int { var i: int = 0; while (i < 10) { if (i == 5) return 0; i = i + 1; } return i; }", "changes 'i'");
+    left_to_run_time("spec func f() -> int { ensures result > 0; }",
+                     "func f() -> int { var i: int = 0; while (i < 10) { if (i == 3) return i - 3; i = i + 2; } return 1; }", "changes 'i'");
+}
+
+TEST(ContractTest, NestedLoops) {
+    const string spec = "spec func f(n: int) -> int { requires n >= 0; ensures result == 6 * n; }";
+    proved(spec, counting("var j: int = 0; while (j < 3) { j = j + 1; s = s + 2; } i = i + 1;"));
+    proved(spec, "func f(n: int) -> int { var s: int = 0; var i: int = 0; var j: int = 0;\n"
+                 "for (i = 0; i < n; i = i + 1) { for (j = 0; j < 3; j = j + 1) { s = s + 2; } } return s; }");
+    // The number of inner iterations is not constant.
+    left_to_run_time(spec, counting("var j: int = 0; while (j < n) { j = j + 1; s = s + 2; } i = i + 1;"), "main.dorothy:3:1 changes 's'");
+    // The inner `s` is another variable.
+    found(kTwice, counting("i = i + 1; var s: int = 5; s = s + 2;"), "error[contract.ensures]");
+}
+
+// The relation is proved for numbers without a limit, and what does not need it has no check.
+TEST(ContractTest, LoopRelationsKeepTheCheckForOverflow) {
+    auto active = [](const string &spec, const string &code) {
+        Project project(spec, code);
+        SnippetParser parser;
+        parser.parse_file(project.main());
+        EXPECT_TRUE(parser.getWarnings().empty());
+        return g_contracts.active;
+    };
+    EXPECT_TRUE(active(kTwice, counting("i = i + 1; s = s + 2;")));
+    EXPECT_FALSE(active("spec func f(n: int) -> int { requires n >= 0; ensures result == n; }", counting("i = i + 1; s = s + 2;", "return i;") + "func main() { return f(3); }"));
 }
 
 TEST(ContractTest, Traits) {
@@ -256,13 +334,13 @@ TEST(ContractTest, LoopsForgetOnlyWhatTheyChange) {
     proved(node + "spec class Node { var next: Node?; } spec class List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
     const string count = "impl List { func add(e: Node) { var i: int = 0;\n"
                          "while (i < 3) { this.size = this.size * i; i = i + 1; } } }";
-    left_to_run_time(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.size != 7; } }", count, "a loop may change a value");
+    left_to_run_time(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.size != 7; } }", count, "main.dorothy:3:1 may change a value");
     found(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.ok == 0; } }", count, "error[contract.ensures]");
     // Also through a call inside the loop.
     left_to_run_time(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.ok == 1; } }",
                      "impl List { func reset() { this.ok = 0; }\n"
                      "func add(e: Node) { this.ok = 1; var i: int = 0; while (i < this.size) { this.reset(); i = i + 1; } } }",
-                     "a loop may change a value");
+                     "main.dorothy:3:50 may change a value");
 }
 
 TEST(ContractTest, UsingAnObjectIsNotMakingOne) {
@@ -330,7 +408,10 @@ TEST(ContractTest, Bytecode) {
                         "func fact(n: int) -> int { if (n == 0) return 1; return fact(n - 1) * n; }";
     EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
     EXPECT_EQ(run(spec, code + "func main() { let s: S = S(3); s.add(4); return s.n + fact(4); }"), 31);
-    EXPECT_EQ(run_bytecode(spec, code + "func main() { var i: int = 0; while (i < 1) { i = i + 1; } let s: S = S(3); s.add(i); return 9; }"), 1);
+    EXPECT_EQ(run_bytecode(spec, code + "func main() { let s: S = S(3); s.add(fact(1)); return 9; }"), 1);
+    // What a loop leaves behind is known here, so the call is an error.
+    found(spec, code + "func main() { var i: int = 0; while (i < 1) { i = i + 1; } let s: S = S(3); s.add(i); return 9; }",
+          "error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1");
 }
 
 // ===== dorothy check =====

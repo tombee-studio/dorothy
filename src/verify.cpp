@@ -150,9 +150,80 @@ Answer solve(vector<Lin> rows, const vector<Lin> &different, Model &model, int d
     return POSSIBLE;
 }
 
+// ===== Linear relations =====
+
+// `of`, over the numbers of some variables, always equals `is`, over atoms.
+struct Relation { Lin of, is; };
+
+// The expressions that `rows` (each <= 0) force to be 0.
+vector<Lin> equalities(const vector<Lin> &rows) {
+    std::set<Lin> known(rows.begin(), rows.end());
+    vector<Lin> out;
+    for (auto &l : known) {
+        Lin opposite = scaled(l, -1);
+        if (!l.is_constant() && l < opposite && known.count(opposite)) out.push_back(l);
+    }
+    return out;
+}
+
+// Gaussian elimination without fractions. Every row is an expression together
+// with the relation that it came from.
+class Elimination {
+    struct Row { int pivot; Lin l; Relation from; };
+    vector<Row> rows;
+
+    static long long factor(const Lin &l, int pivot) { // -1 stands for the constant
+        if (pivot < 0) return l.constant;
+        auto it = l.terms.find(pivot);
+        return it == l.terms.end() ? 0 : it->second;
+    }
+    static void shorten(vector<Lin *> parts) {
+        long long divisor = 0;
+        for (auto part : parts) {
+            divisor = std::gcd(divisor, part->constant);
+            for (auto &term : part->terms) divisor = std::gcd(divisor, term.second);
+        }
+        if (divisor < 2) return;
+        for (auto part : parts) {
+            part->constant /= divisor;
+            for (auto &term : part->terms) term.second /= divisor;
+        }
+    }
+
+public:
+    // Rewrites `l` without the pivots, and multiplies `from` in the same way.
+    void reduce(Lin &l, Relation &from) const {
+        for (auto &row : rows) {
+            long long mine = factor(l, row.pivot), pivot = factor(row.l, row.pivot);
+            if (!mine) continue;
+            l = combine(scaled(l, pivot), row.l, -mine);
+            from.of = combine(scaled(from.of, pivot), row.from.of, -mine);
+            from.is = combine(scaled(from.is, pivot), row.from.is, -mine);
+            shorten({&l, &from.of, &from.is});
+        }
+    }
+    // Returns false if `l` is a combination of the rows. `from` is then the
+    // same combination of the relations.
+    bool insert(Lin l, Relation &from) {
+        reduce(l, from);
+        if (l.is_constant() && !l.constant) {
+            shorten({&from.of, &from.is});
+            return false;
+        }
+        rows.push_back({l.terms.empty() ? -1 : l.terms.begin()->first, l, from});
+        return true;
+    }
+    explicit Elimination(const vector<Lin> &zeros) {
+        Relation none;
+        for (auto &l : zeros) insert(l, none);
+    }
+};
+
 // ===== States =====
 
 const size_t kMostWork = 60000; // for one method; well under a second
+const size_t kMostInference = 30000; // the same, for relations between variables
+const size_t kMostRelated = 12; // variables of one loop
 const long long kNewObject = 1LL << 40; // ids of objects made by the code
 const long long kLiteral = 1LL << 50;   // ids of the contents of strings
 const long long kNoLow = LLONG_MIN / 4, kNoHigh = LLONG_MAX / 4; // an atom without a limit
@@ -182,6 +253,9 @@ struct State {
     string vague;        // why the path is not known exactly, or ""
     bool overflow = false; // an integer may have wrapped around
     bool returned = false;
+    bool uncertain = false; // in an iteration that may never happen, or behind one
+    bool settled = false;   // settle() has replaced a variable
+    string doubt;           // why this path may never be taken, or ""
     Value result;
 };
 typedef vector<State> States;
@@ -194,7 +268,7 @@ bool is_reference(VarType t) {
 string source_name(const string &name) { return name.substr(0, name.find('$')); }
 
 class Verifier {
-    struct Atom { string tag; long long low, high; };
+    struct Atom { string tag; long long low, high; bool loop = false; }; // loop: a number that a loop changes
     struct Written { std::set<pair<string, string>> fields; bool arrays = false; };
 
     const VerifyInput &in;
@@ -206,14 +280,21 @@ class Verifier {
     map<string, pair<const Statement *, vector<DeclVar *>>> bodies;
     map<string, vector<const CodeFact *>> facts;
     map<string, Written> written_by;
-    size_t work = 0;
+    size_t work = 0, most_work = kMostWork;
+    size_t inference = 0; // the work spent on relations
+    bool thorough = false; // whether to look for relations between loop variables
+    bool strict = false;   // a number that may wrap around is not known
+    bool relating = false, simple = false; // what loop_invariants() looks for in inner loops
+    bool loops = false;    // the unit has a loop
     std::set<string> following; // the methods being followed
     map<string, std::set<string>> mentions; // what assigned() finds in a unit
     std::set<string> weak; // methods called on `this` while its invariants may not hold
-    vector<Diagnostic> errors, warnings;
-    std::set<string> reported;
-    std::set<const ContractSt *> kept;
-    std::set<string> kept_requires, kept_invariants; // by clause location, and by type
+    struct Outcome {
+        vector<Diagnostic> errors, warnings;
+        std::set<string> reported;
+        std::set<const ContractSt *> kept;
+        std::set<string> kept_requires, kept_invariants; // by clause location, and by type
+    } found;
 
     string unit, unit_type, location;
     int quiet = 0, depth = 0;
@@ -320,6 +401,13 @@ class Verifier {
     }
     bool assume_eq(State &s, const Lin &l) const {
         if (l.is_constant()) return l.constant == 0;
+        // An iteration may skip the number that it is compared with, so the
+        // variable must stay something that is not known.
+        for (auto &term : l.terms)
+            if (s.uncertain && atoms[term.first].loop) {
+                s.le.push_back(l);
+                return assume_le(s, scaled(l, -1));
+            }
         int chosen = -1;
         for (auto &term : l.terms) // prefer to get rid of what is not known
             if (std::abs(term.second) == 1 && (chosen < 0 || atoms[chosen].tag.empty())) chosen = term.first;
@@ -347,6 +435,24 @@ class Verifier {
         State opposite = s;
         return !assume_le(opposite, combine(number(1), l, -1));
     }
+    bool always_zero(const State &s, const Lin &l) const { return always_le(s, l) && always_le(s, scaled(l, -1)); }
+    // What is known to be 0 among the constraints on the atoms of `about`.
+    vector<Lin> zeros(const State &s, const vector<Lin> &about) const {
+        std::set<int> ids;
+        for (auto &l : about) for (auto &term : l.terms) ids.insert(term.first);
+        vector<Lin> rows, unused;
+        related(s, ids, rows, unused);
+        return equalities(rows);
+    }
+    // The constant that an expression is equal to, or the expression itself.
+    Lin settled(const State &s, const Lin &l) const {
+        if (l.is_constant() || !s.uncertain) return l;
+        Lin rest = l;
+        Relation scale{atom(0), Lin()};
+        Elimination(zeros(s, {l})).reduce(rest, scale);
+        long long factor = scale.of.terms.at(0);
+        return rest.is_constant() && rest.constant % factor == 0 ? number(rest.constant / factor) : l;
+    }
     static void blur(State &s, const string &why) { if (s.vague.empty()) s.vague = why; }
 
     // A value stored in a variable or field of a type.
@@ -358,7 +464,10 @@ class Verifier {
             if (!always_le(s, combine(number(low), v.e, -1)) || !always_le(s, combine(number(-high), v.e, 1))) {
                 string tag;
                 for (auto &term : v.e.terms) if (tag.empty() && !s.replaced_.count(term.first)) tag = atoms[term.first].tag;
-                if (v.e.terms.size() == 1 && !tag.empty()) return unknown(t, tag);
+                // A loop variable is like a parameter: only the calculation can be too large.
+                bool counted = thorough;
+                for (auto &term : v.e.terms) counted = counted && atoms[term.first].loop;
+                if (strict || (v.e.terms.size() == 1 && !tag.empty() && !counted)) return unknown(t, tag);
                 s.overflow = true;
             }
         }
@@ -369,6 +478,8 @@ class Verifier {
     }
     // Long values are not limited by their type before they are combined.
     Value arithmetic(State &s, const Lin &e) {
+        const bool before = s.overflow;
+        s.overflow = false;
         long double low = e.constant, high = e.constant;
         for (auto &term : e.terms) {
             long double a = (long double)term.second * atoms[term.first].low, b = (long double)term.second * atoms[term.first].high;
@@ -377,6 +488,11 @@ class Verifier {
         if (e.terms.size() + (e.constant != 0) > 1 && (low < (long double)LLONG_MIN / 2 || high > (long double)LLONG_MAX / 2)) s.overflow = true;
         for (auto &term : e.terms)
             if (e.terms.size() + (e.constant != 0) > 1 && atoms[term.first].high > INT_MAX) s.overflow = true;
+        if (strict && s.overflow) {
+            s.overflow = before;
+            return unknown(VarType::LONG, "", true, "");
+        }
+        s.overflow = s.overflow || before;
         return integer(e);
     }
 
@@ -518,12 +634,16 @@ class Verifier {
     bool constructs(const string &name, const string &type) {
         auto body = bodies.find(name);
         if (body == bodies.end() || g_struct_defs.count(type)) return true;
+        return mentioned(name).count("()" + type) > 0;
+    }
+    const std::set<string> &mentioned(const string &name) {
         auto known = mentions.find(name);
         if (known == mentions.end()) {
             known = mentions.insert({name, {}}).first;
-            assigned(body->second.first, known->second);
+            auto body = bodies.find(name);
+            if (body != bodies.end()) assigned(body->second.first, known->second);
         }
-        return known->second.count("()" + type) > 0;
+        return known->second;
     }
     const Written &written(const string &start) {
         auto known = written_by.find(start);
@@ -646,6 +766,8 @@ class Verifier {
             can_be = assume_le(t, op == 3 ? combine(d, number(1), 1) : d);
             can_fail = assume_le(f, op == 3 ? scaled(d, -1) : combine(number(1), d, -1));
         }
+        if (can_be && can_fail)
+            for (auto &term : d.terms) if (t.doubt.empty()) t.doubt = f.doubt = atoms[term.first].tag;
         if (can_be) yes.push_back(t);
         if (can_fail) no.push_back(f);
     }
@@ -731,7 +853,7 @@ class Verifier {
     Results eval(const Expression *e, const State &start) {
         // Counted instead of timed, so that the outcome is always the same.
         work += 1 + (start.heap.size() + start.vars.size() + start.le.size()) / 8;
-        if (work > kMostWork) throw TooComplex();
+        if (work > most_work) throw TooComplex();
         State s = start;
         if (!e) return {{s, integer(number(0))}};
         if (auto x = dynamic_cast<const IntExp *>(e)) return {{s, integer(number(x->getValue()))}};
@@ -861,16 +983,19 @@ class Verifier {
         if (dynamic_cast<const AddExp *>(e)) { auto v = arithmetic(s, combine(a.e, b.e, 1)); return out.push_back({s, v}); }
         if (dynamic_cast<const SubExp *>(e)) { auto v = arithmetic(s, combine(a.e, b.e, -1)); return out.push_back({s, v}); }
         if (dynamic_cast<const MulExp *>(e)) {
-            if (a.e.is_constant() || b.e.is_constant()) {
-                auto v = arithmetic(s, a.e.is_constant() ? scaled(b.e, a.e.constant) : scaled(a.e, b.e.constant));
+            Lin x = a.e, y = b.e;
+            if (!x.is_constant() && !y.is_constant()) { x = settled(s, x); y = settled(s, y); }
+            if (x.is_constant() || y.is_constant()) {
+                auto v = arithmetic(s, x.is_constant() ? scaled(y, x.constant) : scaled(x, y.constant));
                 return out.push_back({s, v});
             }
             return out.push_back({s, unknown(VarType::LONG, "", true, "it multiplies two values that are not constant")});
         }
         bool remainder = dynamic_cast<const ModExp *>(e);
-        if (b.e.is_constant() && b.e.constant > 0) {
+        Lin divisor = settled(s, b.e);
+        if (divisor.is_constant() && divisor.constant > 0) {
             if (a.e.is_constant()) {
-                long long x = a.e.constant, y = b.e.constant;
+                long long x = a.e.constant, y = divisor.constant;
                 return out.push_back({s, integer(number(remainder ? x % y : x / y))});
             }
             // a = divisor * q + r, where r has the sign of a
@@ -878,9 +1003,9 @@ class Verifier {
                 State state = s;
                 if (!assume_le(state, sign > 0 ? scaled(a.e, -1) : combine(a.e, number(1), 1))) continue;
                 Lin q = atom(new_atom("", kNoLow, kNoHigh));
-                Lin r = combine(a.e, q, -b.e.constant);
+                Lin r = combine(a.e, q, -divisor.constant);
                 state.le.push_back(scaled(r, -sign));
-                state.le.push_back(combine(scaled(r, sign), number(b.e.constant - 1), -1));
+                state.le.push_back(combine(scaled(r, sign), number(divisor.constant - 1), -1));
                 out.push_back({state, integer(remainder ? r : q)});
             }
             return;
@@ -936,7 +1061,7 @@ class Verifier {
 
     void keep_function(const string &name) {
         auto it = in.contracts.find(name);
-        if (it != in.contracts.end()) for (auto clause : it->second.requires_) kept_requires.insert(clause->location);
+        if (it != in.contracts.end()) for (auto clause : it->second.requires_) found.kept_requires.insert(clause->location);
     }
     map<string, Value> scope_for(const ContractInfo &info, const vector<Value> &args, const Value *self) const {
         map<string, Value> scope;
@@ -1183,18 +1308,18 @@ class Verifier {
                 for (auto &failing : no) judge(inner, failing, clause, site);
                 if (s.overflow) keep(clause); // it was proved for numbers without a limit
             }
-            for (auto &y : yes) { leave(y); out.push_back(y); }
+            for (auto &y : yes) { leave(y); y.doubt = s.doubt; out.push_back(y); }
         }
         limit(out.size());
         return out;
     }
     void keep(const ContractSt *clause) {
-        kept.insert(clause);
-        if (clause->getKind() == ContractSt::REQUIRES) kept_requires.insert(clause->location);
-        if (clause->getKind() == ContractSt::INVARIANT) kept_invariants.insert(clause->target.substr(0, clause->target.find('.')));
+        found.kept.insert(clause);
+        if (clause->getKind() == ContractSt::REQUIRES) found.kept_requires.insert(clause->location);
+        if (clause->getKind() == ContractSt::INVARIANT) found.kept_invariants.insert(clause->target.substr(0, clause->target.find('.')));
     }
     void judge(const State &before, State &failing, const ContractSt *clause, const string &site) {
-        std::set<int> ids;
+        std::set<int> ids, direct; // direct: what the clause itself is about
         auto collect = [&](const Lin &l) { for (auto &term : l.terms) ids.insert(term.first); };
         vector<pair<string, Value>> values;
         auto shown_values = clause->values;
@@ -1212,14 +1337,20 @@ class Verifier {
         }
         std::set<Lin> known(before.le.begin(), before.le.end());
         known.insert(before.ne.begin(), before.ne.end());
-        for (auto &l : failing.le) if (!known.count(l)) collect(l);
-        for (auto &l : failing.ne) if (!known.count(l)) collect(l);
+        for (auto list : {&failing.le, &failing.ne})
+            for (auto &l : *list) {
+                if (known.count(l)) continue;
+                collect(l);
+                for (auto &term : l.terms) direct.insert(term.first);
+            }
         Model model;
         Answer answer = possible(failing, ids, &model);
         if (answer == IMPOSSIBLE) return;
         string reason = failing.vague;
         // What the clause itself assumed about an unknown value is no knowledge.
-        for (int id : ids) if (reason.empty() && !before.replaced_.count(id)) reason = atoms[id].tag;
+        for (auto among : {direct, ids})
+            for (int id : among) if (reason.empty() && !before.replaced_.count(id)) reason = atoms[id].tag;
+        if (reason.empty() && before.settled) reason = before.doubt;
         if (reason.empty() && clause->getKind() == ContractSt::INVARIANT && weak.count(unit)) reason = "it may not hold when '" + unit + "' is called";
         if (reason.empty() && answer == UNSURE) reason = "the condition is too complex";
         keep(clause);
@@ -1236,7 +1367,7 @@ class Verifier {
         if (!reason.empty()) {
             d.severity = "warning"; d.code = "contract.unproved";
             d.message = subject + " will be checked when the program runs, because " + reason;
-            if (reported.insert(d.code + d.location + d.clause + d.target).second) warnings.push_back(d);
+            if (found.reported.insert(key(d)).second) found.warnings.push_back(d);
             return;
         }
         d.severity = "error"; d.code = clause->code();
@@ -1249,7 +1380,7 @@ class Verifier {
         }
         d.message = subject + " does not hold" + (example.empty() ? "" : " when " + example) +
                     (caller ? "" : clause->related.empty() ? "" : " (implemented at " + clause->related + ")");
-        if (reported.insert(d.code + d.location + d.clause + d.target).second) errors.push_back(d);
+        if (found.reported.insert(key(d)).second) found.errors.push_back(d);
     }
 
     // ----- Statements -----
@@ -1316,9 +1447,9 @@ class Verifier {
             out.insert(out.end(), other.begin(), other.end());
             return out;
         }
-        if (auto x = dynamic_cast<const WhileSt *>(statement)) return loop(x->getCond(), x->getBody(), nullptr, {s});
+        if (auto x = dynamic_cast<const WhileSt *>(statement)) return loop({x->getCond(), x->getBody(), nullptr, x->location}, {s});
         if (auto x = dynamic_cast<const ForSt *>(statement))
-            return loop(x->getCond(), x->getBody(), x->getProceed(), without_values(eval(x->getInit(), s)));
+            return loop({x->getCond(), x->getBody(), x->getProceed(), x->location}, without_values(eval(x->getInit(), s)));
         if (auto x = dynamic_cast<const ReturnSt *>(statement)) {
             States out;
             for (auto &r : eval(x->getExpr(), s)) {
@@ -1342,7 +1473,8 @@ class Verifier {
         throw TooComplex();
     }
     // Collects the assigned variables, and also ".field" for assigned fields,
-    // "()name" for calls and "[]" for what may change an array.
+    // "()name" for calls, "[]" for what may change an array and "&name" for a
+    // variable that a pointer may refer to.
     static void changed_members(const Expression *e, std::set<string> &names) {
         for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
             names.insert("." + m->getMember());
@@ -1356,7 +1488,7 @@ class Verifier {
             assigned(x->getLeftSide(), names); assigned(x->getExpr(), names);
         }
         if (auto x = dynamic_cast<const Address *>(e))
-            if (auto v = dynamic_cast<const Variable *>(x->children()[0])) names.insert(v->getVarName());
+            if (auto v = dynamic_cast<const Variable *>(x->children()[0])) { names.insert(v->getVarName()); names.insert("&" + v->getVarName()); }
         if (auto x = dynamic_cast<const Address *>(e)) changed_members(x->children()[0], names);
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
             names.insert("()" + x->getMethodName()); names.insert("[]");
@@ -1385,22 +1517,36 @@ class Verifier {
         }
         if (auto x = dynamic_cast<const ReturnSt *>(s)) assigned(x->getExpr(), names);
         if (auto x = dynamic_cast<const ExpressionSt *>(s)) assigned(x->getExpr(), names);
+        if (auto x = dynamic_cast<const CallFuncSt *>(s)) { names.insert("()" + x->getId()); for (auto arg : x->getArgs()) assigned(arg, names); }
         if (auto x = dynamic_cast<const CallMethodSt *>(s)) assigned(x->getCall(), names);
         if (auto x = dynamic_cast<const ContractSt *>(s)) assigned(x->getCond(), names);
     }
+
+    // ----- Loops -----
+
+    struct Loop {
+        const Expression *cond;
+        const Statement *body;
+        const Expression *step;
+        string location;
+        std::set<string> names = {};  // what assigned() finds
+        vector<string> numbers = {};  // those that are integers
+        string text() const { return location.empty() ? "a loop" : "the loop at " + location; }
+    };
     // Gives an expression that is always <= 0 where the condition of a loop is
     // checked. Returns false if it cannot tell.
     typedef std::function<bool(State &, Lin &)> Bound;
+    // What holds whenever the condition of a loop is checked.
+    struct Invariants {
+        vector<Bound> bounds;
+        vector<Relation> relations; // over the indices of Loop::numbers
+        bool overflow = false;      // only true as long as no integer wraps around
+    };
     // Simple facts that may hold in every iteration: a variable only grows or
     // only shrinks, two variables change together, and `i <= n` for `i < n`.
-    vector<Bound> guesses(const Expression *cond, const std::set<string> &names, const State &start) {
+    vector<Bound> guesses(const Loop &l, const State &start) {
         vector<Bound> out;
-        vector<string> numbers;
-        for (auto &name : names) {
-            auto it = start.vars.find(name);
-            if (it != start.vars.end() && !is_reference(it->second.base) && !is_float_value(it->second) && it->second.base != VarType::STRUCT)
-                numbers.push_back(name);
-        }
+        auto &numbers = l.numbers;
         auto add_bound = [&](const string &a, const string &b, int sign) {
             Lin first = start.vars.at(a).e;
             if (!b.empty()) first = combine(first, start.vars.at(b).e, -1);
@@ -1419,11 +1565,11 @@ class Verifier {
                 for (size_t j = i + 1; j < numbers.size() && numbers.size() <= 6; ++j) add_bound(numbers[i], numbers[j], sign);
             }
         const Expression *low = nullptr, *high = nullptr;
-        if (auto x = dynamic_cast<const LTExp *>(cond)) { low = x->getLeft(); high = x->getRight(); }
-        if (auto x = dynamic_cast<const GTExp *>(cond)) { low = x->getRight(); high = x->getLeft(); }
+        if (auto x = dynamic_cast<const LTExp *>(l.cond)) { low = x->getLeft(); high = x->getRight(); }
+        if (auto x = dynamic_cast<const GTExp *>(l.cond)) { low = x->getRight(); high = x->getLeft(); }
         long long slack = 0;
-        if (auto x = dynamic_cast<const LEExp *>(cond)) { low = x->getLeft(); high = x->getRight(); slack = 1; }
-        if (auto x = dynamic_cast<const GEExp *>(cond)) { low = x->getRight(); high = x->getLeft(); slack = 1; }
+        if (auto x = dynamic_cast<const LEExp *>(l.cond)) { low = x->getLeft(); high = x->getRight(); slack = 1; }
+        if (auto x = dynamic_cast<const GEExp *>(l.cond)) { low = x->getRight(); high = x->getLeft(); slack = 1; }
         if (low)
             out.push_back([=](State &s, Lin &l) {
                 vector<Value> lefts;
@@ -1439,78 +1585,184 @@ class Verifier {
         Lin l;
         return bound(s, l) && always_le(s, l);
     }
+    // An expression that is 0 in the states where the relation holds.
+    static Lin difference(const Loop &l, const State &s, const Relation &relation) {
+        Lin sum = scaled(relation.is, -1);
+        for (auto &term : relation.of.terms) sum = combine(sum, s.vars.at(l.numbers[term.first]).e, term.second);
+        return sum;
+    }
+    bool related(const Loop &l, const State &s, const Relation &relation) const { return always_zero(s, difference(l, s, relation)); }
+    // The combinations of the relations that hold in a state.
+    vector<Relation> still_related(const Loop &l, const State &s, const vector<Relation> &relations) const {
+        vector<Lin> values;
+        for (auto &relation : relations) values.push_back(difference(l, s, relation));
+        Elimination rows(zeros(s, values));
+        vector<Relation> out;
+        for (size_t i = 0; i < relations.size(); ++i) {
+            Relation relation = relations[i];
+            if (!rows.insert(values[i], relation)) out.push_back(relation);
+        }
+        return out;
+    }
     // The state before any iteration, where all that the loop changes is unknown.
-    bool some_iteration(State &s, const std::set<string> &names, const vector<Bound> &bounds) {
-        for (auto &name : names) {
+    bool some_iteration(const Loop &l, State &s, const Invariants &known) {
+        for (auto &name : l.names) {
             auto it = s.vars.find(name);
             if (it == s.vars.end()) continue;
             auto &v = it->second;
-            v = unknown(v.base, v.type, true, "a loop changes '" + name + "'", v.info);
+            v = unknown(v.base, v.type, true, l.text() + " changes '" + name + "'", v.info);
         }
-        forget(s, written_in_loop(names), nullptr, "a loop may change a value", true);
-        for (auto &bound : bounds) {
-            Lin l;
-            if (bound(s, l) && !assume_le(s, l)) return false;
+        for (auto &name : l.numbers) atoms[s.vars.at(name).e.terms.begin()->first].loop = true;
+        forget(s, written_in_loop(l.names), nullptr, l.text() + " may change a value", true);
+        for (auto &relation : known.relations)
+            if (!assume_eq(s, difference(l, s, relation))) return false;
+        for (auto &bound : known.bounds) {
+            Lin e;
+            if (bound(s, e) && !assume_le(s, e)) return false;
         }
         return true;
     }
-    vector<Bound> loop_bounds(const Expression *cond, const Statement *body, const Expression *step, const std::set<string> &names,
-                              const State &start) {
-        vector<Bound> bounds;
-        quiet++;
-        try {
-            for (auto &bound : guesses(cond, names, start)) if (bounded(start, bound)) bounds.push_back(bound);
-            while (!bounds.empty()) { // drop those that an iteration breaks
-                State s = start;
-                if (!some_iteration(s, names, bounds)) break;
-                States yes, no;
-                if (cond) branch(cond, s, yes, no); else yes.push_back(s);
-                vector<bool> holds(bounds.size(), true);
-                for (auto &end : exec(body, yes)) {
-                    if (end.returned) continue;
-                    for (auto &r : eval(step, end))
-                        for (size_t i = 0; i < bounds.size(); ++i) holds[i] = holds[i] && bounded(r.first, bounds[i]);
+    // Keeps what is true before the loop and, if it is true before an
+    // iteration, also after it. The relations start as "every variable has its
+    // first value". Each iteration leaves only the combinations that it
+    // respects, so `i = i + 1; s = s + 2;` leaves `s - 2 * i`.
+    Invariants inductive(const Loop &l, const State &start, bool with_relations) {
+        Invariants known;
+        for (auto &bound : guesses(l, start)) if (bounded(start, bound)) known.bounds.push_back(bound);
+        if (with_relations)
+            for (size_t i = 0; i < l.numbers.size(); ++i) known.relations.push_back({atom((int)i), start.vars.at(l.numbers[i]).e});
+        while (!known.bounds.empty() || !known.relations.empty()) {
+            State s = start;
+            s.overflow = s.uncertain = false; // nothing is reported from here
+            if (!some_iteration(l, s, known)) break;
+            States yes, no;
+            if (l.cond) branch(l.cond, s, yes, no); else yes.push_back(s);
+            vector<bool> holds(known.bounds.size(), true);
+            auto relations = known.relations;
+            bool proved = true;
+            known.overflow = false;
+            for (auto &end : exec(l.body, yes)) {
+                if (end.returned) continue;
+                for (auto &r : eval(l.step, end)) {
+                    known.overflow = known.overflow || r.first.overflow;
+                    for (size_t i = 0; i < holds.size(); ++i) holds[i] = holds[i] && bounded(r.first, known.bounds[i]);
+                    relations = still_related(l, r.first, relations);
+                    for (auto &relation : known.relations) proved = proved && related(l, r.first, relation);
                 }
-                vector<Bound> kept_bounds;
-                for (size_t i = 0; i < bounds.size(); ++i) if (holds[i]) kept_bounds.push_back(bounds[i]);
-                if (kept_bounds.size() == bounds.size()) break;
-                bounds = kept_bounds;
             }
-        } catch (const TooComplex &) {
-            bounds.clear();
+            vector<Bound> bounds;
+            for (size_t i = 0; i < holds.size(); ++i) if (holds[i]) bounds.push_back(known.bounds[i]);
+            bool same = bounds.size() == known.bounds.size() && relations.size() == known.relations.size();
+            // The elimination only suggests relations. The solver has to agree.
+            for (auto &relation : known.relations) proved = proved && (!same || related(l, start, relation));
+            if (same && proved) break;
+            if (same) relations.clear();
+            known.bounds = bounds;
+            known.relations = relations;
+            known.overflow = false;
+        }
+        return known;
+    }
+    Invariants loop_invariants(const Loop &l, const State &start) {
+        Invariants known;
+        // An outer loop looks for relations, which also needs those of this one.
+        if (relating) return inductive(l, start, l.numbers.size() <= kMostRelated);
+        const bool outer = simple, outer_strict = strict;
+        quiet++;
+        simple = true;
+        strict = !thorough;
+        try { known = inductive(l, start, false); } catch (const TooComplex &) {}
+        simple = outer;
+        strict = outer_strict;
+        if (thorough && !simple && !l.numbers.empty() && l.numbers.size() <= kMostRelated && inference < kMostInference) {
+            // This has its own limit, so that no method becomes too complex by it.
+            size_t spent = work;
+            work = 0;
+            most_work = (kMostInference - inference + 1) / 2;
+            relating = true;
+            try {
+                auto more = inductive(l, start, true);
+                known.bounds.insert(known.bounds.end(), more.bounds.begin(), more.bounds.end());
+                known.relations = more.relations;
+                known.overflow = known.overflow || more.overflow;
+            } catch (const TooComplex &) {}
+            relating = false;
+            inference += work;
+            work = spent;
+            most_work = kMostWork;
         }
         quiet--;
-        return bounds;
+        return known;
+    }
+    // Replaces the loop variables that can only have one value, so that a
+    // counterexample after the loop is known to be possible.
+    bool settle(State &s) const {
+        while (true) {
+            Lin found;
+            for (auto &l : equalities(s.le)) {
+                bool useful = false, old = false;
+                for (auto &term : l.terms) {
+                    useful = useful || (atoms[term.first].loop && std::abs(term.second) == 1);
+                    old = old || s.replaced_.count(term.first);
+                }
+                if (useful && !old) { found = l; break; }
+            }
+            if (found.is_constant()) return true;
+            if (!assume_eq(s, found)) return false;
+            s.settled = true;
+        }
     }
     // One iteration stands for all of them.
-    States loop(const Expression *cond, const Statement *body, const Expression *step, const States &states) {
-        std::set<string> names;
-        assigned(cond, names); assigned(step, names); assigned(body, names);
+    States loop(Loop l, const States &states) {
+        assigned(l.cond, l.names); assigned(l.step, l.names); assigned(l.body, l.names);
+        loops = true;
+        auto &everywhere = mentioned(unit);
         States out;
         for (auto s : states) {
-            auto bounds = loop_bounds(cond, body, step, names, s);
-            if (!some_iteration(s, names, bounds)) continue;
-            States yes, no;
-            if (cond) branch(cond, s, yes, no); else yes.push_back(s);
-            for (auto &end : exec(body, yes)) {
-                if (end.returned) out.push_back(end);
-                else eval(step, end);
+            l.numbers.clear();
+            for (auto &name : l.names) {
+                auto it = s.vars.find(name);
+                if (it != s.vars.end() && !is_reference(it->second.base) && !is_float_value(it->second) &&
+                    it->second.base != VarType::STRUCT && !everywhere.count("&" + name))
+                    l.numbers.push_back(name);
             }
-            out.insert(out.end(), no.begin(), no.end());
+            auto known = loop_invariants(l, s);
+            const State before = s;
+            bool left = false;
+            s.uncertain = thorough;
+            if (s.doubt.empty()) s.doubt = l.text() + " may end before that";
+            s.overflow = s.overflow || known.overflow;
+            if (!some_iteration(l, s, known)) continue;
+            States yes, no;
+            if (l.cond) branch(l.cond, s, yes, no); else yes.push_back(s);
+            for (auto &end : exec(l.body, yes)) {
+                if (end.returned) { out.push_back(end); left = true; }
+                else eval(l.step, end);
+            }
+            for (auto &end : no) {
+                if (thorough) {
+                    end.uncertain = before.uncertain || left || no.size() > 1; // it may have ended in another way before
+                    if (!end.uncertain) end.doubt = before.doubt;
+                    if (!end.uncertain && !settle(end)) continue;
+                }
+                out.push_back(end);
+            }
         }
         return out;
     }
 
     // ----- Units -----
 
-    void check_unit(const string &name, const string &type, bool constructor) {
+    // Returns false if it is too complex.
+    bool follow_unit(const string &name, const string &type, bool constructor) {
         auto &body = bodies.at(name);
         unit = name; unit_type = type;
-        work = 0;
+        work = inference = 0;
         location.clear();
-        auto found = in.contracts.find(name);
+        auto contract = in.contracts.find(name);
         static const ContractInfo none;
-        const ContractInfo &info = found == in.contracts.end() ? none : found->second;
+        const ContractInfo &info = contract == in.contracts.end() ? none : contract->second;
+        bool complete = true;
         try {
             State s;
             if (!type.empty()) {
@@ -1558,8 +1810,51 @@ class Verifier {
             }
         } catch (const TooComplex &) {
             give_up(name, info);
+            complete = false;
         }
         quiet = depth = 0;
+        return complete;
+    }
+    static string key(const Diagnostic &d) { return d.code + d.location + d.clause + d.target; }
+    // Relations between loop variables take time, and are only true as long as
+    // no integer wraps around. So they are left for when something is not
+    // proved without them, and only used for that.
+    void check_unit(const string &name, const string &type, bool constructor) {
+        Outcome all, first, second;
+        std::swap(all, found);
+        loops = false;
+        bool complete = follow_unit(name, type, constructor);
+        std::swap(first, found);
+        if (complete && loops && !(first.errors.empty() && first.warnings.empty())) {
+            const auto before = weak; // the first time was enough to tell
+            thorough = true;
+            complete = follow_unit(name, type, constructor);
+            thorough = false;
+            weak = before;
+            std::swap(second, found);
+            if (complete) {
+                std::set<string> open;
+                for (auto list : {&first.errors, &first.warnings}) for (auto &d : *list) open.insert(d.location + d.clause + d.target);
+                for (auto list : {&second.errors, &second.warnings})
+                    list->erase(std::remove_if(list->begin(), list->end(), [&](const Diagnostic &d) {
+                        return !open.count(d.location + d.clause + d.target);
+                    }), list->end());
+                first.errors = second.errors;
+                first.warnings = second.warnings;
+                keep_common(first.kept, second.kept);
+                keep_common(first.kept_requires, second.kept_requires);
+                keep_common(first.kept_invariants, second.kept_invariants);
+            }
+        }
+        found = all;
+        for (auto &d : first.errors) if (found.reported.insert(key(d)).second) found.errors.push_back(d);
+        for (auto &d : first.warnings) if (found.reported.insert(key(d)).second) found.warnings.push_back(d);
+        found.kept.insert(first.kept.begin(), first.kept.end());
+        found.kept_requires.insert(first.kept_requires.begin(), first.kept_requires.end());
+        found.kept_invariants.insert(first.kept_invariants.begin(), first.kept_invariants.end());
+    }
+    template <class T> static void keep_common(std::set<T> &a, const std::set<T> &b) {
+        for (auto it = a.begin(); it != a.end();) it = b.count(*it) ? std::next(it) : a.erase(it);
     }
     void give_up(const string &name, const ContractInfo &info) {
         bool relevant = !info.ensures.empty() || !info.exit.empty();
@@ -1579,13 +1874,13 @@ class Verifier {
             }
         for (auto &contract : in.contracts)
             if (unit_type == contract.second.self && !contract.second.entry.empty()) weak.insert(contract.first);
-        if (!relevant || !reported.insert("complex " + name).second) return;
+        if (!relevant) return;
         Diagnostic d;
         d.severity = "warning"; d.code = "contract.unproved"; d.target = name;
         auto function = functions.find(name);
         if (function != functions.end()) d.location = function->second->location;
         d.message = (labels.count(name) ? labels.at(name) : "'" + name + "'") + " is too complex to follow, so the contracts it uses will be checked when the program runs";
-        warnings.push_back(d);
+        found.warnings.push_back(d);
     }
     // Whether the unit has a contract or uses something that has one.
     bool concerned(const string &name) const {
@@ -1626,8 +1921,7 @@ public:
         size_t known;
         do { // what a method can rely on depends on how others call it
             known = weak.size();
-            errors.clear(); warnings.clear(); reported.clear();
-            kept.clear(); kept_requires.clear(); kept_invariants.clear();
+            found = Outcome();
             for (auto &body : bodies) {
                 const string &name = body.first;
                 size_t dot = name.find('.');
@@ -1640,15 +1934,15 @@ public:
         for (auto &contract : in.contracts) {
             auto &c = contract.second;
             // Nothing in the program calls `main`.
-            for (auto clause : c.requires_) clause->needed = contract.first == "main" || kept_requires.count(clause->location) > 0;
-            for (auto clause : c.ensures) clause->needed = kept.count(clause) > 0;
-            for (auto clause : c.exit) clause->needed = kept.count(clause) > 0;
+            for (auto clause : c.requires_) clause->needed = contract.first == "main" || found.kept_requires.count(clause->location) > 0;
+            for (auto clause : c.ensures) clause->needed = found.kept.count(clause) > 0;
+            for (auto clause : c.exit) clause->needed = found.kept.count(clause) > 0;
             // Nothing else changes the fields, except arrays that are shared.
             for (auto clause : c.entry)
-                clause->needed = kept_invariants.count(c.self) > 0 || clause->clause.find(".length") != string::npos;
+                clause->needed = found.kept_invariants.count(c.self) > 0 || clause->clause.find(".length") != string::npos;
         }
-        in.warnings.insert(in.warnings.end(), warnings.begin(), warnings.end());
-        if (!errors.empty()) throw SpecError(errors);
+        in.warnings.insert(in.warnings.end(), found.warnings.begin(), found.warnings.end());
+        if (!found.errors.empty()) throw SpecError(found.errors);
     }
 };
 } // namespace
