@@ -129,6 +129,7 @@ struct Condition {
     // Why a counterexample may not be real. See conclude().
     bool wants_example = true; // whether VIOLATED is worth looking for
     bool ignores_universals = false; // whether an answer without Facts::universals is enough; not for VIOLATED
+    bool brief = false; // whether to give up early, as there were many questions already
     string vague;                             // why `known` is not exact, or ""
     string doubt;                             // why `known` may never happen, or ""
     const std::set<int> *replaced = nullptr;  // atoms that are written as others, whose tags do not matter

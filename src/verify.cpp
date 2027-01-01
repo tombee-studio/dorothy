@@ -159,6 +159,9 @@ const int kExactRounds = 3; // see follow_exactly()
 const size_t kMostAccesses = 24; // elements of arrays that a state remembers
 const size_t kMostCompared = 6;  // of those, how many one access is compared with by asking the prover
 const size_t kMostQuantified = 400; // questions of one method that may use what is known about all numbers of a range
+const size_t kMostNumbers = 50000000; // that the solver goes through for one pass over a method, for each of two kinds of questions
+const size_t kMostFilling = 30000;  // like kMostInference, for what loops do to the elements of arrays
+const size_t kMostFillings = 32;    // facts about elements that are tried for one loop
 const long long kMostExpanded = 8; // numbers of a quantifier that are followed one by one
 const long long kFarFromLimits = 1LL << 40; // see may_wrap()
 const size_t kQuestion = 10;        // the work for a question to the prover, while following recursive functions
@@ -274,7 +277,10 @@ class Verifier {
     mutable size_t work = 0;
     size_t most_work = kMostWork;
     size_t inference = 0; // the work spent on relations
+    size_t filling = 0;   // the work spent on the elements of arrays in loops
+    bool filled_in = false; // what loops do to them was looked for, and may leave a violation uncertain
     mutable size_t quantified = 0; // questions with universal facts
+    mutable size_t path_numbers = 0, report_numbers = 0; // numbers that the solver used, see answer()
     bool thorough = false; // whether to look for relations between loop variables
     bool strict = false;   // a number that may wrap around is not known
     bool exact = false;    // follow only what certainly can happen; see confirm()
@@ -566,7 +572,17 @@ class Verifier {
     Verdict ask(Condition c) const {
         count_question(c);
         if (!c.known.universals.empty() && ++quantified > kMostQuantified) c.ignores_universals = true;
-        return quick.prove(c);
+        return answer(quick, c, path_numbers);
+    }
+    // For those whose answers are reported.
+    Verdict report(Condition c) const { return answer(prover, c, report_numbers); }
+    // The two do not use up the numbers of each other.
+    Verdict answer(const Prover &prover, Condition &c, size_t &used) const {
+        const size_t before = linear::numbers_used();
+        c.brief = used > kMostNumbers;
+        const auto verdict = prover.prove(c);
+        used += linear::numbers_used() - before;
+        return verdict;
     }
     // Following recursive functions can take more questions than other work, and those with products are slow.
     void count_question(const Condition &c) const {
@@ -720,7 +736,7 @@ class Verifier {
     // calculation as an index of `sites` + 1.
     int may_wrap(State &s, const Lin &e, VarType type, const Expression *from) {
         auto c = fits(s, e, type);
-        auto verdict = relating || simple ? ask(c) : (unaided ? quick : prover).prove(c);
+        auto verdict = relating || simple ? ask(c) : answer(unaided ? quick : prover, c, report_numbers);
         if (verdict.kind == Verdict::PROVED) {
             helped = helped || verdict.second;
             return 0;
@@ -1321,6 +1337,18 @@ class Verifier {
         s.universals.push_back(known);
         all.push_back(s);
     }
+    // All expressions directly inside of one. children() leaves some of them out.
+    static vector<Expression *> operands(const Expression *e) {
+        if (auto x = dynamic_cast<const MemberAccess *>(e)) return {x->getObject()};
+        if (auto x = dynamic_cast<const ArrayIndex *>(e)) return {x->getPointer(), x->getIndex()};
+        if (auto x = dynamic_cast<const CallFuncExp *>(e)) return x->getArgs();
+        if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
+            auto parts = x->getArgs();
+            parts.push_back(x->getObject());
+            return parts;
+        }
+        return e->children();
+    }
     // Whether the value may be another one for each number of a quantifier. children()
     // does not have the parts of all expressions, so the others may.
     static bool uses_bound(const Expression *e) {
@@ -1339,7 +1367,7 @@ class Verifier {
     void read_outside(const QuantifierExp *q, const Expression *e, State &s) {
         if (!e) return;
         if (!dynamic_cast<const MemberAccess *>(e) || uses_bound(e)) {
-            for (auto child : e->children()) read_outside(q, child, s);
+            for (auto child : operands(e)) read_outside(q, child, s);
             return;
         }
         Results r;
@@ -2191,7 +2219,7 @@ class Verifier {
         if (conclude(c, v).kind == Verdict::VIOLATED) {
             Condition path = c;
             add_path(path, s);
-            const auto taken = prover.prove(path);
+            const auto taken = report(path);
             if (taken.kind == Verdict::PROVED) return taken;
             if (taken.kind == Verdict::UNPROVED) c.doubt = taken.reason;
             else if (doubted && !doubt.empty()) *doubted = true;
@@ -2205,7 +2233,7 @@ class Verifier {
         if (s.reals.empty()) return false;
         Condition path = condition(s);
         add_path(path, s);
-        return prover.prove(path).kind == Verdict::PROVED;
+        return report(path).kind == Verdict::PROVED;
     }
     static Diagnostic diagnostic(const Origin &origin) {
         Diagnostic d;
@@ -2289,7 +2317,7 @@ class Verifier {
         c.origin = {caller ? site : clause->location, clause->target, clause->clause};
         const string related = caller ? clause->location : clause->related;
         if (!related.empty()) c.origin.related.push_back(related);
-        const auto verdict = concluded(c, failing, prover.prove(c), &doubted);
+        const auto verdict = concluded(c, failing, report(c), &doubted);
         if (verdict.kind == Verdict::PROVED || never_taken(failing)) return true;
         keep(clause);
         if (strict) {
@@ -2301,6 +2329,7 @@ class Verifier {
         d.blame = caller ? "caller" : "implementation";
         string subject = "'" + clause->clause + "'" + (caller ? " of " : " in ") + clause->target;
         if (verdict.kind == Verdict::UNPROVED) {
+            doubted = doubted || filled_in;
             d.severity = "warning"; d.code = "contract.unproved";
             d.message = unchecked ? subject + " is not proved for this call in a contract, because " + verdict.reason + ", and it is not checked when the program runs" :
                                     subject + " will be checked when the program runs, because " + verdict.reason;
@@ -2374,7 +2403,7 @@ class Verifier {
             c.against = failure;
             c.origin = risk.origin;
             describe(c, s);
-            const auto verdict = concluded(c, s, prover.prove(c), without_invariants() ? &doubted : nullptr);
+            const auto verdict = concluded(c, s, report(c), without_invariants() ? &doubted : nullptr);
             if (verdict.kind == Verdict::PROVED || (way == INDUCTION && by_induction({s}, failure))) continue;
             any = true;
             const bool certain = verdict.kind == Verdict::VIOLATED;
@@ -2800,7 +2829,7 @@ class Verifier {
         if (!s.vague.empty() || !s.doubt.empty() || without_invariants()) return false;
         auto c = condition(s);
         add_path(c, s);
-        const auto verdict = quick.prove(c);
+        const auto verdict = answer(quick, c, report_numbers);
         if (model) *model = verdict.example;
         return verdict.kind == Verdict::VIOLATED;
     }
@@ -2842,10 +2871,20 @@ class Verifier {
     // Gives an expression that is always <= 0 where the condition of a loop is
     // checked. Returns false if it cannot tell.
     typedef std::function<bool(State &, Lin &)> Bound;
+    // A quantifier of the contract of the unit, for the names of the code. The
+    // body has the same result for all numbers of the range; see general().
+    struct Filling {
+        const QuantifierExp *q;
+        string result;    // the variable that is returned, if the body uses `result`
+        string number;    // the variable that is used as the end of the range, or ""
+        bool upper;       // whether it is the upper end
+        long long offset; // what is added to it
+    };
     // What holds whenever the condition of a loop is checked.
     struct Invariants {
         vector<Bound> bounds;
         vector<Relation> relations; // over the indices of Loop::numbers
+        vector<Filling> fillings;
         int overflow = 0;           // only true as long as this does not wrap around; see State::overflow
     };
     // Simple facts that may hold in every iteration: a variable only grows or
@@ -2937,6 +2976,7 @@ class Verifier {
             Lin e;
             if (bound(s, e) && !assume_le(s, e)) return false;
         }
+        for (auto &filling : known.fillings) assume_filled(s, filling);
         return true;
     }
     // Keeps what is true before the loop and, if it is true before an
@@ -3013,9 +3053,203 @@ class Verifier {
             work = spent;
             most_work = kMostWork;
         }
+        if (thorough && !simple) find_fillings(l, start, known);
         quiet--;
         return known;
     }
+
+    // ----- Loops over the elements of arrays -----
+    //
+    // `while (i < a.length) { a[i] = 0; i = i + 1; }` keeps what a contract says
+    // about `0..a.length` true for `0..i`. So the facts that are tried are the
+    // quantifiers of the contract, with a loop variable as one end of the range.
+
+    static void quantifiers_in(const Expression *e, vector<const QuantifierExp *> &out) {
+        if (!e) return;
+        if (auto q = dynamic_cast<const QuantifierExp *>(e)) { out.push_back(q); return; }
+        for (auto child : operands(e)) quantifiers_in(child, out);
+    }
+    static bool uses_result(const Expression *e) {
+        if (auto x = dynamic_cast<const Variable *>(e)) return x->getVarName() == "result$";
+        for (auto child : operands(e)) if (child && uses_result(child)) return true;
+        return false;
+    }
+    static void returned_variables(const Statement *s, std::set<string> &names) {
+        if (auto x = dynamic_cast<const Block *>(s)) for (auto child : x->getStatements()) returned_variables(child, names);
+        if (auto x = dynamic_cast<const IfSt *>(s)) { returned_variables(x->getTrueSt(), names); returned_variables(x->getFalseSt(), names); }
+        if (auto x = dynamic_cast<const WhileSt *>(s)) returned_variables(x->getBody(), names);
+        if (auto x = dynamic_cast<const ForSt *>(s)) returned_variables(x->getBody(), names);
+        if (auto x = dynamic_cast<const ReturnSt *>(s))
+            if (auto v = dynamic_cast<const Variable *>(x->getExpr())) names.insert(v->getVarName());
+    }
+    vector<Filling> possible_fillings(const Loop &l, const State &start) {
+        vector<Filling> out;
+        auto contract = in.contracts.find(unit);
+        if (contract == in.contracts.end()) return out;
+        vector<const QuantifierExp *> all;
+        for (auto list : {&contract->second.ensures, &contract->second.requires_})
+            for (auto clause : *list) quantifiers_in(clause->getCond(), all);
+        if (all.empty()) return out;
+        std::set<string> results;
+        returned_variables(bodies.at(unit).first, results);
+        for (auto q : all) {
+            vector<string> names;
+            if (!uses_result(q)) names.push_back("");
+            else for (auto &name : results) if (start.vars.count(name)) names.push_back(name);
+            for (auto &result : names) {
+                out.push_back({q, result, "", false, 0});
+                for (auto &number : l.numbers)
+                    for (auto end : {pair<bool, long long>{true, 0}, {false, 0}, {false, 1}}) out.push_back({q, result, number, end.first, end.second});
+            }
+        }
+        if (out.size() > kMostFillings) out.resize(kMostFillings);
+        return out;
+    }
+    // Calls `use` where the names are those of the contract, with both ends of the range.
+    void with_range(State s, const Filling &f, const std::function<void(State &, const Lin &, const Lin &)> &use) {
+        Evaluating nothing(checking, OTHER_CLAUSE);
+        map<string, Value> scope = s.entry;
+        for (auto p : bodies.at(unit).second) scope[p->getId() + "$in"] = s.entry.at(p->getId());
+        if (!f.result.empty()) scope["result$"] = s.vars.at(f.result);
+        if (!f.number.empty()) scope["end$"] = s.vars.at(f.number);
+        enter(s, scope);
+        vector<Value> lows;
+        auto highs = eval_both(f.q->getLow(), f.q->getHigh(), s, lows);
+        for (size_t i = 0; i < highs.size(); ++i) {
+            State &state = highs[i].first;
+            Value low = lows[i], high = highs[i].second;
+            if (!f.number.empty()) {
+                Value &end = f.upper ? high : low;
+                end = state.vars.at("end$");
+                end.e = combine(end.e, number(f.offset), 1);
+            }
+            for (auto end : {&low, &high}) if (no_integer(*end)) *end = unknown(VarType::LONG, "", true, tag_of(*end));
+            rely(state, low); rely(state, high);
+            use(state, low.e, high.e);
+        }
+    }
+    // Whether it is certainly true in the state. `overflow` is what that relies on.
+    bool filled(const State &s, const Filling &f, int &overflow) {
+        bool holds = true;
+        with_range(s, f, [&](State &state, const Lin &low, const Lin &high) {
+            States all, some;
+            if (holds) general(f.q, state, low, high, all, some);
+            for (auto list : {&all, &some}) for (auto &end : *list) if (!overflow) overflow = end.overflow;
+            for (auto &end : some) {
+                if (!holds) break;
+                auto c = condition(end);
+                add_path(c, end);
+                c.wants_example = false;
+                holds = ask(c).kind == Verdict::PROVED;
+            }
+        });
+        return holds;
+    }
+    void assume_filled(State &s, const Filling &f) {
+        struct Quietly { // also if this becomes too complex
+            int &quiet;
+            explicit Quietly(int &quiet) : quiet(quiet) { quiet++; }
+            ~Quietly() { quiet--; }
+        } nothing(quiet);
+        const size_t before = s.universals.size();
+        States found;
+        bool single = true;
+        with_range(s, f, [&](State &state, const Lin &low, const Lin &high) {
+            States all, some;
+            general(f.q, state, low, high, all, some);
+            single = single && found.empty() && all.size() == 1;
+            found = all;
+        });
+        if (!single || found.empty() || found[0].universals.size() != before + 1 || !found[0].universals.back().usable) return;
+        // The names may stand for null, and then it was only looked at where they do not.
+        for (size_t i = s.ne.size(); i < found[0].ne.size(); ++i) {
+            auto c = condition(s);
+            c.against.le = {found[0].ne[i], scaled(found[0].ne[i], -1)};
+            c.wants_example = false;
+            if (ask(c).kind != Verdict::PROVED) return;
+        }
+        leave(found[0]);
+        found[0].doubt = s.doubt; // it is a fact, not a choice
+        s = found[0];
+    }
+    // `push` in every iteration makes an array as long as a variable says.
+    vector<Bound> length_guesses(const Loop &l, const State &start) {
+        vector<Bound> out;
+        if (!resizes(l.names)) return out;
+        for (auto &v : start.vars) {
+            if (v.second.base != VarType::ARRAY || v.second.shared || out.size() >= 24) continue;
+            const string array = v.first;
+            for (auto &name : l.numbers) {
+                State s = start;
+                const Lin first = combine(read_length(s, s.vars.at(array)).e, s.vars.at(name).e, -1);
+                for (int sign : {1, -1})
+                    out.push_back([=](State &s, Lin &l) {
+                        const Lin now = combine(read_length(s, s.vars.at(array)).e, s.vars.at(name).e, -1);
+                        l = scaled(combine(now, first, -1), sign);
+                        return true;
+                    });
+            }
+        }
+        return out;
+    }
+    // Adds what is true before the loop and, if it is true before an iteration,
+    // also after it. What was known already is not looked at again.
+    void find_fillings(const Loop &l, const State &start, Invariants &known) {
+        auto fillings = possible_fillings(l, start);
+        if (fillings.empty() || filling >= kMostFilling) return;
+        filled_in = true;
+        const size_t spent = work, asked = quantified;
+        const int nested = quiet;
+        work = quantified = 0;
+        most_work = (kMostFilling - filling + 1) / 2;
+        relating = true;
+        vector<Bound> lengths;
+        int overflow = 0, overflow_before = 0;
+        try {
+            vector<Filling> first;
+            for (auto &f : fillings) if (filled(start, f, overflow_before)) first.push_back(f);
+            fillings = first;
+            if (!fillings.empty()) for (auto &bound : length_guesses(l, start)) if (bounded(start, bound)) lengths.push_back(bound);
+            while (!fillings.empty()) {
+                overflow = 0;
+                Invariants now = known;
+                now.bounds.insert(now.bounds.end(), lengths.begin(), lengths.end());
+                now.fillings = fillings;
+                State s = start;
+                s.overflow = 0; s.uncertain = false; // nothing is reported from here
+                if (!some_iteration(l, s, now)) break;
+                States yes, no;
+                if (l.cond) branch(l.cond, s, yes, no); else yes.push_back(s);
+                vector<bool> holds(fillings.size(), true), fits(lengths.size(), true);
+                for (auto &end : exec(l.body, yes)) {
+                    if (end.returned) continue;
+                    for (auto &r : eval(l.step, end)) {
+                        if (!overflow) overflow = relied_on(l, r.first);
+                        for (size_t i = 0; i < fits.size(); ++i) fits[i] = fits[i] && bounded(r.first, lengths[i]);
+                        for (size_t i = 0; i < holds.size(); ++i) holds[i] = holds[i] && filled(r.first, fillings[i], overflow);
+                    }
+                }
+                vector<Filling> kept;
+                vector<Bound> bounds;
+                for (size_t i = 0; i < holds.size(); ++i) if (holds[i]) kept.push_back(fillings[i]);
+                for (size_t i = 0; i < fits.size(); ++i) if (fits[i]) bounds.push_back(lengths[i]);
+                const bool same = kept.size() == fillings.size() && bounds.size() == lengths.size();
+                fillings = kept;
+                lengths = bounds;
+                if (same) break;
+            }
+        } catch (const TooComplex &) { fillings.clear(); quiet = nested; }
+        relating = false;
+        filling += work;
+        work = spent;
+        quantified = asked;
+        most_work = kMostWork;
+        if (fillings.empty()) return;
+        known.bounds.insert(known.bounds.end(), lengths.begin(), lengths.end());
+        known.fillings = fillings;
+        if (!known.overflow) known.overflow = overflow ? overflow : overflow_before;
+    }
+
     // Replaces the loop variables that can only have one value, so that a
     // counterexample after the loop is known to be possible.
     bool settle(State &s) const {
@@ -3700,7 +3934,7 @@ class Verifier {
         add_path(c, s);
         c.wants_example = false;
         count_question(c);
-        return (unaided ? quick : prover).prove(c).kind == Verdict::PROVED;
+        return answer(unaided ? quick : prover, c, report_numbers).kind == Verdict::PROVED;
     }
     // Whether none of the states is possible, where the facts in `against` also
     // hold. Sets `relied` if that is only so as long as no integer wraps around.
@@ -3812,7 +4046,8 @@ class Verifier {
         auto &body = bodies.at(name);
         unit = root = name; unit_type = type;
         ending = Ending();
-        work = inference = quantified = unfolded = inductions = 0;
+        work = inference = filling = quantified = path_numbers = report_numbers = unfolded = inductions = 0;
+        filled_in = false;
         location.clear();
         auto contract = in.contracts.find(name);
         static const ContractInfo none;

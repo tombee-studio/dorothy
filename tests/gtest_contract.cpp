@@ -612,6 +612,11 @@ string quantified(const string &clauses) { return "spec func f(a: long[], n: lon
 string quantified_code(const string &body) { return "func f(a: long[], n: long, k: long) -> long { " + body + " } "; }
 const string kPositive = "requires forall i in 0..a.length : a[i] > 0; ";
 const string kInside = "requires 0 <= k && k < a.length; ";
+// A warning or an error, as some of these are certainly wrong.
+void not_proved(const string &spec, const string &code, const string &clause) {
+    const string result = verify(spec, code);
+    EXPECT_TRUE(contains(result, "'" + clause + "' in f will be checked") || contains(result, "'" + clause + "' in f does not hold")) << code << "\n  got: " << result;
+}
 } // namespace
 
 TEST(QuantifierTest, UsesWhatIsKnownAboutAllNumbers) {
@@ -642,9 +647,130 @@ TEST(QuantifierTest, ChangedElements) {
     proved(quantified(kPositive + "ensures forall i in 0..a.length : a[i] > 0;"), quantified_code("a.push(1); return 0;"));
     // It is known from before the change.
     proved(quantified(kInside + kPositive + "ensures result > 0;"), quantified_code("let x: long = a[k]; a[k] = 0 - 1; return x;"));
-    // A loop may change all of them.
-    left_to_run_time(quantified("ensures forall i in 0..a.length : a[i] == 0;"),
-                     quantified_code("var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0;"), "may change a value");
+}
+
+// What a loop does to the elements of arrays.
+TEST(QuantifierTest, LoopsThatFillAnArray) {
+    const string zeros = "ensures forall i in 0..a.length : a[i] == 0;";
+    proved(quantified(zeros), quantified_code("var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0;"));
+    proved(quantified(zeros), quantified_code("var i: long = a.length - 1; while (i >= 0) { a[i] = 0; i = i - 1; } return 0;"));
+    proved(quantified(zeros), quantified_code("var i: long = a.length; while (i > 0) { i = i - 1; a[i] = 0; } return 0;"));
+    proved(quantified("requires a.length == 3; ensures forall i in 0..3 : a[i] == 0;"), quantified_code("var i: long = 0; while (i < 3) { a[i] = 0; i = i + 1; } return 0;"));
+    proved(quantified("ensures forall i in 0..a.length : a[i] >= 0;"), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] < 0) { a[i] = 0; } i = i + 1; } return 0;"));
+    // One element, the first, every other one, or another value.
+    for (string loop : {"var i: long = 0; while (i < a.length) { a[0] = 0; i = i + 1; }", "var i: long = 1; while (i < a.length) { a[i] = 0; i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 2; }", "var i: long = 0; while (i < a.length) { a[i] = i; i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; if (i > 0) { a[i - 1] = n; } i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } if (a.length > 0) { a[0] = n; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; if (i == k) { return 0; } i = i + 1; }",
+                        "var i: long = 0; while (i < a.length) { a[i] = 0; a.remove(n); i = i + 1; }"})
+        not_proved(quantified(zeros), quantified_code(loop + " return 0;"), "forall i in 0..a.length : a[i] == 0");
+}
+
+TEST(QuantifierTest, LoopsWithTwoArrays) {
+    auto spec = [](const string &clauses) { return "spec func f(a: long[], b: long[]) -> int { requires a.length == b.length; " + clauses + " }"; };
+    auto code = [](const string &body) { return "func f(a: long[], b: long[]) -> int { var i: long = 0; while (i < a.length) { " + body + " i = i + 1; } return 0; }"; };
+    proved(spec("requires a != b; ensures forall i in 0..a.length : b[i] == a[i];"), code("b[i] = a[i];"));
+    // They may be the same array.
+    const string first = "ensures forall i in 0..a.length : a[i] == 0;", clause = "'forall i in 0..a.length : a[i] == 0' in f will be checked";
+    left_to_run_time(spec(first), code("a[i] = 0; b[i] = 1;"), clause);
+    proved(spec("requires a != b; " + first), code("a[i] = 0; b[i] = 1;"));
+    left_to_run_time(spec(first), code("a[i] = 0; var c: long[] = b; c[0] = 1;"), clause);
+}
+
+TEST(QuantifierTest, LoopsThatMakeAnArray) {
+    const string code = "func f(a: long[], n: int) -> long[] { let b: long[] = []; var i: int = 0; ";
+    auto spec = [](const string &clauses) { return "spec func f(a: long[], n: int) -> long[] { " + clauses + " }"; };
+    proved(spec("ensures forall i in 0..result.length : result[i] == 1;"), code + "while (i < n) { b.push(1); i = i + 1; } return b; }");
+    proved(spec("ensures result.length == a.length; ensures forall i in 0..a.length : result[i] == a[i];"),
+           code + "while (i < a.length) { b.push(a[i]); i = i + 1; } return b; }");
+    proved(spec("ensures forall i in 0..result.length : result[i] > 0;"), code + "while (i < a.length) { if (a[i] > 0) { b.push(a[i]); } i = i + 1; } return b; }");
+    not_proved(spec("ensures forall i in 0..result.length : result[i] == 1;"), code + "while (i < n) { b.push(1); i = i + 1; } b.push(i); return b; }",
+               "forall i in 0..result.length : result[i] == 1");
+}
+
+TEST(QuantifierTest, LoopsThatSearch) {
+    const string next = " i = i + 1; } return 0 - 1;", none = "ensures result < 0 ==> forall i in 0..a.length : a[i] != n;";
+    proved(quantified(none + " ensures result >= 0 ==> a[result] == n;"), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] == n) { return i; }" + next));
+    proved(quantified("ensures result == 0 - 1 ==> !(exists i in 0..a.length : a[i] == n);"), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] == n) { return i; }" + next));
+    proved(quantified("requires a.length > 0; ensures forall i in 0..a.length : a[i] <= result;"),
+           quantified_code("var m: long = a[0]; var i: long = 1; while (i < a.length) { if (a[i] > m) { m = a[i]; } i = i + 1; } return m;"));
+    left_to_run_time(quantified(none), quantified_code("var i: long = 1; while (i < a.length) { if (a[i] == n) { return i; }" + next), "in f will be checked");
+    left_to_run_time(quantified(none), quantified_code("var i: long = 0; while (i < a.length) { if (a[i] == n) { if (i > 5) { return i; } }" + next), "in f will be checked");
+}
+
+// A number that wraps around is not larger than before.
+TEST(QuantifierTest, LoopsThatMayWrapAround) {
+    const string larger = "ensures forall i in 0..a.length : a[i] > n;", code = quantified_code("var i: long = 0; while (i < a.length) { a[i] = n + 1; i = i + 1; } return 0;");
+    found(quantified(larger), code, "'n + 1' in f may not fit in long");
+    proved(quantified("requires n < 1000; " + larger), code);
+}
+
+// What is known about the variables of a loop does not hide a violation without any iteration.
+TEST(QuantifierTest, LoopsThatMayNotRun) {
+    found("spec func f(a: long[], b: long[], k: long) -> long { requires a.length == b.length; ensures exists i in 1..a.length : b[i] >= 0; }",
+          "func f(a: long[], b: long[], k: long) -> long { var i: long = 1; while (i < b.length) { if (i == k) { return 0; } if (b[i] < 0) { b[i] = 0; } i = i + 1; } return 0; }",
+          "error[contract.ensures]: 'exists i in 1..a.length : b[i] >= 0' in f does not hold when a.length = 0");
+}
+
+// Most questions about these elements have very many cases. There is a limit for
+// all of them together, and what does not need many cases is still proved.
+TEST(ElementTest, ManyCases) {
+    const string product = "(a[k + 1] == n + x ==> x + x <= a[0]) && (k * n >= a[k] || n / 2 != k + x)";
+    const string header = "func f(a: long[], b: long[], x: long, n: long, k: long) -> long { ";
+    const string spec = "spec " + header + "requires 0 <= k && k < a.length; requires (b[2] == 3 || a[k] != 1 + n) ==> (a[k - 1] > x && a[k] > x && a[k + 1] > x); requires " + product +
+                                   "; ensures " + product + "; ensures k >= 0; }";
+    const size_t before = linear::numbers_used();
+    const string result = verify(spec, header + "a[k] = a[k / 2]; a[k + 1] = 0; return n - 1; }");
+    EXPECT_LT(linear::numbers_used() - before, 500000000u); // about two seconds
+    EXPECT_TRUE(contains(result, "warning[contract.unproved]")) << result;
+    EXPECT_FALSE(contains(result, "'k >= 0'")) << result;
+}
+
+// The elements of `double[]` are not followed, and NaN is not equal to itself.
+TEST(QuantifierTest, LoopsWithFloatingPointNumbers) {
+    auto spec = [](const string &clause) { return "spec func f(a: double[], b: long[], x: double, n: long) -> long { ensures " + clause + "; }"; };
+    auto code = [](const string &body, const string &last = "0") {
+        return "func f(a: double[], b: long[], x: double, n: long) -> long { var i: long = 0; var m: double = x; while (i < n) { " + body + " i = i + 1; } return " + last + "; }";
+    };
+    const string inside = "if (i >= a.length || i >= b.length) { return 0; } ";
+    for (auto &wrong : vector<pair<string, string>>{{"forall i in 0..n : x == x", "b[i] = 0;"}, {"forall i in 0..a.length : a[i] == x", "a[i] = x;"},
+                                                   {"forall i in 0..a.length : a[i] == a[i]", "a[i] = m;"}, {"forall i in 0..b.length : b[i] < x", "b[i] = 0; m = m + 1.0;"},
+                                                   {"forall i in 0..a.length : a[i] > 0.5", "a[i] = 0.5;"}})
+        not_proved(spec(wrong.first), code(inside + wrong.second), wrong.first);
+    // `!(b[i] < x)` does not say that `b[i] >= x`.
+    not_proved(spec("result != 0 ==> forall i in 0..n : b[i] >= x"), code(inside + "if (b[i] < x) { return 0; }", "1"), "result != 0 ==> forall i in 0..n : b[i] >= x");
+    // They do not get in the way of integers.
+    proved(spec("result != 0 ==> forall i in 0..n : i >= b.length || b[i] == 0"), code(inside + "b[i] = 0; a[i] = m; m = m * x;", "1"));
+}
+
+// Nothing checks the calls in a clause, so they only help if the contract of the function is proved.
+TEST(QuantifierTest, LoopsWithCallsInTheClause) {
+    const string contract = "spec func g(n: long) -> long { ensures result >= 0; } ";
+    auto spec = [&](const string &clause) { return contract + "spec func f(a: long[], n: long) -> long { ensures " + clause + "; }"; };
+    auto code = [](const string &result) {
+        return "func g(n: long) -> long { var i: long = 0; while (i < n) { i = i + 1; } return " + result + "; } "
+               "func f(a: long[], n: long) -> long { var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0; }";
+    };
+    proved(spec("forall i in 0..a.length : g(a[i]) >= 0"), code("i"));
+    for (auto &clause : {"forall i in 0..a.length : g(a[i]) >= 0", "forall i in 0..a.length : a[i] <= g(n)", "!(exists i in 0..a.length : g(i) < a[i])"})
+        not_proved(spec(clause), code("i - 1"), clause);
+}
+
+// The elements of an object that may not be there say nothing about whether it is.
+TEST(QuantifierTest, LoopsAndNull) {
+    const string spec = "spec class Box { var items: int[]; constructor(items: int[]) { } } "
+                        "spec func f(n: int) -> Box? { ensures result != null ==> forall i in 0..result.items.length : result.items[i] == 1; ensures result != null; }";
+    const string code = "class Box { var items: int[]; constructor(items: int[]) { this.items = items; } } "
+                        "func f(n: int) -> Box? { var box: Box? = null; var i: int = 0; while (i < n) { if (i == 7) { box = Box([1, 1]); } i = i + 1; } return box; }";
+    not_proved(spec, code, "result != null");
+}
+
+// What is known about the elements does not hide what is certainly wrong.
+TEST(QuantifierTest, LoopsWithViolations) {
+    const string fill = "var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0;";
+    found(quantified("ensures forall i in 0..a.length : a[i] == 0; ensures exists i in 0..a.length : a[i] == 0;"), quantified_code(fill),
+          "error[contract.ensures]: 'exists i in 0..a.length : a[i] == 0' in f does not hold when a.length = 0");
 }
 
 TEST(QuantifierTest, EmptyAndShortRanges) {
