@@ -105,6 +105,8 @@ public:
   // Every class, struct and function except `main` needs a spec. Only the tests
   // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }
+  // The file that an import in a file of the folder `base_dir` means.
+  static string resolve_path(const string &path, const string &base_dir);
 
 private:
   Token consume(vector<Token> &, Token::Type);
@@ -112,7 +114,6 @@ private:
   void parse_top_level(vector<Token> &tokens, const string &base_dir);
   void import_dorothy_file(const string &file_path, const string &base_dir,
                            Token import_tok);
-  string resolve_path(const string &path, const string &base_dir);
 
   Function *parse_function(vector<Token> &);
   void declare_type(const string &name, Token::Type keyword, bool in_spec);

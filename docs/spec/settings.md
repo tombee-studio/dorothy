@@ -29,13 +29,14 @@
 |---|---|---|---|
 | `architecture.requireStereotype.class` | 真偽値 | `false` | `spec class` に `as` を必須とする |
 | `architecture.requireStereotype.struct` | 真偽値 | `false` | `spec struct` に `as` を必須とする |
+| `lint.rules.<規則>` | 文字列またはオブジェクト | 規則ごと | `dorothy lint` の規則の重大度と上限。[LINT 仕様書](lint.md) の4章 |
 
 - `architecture` と `requireStereotype` には、上のキーだけを書ける。綴りの誤りで規則が無効になるのを防ぐためである。
 - 適用する設定は、`spec` を書いたファイルの場所から決める。規則の内容は [spec 仕様書](spec-block.md) の 5.5 に書く。
 
 ## 4. エラー
 
-設定ファイルに誤りがあれば、通常のビルドと `dorothy check` のどちらもエラーにする。読み込んだすべてのソースファイルについて調べるので、設定を使う型がなくても報告する。`dorothy graph` は設定を読まない。位置は `ファイル:行:列` で示す。
+設定ファイルに誤りがあれば、通常のビルドと `dorothy check` のどちらもエラーにする。読み込んだすべてのソースファイルについて調べるので、設定を使う型がなくても報告する。ただし、`lint` の中身は `dorothy lint` だけが調べる。`dorothy graph` は設定を読まない。位置は `ファイル:行:列` で示す。
 
 | コード | 条件 |
 |---|---|

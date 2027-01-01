@@ -595,6 +595,45 @@ An `example "name" { ... expect condition; }` block is a test. `dorothy check <f
 
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
+### Style Rules (`dorothy lint`)
+
+`dorothy lint <file>` reports code that is correct but breaks a rule on how to write it, in the file and in the `.spec.dorothy` files it imports. `dorothy check` does not include these rules.
+
+```text
+shop.dorothy:4:9: warning[lint.naming]: variable 'unit_price' is not in lowerCamelCase
+shop.dorothy:9:9: warning[lint.prefer_let]: 'total' is never reassigned; declare it with 'let'
+0 errors, 2 warnings
+```
+
+With `--json`, it prints one JSON object per line, in the same form as `dorothy check --json`. The exit code is 1 when there is an error, and 0 when there are only warnings.
+
+| Rule | Reports |
+| :--- | :--- |
+| `naming` | Types not in `UpperCamelCase`; functions, variables, parameters and properties not in `lowerCamelCase` |
+| `unused_variable`, `unused_parameter`, `unused_import` | What nothing uses |
+| `unreachable` | Code after a `return` |
+| `empty_block` | An empty block without a comment |
+| `prefer_let` | A `var` that is never reassigned |
+| `max_function_lines` (60), `max_parameters` (6), `max_depth` (4) | Functions over the limit |
+
+Every rule is a warning by default. Change that, or a limit, in `.dorothy/settings.json` at the root of the project:
+
+```json
+{
+  "lint": {
+    "rules": {
+      "naming": "error",
+      "prefer_let": "off",
+      "max_parameters": { "severity": "warning", "max": 8 }
+    }
+  }
+}
+```
+
+To allow something in one place, write a comment on that line or above it: `// lint:ignore naming: the C library calls this name`. `// lint:ignore-file naming` is for the whole file.
+
+See the [specification](docs/spec/lint.md) (in Japanese).
+
 ### Control Flow
 
 `&&`, `||` and `!` take numbers and give 0 or 1. The right side only runs when it is needed, so `p != null && p.hp > 0` is safe.
