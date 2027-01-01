@@ -57,7 +57,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
+                'dorothy check' '--json' '--strict' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -135,6 +135,19 @@ expect 1 '' 'error[array.unproved]' --emit-llvm "$tmp/verify/index.dorothy"
 expect 1 'error[array.unproved]' '1 error' check "$tmp/verify/index.dorothy"
 echo '{"verify": {"rules": {"array.bound": "error"}}}' >"$tmp/verify/.dorothy/settings.json"
 expect 1 "has no key 'array.bound'" '1 error' check "$tmp/verify/index.dorothy"
+
+# A contract that is not proved is an error in Strict Contracts mode
+echo 'spec func f(a: int[]) -> int { requires a.length > 0; ensures result > 0; }' >"$tmp/unproved.spec.dorothy"
+echo 'import "unproved.spec.dorothy"; func f(a: int[]) -> int { return a[0]; } func main() -> int { return f([0]); }' >"$tmp/unproved.dorothy"
+cp "$tmp/unproved.dorothy" "$tmp/unproved.spec.dorothy" "$tmp/verify/"
+echo '{"verify": {"strict": true}}' >"$tmp/verify/.dorothy/settings.json"
+expect 0 'warning[contract.unproved]' '0 errors' check "$tmp/unproved.dorothy"
+expect 1 'error[contract.unproved]' '1 error' check --strict "$tmp/unproved.dorothy"
+expect 1 '{"code":"contract.unproved","severity":"error",' '1 error' check "$tmp/unproved.dorothy" --strict --json
+expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.dorothy"
+expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"
+expect 0 'define' 'warning[contract.unproved]' --emit-llvm "$tmp/unproved.dorothy"
+expect 1 '' "unknown option '--strict'" --strict "$a"
 
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do

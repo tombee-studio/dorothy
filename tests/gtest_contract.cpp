@@ -950,3 +950,138 @@ TEST(OverflowTest, Severity) {
         if (severity == "off") { EXPECT_TRUE(g_contracts.active); }
     }
 }
+
+// ===== Strict Contracts =====
+
+namespace {
+// The findings of `dorothy check` for a project with these files besides s.spec.dorothy.
+// The program needs no example.
+Checked check_strict(const string &spec, const string &code, bool option, const map<string, string> &files = {}) {
+    Project project(spec, code);
+    for (auto &file : files) {
+        std::filesystem::create_directories((project.dir / file.first).parent_path());
+        std::ofstream(project.dir / file.first) << file.second;
+    }
+    CheckOptions options;
+    options.strict = option;
+    options.build = [](const string &, const string &) { return false; };
+    std::ostringstream out, err;
+    int status = run_check(project.main(), options, out, err);
+    return {status, out.str(), err.str()};
+}
+const string kSettings = ".dorothy/settings.json", kStrict = "{\"verify\": {\"strict\": true}}";
+const string kUnknownSpec = "spec func f(a: int[]) -> int { ensures result > 0; }";
+const string kUnknown = "func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; } func main() { return 0; }";
+} // namespace
+
+TEST(StrictTest, AnUnprovedContractIsAnError) {
+    auto normal = check_strict(kUnknownSpec, kUnknown, false);
+    EXPECT_EQ(normal.code, 0) << normal.out;
+    EXPECT_TRUE(contains(normal.out, "warning[contract.unproved]: 'result > 0' in f")) << normal.out;
+    for (bool option : {true, false}) {
+        auto strict = check_strict(kUnknownSpec, kUnknown, option, {{kSettings, option ? "{}" : kStrict}});
+        EXPECT_EQ(strict.code, 1);
+        EXPECT_TRUE(contains(strict.out, "error[contract.unproved]: 'result > 0' in f")) << strict.out;
+        EXPECT_FALSE(contains(strict.out, "warning[")) << strict.out;
+    }
+    auto off = check_strict(kUnknownSpec, kUnknown, false, {{kSettings, "{\"verify\": {\"strict\": false}}"}});
+    EXPECT_EQ(off.out, normal.out);
+    auto wrong = check_strict(kUnknownSpec, kUnknown, false, {{kSettings, "{\"verify\": {\"strict\": \"yes\"}}"}});
+    EXPECT_TRUE(contains(wrong.out, "error[settings.value]: 'verify.strict' must be true or false, not a string")) << wrong.out;
+}
+
+TEST(StrictTest, AProvedProgramPasses) {
+    auto result = check_strict(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); return a.balance; }", true);
+    EXPECT_EQ(result.code, 0) << result.out;
+    EXPECT_EQ(result.out, "");
+}
+
+TEST(StrictTest, AViolationKeepsItsCode) {
+    auto result = check_strict(kUnknownSpec + "spec func g() -> int { ensures result == 1; }",
+                               kUnknown + "func g() -> int { return 2; }", true);
+    EXPECT_TRUE(contains(result.out, "error[contract.ensures]: 'result == 1' in g does not hold")) << result.out;
+    EXPECT_TRUE(contains(result.out, "error[contract.unproved]: 'result > 0' in f")) << result.out;
+}
+
+TEST(StrictTest, Overflow) {
+    for (string rule : {"", "off", "warning"}) {
+        string rules = rule.empty() ? "{}" : "{\"verify\": {\"rules\": {\"overflow.range\": \"" + rule + "\"}}}";
+        auto result = check_strict(inc(""), kInc + " func main() { return 0; }", true, {{kSettings, rules}});
+        EXPECT_EQ(result.code, 1);
+        EXPECT_TRUE(contains(result.out, "error[overflow.range]: 'n + 1' in f does not fit in int")) << rule << result.out;
+    }
+    auto fits = check_strict(inc("requires n < 2147483647;"), kInc + " func main() { return 0; }", true);
+    EXPECT_EQ(fits.code, 0) << fits.out;
+}
+
+TEST(StrictTest, OtherRulesStayTheSame) {
+    auto result = check_strict("spec func f(a: int[], n: int) -> int { }", "func f(a: int[], n: int) -> int { return a[n] / a[0]; } func main() { return 0; }", true);
+    EXPECT_EQ(result.code, 0) << result.out;
+    EXPECT_TRUE(contains(result.out, "warning[array.bounds]")) << result.out;
+    auto endless = check_strict("spec func f(n: int) -> int { ensures result == 0; }",
+                                "func f(n: int) -> int { while (n != 0) { n = n - 2; } return 0; } func main() { return 0; }", true);
+    EXPECT_EQ(endless.code, 0) << endless.out;
+    EXPECT_TRUE(contains(endless.out, "warning[termination.unproved]")) << endless.out;
+}
+
+// Files with settings of their own follow those, and the exception is shown.
+TEST(StrictTest, LibrariesWithTheirOwnSettings) {
+    const string import = "import \"lib/l.dorothy\";\n";
+    const string wraps = "spec func g(n: int) -> int { ensures result > n; }";
+    map<string, string> files{{"lib/l.dorothy", "import \"l.spec.dorothy\";\n" + kUnknown.substr(0, kUnknown.find(" func main")) + "\nfunc g(n: int) -> int { return n + 1; }"},
+                              {"lib/l.spec.dorothy", kUnknownSpec + wraps},
+                              {"lib/.dorothy/settings.json", "{\"verify\": {\"rules\": {\"overflow.range\": \"off\"}}}"}};
+    const string code = import + "func main() { return 0; }";
+    auto normal = check_strict("", code, false, files);
+    EXPECT_FALSE(contains(normal.out, "overflow.range")) << normal.out;
+    auto result = check_strict("", code, true, files);
+    EXPECT_EQ(result.code, 0) << result.out;
+    EXPECT_TRUE(contains(result.out, "warning[contract.unproved]: 'result > 0' in f")) << result.out;
+    EXPECT_TRUE(contains(result.out, "warning[overflow.range]: 'n + 1' in g")) << result.out;
+    EXPECT_TRUE(contains(result.out, "lib/.dorothy/settings.json does not set 'verify.strict'")) << result.out;
+    files["lib/.dorothy/settings.json"] = kStrict;
+    EXPECT_EQ(check_strict("", code, false, files).code, 1); // whoever uses it
+    files.erase("lib/.dorothy/settings.json");
+    files[kSettings] = "{}";
+    EXPECT_EQ(check_strict("", code, true, files).code, 1); // part of the project
+}
+
+// These are checked when the program runs without a warning in the normal mode.
+TEST(StrictTest, ChecksThatNormallyGiveNoWarning) {
+    const string spec = "spec func main(n: int) { requires n > 0; }", code = "func main(n: int) { return 0; }";
+    EXPECT_EQ(check_strict(spec, code, false).out, "");
+    auto called = check_strict(spec, code, true);
+    EXPECT_TRUE(contains(called.out, "error[contract.unproved]: 'n > 0' in main will be checked when the program runs, because nothing")) << called.out;
+
+    const string shared = "spec class C { var a: int[]; invariant this.a.length > 0; func first() -> int { } }";
+    const string type = "class C { var a: int[]; constructor() { this.a = [1]; } } impl C { func first() -> int { return 1; } } func main() { return 0; }";
+    EXPECT_EQ(check_strict(shared, type, false).out, "");
+    auto length = check_strict(shared, type, true);
+    EXPECT_EQ(length.code, 1);
+    EXPECT_TRUE(contains(length.out, "because other code may share the array and change its length")) << length.out;
+}
+
+TEST(StrictTest, TooComplexToFollow) {
+    string body;
+    for (int i = 0; i < 16; ++i) body += "if (a[" + to_string(i) + "] > 0) r = r + a[" + to_string(i + 1) + "]; ";
+    auto result = check_strict("spec class C { func f(a: int[]) -> int { ensures result > 0; } }",
+                               "class C { var n: int; constructor() { this.n = 0; } } impl C { func f(a: int[]) -> int { var r: int = 0; " + body + "return r; } } func main() { return 0; }", true);
+    EXPECT_EQ(result.code, 1);
+    EXPECT_TRUE(contains(result.out, "error[contract.unproved]: 'C.f' is too complex")) << result.out;
+}
+
+// A function that is too complex to follow only leaves the requirements of what it calls.
+TEST(StrictTest, TooComplexToFollowKeepsOtherContracts) {
+    string body = "var r: int = 0; ";
+    for (int i = 0; i < 16; ++i) body += "if (a[" + to_string(i) + "] > 0) r = r + a[" + to_string(i + 1) + "]; ";
+    const string spec = "spec func g(n: int) -> int { requires n > 0; } spec func h(n: int) -> int { requires n > 1; } spec func f(a: int[]) -> int { requires a.length > 20; } spec func make() -> int[] { }";
+    const string g = "func g(n: int) -> int { return n; } func h(n: int) -> int { return n; } ";
+    const string main = "func make() -> int[] { let a: int[] = [1]; while (a.length < 30) { a.push(a.length); } return a; } func main() { h(2); return g(1); } ";
+    auto apart = check_strict(spec, g + main + "func f(a: int[]) -> int { " + body + "return r; }", true);
+    EXPECT_FALSE(contains(apart.out, "contract.unproved")) << apart.out;
+    auto calls = check_strict(spec, g + main + "func f(a: int[]) -> int { " + body + "return g(r); }", true);
+    EXPECT_TRUE(contains(calls.out, "error[contract.unproved]: 'f' is too complex")) << calls.out;
+    EXPECT_FALSE(contains(calls.out, "n > 1")) << calls.out;
+    auto example = check_strict(spec, g + main + "func f(a: int[]) -> int { return 1; } example \"long\" { let a: int[] = make(); " + body + "expect g(r) == 1; }", true);
+    EXPECT_TRUE(contains(example.out, "error[contract.unproved]: example \"long\" is too complex")) << example.out;
+}

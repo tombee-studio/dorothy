@@ -85,7 +85,8 @@ class Parser {
   };
   ClauseScope *_clause = nullptr;
   int _old_count = 0;
-  bool _emit_runtime_checks = true, _require_spec = true;
+  bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false;
+  string _main_file;
   string _example; // the name of the example being parsed, or ""
   bool _in_example = false;
   int _expect_count = 0;
@@ -115,6 +116,8 @@ public:
   // The `example` blocks. They are not part of the program.
   const vector<Function *> &getExamples() const { return _examples; }
   void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
+  // `dorothy check --strict`, see StrictContracts.
+  void setStrictContracts(bool on) { _strict_contracts = on; }
   // Every class, struct and function except `main` needs a spec. Only the tests
   // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }

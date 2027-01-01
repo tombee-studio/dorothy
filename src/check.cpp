@@ -163,6 +163,7 @@ int run_check(const string &file, const CheckOptions &options, std::ostream &out
     };
 
     Parser parser;
+    parser.setStrictContracts(options.strict);
     vector<Function *> program;
     bool parsed = false;
     vector<Diagnostic> found;

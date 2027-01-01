@@ -216,6 +216,7 @@ void Parser::reset() {
     _spec_fields.clear();
     _warnings.clear();
     _settings = SettingsFinder();
+    _main_file.clear();
     _example_tokens.clear();
     _examples.clear();
     _invariant_fields.clear();
@@ -239,7 +240,7 @@ void Parser::resolve_specs() {
 void Parser::check_program() {
     // Report a mistake in the settings even when no type depends on them.
     for (auto &file : _loaded_files)
-        if (auto settings = _settings.find(file)) { stereotype_rule(*settings); verify_rules(*settings); }
+        if (auto settings = _settings.find(file)) { stereotype_rule(*settings); verify_rules(*settings); strict_setting(*settings); }
     resolve_specs();
     std::set<string> names;
     for (auto &tokens : _example_tokens) {
@@ -250,6 +251,12 @@ void Parser::check_program() {
     SpecChecker checker(_specs, _functions, _warnings, _settings);
     // A design can be compared with its flows and relations before it is implemented.
     auto design_errors = check_flow_specs();
+    const StrictContracts strict(_settings, _main_file, _strict_contracts);
+    for (auto it = _warnings.begin(); it != _warnings.end();) {
+        if (it->code == "flow.unproved") strict.judge(*it, it->location);
+        if (it->severity == "error") design_errors.push_back(*it);
+        it = it->severity == "error" ? _warnings.erase(it) : it + 1;
+    }
     if (!_relations.empty())
         for (auto &found : check_relations(_relations, _specs, spec_operations(), _warnings)) design_errors.push_back(found);
     for (auto &found : check_case_specs()) design_errors.push_back(found);
@@ -270,7 +277,7 @@ void Parser::check_program() {
     checker.check_code(record, _invariant_fields);
     verify_contracts({checked, _contracts, record,
                       [&](const string &type, const string &name) { return checker.effects_of(type, name); },
-                      _settings, _warnings});
+                      _settings, strict, _warnings});
     bool needed = false;
     for (auto &contract : _contracts)
         for (auto clauses : {&contract.second.requires_, &contract.second.ensures, &contract.second.entry, &contract.second.exit})
@@ -324,6 +331,7 @@ void Parser::load_file(const string &filepath) {
     }
     string canonical_path = fs::weakly_canonical(p).string();
     reset();
+    _main_file = canonical_path;
     _loaded_files.insert(canonical_path);
 
     std::ifstream ifs(canonical_path);

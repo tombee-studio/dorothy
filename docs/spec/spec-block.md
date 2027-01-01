@@ -623,6 +623,39 @@ main.dorothy:2:36: warning[overflow.range]: 'n + 1' in inc does not fit in int w
 
 配列の長さは、メモリーの上限から、`int` の範囲に収まるとみなす。`-9223372036854775808 / -1` は検査しない（4.11）。
 
+### 4.14 Strict Contracts モード
+
+証明できない契約を、警告ではなくエラーにする。「すべての契約が静的に証明されていること」を CI の条件にするためのモードで、既定では無効である。次のどちらでも有効にできる。
+
+| 指定 | 対象 |
+|---|---|
+| `.dorothy/settings.json` の `verify.strict` を `true` にする | その設定が適用されるファイル。通常のビルドと `dorothy check` の両方 |
+| `dorothy check --strict` | 検査するファイルと同じ設定が適用されるファイル。どちらにも設定がない場合も、同じとみなす |
+
+`--strict` は、検査するファイルの設定に `verify.strict` を加えるのと同じである。そのため、`verify.strict` が `false` でも有効になる。
+
+**エラーになるもの**
+
+| コード | 位置（適用する設定を決めるファイル） |
+|---|---|
+| `contract.unproved` | 条項。`requires` では呼び出し |
+| `flow.unproved` | 操作の契約か、フローの遷移（[spec flow 仕様書](spec-flow.md)） |
+| `overflow.range`、`overflow.unproved` | 計算。`verify.rules` の重大度より優先し、`"off"` でもエラーにする |
+
+- 診断コードは変わらない。仕様違反（`contract.requires`、`contract.ensures`、`contract.invariant`）とは、コードで区別できる。
+- 通常は警告なしに実行時の検査が残る、次の条項も `contract.unproved` のエラーにする。これにより、対象のファイルには実行時の検査が必要な条項が残らない。
+  - `main` の `requires`。プログラムの中に呼び出しがないので、証明できない
+  - 配列の `length` を使う `invariant`。配列を共有する他のコードが長さを変えうるので、メソッドの開始時に検査が残る
+- `array.unproved`、`division.unproved`、`termination.unproved` は契約の条項ではないので、対象にしない。エラーにするには `verify.rules` に書く。`contract.undecided` と `relation.unproved` も対象にしない。
+
+**例外**: 自分の設定を持つライブラリのように、モードの対象にならないファイルでは、警告のままにする。検査するファイルがモードの対象なら、例外があることを必ず示す。警告に例外の理由を加え、`verify.rules` で `"off"` にした桁あふれも警告として表示する。
+
+```text
+lib/l.spec.dorothy:1:55: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the elements of arrays are not followed; not an error, because lib/.dorothy/settings.json does not set 'verify.strict'
+```
+
+型や関数ごとに例外を認める構文はない。
+
 ## 5. 静的な制約
 
 ### 5.1 uses only
@@ -956,14 +989,14 @@ example "Player は位置を持つ" {
 ## 9. コマンド
 
 ```text
-dorothy check <file> [--json]
+dorothy check <file> [--json] [--strict]
 ```
 
 1. ファイルと、そこから import されるすべてのファイルを読み込む。
 2. 静的な検査を行い、未実装を一覧にする。
 3. エラーも未実装もなければ、`example` を実行する。
 
-終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。
+終了コードは、エラー、未実装、失敗した `example` が1つもなければ0、あれば1とする。警告だけなら0とする。`--strict` を付けると、証明できない契約もエラーにする（4.14）。
 
 `--no-contracts` は、実行ファイルや LLVM IR を作るときのオプションで、`check` には使えない。
 

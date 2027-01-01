@@ -19,6 +19,13 @@
 using namespace linear;
 using namespace proof;
 
+// The file in "file:line:column", where the file may start with "C:", or "".
+static string file_of(const string &location) {
+    size_t end = location.rfind(':');
+    if (end != string::npos && end > 0) end = location.rfind(':', end - 1);
+    return end == string::npos ? "" : location.substr(0, end);
+}
+
 namespace {
 
 // ===== Linear relations =====
@@ -2698,19 +2705,14 @@ class Verifier {
         }
     }
     string severity_of(const Diagnostic &d) const {
-        // "file:line:column", where the file may start with "C:"
-        size_t end = d.location.rfind(':');
-        if (end != string::npos && end > 0) end = d.location.rfind(':', end - 1);
-        auto settings = end == string::npos ? nullptr : in.settings.find(d.location.substr(0, end));
+        auto settings = in.settings.find(file_of(d.location));
         return settings ? verify_rules(*settings).at(d.code) : "warning";
     }
     void give_up(const string &name, const ContractInfo &info) {
         bool relevant = !info.ensures.empty() || !info.exit.empty();
         for (auto clause : info.ensures) keep(clause);
         for (auto clause : info.exit) keep(clause);
-        for (auto &contract : in.contracts)
-            for (auto clause : contract.second.requires_) keep(clause);
-        auto known = facts.find(name);
+        auto known = facts.find(label_of(name));
         if (known != facts.end())
             for (auto fact : known->second) {
                 string callee;
@@ -2718,7 +2720,8 @@ class Verifier {
                 if (fact->kind == CodeFact::CALL_METHOD) callee = fact->type + "." + fact->name;
                 if (fact->kind == CodeFact::USE_TYPE && constructs(name, fact->type)) callee = fact->type + ".constructor";
                 auto contract = in.contracts.find(callee);
-                relevant = relevant || (contract != in.contracts.end() && !contract->second.requires_.empty());
+                if (contract == in.contracts.end()) continue;
+                for (auto clause : contract->second.requires_) { keep(clause); relevant = true; }
             }
         for (auto &contract : in.contracts)
             if (unit_type == contract.second.self && !contract.second.entry.empty()) weak.insert(contract.first);
@@ -2730,6 +2733,39 @@ class Verifier {
         d.message = (labels.count(name) ? labels.at(name) : "'" + name + "'") + " is too complex to follow, so the contracts it uses will be checked when the program runs";
         found.warnings.push_back(d);
     }
+    // The clauses that are checked when the program runs although nothing was said
+    // about them. Only Strict Contracts mode asks for this.
+    void report_silent_checks() {
+        std::set<string> known, kept, done;
+        bool lost = false; // the requirements that a function too complex to follow may break
+        for (auto list : {&found.errors, &found.warnings})
+            for (auto &d : *list) {
+                known.insert(d.location);
+                known.insert(d.related.begin(), d.related.end());
+                lost = lost || d.clause.empty();
+            }
+        for (auto &overflow : found.overflows) for (auto clause : overflow.second) known.insert(clause->location);
+        for (auto clause : found.kept) kept.insert(clause->location);
+        for (auto &contract : in.contracts) {
+            auto &c = contract.second;
+            auto report = [&](const ContractSt *clause, const string &reason) {
+                if (!in.strict.applies(clause->location) || known.count(clause->location) || !done.insert(clause->location).second) return;
+                Diagnostic d;
+                d.severity = "warning"; d.code = "contract.unproved";
+                d.location = clause->location; d.target = clause->target; d.clause = clause->clause;
+                d.message = "'" + clause->clause + "' in " + clause->target + " will be checked when the program runs, because " + reason;
+                found.warnings.push_back(d);
+            };
+            for (auto clause : c.requires_) {
+                if (contract.first == "main") report(clause, "nothing in the program calls 'main'");
+                else if (!lost && found.kept_requires.count(clause->location)) report(clause, "a function in the program is too complex to follow");
+            }
+            for (auto clause : c.entry)
+                if (checked_on_entry(clause) && !kept.count(clause->location)) report(clause, "other code may share the array and change its length");
+        }
+    }
+    // Nothing else changes the fields, except arrays that are shared.
+    static bool checked_on_entry(const ContractSt *invariant) { return invariant->clause.find(".length") != string::npos; }
     // Whether the unit has a contract or uses something that has one.
     bool concerned(const string &name) const {
         if (in.contracts.count(name)) return true;
@@ -2801,13 +2837,17 @@ public:
             for (auto clause : c.requires_) clause->needed = contract.first == "main" || found.kept_requires.count(clause->location) > 0;
             for (auto clause : c.ensures) clause->needed = found.kept.count(clause) > 0;
             for (auto clause : c.exit) clause->needed = found.kept.count(clause) > 0;
-            // Nothing else changes the fields, except arrays that are shared.
             for (auto clause : c.entry)
-                clause->needed = found.kept_invariants.count(c.self) > 0 || clause->clause.find(".length") != string::npos;
+                clause->needed = found.kept_invariants.count(c.self) > 0 || checked_on_entry(clause);
         }
-        in.warnings.insert(in.warnings.end(), found.warnings.begin(), found.warnings.end());
+        report_silent_checks();
+        for (auto &d : found.warnings) {
+            in.strict.judge(d, d.location.empty() ? place_of(d.target) : d.location);
+            (d.severity == "error" ? found.errors : in.warnings).push_back(d);
+        }
         for (auto &d : found.risks) {
             d.severity = severity_of(d);
+            if (d.code.compare(0, 9, "overflow.") == 0) in.strict.judge(d, d.location);
             if (d.severity != "off") (d.severity == "error" ? found.errors : in.warnings).push_back(d);
         }
         if (!found.errors.empty()) throw SpecError(found.errors);
@@ -2815,13 +2855,33 @@ public:
 };
 } // namespace
 
+bool strict_setting(const Settings &settings) {
+    auto verify = settings.root.get("verify", JsonValue::OBJECT, "verify");
+    auto strict = verify ? verify->get("strict", JsonValue::BOOLEAN, "verify.strict") : nullptr;
+    return strict && strict->boolean;
+}
+
+bool StrictContracts::applies(const string &location) const {
+    auto settings = _settings.find(file_of(location));
+    return (settings && strict_setting(*settings)) || (_option && settings == _settings.find(_main));
+}
+
+void StrictContracts::judge(Diagnostic &d, const string &location) const {
+    if (applies(location)) { d.severity = "error"; return; }
+    auto main = _settings.find(_main);
+    if (d.severity == "error" || !(_option || (main && strict_setting(*main)))) return;
+    d.severity = "warning";
+    auto settings = _settings.find(file_of(location));
+    d.message += "; not an error, because " + (settings ? settings->file + " does not set 'verify.strict'" : "no settings apply to this file");
+}
+
 map<string, string> verify_rules(const Settings &settings) {
     map<string, string> rules;
     for (string code : {"array.bounds", "array.unproved", "division.zero", "division.unproved", "termination.never", "termination.unproved",
                         "overflow.range", "overflow.unproved"}) rules[code] = "warning";
     auto verify = settings.root.get("verify", JsonValue::OBJECT, "verify");
     if (!verify) return rules;
-    verify->allow_only({"rules"}, "verify");
+    verify->allow_only({"rules", "strict"}, "verify");
     auto given = verify->get("rules", JsonValue::OBJECT, "verify.rules");
     if (!given) return rules;
     vector<string> codes;

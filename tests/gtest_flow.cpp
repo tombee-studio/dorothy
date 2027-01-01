@@ -373,3 +373,15 @@ TEST(FlowTest, DrawsAStateDiagram) {
     // Without the option, the types are drawn as before.
     EXPECT_EQ(draw(kSmall + "spec class T { var state: F; uses only none; }", "").out, "flowchart LR\n    n_T[\"T\"]\n");
 }
+
+TEST(FlowTest, StrictContracts) {
+    Project project(kOrderFlow + order(kCreate + kReserve + kShip + kDeliver + kCancel + "func pay() { ensures this.status == Paid; }"), "");
+    for (bool strict : {false, true}) {
+        CheckOptions options;
+        options.strict = strict;
+        std::ostringstream out, err;
+        EXPECT_EQ(run_check(project.main(), options, out, err), 1); // it is not implemented
+        EXPECT_EQ(count(out.str(), strict ? "error[flow.unproved]" : "warning[flow.unproved]"), 2) << out.str();
+        EXPECT_EQ(count(out.str(), strict ? "warning[flow.unproved]" : "error[flow.unproved]"), 0) << out.str();
+    }
+}
