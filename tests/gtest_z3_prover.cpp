@@ -112,6 +112,23 @@ TEST_F(Z3ProverTest, ProvesMore) {
     EXPECT_TRUE(contains(check(ensures("result == 0"), kF).err, ") was not needed\n"));
 }
 
+// Whether a path can be taken is a question for Z3 as well.
+const string kPath = "func f(x: int, y: int) -> int { if (!" ;
+TEST_F(Z3ProverTest, FindsPathsThatAreImpossible) {
+    EXPECT_EQ(check(ensures("result == 0"), kPath + kNone + ") return 1; return 0; }").out, "");
+    auto one = check(ensures("result == 0"), kPath + kOne + ") return 1; return 0; }");
+    EXPECT_TRUE(contains(one.out, "error[contract.ensures]: 'result == 0' in f does not hold when result = 1")) << one.out;
+}
+TEST(Z3ProverOffTest, LeavesPathsThatMayBeImpossibleToRunTime) {
+    Z3Off off;
+    for (auto &path : {kNone, kOne}) {
+        auto result = check(ensures("result == 0"), kPath + path + ") return 1; return 0; }");
+        EXPECT_EQ(result.code, 0);
+        EXPECT_TRUE(contains(result.out, "warning[contract.unproved]")) << result.out;
+        EXPECT_TRUE(contains(result.out, "because the condition is too complex")) << result.out;
+    }
+}
+
 // What the built-in prover cannot tell about products.
 TEST_F(Z3ProverTest, MultipliesValues) {
     EXPECT_EQ(check("spec func f(x: int, y: int) -> long { requires x > -1000 && x < 1000 && y > -1000 && y < 1000; ensures x * x + y * y >= 2 * (x * y); }",

@@ -287,6 +287,40 @@ TEST(ContractTest, LeavesTheUnknownToRunTime) {
                      "floating-point");
 }
 
+// ===== Paths that may never be taken =====
+
+namespace {
+const string kZero = "spec func f(n: int) -> int { ensures result == 0; }";
+string f_with(const string &body) { return "import \"stdlib.h\"; func f(n: int) -> int { " + body + " }"; }
+string count_to(const string &end, const string &body) { return "var i: int = 0; while (i < " + end + ") { " + body + " i = i + 1; } "; }
+const string kFails = "error[contract.ensures]: 'result == 0' in f does not hold when result = 1";
+}
+
+TEST(PathTest, MayNeverBeTaken) {
+    left_to_run_time(kZero, f_with(count_to("10", "if (i == 5) return 0;") + "return 1;"), "may end before that");
+    left_to_run_time(kZero, f_with("if (atoi(\"1\") < 0) return 1; return 0;"), "because it depends on the C function 'atoi'");
+    left_to_run_time(kZero, "func f(n: int) -> int { let a: int[] = [1, 2]; if (a[0] == 2) return 1; return 0; }", "elements of arrays");
+    left_to_run_time("spec func g(n: int) { requires n > 0; } " + kZero,
+                     "func g(n: int) { return 0; } func f(n: int) -> int { " + count_to("10", "if (i == 7) { g(0); }") + "return 0; }",
+                     "'n > 0' of g will be checked when the program runs, because the loop at");
+    // The contract allows a result that the code never gives.
+    left_to_run_time("class C { var n: int; constructor() { this.n = 0; } } spec class C { func g() -> int { writes this.n; ensures result == 0 || result == 1; } } " + kZero,
+                     "impl C { func g() -> int { this.n = 5; return 0; } } func f(n: int) -> int { let c: C = C(); return c.g(); }", "the contract of 'C.g'");
+}
+
+// What goes wrong in the first iterations, or without any, is certain.
+TEST(PathTest, IsTakenForSure) {
+    found(kZero, f_with("if (n > 5) return 1; return 0;"), kFails);
+    found(kZero, f_with(count_to("n", "if (i == 2) return 1;") + "return 0;"), kFails);
+    found(kZero, f_with(count_to("n", "if (i == 5) return 0;") + "return 1;"), kFails);
+    found(kZero, f_with(count_to("3", "n = n + 1;") + "return 1;"), kFails);
+    found(kZero, "func f(n: int) -> int { var i: int = 0; while (i < 2) { var j: int = 0; while (j < 2) { if (j == 1 && i == 1) return 1; j = j + 1; } i = i + 1; } return 0; }", kFails);
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); a.withdraw(30); a.withdraw(0); return 0; }",
+          "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
+    found(kAccount, kWithdraw + "func main() { let a: Account = Account(100); var i: int = 0; while (i < 3) { a.withdraw(0); i = i + 1; } return 0; }",
+          "error[contract.requires]: 'amount > 0' of Account.withdraw does not hold when amount = 0");
+}
+
 // ===== Products of values that are not constant =====
 
 namespace {
