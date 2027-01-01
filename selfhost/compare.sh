@@ -225,7 +225,7 @@ for stage in $stages; do
                    (no_peak ? "memory not measured" : sprintf("%.1f MB", peak / 1024))
         }
         END {
-            printf "%s: %d program%s, %d different\n", stage, count, count == 1 ? "" : "s", different
+            printf "%s: %d program%s, %d different\n", stage, count, (count == 1 ? "" : "s"), different
             print "  reference: " usage(time_a, peak_a, missing[3], missing[4])
             print "  other:     " usage(time_b, peak_b, missing[5], missing[6])
         }' "$work/times.txt"
