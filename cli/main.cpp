@@ -3,6 +3,8 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
+#include <sstream>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -146,6 +148,46 @@ static string file_stem(const string &path) {
     return path.substr(start);
 }
 
+// Whether the program calls OpenGL: a function named like glClear that the
+// program itself does not define. Looking for "@gl" is not enough, because a
+// header declares every function it has, and Dorothy functions such as
+// glinda_key_down or the user's own glSetup have the same prefix.
+static bool calls_opengl(const string &ir) {
+    std::set<string> defined, called;
+    std::istringstream lines(ir);
+    string line;
+    while (getline(lines, line)) {
+        bool is_definition = line.rfind("define ", 0) == 0;
+        size_t call = line.rfind("  ", 0) == 0 ? line.find(" call ") : string::npos;
+        if (!is_definition && call == string::npos) continue;
+        // The first '@' is the function; those after it are arguments.
+        size_t at = line.find('@', is_definition ? 0 : call);
+        if (at == string::npos) continue;
+        string name = line.substr(at + 1, line.find('(', at) - at - 1);
+        if (name.size() > 2 && name.compare(0, 2, "gl") == 0 && name[2] >= 'A' && name[2] <= 'Z')
+            (is_definition ? defined : called).insert(name);
+    }
+    for (auto &name : called)
+        if (!defined.count(name)) return true;
+    return false;
+}
+
+// The linker flags for OpenGL. Target::NONE is the machine that runs dorothy.
+static const char *opengl_libs(Target target) {
+    if (target == Target::NONE) {
+#if defined(_WIN32)
+        target = Target::WIN;
+#elif defined(__APPLE__)
+        target = Target::MACOS;
+#endif
+    }
+    switch (target) {
+        case Target::WIN:   return " -lopengl32";
+        case Target::MACOS: return " -framework OpenGL";
+        default:            return " -lGL";
+    }
+}
+
 static int compile_windows(const string &ir_file, const string &out_file) {
     string obj_file = ir_file + ".obj";
 
@@ -168,6 +210,7 @@ static int compile_windows(const string &ir_file, const string &out_file) {
         extra_libs = " -lmingw32 -lSDL2main -lSDL2";
     }
     if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (calls_opengl(content)) extra_libs += opengl_libs(Target::WIN);
 
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
     string gcc_cmd = find_mingw_gcc() +
@@ -201,6 +244,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
         }
     }
     if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (calls_opengl(content)) extra_libs += opengl_libs(target);
 
     string cmd = find_llvm_clang() +
                  (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +
