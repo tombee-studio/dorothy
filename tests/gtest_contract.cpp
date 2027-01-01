@@ -1654,6 +1654,57 @@ TEST(RealTest, Quantifiers) {
                      "requires (exists i in k..n : a[i] <= 0); requires (n <= a[k]); ensures n == 0; }", code, "because");
 }
 
+// The header tells whether the result of a C function is an integer.
+TEST(CResultTest, RealNumbersAreNoIntegers) {
+    const string spec = "spec func f() -> int { ensures result == 0; }", imports = "import \"stdlib.h\"; import \"math.h\"; ";
+    auto f = [&](const string &body) { return imports + "func f() -> int { " + body + " return 0; }"; };
+    const string between = "if (s < 1) { if (!(s <= 0)) { return 1; } }";
+    left_to_run_time(spec, f("var s = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("let s: double = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("let s: float = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("var s = atof(\"0.25\"); s = s * 2; " + between), kReal);
+    left_to_run_time(spec, f("var s = 1 + atof(\"0.25\") - 1; " + between), kReal);
+    left_to_run_time(spec, f("var s = atof(\"0.5\"); if (s * 2 == 1) { return 1; }"), kReal);
+    left_to_run_time(spec, f("var s = sqrt(-1.0); if (!(s < 0) && !(s >= 0)) { return 1; }"), kReal); // NaN
+    left_to_run_time(spec, f("if (atof(\"0.5\")) { return 1; }"), kReal);
+    // But what is known about a real number is used, and it is an integer once it is stored as one.
+    proved(spec, f("var s = atof(\"0.5\"); if (s > 1) { if (!(s >= 0.5)) { return 1; } }"));
+    const string loop = "var n = atof(\"2.5\"); var i = 0; while (i < n) { i = i + 1; } ";
+    left_to_run_time(spec, f(loop + "if (i > 0) { if (i != n) { return 1; } }"), kReal);
+    proved(spec, f("let s: int = atof(\"0.5\"); " + between));
+    proved(spec, f("let s: long = atof(\"0.5\"); " + between));
+
+    const string code = f("var s = atof(\"0.5\"); " + between) + " func main() -> int { if (f() == 1) return 42; return 0; }";
+    EXPECT_EQ(run(spec, code, false), 42);
+    EXPECT_NE(run(spec, code), 42); // it stops
+}
+
+TEST(CResultTest, IntegersAreStillIntegers) {
+    const string spec = "spec func f() -> int { ensures result == 0; }";
+    for (string call : {"atoi(\"1\")", "atol(\"1\")", "abs(-1)", "strlen(\"a\")"}) {
+        const string start = "import \"stdlib.h\"; func f() -> int { var s = " + call + "; ";
+        proved(spec, start + "if (s < 1) { if (!(s <= 0)) { return 1; } } return 0; }");
+        found(spec, start + "s = s * 2; if (s == 1) { return 1; } return 0; }", "overflow.unproved"); // otherwise it is proved
+        left_to_run_time(spec, start + "if (s < 0) { return 1; } return 0; }", "it depends on the C function '" + call.substr(0, call.find('(')));
+    }
+}
+
+TEST(CResultTest, WithoutADeclarationNothingIsKnown) {
+    const string spec = "spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }";
+    for (string import_ : {"import some_c_function; ", "import \"no_such_header.h\"; "}) {
+        auto f = [&](const string &body) { return import_ + "func f(a: int[]) -> int { " + body + " return 0; }"; };
+        const string why = "it depends on the C function 'some_c_function'", between = "if (s < 1) { if (!(s <= 0)) { return 1; } }";
+        left_to_run_time(spec, f("var s = some_c_function(1); " + between), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); s = s * 2 + 1; " + between), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); if (!(s == s)) { return 1; }"), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); let x: double = s; if (x != x) { return 1; }"), kReal);
+        left_to_run_time(spec, f("var s = some_c_function(1); s = 0; if (s != 0) { return 1; }"), "because the type of the result of a C function is not known");
+        proved(spec, f("let s: int = some_c_function(1); " + between)); // it is stored as an integer
+        found(spec, f("var s = some_c_function(1); a[s] = 1;"), "array.unproved");
+        found(spec, f("var s = some_c_function(1); return 0 / s;"), "division.unproved");
+    }
+}
+
 // The verifier relies on this: both backends calculate with `double`, and round
 // once to `float` what is stored, passed or returned as one.
 TEST(RealTest, BothBackendsRoundAlike) {
