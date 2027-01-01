@@ -252,6 +252,7 @@ void Parser::check_program() {
     auto design_errors = check_flow_specs();
     if (!_relations.empty())
         for (auto &found : check_relations(_relations, _specs, spec_operations(), _warnings)) design_errors.push_back(found);
+    for (auto &found : check_case_specs()) design_errors.push_back(found);
     try {
         checker.check_declarations(_require_spec);
     } catch (const SpecError &e) {
@@ -1481,6 +1482,18 @@ static Expression *require_operand(Expression *exp, const string &name, const To
     return exp;
 }
 
+// `a ==> b ==> c` is `a ==> (b ==> c)`.
+Expression *Parser::parse_implies(vector<Token> &tokens) {
+    Expression *exp = parse_or(tokens);
+    if (tokens[_pos].type != Token::TK_IMPLIES) return exp;
+    Token op = consume(tokens, Token::TK_IMPLIES);
+    Expression *right = parse_implies(tokens);
+    require_operands(exp, right, "==>", op);
+    auto implication = new LogicalExp(LogicalExp::OR, new LogicalExp(LogicalExp::NOT, exp), right);
+    implication->implication = true;
+    return implication;
+}
+
 Expression *Parser::parse_or(vector<Token> &tokens) {
     Expression *exp = parse_and(tokens);
     while (tokens[_pos].type == Token::TK_OR) {
@@ -1835,7 +1848,7 @@ Expression *Parser::parse_expression(vector<Token> &tokens) {
 
 Expression *Parser::parse_assign(vector<Token> &tokens) {
     Expression *exp;
-    if ((exp = parse_or(tokens))) {
+    if ((exp = parse_implies(tokens))) {
         if (_clause && tokens[_pos].type == (Token::Type)'=')
             throw ParseError("error[contract.impure]: a contract cannot assign; use '==' to compare", tokens[_pos]);
         const Token op = tokens[_pos];
