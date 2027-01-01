@@ -1,5 +1,5 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
-// The optional Glinda modules: math, model, region, raster, gpu, text and audio.
+// The optional Glinda modules: math, model, region, raster, gpu, light, text and audio.
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -973,6 +973,265 @@ TEST(GlindaLibraryTest, GpuKeepsImagesApartFrom2D) {
 )",
              kOverlayView);
 }
+
+static const char *const kLight = R"(
+import "frameworks/glinda/light.dorothy";
+func far(a: int, b: int) -> int {
+    var x: int = (a % 16777216) + 16777216; var y: int = (b % 16777216) + 16777216;
+    var i: int = 0;
+    while (i < 3) {
+        if (abs((x % 256) - (y % 256)) > 1) { return 1; }
+        x = x / 256; y = y / 256;
+        i = i + 1;
+    }
+    return 0;
+}
+// 0 if the picture is the one of `raster`. Single precision may change a colour by
+// 1, and the edges of the triangles may be one pixel away.
+func unlike(raster: GlindaRaster, model: GlindaModel) -> int {
+    let pixels: pointer = calloc(160 * 120, 4);
+    var x: int = 0; var y: int = 0; var got: int = 0; var n: int = 0;
+    raster.begin(); raster.drawMesh(model);
+    if (pixels == null) { return 1; }
+    glReadPixels(0, 0, 160, 120, 32993, 5121, pixels);
+    while (y < 120) {
+        x = 0;
+        while (x < 160) {
+            memcpy(&got, pixels + ((((119 - y) * 160) + x) * 4), 4);
+            n = n + far(got, raster.pixel(x, y));
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    free(pixels);
+    if (n > 20) { printf("%d pixels differ\n", n); return 1; }
+    n = glGetError();
+    if (n != 0) { printf("OpenGL error %d\n", n); }
+    return n != 0;
+}
+)";
+
+TEST(GlindaLibraryTest, GpuLightShowsTheSameAsRaster) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  EXPECT_GPU(R"(
+    let light: GlindaGpuLight = GlindaGpuLight(gpu);
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    if (light.open() != 1) { return 2; }
+    gpu.setBackground(-15654349); raster.setBackground(-15654349);
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    // The first settings: as without a shader
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 3; }
+    // The lamp alone, in colour and not in the middle
+    light.setAmbient(0.0, 0.0); raster.setAmbient(0.0, 0.0);
+    light.setLamp(7.0, 3.0, 1.0, 0.8, 0.5); raster.setLamp(7.0, 3.0, 1.0, 0.8, 0.5);
+    light.setSpotlight(70.0, 50.0, 60.0, 35.0, 0.0); raster.setSpotlight(70.0, 50.0, 60.0, 35.0, 0.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 4; }
+    if (raster.pixel(70, 50) == -15654349) { return 5; }
+    // Ambient light and glow
+    light.setAmbient(0.3, 2.0); raster.setAmbient(0.3, 2.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 6; }
+    // Haze, below its limit and at it
+    light.setHaze(0.06, 0.9, 30.0, 60.0, 90.0); raster.setHaze(0.06, 0.9, 30.0, 60.0, 90.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 7; }
+    light.setHaze(0.5, 0.7, 30.0, 60.0, 90.0); raster.setHaze(0.5, 0.7, 30.0, 60.0, 90.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 8; }
+    // Scattered light and grain
+    light.setScatter(0.12, 90.0); raster.setScatter(0.12, 90.0);
+    light.setSpotlight(70.0, 50.0, 60.0, 35.0, 9.0); raster.setSpotlight(70.0, 50.0, 60.0, 35.0, 9.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 9; }
+    // It stays on, also across the near plane
+    gpu.setLens(60.0, 0.5); raster.setLens(60.0, 0.5);
+    gpu.setCamera(1.0, 0.5, -1.5, -0.6, -0.5); raster.setCamera(1.0, 0.5, -1.5, -0.6, -0.5);
+    gpu.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 10; }
+    // A radius of 0 turns the spotlight off
+    light.setSpotlight(70.0, 50.0, 0.0, 35.0, 9.0); raster.setSpotlight(70.0, 50.0, 0.0, 35.0, 9.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 11; }
+    // Plain colours again after end()
+    light.end();
+    gpu.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model) == 0) { return 12; }
+    raster.setAmbient(1.0, 1.0); raster.setHaze(0.0, 1.0, 0.0, 0.0, 0.0); raster.setLamp(10.0, 1.65, 1.0, 1.0, 1.0);
+    if (unlike(raster, model)) { return 13; }
+    // The shader goes with the window, and open() makes a new one
+    gpu.close();
+    light.begin(); light.end(); light.close();
+    if (gpu.open("again") == 0) { return 14; }
+    light.begin();
+    gpu.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 15; }
+    light.setAmbient(0.5, 1.0); raster.setAmbient(0.5, 1.0);
+    light.setHaze(0.0, 1.0, 0.0, 0.0, 0.0); light.setLamp(10.0, 1.65, 1.0, 1.0, 1.0);
+    if (light.open() != 1) { return 16; }
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (unlike(raster, model)) { return 17; }
+    light.close();
+)",
+             kLight);
+}
+
+// The spotlight keeps its place in the picture when the window has another size.
+TEST(GlindaLibraryTest, GpuLightFollowsTheSizeOfTheWindow) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  EXPECT_GPU(R"(
+    let light: GlindaGpuLight = GlindaGpuLight(gpu);
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    if (light.open() != 1) { return 2; }
+    // Without a screen, OpenGL has no more pixels than at first
+    SDL_SetWindowSize(gpu.window, 80, 60);
+    // The floor from above
+    gpu.setCamera(0.0, 3.0, 0.0, 0.0, -1.5707963267948966);
+    light.setAmbient(0.0, 0.0);
+    light.setSpotlight(40.0, 30.0, 12.0, 12.0, 0.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(model);
+    if (bright(20, 15) == 0) { return 3; }
+    if (bright(16, 15) == 0) { return 4; }
+    if (bright(20, 19) == 0) { return 5; }
+    if (bright(12, 15) + bright(28, 15) + bright(20, 7) + bright(20, 23) + bright(40, 30)) { return 6; }
+    light.end();
+    gpu.begin(); gpu.drawMesh(model);
+    if (bright(12, 15) * bright(28, 15) * bright(20, 7) * bright(20, 23) * bright(40, 30) == 0) { return 7; }
+)",
+             std::string(kLight) + R"(
+func bright(x: int, y: int) -> int {
+    var c: int = 0;
+    glReadPixels(x, 59 - y, 1, 1, 32993, 5121, &c);
+    return (c % 16777216) != 0;
+}
+)");
+}
+
+TEST(GlindaLibraryTest, GpuLightKeepsImagesAnd2D) {
+  std::string dir =
+      write_picture("glinda_pic1", "usemtl pic_flat\nf 1/1 2/2 3/3 4/4\n");
+  write_file("glinda_glow.mtl", "newmtl glow_flat\nKd 0.4 0.4 0.4\nKe 0.2 0.2 0.2\n"
+                                "map_Kd glinda_pic.bmp\n");
+  write_file("glinda_glow.obj",
+             "mtllib glinda_glow.mtl\nusemtl glow_flat\n"
+             "v -1.75 -0.75 -1\nv -0.25 -0.75 -1\nv -0.25 0.75 -1\nv -1.75 0.75 -1\n"
+             "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nf 1/1 2/2 3/3 4/4\n");
+  EXPECT_GPU(R"(
+    let dir: string = ")" + dir + R"(";
+    let light: GlindaGpuLight = GlindaGpuLight(gpu);
+    let ren: pointer = gpu.overlay();
+    if (ren == pointer.null) { return 1; }
+    // 2D has just been drawn, in the other context
+    SDL_RenderClear(ren);
+    if (light.open() != 1) { return 2; }
+    let view: View = View(ren);
+    var i: int = 0;
+    gpu.setLens(40.0, 0.1); gpu.setVsync(0);
+    light.setAmbient(0.5, 1.0);
+    model.load(dir, "glinda_pic1.obj");
+    while (i < 60) {
+        gpu.begin();
+        light.begin();
+        glinda_box(ren, 30, 100, 50, 16);
+        if ((i % 20) == 10) { gpu.release(model); }
+        gpu.drawMesh(model);
+        glinda_box(ren, 0, 2, 160, 1);
+        if (view.read() != 0) { return 3; }
+        if (i == 0) { view.keep(); }
+        if (view.changed()) { printf("frame %d changed\n", i); return 4; }
+        gpu.present();
+        i = i + 1;
+    }
+    // Half as bright as the image; the light leaves 2D alone
+    if (view.at(25, 45) != 8323072) { return 5; }
+    if (view.at(55, 45) != 32512) { return 6; }
+    if (view.at(25, 75) != 127) { return 7; }
+    if (view.at(55, 75) != 8355711) { return 8; }
+    if (view.at(120, 60) != 1651532) { return 9; }
+    if (view.at(40, 103) != 13114920) { return 10; }
+    if (view.at(80, 2) != 13114920) { return 11; }
+    // 102 * (0.5 * 1 + 1)
+    other.load(dir, "glinda_glow.obj");
+    light.setAmbient(1.0, 1.0);
+    gpu.begin(); light.begin(); gpu.drawMesh(other);
+    view.read();
+    if (view.at(25, 45) != 10027008) { return 12; }
+    gpu.useContext();
+    if (glGetError() != 0) { return 13; }
+)",
+             std::string(kLight) + kOverlayView + R"(
+func glinda_box(ren: pointer, x: int, y: int, w: int, h: int) {
+    var rect: int[4];
+    rect[0] = x; rect[1] = y; rect[2] = w; rect[3] = h;
+    SDL_SetRenderDrawColor(ren, 200, 30, 40, 255);
+    SDL_RenderFillRect(ren, rect);
+}
+)");
+}
+
+TEST(GlindaLibraryTest, GpuLightShowsWhyAShaderIsRefused) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  ::testing::internal::CaptureStdout();
+  int code = run_gpu(R"(
+    let light: GlindaGpuLight = GlindaGpuLight(gpu);
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    light.setAmbient(0.1, 0.0);
+    light.setShaders("", "void main() { gl_FragColor = no_such_name; }");
+    if (light.open() != 0) { return 2; }
+    // Everything goes on without the light
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    gpu.begin(); light.begin(); gpu.drawMesh(model); light.end();
+    if (unlike(raster, model)) { return 3; }
+    // Each half is right, but they do not fit together
+    light.setShaders("varying vec2 a; void main() { a = vec2(0.0); gl_Position = ftransform(); }",
+                     "varying vec4 a; void main() { gl_FragColor = a; }");
+    if (light.open() != 0) { return 4; }
+    light.setShaders("", "");
+    if (light.open() != 1) { return 5; }
+    light.close();
+    gpu.close();
+    if (light.open() != 0) { return 6; }
+)",
+                     kLight);
+  std::string out = ::testing::internal::GetCapturedStdout();
+  if (code == 77 && !getenv("CI"))
+    GTEST_SKIP() << "no OpenGL without a screen";
+  EXPECT_EQ(code, 0) << out;
+  size_t at = out.find("Glinda: OpenGL refused the fragment shader:\n");
+  ASSERT_NE(at, std::string::npos) << out;
+  EXPECT_NE(out.find("no_such_name", at), std::string::npos) << out;
+  EXPECT_NE(out.find("Glinda: OpenGL refused the program shader:\n"), std::string::npos) << out;
+  EXPECT_NE(out.find("The light can be opened after the window"), std::string::npos) << out;
+}
+
+#ifndef __APPLE__
+// Mesa can pretend to be older than it is.
+TEST(GlindaLibraryTest, GpuDrawsWithoutTheLightWhereShadersAreMissing) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  setenv("MESA_GL_VERSION_OVERRIDE", "1.4", 1);
+  ::testing::internal::CaptureStdout();
+  int code = run_gpu(R"(
+    let light: GlindaGpuLight = GlindaGpuLight(gpu);
+    if (atoi(glGetString(7938)) >= 2) { return 78; }
+    // SDL asks such a version for something it does not know
+    glGetError();
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    light.setAmbient(0.1, 0.0);
+    if (light.open() != 0) { return 2; }
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    gpu.begin(); light.begin(); gpu.drawMesh(model); light.end(); light.close();
+    if (unlike(raster, model)) { return 3; }
+)",
+                     kLight);
+  std::string out = ::testing::internal::GetCapturedStdout();
+  unsetenv("MESA_GL_VERSION_OVERRIDE");
+  if ((code == 77 || code == 78) && !getenv("CI"))
+    GTEST_SKIP() << "no OpenGL that can be made older";
+  EXPECT_EQ(code, 0) << out;
+  EXPECT_NE(out.find(" has no shaders; models are drawn without the light\n"), std::string::npos) << out;
+}
+#endif
 
 TEST(GlindaLibraryTest, GpuReportsMissingOpenGL) {
   setenv("SDL_VIDEODRIVER", "dummy", 1);

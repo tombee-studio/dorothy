@@ -91,3 +91,12 @@ jobs:
           output=$(./dist/hello.exe | tr -d '\r')
           echo "$output"
           test "$output" = "Hello, Dorothy!"
+
+      # A function newer than OpenGL 1.1, which opengl32.dll does not have. Without
+      # a window there is no driver to ask, so the program gets 0.
+      - name: Look up a function of OpenGL
+        run: |
+          echo 'import "GL/gl.h"; import glCreateShader; func main() -> int { return glCreateShader(35633); }' > dist/gl.dorothy
+          ./dist/dorothy.exe --emit-llvm dist/gl.dorothy > dist/gl.ll
+          clang -Wno-override-module dist/gl.ll -o dist/gl.exe -lopengl32
+          ./dist/gl.exe

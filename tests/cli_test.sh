@@ -201,7 +201,8 @@ cat >"$gl/llvm/bin/clang" <<EOF
 echo "\$*" >"$gl/link"
 for arg; do case \$arg in *.ll) cp "\$arg" "$gl/ir" ;; esac; done
 EOF
-printf '#!/bin/sh\necho object >"$4"\n' >"$gl/llvm/bin/llc" # llc <triple> <type> -o <object file> <IR file>
+# llc <triple> <type> -o <object file> <IR file>
+printf '#!/bin/sh\necho object >"$4"\ncp "$5" "%s"\n' "$gl/object" >"$gl/llvm/bin/llc"
 cp "$gl/llvm/bin/clang" "$gl/path/x86_64-w64-mingw32-gcc"
 chmod +x "$gl/llvm/bin/"* "$gl/path/"*
 
@@ -299,6 +300,23 @@ if command -v clang >/dev/null 2>&1; then
     links linux 'GL' "$source"
     grep -q '@glFlush' "$gl/ir" && passed=$((passed + 1)) ||
         { failed=$((failed + 1)); echo 'FAILED: -t linux did not read GL/gl.h'; }
+
+    # Windows has only the functions of OpenGL 1.1 to link. The others, imported by
+    # name, are looked up by the program.
+    source='import "GL/gl.h"; import glUseProgram; func main() -> int { glUseProgram(0); return 0; }'
+    lookup='define internal i64 @glUseProgram(...)'
+    links linux -lGL "$source"
+    ! grep -qF "$lookup" "$gl/ir" && grep -qF 'declare i64 @glUseProgram(...)' "$gl/ir" && passed=$((passed + 1)) ||
+        { failed=$((failed + 1)); echo 'FAILED: -t linux did not leave glUseProgram to the linker'; }
+    if [ -z "$mingw" ]; then
+        links win -lopengl32 "$source"
+        cp "$gl/object" "$gl/ir"
+        grep -qF "$lookup" "$gl/ir" && ! grep -qF 'declare i64 @glUseProgram(...)' "$gl/ir" && passed=$((passed + 1)) ||
+            { failed=$((failed + 1)); echo 'FAILED: -t win does not look up glUseProgram'; }
+        # With the real compiler: the result has to be correct LLVM IR
+        clang -Wno-override-module --target=x86_64-w64-mingw32 -x ir -c "$gl/ir" -o "$tmp/win.o" >"$tmp/out" 2>&1 && passed=$((passed + 1)) ||
+            { failed=$((failed + 1)); echo 'FAILED: clang does not accept the lookup of glUseProgram'; head -n 5 "$tmp/out"; }
+    fi
 
     # `%` of real numbers needs the C math library, which Windows links by itself
     remainder='func main() -> int { var x: double = 7.5; var y: double = 2.0; if (x % y == 1.5) { return 0; } return 1; }'
