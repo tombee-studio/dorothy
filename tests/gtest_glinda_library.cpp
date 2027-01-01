@@ -1,5 +1,5 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
-// The optional Glinda modules: math, model, region, raster, text and audio.
+// The optional Glinda modules: math, model, region, raster, gpu, text and audio.
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -294,6 +294,234 @@ func main() -> int {
 }
 )"),
             0);
+}
+
+#ifdef __APPLE__
+static const char *const kOpenGL = "-framework OpenGL";
+#else
+// The libraries come before the program on the command line.
+static const char *const kOpenGL = "-Wl,--no-as-needed -lGL";
+#endif
+
+// Runs main() with a window of 160 x 120 that nobody sees, drawn by the software
+// OpenGL of Mesa where there is no GPU. `gpu` is open, and check() returns 0 if
+// it shows the same as a GlindaRaster that draws `model` with the same settings.
+static int run_gpu(const std::string &body) {
+  setenv("SDL_VIDEODRIVER", "offscreen", 1);
+  int code = run_dorothy(R"(
+import "stdlib.h";
+import "string.h";
+import "frameworks/glinda/gpu.dorothy";
+import "frameworks/glinda/raster.dorothy";
+// Pixels that differ; those on the edge of a triangle may.
+func differences(raster: GlindaRaster) -> int {
+    let pixels: pointer = calloc(160 * 120, 4);
+    var x: int = 0; var y: int = 0; var got: int = 0; var n: int = 0;
+    if (pixels == null) { return 99999; }
+    // GL_BGRA, GL_UNSIGNED_BYTE; the lowest row comes first
+    glReadPixels(0, 0, 160, 120, 32993, 5121, pixels);
+    while (y < 120) {
+        x = 0;
+        while (x < 160) {
+            memcpy(&got, pixels + ((((119 - y) * 160) + x) * 4), 4);
+            if (((got - raster.pixel(x, y)) % 16777216) != 0) { n = n + 1; }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    free(pixels);
+    return n;
+}
+func check(raster: GlindaRaster, model: GlindaModel) -> int {
+    raster.begin();
+    raster.drawMesh(model);
+    let n: int = differences(raster);
+    if (n > 20) { printf("%d pixels differ\n", n); return 1; }
+    return glGetError() != 0;
+}
+func main() -> int {
+    let gpu: GlindaGpu = GlindaGpu(160, 120);
+    let raster: GlindaRaster = GlindaRaster(160, 120);
+    let model: GlindaModel = GlindaModel();
+    let other: GlindaModel = GlindaModel();
+    if (gpu.open("test") == 0) { return 77; }
+    )" + body + R"(
+    gpu.close();
+    return 0;
+}
+)",
+                         false, kOpenGL);
+  unsetenv("SDL_VIDEODRIVER");
+  return code;
+}
+
+// On CI, missing OpenGL is a failure, so that these tests cannot vanish unseen.
+#define EXPECT_GPU(body)                                     \
+  do {                                                       \
+    int code = run_gpu(body);                                \
+    if (code == 77 && !getenv("CI"))                         \
+      GTEST_SKIP() << "no OpenGL without a screen";          \
+    EXPECT_EQ(code, 0);                                      \
+  } while (0)
+
+// A shaded box that is closed, in front of a glowing triangle and a floor.
+// Every corner goes through x, y, z -> move + scale * turned by 90 degrees.
+static std::string write_scene(const std::string &name, bool moved) {
+  write_file("glinda_gpu.mtl", "newmtl floor_flat\nKd 0.3 0.4 0.5\n"
+                               "newmtl box_flat\nKd 0.9 0.2 0.1\n"
+                               "newmtl side_flat\nKd 0.1 0.8 0.3\n"
+                               "newmtl lamp_flat\nKd 0.8 0.5 0.2\nKe 0.4 0.2 0.1\n");
+  std::string out = "mtllib glinda_gpu.mtl\n";
+  const double corners[][3] = {
+      {-3, -1, 3},  {3, -1, 3},  {3, -1, -3},  {-3, -1, -3},  // floor
+      {-1, -1, 1},  {0, -1, 1},  {0, 1, 1},    {-1, 1, 1},    // box
+      {-1, -1, -1}, {0, -1, -1}, {0, 1, -1},   {-1, 1, -1},
+      {-2, 0, -2},  {2, 0, -2},  {1, 2, -2}};                 // lamp
+  for (const auto &c : corners) {
+    double x = c[0], y = c[1], z = c[2];
+    if (moved) {
+      // In the file z points the other way: yaw 90 takes +z (ahead) to +x.
+      x = 0.5 + 0.75 * -c[2];
+      y = 0.25 + 0.75 * c[1];
+      z = -(6.0 + 0.75 * -c[0]);
+    }
+    out += "v " + std::to_string(x) + " " + std::to_string(y) + " " +
+           std::to_string(z) + "\n";
+  }
+  return write_file(name, out + "usemtl floor_flat\nf 1 2 3 4\n"
+                                "usemtl box_flat\nf 5 6 7 8\nf 10 9 12 11\n"
+                                "usemtl side_flat\nf 6 10 11 7\nf 9 5 8 12\n"
+                                "f 8 7 11 12\nf 9 10 6 5\n"
+                                "usemtl lamp_flat\nf 13 14 15\n");
+}
+
+TEST(GlindaLibraryTest, GpuShowsTheSameAsRaster) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  write_file("glinda_shaded.mtl", "newmtl grey\nKd 0.6 0.6 0.6\n");
+  write_file("glinda_shaded.obj", "mtllib glinda_shaded.mtl\nusemtl grey\n"
+                                  "v -2 -1 -4\nv 2 -1 -4\nv 1 2 -7\nf 1 2 3\n");
+  EXPECT_GPU(R"(
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    gpu.setBackground(-15654349); raster.setBackground(-15654349);
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 2; }
+    // Inside the scene, where faces cross the near plane
+    gpu.setLens(60.0, 0.5); raster.setLens(60.0, 0.5);
+    gpu.setCamera(1.0, 0.5, -1.5, -0.6, -0.5); raster.setCamera(1.0, 0.5, -1.5, -0.6, -0.5);
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 3; }
+    // Shading, and a file whose z is not flipped, seen from its other side
+    other.setFlipZ(0);
+    if (other.load(")" + dir + R"(", "glinda_shaded.obj") == 0) { return 4; }
+    gpu.setCamera(0.0, 0.0, 0.0, 3.141592653589793, 0.0); raster.setCamera(0.0, 0.0, 0.0, 3.141592653589793, 0.0);
+    gpu.begin(); gpu.drawMesh(other);
+    if (check(raster, other)) { return 5; }
+    if (raster.pixel(80, 60) == -15654349) { return 6; }
+    // That side is its front, so nothing changes without the backs
+    gpu.setCulling(1);
+    gpu.begin(); gpu.drawMesh(other);
+    if (check(raster, other)) { return 7; }
+)");
+}
+
+TEST(GlindaLibraryTest, GpuCullsOnlyTheBacks) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  EXPECT_GPU(R"(
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    gpu.setCulling(1);
+    gpu.setCamera(0.7, 1.5, -6.0, -0.1, -0.2); raster.setCamera(0.7, 1.5, -6.0, -0.1, -0.2);
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 2; }
+    // From behind, the single face of the lamp disappears
+    gpu.setCamera(0.0, 1.0, 6.0, 3.141592653589793, 0.0); raster.setCamera(0.0, 1.0, 6.0, 3.141592653589793, 0.0);
+    gpu.begin(); gpu.drawMesh(model);
+    raster.begin(); raster.drawMesh(model);
+    if (differences(raster) < 200) { return 3; }
+    gpu.setCulling(0);
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 4; }
+)");
+}
+
+TEST(GlindaLibraryTest, GpuMovesTurnsAndScalesModels) {
+  write_scene("glinda_gpu.obj", false);
+  std::string dir = write_scene("glinda_gpu_moved.obj", true);
+  EXPECT_GPU(R"(
+    if (model.load(")" + dir + R"(", "glinda_gpu.obj") == 0) { return 1; }
+    if (other.load(")" + dir + R"(", "glinda_gpu_moved.obj") == 0) { return 2; }
+    gpu.setCamera(0.5, 2.0, 0.0, 0.1, -0.2); raster.setCamera(0.5, 2.0, 0.0, 0.1, -0.2);
+    gpu.begin();
+    gpu.drawMeshAt(model, 0.5, 0.25, 6.0, 1.5707963267948966, 0.75);
+    if (check(raster, other)) { return 3; }
+    // Two in one picture hide each other by distance, not by order
+    gpu.setCamera(0.5, 2.0, -6.0, 0.1, -0.2); raster.setCamera(0.5, 2.0, -6.0, 0.1, -0.2);
+    gpu.begin();
+    gpu.drawMesh(model);
+    gpu.drawMeshAt(model, 0.5, 0.25, 6.0, 1.5707963267948966, 0.75);
+    raster.begin();
+    raster.drawMesh(other);
+    raster.drawMesh(model);
+    if (differences(raster) > 20) { return 4; }
+    // Nothing is drawn with a scale of 0
+    gpu.begin();
+    gpu.drawMeshAt(model, 0.5, 0.25, 6.0, 0.0, 0.0);
+    raster.begin();
+    if (differences(raster) != 0) { return 5; }
+)");
+}
+
+TEST(GlindaLibraryTest, GpuFollowsReloadsAndFreesLists) {
+  std::string dir = write_scene("glinda_gpu.obj", false);
+  write_scene("glinda_gpu_moved.obj", true);
+  EXPECT_GPU(R"(
+    gpu.setCamera(0.5, 2.0, -6.0, 0.1, -0.2); raster.setCamera(0.5, 2.0, -6.0, 0.1, -0.2);
+    model.load(")" + dir + R"(", "glinda_gpu.obj");
+    gpu.begin(); gpu.drawMesh(model); gpu.drawMesh(model);
+    if (gpu.meshes.length != 1) { return 1; }
+    model.load(")" + dir + R"(", "glinda_gpu_moved.obj");
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 2; }
+    if (gpu.meshes.length != 1) { return 3; }
+    let list: int = gpu.meshes[0].list;
+    if (glIsList(list) == 0) { return 4; }
+    gpu.release(model);
+    gpu.release(model);
+    if (glIsList(list) != 0) { return 5; }
+    gpu.drawMesh(model);
+    gpu.present();
+    gpu.close();
+    if (gpu.meshes.length != 0) { return 6; }
+    if (SDL_GL_GetCurrentContext() != pointer.null) { return 7; }
+    if (SDL_WasInit(32) != 0) { return 8; }
+    // Closed: nothing happens
+    gpu.close(); gpu.begin(); gpu.drawMesh(model); gpu.present();
+    if (gpu.open("again") == 0) { return 9; }
+    gpu.begin(); gpu.drawMesh(model);
+    if (check(raster, model)) { return 10; }
+)");
+}
+
+TEST(GlindaLibraryTest, GpuReportsMissingOpenGL) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+  ::testing::internal::CaptureStdout();
+  int code = run_dorothy(R"(
+import "frameworks/glinda/gpu.dorothy";
+func main() -> int {
+    let gpu: GlindaGpu = GlindaGpu(160, 120);
+    let model: GlindaModel = GlindaModel();
+    if (gpu.open("test") != 0) { return 1; }
+    gpu.begin(); gpu.drawMesh(model); gpu.present(); gpu.close();
+    if (SDL_WasInit(32) != 0) { return 2; }
+    return 0;
+}
+)",
+                         false, kOpenGL);
+  std::string out = ::testing::internal::GetCapturedStdout();
+  EXPECT_EQ(code, 0);
+  EXPECT_NE(out.find("Glinda: Failed to create a window for OpenGL: "),
+            std::string::npos)
+      << out;
 }
 
 static std::string wav(int rate, int channels, int frames) {

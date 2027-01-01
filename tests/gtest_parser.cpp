@@ -481,7 +481,10 @@ TEST(ParserTest, MissingExpressionsAreErrors) {
         EXPECT_EQ(statement_error(statement).substr(0, 2), "2:") << statement;
 }
 
-// `==>` is not an operator; it must not be read as `==` and a `>` without a left side.
-TEST(ParserTest, ArrowAfterEqualsIsAnError) {
-    EXPECT_EQ(statement_error("a = a ==> 1;"), "2:9: expected an expression on both sides of '>'");
+TEST(ParserTest, Implication) {
+    for (string statement : {"a = a ==> 1;", "a = a==>b;", "a = a ==> b ==> c;", "if (a ==> b) { }"})
+        EXPECT_EQ(statement_error(statement), "") << statement;
+    EXPECT_EQ(statement_error("a = a ==> ;"), "2:7: expected an expression on both sides of '==>'");
+    EXPECT_EQ(statement_error("a = ==> a;"), "2:5: expected an expression on both sides of '==>'");
+    EXPECT_EQ(statement_error("a = a == > b;"), "2:10: expected an expression on both sides of '>'");
 }

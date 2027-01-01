@@ -160,3 +160,116 @@ TEST(PointerTest, PointerDemoRunsOnTheVm) {
     cpu.set(codes);
     EXPECT_EQ(cpu.exe(), 0);
 }
+
+// ===== #214: `*p` has the width and the kind of the type `p` points to =====
+
+// Runs `source` once for each primitive type, with @T replaced by the type and
+// @3, @5, ... by a literal of that type.
+static void pointer_each_type(const string &source) {
+    for (const string type : {"char", "int", "long", "float", "double"}) {
+        SCOPED_TRACE(type);
+        bool real = type == "float" || type == "double";
+        string text;
+        for (size_t i = 0; i < source.size(); ++i) {
+            if (source[i] != '@') { text += source[i]; continue; }
+            char c = source[++i];
+            text += c == 'T' ? type : string(1, c) + (real ? ".0" : "");
+        }
+        pointer_both(text, 42);
+    }
+}
+
+TEST(PointerDerefTest, ReadsThePointee) {
+    pointer_each_type("func main() -> int { var b: @T = @5; var a: @T = @3; var c: @T = @6; var p: pointer<@T> = &a; "
+        "if (*p != @3) { return 1; } a = -@7; if (*p != -@7) { return 2; } "
+        "p = &b; if (*p != @5) { return 3; } p = &c; if (*p != @6) { return 4; } return 42; }");
+}
+TEST(PointerDerefTest, WritesOnlyThePointee) {
+    pointer_each_type("func main() -> int { var a: @T = @3; var b: @T = @5; var c: @T = @6; "
+        "var p: pointer<@T> = &b; *p = @9; if (a != @3) { return 1; } if (c != @6) { return 2; } if (b != @9) { return 3; } "
+        "p = &a; *p = -@8; if (a != -@8) { return 4; } if (b != @9) { return 5; } if (c != @6) { return 6; } "
+        "p = &c; *p = @7; if (a != -@8) { return 7; } if (b != @9) { return 8; } if (c != @7) { return 9; } return 42; }");
+}
+TEST(PointerDerefTest, IsAnOperandOfEveryOperator) {
+    pointer_each_type("func main() -> int { var a: @T = @8; var b: @T = @2; var p: pointer<@T> = &a; var q: pointer<@T> = &b; "
+        "if (*p + *q != @8 + @2) { return 1; } if (*p - *q != @6) { return 2; } "
+        "if (*p * *q != @8 * @2) { return 3; } if (*p / *q != @4) { return 4; } if (-*p != -@8) { return 5; } "
+        "if (*p < *q) { return 6; } if (*p <= *q) { return 7; } if (*q > *p) { return 8; } if (*q >= *p) { return 9; } "
+        "if (*p == *q) { return 10; } if (*p != *q && *p == @8) { *p = *p + *q; } "
+        "if (a != @8 + @2) { return 11; } if (b != @2) { return 12; } return 42; }");
+}
+TEST(PointerDerefTest, IsAnArgumentAndAReturnValue) {
+    pointer_each_type("func get(p: pointer<@T>) -> @T { if (p == null) { return @1; } return *p; } func same(x: @T) -> @T { return x; } "
+        "func set(p: pointer<@T>, x: @T) -> int { if (p == null) { return 1; } *p = x; return 0; } func id(p: pointer<@T>) -> pointer<@T> { return p; } "
+        "func main() -> int { var a: @T = @3; var b: @T = @5; var c: @T = @6; "
+        "if (get(&b) != @5) { return 1; } var p: pointer<@T> = &b; if (same(*p) != @5) { return 2; } "
+        "set(p, @9); if (a != @3) { return 3; } if (b != @9) { return 4; } if (c != @6) { return 5; } "
+        "var q = id(&c); if (q == null) { return 6; } *q = @7; if (*q != @7) { return 7; } "
+        "if (b != @9) { return 8; } if (c != @7) { return 9; } return 42; }");
+}
+TEST(PointerDerefTest, AnInferredPointerKnowsItsPointee) {
+    pointer_each_type("func main() -> int { var a: @T = @3; var b: @T = @5; var c: @T = @6; var p = &b; "
+        "if (*p != @5) { return 1; } *p = @9; *&c = @7; if (a != @3) { return 2; } if (b != @9) { return 3; } if (c != @7) { return 4; } "
+        "var x = *p; var q = &x; *q = @4; if (x != @4) { return 5; } if (b != @9) { return 6; } "
+        "var y = -*p + @1; var r = &y; if (*r != -@8) { return 7; } *r = @2; if (y != @2) { return 8; } return 42; }");
+}
+TEST(PointerDerefTest, FieldsKeepThePointeeType) {
+    pointer_each_type("struct Pair { var a: @T; var b: @T; var p: pointer<@T>; } "
+        "impl Pair { func get() -> pointer<@T> { return this.p; } } "
+        "func main() -> int { var s = Pair(); var c: @T = @6; s.a = @3; s.b = @5; s.p = &s.b; var p = s.get(); "
+        "if (p == null) { return 1; } if (*p != @5) { return 2; } *p = @9; "
+        "if (s.a != @3) { return 3; } if (s.b != @9) { return 4; } if (c != @6) { return 5; } "
+        "if (s.p != null) { *s.p = @7; } if (s.a != @3) { return 6; } if (s.b != @7) { return 7; } return 42; }");
+}
+TEST(PointerDerefTest, FixedArraysUseTheirElementType) {
+    pointer_each_type("func main() -> int { var xs: @T[3]; xs[0] = @1; xs[1] = @2; xs[2] = @3; if (*xs != @1) { return 1; } *xs = @7; "
+        "if (*&xs[0] != @7) { return 2; } if (*&xs[1] != @2) { return 3; } var p = &xs[1]; if (*p != @2) { return 4; } *p = @8; "
+        "if (*&xs[0] != @7) { return 5; } if (*&xs[1] != @8) { return 6; } if (*&xs[2] != @3) { return 7; } "
+        "if (p[0] != @8) { return 8; } p[1] = @9; if (p[1] != @9) { return 9; } if (*&xs[1] != @8) { return 10; } "
+        "if (*&xs[2] != @9) { return 11; } return 42; }");
+}
+TEST(PointerDerefTest, PointersToPointers) {
+    pointer_each_type("func main() -> int { var a: @T = @3; var b: @T = @5; var c: @T = @6; var p: pointer<@T> = &a; "
+        "var pp: pointer<pointer<@T> > = &p; if (**pp != @3) { return 1; } *pp = &b; **pp = @9; "
+        "if (*p != @9) { return 2; } if (a != @3) { return 3; } if (b != @9) { return 4; } if (c != @6) { return 5; } "
+        "var q = *pp; *q = @7; if (b != @7) { return 6; } *pp = pointer.null; if (p != null) { return 7; } return 42; }");
+}
+TEST(PointerDerefTest, UntypedPointersUseALong) {
+    const string source = "func main() -> int { var big: long = 1000000000; big = big * 5; var a: long = big; var p: pointer = &a; "
+        "if (*p != big) { return 1; } *p = *p + 1; if (a != big + 1) { return 2; } return 42; }";
+    EXPECT_EQ(pointer_native(source), 42);
+    EXPECT_NE(pointer_ir("func main() -> int { var a: int; var p: pointer = &a; return *p; }").find("load i64, ptr %ptr."), string::npos);
+}
+TEST(PointerDerefTest, ReadsAndWritesForeignMemory) {
+    EXPECT_EQ(pointer_native("import \"stdlib.h\"; func main() -> int { var p: pointer<int> = calloc(2, 4); "
+        "if (p == null) { return 1; } p[1] = 7; *p = -1; if (p[0] != -1) { return 2; } if (p[1] != 7) { return 3; } "
+        "if (*(p + 4) != 7) { return 4; } free(p); return 42; }"), 42);
+}
+TEST(PointerDerefTest, PointersToClassesKeepReferenceCounts) {
+    EXPECT_EQ(pointer_native("import \"stdio.h\"; class Node { var x: int; constructor(x: int) { this.x = x; } } "
+        "func swap(p: pointer<Node>) -> int { if (p == null) { return 1; } var i: int = 0; while (i < 100) { *p = Node(i); i = i + 1; } return 0; } "
+        "func get(p: pointer<Node>) -> Node { if (p == null) { return Node(0); } return *p; } "
+        "func main() -> int { var n: Node = Node(1); var keep: Node = n; var p: pointer<Node> = &n; if ((*p).x != 1) { return 1; } "
+        "swap(p); if (n.x != 99) { return 2; } if (keep.x != 1) { return 3; } var m: Node = *p; *p = keep; "
+        "if (m.x != 99) { return 4; } if (n.x != 1) { return 5; } var g: Node = get(p); if (g.x != 1) { return 6; } *p = *p; "
+        "if (n.x != 1) { return 7; } return 42; }"), 42);
+}
+TEST(PointerDerefTest, PointersToStringsAndArraysKeepReferenceCounts) {
+    EXPECT_EQ(pointer_native("func main() -> int { var s: string = \"a\"; var keep: string = s + \"b\"; s = keep; var p: pointer<string> = &s; "
+        "if (*p != \"ab\") { return 1; } *p = *p + \"c\"; if (s != \"abc\") { return 2; } if (keep != \"ab\") { return 3; } "
+        "var t: string = *p; *p = \"z\"; if (t != \"abc\") { return 4; } if (s + *p != \"zz\") { return 5; } "
+        "var xs: Array<int> = [1, 2]; var q: pointer<Array<int> > = &xs; *q = [4, 5, 6]; if (xs.length != 3) { return 6; } "
+        "if ((*q)[1] != 5) { return 7; } return 42; }"), 42);
+}
+TEST(PointerDerefTest, ReadsTheBytesOfAString) {
+    EXPECT_EQ(pointer_native("func main() -> int { var s: string = \"abc\"; var p = &s[1]; if (*p != 98) { return 1; } return 42; }"), 42);
+}
+TEST(PointerDerefTest, StructsCannotBeDereferenced) {
+    for (auto use : {"var x = *p;", "*p = P();", "var x = p[0];"})
+        EXPECT_THROW(pointer_parse(string("struct P { var x: int; } func f(p: pointer<P>) -> int { if (p == null) { return 0; } ") +
+                                   use + " return 1; } func main() -> int { return 0; }"), CompileError) << use;
+}
+TEST(PointerDerefTest, ValuesAreCheckedAgainstThePointee) {
+    EXPECT_THROW(pointer_parse("func main() -> int { var a: int; var p: pointer<int> = &a; *p = null; return 0; }"), CompileError);
+    EXPECT_THROW(pointer_parse("func main() -> int { var s: string = \"a\"; var p: pointer<string> = &s; *p = 1; return 0; }"), CompileError);
+}

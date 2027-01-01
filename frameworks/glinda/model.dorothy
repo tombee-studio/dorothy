@@ -84,6 +84,8 @@ class GlindaModel {
     // Brightness of a face by the axis its normal points along, in the
     // coordinates of the file: +x, -x, +y, -y, +z, -z.
     var tones: Array<double>;
+    // Goes up with every load(), for code that keeps a copy of the triangles.
+    var version: int;
     var line: pointer;
 
     constructor() {
@@ -91,7 +93,7 @@ class GlindaModel {
         this.faces = GlindaBuffer(); this.points = GlindaBuffer();
         this.materials = [GlindaMaterial("")]; this.current = 0;
         this.groupNames = []; this.groupStarts = [];
-        this.flipZ = 1;
+        this.flipZ = 1; this.version = 0;
         this.tones = [0.95, 0.78, 1.13, 0.60, 0.81, 0.70];
         this.line = calloc(1, 8192);
     }
@@ -146,6 +148,7 @@ impl GlindaModel {
         return ok;
     }
     func clear() {
+        this.version = this.version + 1;
         this.faces.release(); this.points.release();
         this.materials = [GlindaMaterial("")]; this.current = 0;
         this.groupNames = []; this.groupStarts = [];

@@ -1,0 +1,109 @@
+// Glinda Framework - 3D models on the GPU
+//
+// Run it in the top folder of the repository, where example/models/ is found.
+// Arrow keys: walk and turn, C: culling on and off, Esc: quit.
+import "stdio.h";
+import "SDL2/SDL.h";
+// Before glinda.dorothy, as its functions are compiled when they are reached (#230)
+import "GL/gl.h";
+import "../frameworks/glinda/glinda.dorothy";
+import "../frameworks/glinda/gpu.dorothy";
+import "glinda_3d_demo.spec.dorothy";
+
+class RobotDemo {
+    var math: GlindaMath;
+    var gpu: GlindaGpu;
+    var room: GlindaModel; var door: GlindaModel; var robot: GlindaModel;
+    var x: double; var z: double; var yaw: double;
+    // Seconds since the start
+    var time: double;
+    var culling: int;
+    var running: int;
+
+    constructor() {
+        this.math = GlindaMath();
+        this.gpu = GlindaGpu(800, 500);
+        this.room = GlindaModel(); this.door = GlindaModel(); this.robot = GlindaModel();
+        this.x = 0.0; this.z = -1.0; this.yaw = 0.0;
+        this.time = 0.0; this.culling = 0; this.running = 1;
+    }
+}
+
+impl RobotDemo {
+    func open() -> int {
+        if (this.room.load("example/models/", "demo_room.obj") == 0) { return 0; }
+        if (this.door.load("example/models/", "demo_door.obj") == 0) { return 0; }
+        if (this.robot.load("example/models/", "demo_robot.obj") == 0) { return 0; }
+        this.gpu.setBackground(-15196120);
+        return this.gpu.open("Glinda 3D: arrow keys to walk, C for culling");
+    }
+
+    func readEvents() {
+        var event: int[24];
+        while (SDL_PollEvent(event) != 0) {
+            // 256: SDL_QUIT, 768: SDL_KEYDOWN
+            if (event[0] == 256) { this.running = 0; }
+            if (event[0] == 768) {
+                if (event[5] == 27) { this.running = 0; }
+                if (event[5] == 99) {
+                    this.culling = 1 - this.culling;
+                    this.gpu.setCulling(this.culling);
+                }
+            }
+        }
+    }
+
+    // Moves by `dt` seconds.
+    func update(dt: double) {
+        let keys: pointer = SDL_GetKeyboardState(pointer.null);
+        // 79..82: right, left, down, up
+        let turn: double = glinda_key_down(keys, 79) - glinda_key_down(keys, 80);
+        let walk: double = glinda_key_down(keys, 82) - glinda_key_down(keys, 81);
+        this.time = this.time + dt;
+        this.yaw = this.yaw + (turn * dt * 1.8);
+        this.x = this.math.clamp(this.x + (this.math.sin(this.yaw) * walk * dt * 3.0), -5.5, 5.5);
+        this.z = this.math.clamp(this.z + (this.math.cos(this.yaw) * walk * dt * 3.0), -1.5, 13.5);
+    }
+
+    func draw() {
+        let gpu: GlindaGpu = this.gpu;
+        let t: double = this.time;
+        var i: int = 0;
+        var angle: double = 0.0;
+        gpu.setCamera(this.x, 1.6, this.z, this.yaw, -0.08);
+        gpu.begin();
+        gpu.drawMesh(this.room);
+        // The door turns around its hinge.
+        gpu.drawMeshAt(this.door, -1.0, 0.0, 14.0, (this.math.sin(t) * 0.6) + 0.6, 1.0);
+        // One model drawn six times: robots of growing size walk in a circle,
+        // each looking the way it goes.
+        while (i < 6) {
+            angle = (t * 0.5) + (i * 1.0471975511965976);
+            gpu.drawMeshAt(this.robot, this.math.sin(angle) * 2.2, 0.0, (this.math.cos(angle) * 2.2) + 6.0,
+                           angle + 1.5707963267948966, 0.6 + (i * 0.15));
+            i = i + 1;
+        }
+        gpu.present();
+    }
+
+    func run() {
+        var before: int = SDL_GetTicks();
+        var now: int = 0;
+        while (this.running == 1) {
+            this.readEvents();
+            now = SDL_GetTicks();
+            this.update((now - before) / 1000.0);
+            before = now;
+            this.draw();
+            SDL_Delay(1);
+        }
+        this.gpu.close();
+    }
+}
+
+func main(argc: int, argv: pointer) -> int {
+    let demo: RobotDemo = RobotDemo();
+    if (demo.open() == 0) { return 1; }
+    demo.run();
+    return 0;
+}

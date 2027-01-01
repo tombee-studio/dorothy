@@ -9,6 +9,7 @@ A modern programming language that compiles to a custom bytecode VM or LLVM IR, 
 - make
 - sdl2 (optional, required for Glinda Framework / 2D games)
 - sdl2_ttf (optional, required for the text modules of the Glinda Framework, and for `make test`)
+- OpenGL (optional, required for 3D on the GPU with the Glinda Framework, and for `make test`)
 
 ## Installation
 
@@ -201,11 +202,31 @@ fields or `Array<pointer>`, and passed to imported C functions. Inferred
 `var ptr = pointer.null;` also has type `pointer`. The LLVM backend uses native
 `ptr` storage, parameters, and return values; the VM uses its own memory addresses.
 
-An unchecked nullable pointer dereference is rejected by static null analysis.
-`*ptr` uses the existing raw `long`-sized read/write operation, so use a `long`
-pointee for this operation. Pointee types, bounds, lifetime, and memory ownership
-are not tracked: pointers do not retain class instances or automatically free
-foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
+`pointer<T>` also says what it points to. `*ptr` and `ptr[i]` read and write a value
+of type `T`, and `i` counts values of that size. An inferred `var ptr = &value;`
+takes `T` from `value`:
+
+```dorothy
+var small: int = 3;
+var typed: pointer<int> = &small;
+*typed = 9;                    // writes the 4 bytes of an int
+var inferred = &small;         // pointer<int>
+```
+
+A plain `pointer` does not say what it points to, so `*ptr` and `ptr[i]` read and
+write a `long` (8 bytes in the LLVM backend). Use it only for `long` values or as an
+opaque handle: writing through a plain `pointer` to a smaller variable changes the
+memory next to it. Dorothy does not check that an address fits the `T` of the pointer
+it is stored in.
+
+Writing a class, string, or array through a `pointer<T>` releases the old value, as
+an assignment to the variable does, so memory from C must be zeroed first. A pointer
+to a struct cannot be dereferenced; point to one of its fields.
+
+An unchecked nullable pointer dereference is rejected by static null analysis, but a
+pointer that is itself read through a pointer (`**ptr`) counts as checked.
+Bounds, lifetime, and memory ownership are not tracked: pointers do not retain class
+instances or automatically free foreign allocations. Arbitrary numbers are not implicitly pointers; use `&value`
 or a C pointer-returning function to obtain an address.
 
 See [example/pointer_demo.dorothy](example/pointer_demo.dorothy) for a sample that
@@ -600,6 +621,17 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+`A ==> B` means `!A || B`. Use it to write a decision table. The compiler checks the table before there is an implementation: it warns about an input that no case covers (`contract.incomplete`) and rejects cases that ask for different results for the same input (`contract.conflict`), in both cases with the values of such an input. What it cannot decide is a `contract.undecided` warning.
+
+```dorothy
+spec func discount(total: int, member: int) -> int {
+    requires total >= 0;
+    ensures member != 0 && total >= 10000 ==> result == 20;
+    ensures member != 0 && total <  10000 ==> result == 10;
+    ensures member == 0                   ==> result == 0;
+}
+```
+
 Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
 
 To require a stereotype too, put this in `.dorothy/settings.json` at the root of the project. Each source file follows the nearest settings in the directories above it, so imported libraries outside the project are not affected. See [the settings](docs/spec/settings.md) (in Japanese).
@@ -750,8 +782,8 @@ SDL window and renderer handles use `pointer`, and components draw in
 `render(owner: Entity, ren: pointer)`. Check handles against `pointer.null`; Glinda
 explicitly destroys SDL resources and resets the handles during cleanup.
 Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
-and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
-indexing reads `long`-sized values and should not be used for SDL's byte array.
+and use `glinda_key_down(state, scancode)` to read individual bytes. Indexing a plain
+`pointer` reads `long`-sized values and should not be used for SDL's byte array.
 
 ### Ending an App
 
@@ -795,6 +827,7 @@ usage example.
 | `glinda/model.dorothy` | `GlindaModel`: triangles and colours from a Wavefront OBJ file and its MTL files. Loading again replaces the model |
 | `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
 | `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
+| `glinda/gpu.dorothy` | `GlindaGpu`: 3D on the GPU with OpenGL. See [3D on the GPU](#3d-on-the-gpu) |
 | `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
 | `glinda/text.dorothy` | `GlindaText`: text drawing (needs SDL2_ttf) |
 | `munchkin/munchkin.dorothy` | The Munchkin scripting runtime: scenarios as coroutines, commands defined in `.mck` |
@@ -804,6 +837,36 @@ usage example.
 A program that imports a module needing SDL2_ttf must also link it. `dorothy`
 does so itself; otherwise add `$(pkg-config --cflags --libs sdl2 SDL2_ttf)`. The Munchkin language is described
 in [frameworks/munchkin/docs/SPEC.md](frameworks/munchkin/docs/SPEC.md).
+
+### 3D on the GPU
+
+`GlindaGpu` draws a `GlindaModel` with OpenGL 1.1. Cameras and lenses mean the same
+as in `GlindaRaster`, so both show the same picture, but `GlindaGpu` is faster and can
+move, turn and scale a model each time it draws it:
+
+```dorothy
+let gpu: GlindaGpu = GlindaGpu(800, 500);
+if (gpu.open("Title") == 0) { return 1; }   // prints why OpenGL cannot be used
+// Every frame:
+gpu.setCamera(x, y, z, yaw, pitch);
+gpu.begin();
+gpu.drawMesh(room);                         // where the file puts it
+gpu.drawMeshAt(robot, x, y, z, yaw, scale); // as often as you like
+gpu.present();
+// At the end:
+gpu.close();
+```
+
+- `setCulling(1)` skips faces seen from behind. It is faster for closed models, but
+  walls made of a single face disappear from one side, so it is off at first.
+- The shading of a model is fixed when it is loaded, and turns with it.
+- `load()` may replace a model at any time. Call `gpu.release(model)` when a model is
+  no longer needed; `close()` releases all of them.
+- It opens its own window, in which `GlindaApp`, `GlindaText` and other users of
+  `SDL_Renderer` cannot draw. It has no spotlight or haze; use `GlindaRaster` for these.
+- When the program also imports `glinda.dorothy`, import `GL/gl.h` or `gpu.dorothy` before it.
+
+The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 
 ### Prerequisites & Installation
 
@@ -838,6 +901,14 @@ Or run the ECS feature demo:
 dorothy --emit-llvm example/glinda_demo.dorothy | clang -x ir - -o glinda_demo $(pkg-config --cflags --libs sdl2)
 ./glinda_demo
 ```
+
+Or walk through a room drawn on the GPU (on macOS, write `-framework OpenGL` for `-lGL`; on Windows, `-lopengl32`):
+
+```sh
+dorothy --emit-llvm example/glinda_3d_demo.dorothy | clang -x ir - -o glinda_3d_demo $(pkg-config --cflags --libs sdl2) -lGL
+./glinda_3d_demo
+```
+
 ---
 
 ## Editor Support (VS Code)

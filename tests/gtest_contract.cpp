@@ -144,8 +144,8 @@ TEST(ContractTest, Functions) {
 }
 
 TEST(ContractTest, MissingOperandsAreErrors) {
-    found("spec func z(a: int) -> int { ensures a > 0 ==> result == 0; }", "func z(a: int) -> int { return 0; }",
-          "s.spec.dorothy:1:46: expected an expression on both sides of '>'");
+    found("spec func z(a: int) -> int { ensures a > 0 ==> ; }", "func z(a: int) -> int { return 0; }",
+          "s.spec.dorothy:1:44: expected an expression on both sides of '==>'");
     found("spec func z(a: int) -> int { ensures result == ; }", "func z(a: int) -> int { return 0; }",
           "s.spec.dorothy:1:45: expected an expression on both sides of '=='");
 }

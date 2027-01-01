@@ -123,8 +123,7 @@ expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do
     echo "func main() -> int { var a: int = 3; return a $op ; }" >"$tmp/operand.dorothy"
-    # '==>' is '==' and then a '>' without operands
-    text="expected an expression on both sides of '${op#==>}"
+    text="expected an expression on both sides of '$op'"
     expect 1 "$text" '1 error' check "$tmp/operand.dorothy"
     expect 1 '' "$text" "$tmp/operand.dorothy"
     expect 1 '' "$text" --emit-llvm "$tmp/operand.dorothy"

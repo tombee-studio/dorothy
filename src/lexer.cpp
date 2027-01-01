@@ -68,6 +68,11 @@ void Lexer::tokenize(const string &p, int* ppos) {
     if (tokenize_keyword(p, ppos, "impl", Token::KW_IMPL)) return;
     if (tokenize_keyword(p, ppos, "<=", Token::TK_LE)) return;
     if (tokenize_keyword(p, ppos, ">=", Token::TK_GE)) return;
+    if (p.compare(*ppos, 3, "==>") == 0) {
+        *ppos += 3;
+        tokens.push_back(Token::make_operator(Token::TK_IMPLIES));
+        return;
+    }
     if (tokenize_keyword(p, ppos, "==", Token::TK_EQ)) return;
     if (tokenize_keyword(p, ppos, "!=", Token::TK_NE)) return;
     if (tokenize_keyword(p, ppos, "&&", Token::TK_AND)) return;
