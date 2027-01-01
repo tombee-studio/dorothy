@@ -926,6 +926,7 @@ public:
   string llvm_lval(LLVMGenCtx &) override;
   VarType llvm_declared_type(LLVMGenCtx &ctx) const override;
   VarType llvm_etype(LLVMGenCtx &ctx) const override;
+  VarType compile_type(map<string, int> &) const override;
   void collect_strings(LLVMGenCtx &ctx) override;
   Expression *getPointer() const { return _pointer; }
   Expression *getIndex() const { return _index; }

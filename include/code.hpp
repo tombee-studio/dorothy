@@ -39,6 +39,12 @@ struct Code {
         FSUB,
         FMUL,
         FDIV,
+        FEQ,
+        FNE,
+        FLT,
+        FLE,
+        FGT,
+        FGE,
         CONTRACT, // see Code::Contract
     } mnemonic;
     // The operations of CONTRACT, in op1. The index is in op2.

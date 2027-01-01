@@ -396,3 +396,29 @@ TEST(FixedArrayTest, InitialValuesInALoop) {
     pointer_both("func main() -> int { var sum: int = 0; var i: int = 0; while (i < 3) { var xs: int[2] = {i, i * 10}; "
         "sum = sum + xs[0] + xs[1]; i = i + 1; } return sum + i; }", 36);
 }
+
+// #238: the VM also computes with the type of the elements.
+TEST(FixedArrayTest, ArithmeticOnRealElements) {
+    for (const string type : {"float", "double"}) {
+        SCOPED_TRACE(type);
+        pointer_both("func main() -> int { var n: int = 1; var xs: " + type + "[2]; xs[0] = 8.0; xs[1] = 2.5; "
+            "if (xs[0] + xs[n] != 10.5) { return 1; } if (xs[0] - xs[n] != 5.5) { return 2; } if (xs[0] * xs[n] != 20.0) { return 3; } "
+            "if (xs[n] / xs[0] != 0.3125) { return 4; } if (-xs[0] != -8.0) { return 5; } if (-xs[0] + -xs[1] != -10.5) { return 6; } "
+            "xs[0] = xs[0] + xs[1] * xs[1]; if (xs[0] != 14.25) { return 7; } return 42; }", 42);
+    }
+}
+TEST(FixedArrayTest, ComparesNegativeRealElements) {
+    for (const string type : {"float", "double"}) {
+        SCOPED_TRACE(type);
+        pointer_both("func main() -> int { var xs: " + type + "[3]; xs[0] = -8.0; xs[1] = -2.0; xs[2] = 0.0; "
+            "if (xs[0] >= xs[1]) { return 1; } if (xs[0] > xs[1]) { return 2; } if (xs[1] <= xs[0]) { return 3; } "
+            "if (xs[1] < xs[0]) { return 4; } if (xs[1] >= xs[2]) { return 5; } "
+            // -0.0 and 0.0 are equal.
+            "if (xs[2] * xs[0] != xs[2]) { return 6; } if (xs[2] * xs[0] == xs[2] && xs[0] == xs[1] * 4.0) { return 42; } return 7; }", 42);
+    }
+}
+TEST(FixedArrayTest, TheAddressOfAnArrayIsNotReal) {
+    pointer_each_type("func second(p: pointer<@T>) -> @T { if (p == null) { return @1; } return p[1]; } "
+        "func main() -> int { var xs: @T[2] = {@3, @5}; var p: pointer<@T>; p = &xs[0]; if (*xs != @3) { return 1; } "
+        "if (second(&xs[0]) != @5) { return 2; } if (p[1] != @5) { return 3; } *xs = @7; if (xs[0] != @7) { return 4; } return 42; }");
+}

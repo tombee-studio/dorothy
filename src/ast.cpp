@@ -259,6 +259,12 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
 }
 
+// The variable of a fixed array holds the address of the first element.
+static void set_array_type(map<string, int>& vars, const string& id, VarType element) {
+    vars["$t:" + id] = (int)VarType::POINTER;
+    vars["$e:" + id] = (int)element;
+}
+
 void DeclArrayVar::print(ostream& os, int tab) {
     DeclVar::print(os, tab);
     os << "[" << _num << "]";
@@ -268,6 +274,7 @@ void DeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                            map<string, int>& functions, int offset) {
     if (!vars[_id]) {
         DeclVar::compile(ofs, vars, functions, offset);
+        set_array_type(vars, _id, _type);
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
         ofs.push_back(Code::makeCode(Code::PUSHI, _num, 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
@@ -299,6 +306,7 @@ void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                       map<string, int>& functions, int offset) {
     if (!vars[_id]) {
         DeclVar::compile(ofs, vars, functions, offset);
+        set_array_type(vars, _id, _type);
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
         ofs.push_back(Code::makeCode(Code::PUSHI, _num, 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
@@ -637,6 +645,20 @@ void Assign::lcompile(vector<Code>&, map<string, int>&, map<string, int>&,
     throw CompileError("can't compile as left side");
 }
 
+// Push the result of `op`, or of `real_op` when one of the operands is real.
+static void compile_binary(vector<Code>& ofs, map<string, int>& vars,
+                           map<string, int>& functions, int offset,
+                           Expression* left, Expression* right,
+                           Code::Mnemonic op, Code::Mnemonic real_op) {
+    bool real = promote_canonical(left->compile_type(vars), right->compile_type(vars)) == VarType::DOUBLE;
+    left->compile(ofs, vars, functions, offset);
+    right->compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    ofs.push_back(Code::makeCode(real ? real_op : op, 0, 0));
+    ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+}
+
 void AddExp::print(ostream& os, int tab) {
     _left->print(os, tab);
     os << "+";
@@ -645,16 +667,7 @@ void AddExp::print(ostream& os, int tab) {
 
 void AddExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FADD, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode("ADD 0 0"));
-    }
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::ADD, Code::FADD);
 }
 
 void AddExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -675,16 +688,7 @@ void SubExp::print(ostream& os, int tab) {
 
 void SubExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FSUB, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode("SUB 0 0"));
-    }
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::SUB, Code::FSUB);
 }
 
 void SubExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -705,16 +709,7 @@ void MulExp::print(ostream& os, int tab) {
 
 void MulExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FMUL, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode(Code::MUL, 0, 0));
-    }
-    ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::MUL, Code::FMUL);
 }
 
 void MulExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -735,16 +730,7 @@ void DivExp::print(ostream& os, int tab) {
 
 void DivExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    if (compile_type(vars) == VarType::DOUBLE) {
-        ofs.push_back(Code::makeCode(Code::FDIV, 0, 0));
-    } else {
-        ofs.push_back(Code::makeCode("DIV 0 0"));
-    }
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::DIV, Code::FDIV);
 }
 
 void DivExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -791,12 +777,7 @@ void EQExp::print(ostream& os, int tab) {
 
 void EQExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("EQ 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::EQ, Code::FEQ);
 }
 
 void EQExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -817,12 +798,7 @@ void NEExp::print(ostream& os, int tab) {
 
 void NEExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("NE 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::NE, Code::FNE);
 }
 
 void NEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -902,12 +878,7 @@ void LTExp::print(ostream& os, int tab) {
 
 void LTExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("LT 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::LT, Code::FLT);
 }
 
 void LTExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -928,12 +899,7 @@ void LEExp::print(ostream& os, int tab) {
 
 void LEExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("LE 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::LE, Code::FLE);
 }
 
 void LEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -954,12 +920,7 @@ void GTExp::print(ostream& os, int tab) {
 
 void GTExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("GT 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::GT, Code::FGT);
 }
 
 void GTExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -980,12 +941,7 @@ void GEExp::print(ostream& os, int tab) {
 
 void GEExp::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    _left->compile(ofs, vars, functions, offset);
-    _right->compile(ofs, vars, functions, offset);
-    ofs.push_back(Code::makeCode("POP 3 0"));
-    ofs.push_back(Code::makeCode("POP 2 0"));
-    ofs.push_back(Code::makeCode("GE 0 0"));
-    ofs.push_back(Code::makeCode("PUSHR 2 0"));
+    compile_binary(ofs, vars, functions, offset, _left, _right, Code::GE, Code::FGE);
 }
 
 void GEExp::lcompile(vector<Code>& codes, map<string, int>& vars,
@@ -1054,6 +1010,13 @@ void ArrayIndex::print(ostream& os, int tab) {
     os << "[";
     _index->print(os, tab);
     os << "]";
+}
+
+VarType ArrayIndex::compile_type(map<string, int>& vars) const {
+    if (_has_pointee) return canonical_type(_pointee.base_type);
+    auto array = dynamic_cast<const Variable *>(_pointer);
+    auto element = array ? vars.find("$e:" + array->getVarName()) : vars.end();
+    return element != vars.end() ? canonical_type((VarType)element->second) : VarType::LONG;
 }
 
 void ArrayIndex::compile(vector<Code>& codes, map<string, int>& vars,
