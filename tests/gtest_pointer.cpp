@@ -436,6 +436,78 @@ TEST(ManagedValueTest, ArraysOfDifferentIntegersAreDifferent) {
     EXPECT_EQ(pointer_error("func take(xs: char[], ys: long[][]) -> int { return 0; } func main() -> int { var xs: int[] = [1]; var ys: int[] = []; var both = [xs, ys]; "
                             "var zs: int[][] = [xs, [2], []]; zs = both; var ws: long[] = [xs[0]]; return take([1], [[1], ws]); }"), "");
 }
+// #295: a number that is known when the program is compiled must fit where it is stored.
+static const string kPlaces =
+    "struct S { var i: int; } class B { var i: int; var c: char; constructor(i: int) { this.i = i; this.c = 1; } }\n"
+    "impl B { func set(c: char) { this.c = c; } } func g(n: int) -> int { return n; } func wide(n: long) -> long { return n; } func all(a: int[]) -> int { return a[0]; }\n"
+    "func main() -> int { var b = B(1); var s = S(); var n = [1, 2]; var m = [[1]]; var x: int = 1; var l = 1; var c: char = 1; var p = &x; var f: int[2] = {1};\n";
+static string does_not_fit(const string &number, const string &where, const string &type) {
+    return "4:1: error[integer.range]: " + number + " cannot be used as " + where + ", because " + (type == "int" ? "an " : "a ") + type + " holds numbers from ";
+}
+TEST(IntegerRangeTest, KnownNumbersMustFit) {
+    struct Case { string code, number, where, type; };
+    const string big = "2147483648";
+    for (const Case &one : vector<Case>{
+             {"let y: int = 5000000000;", "5000000000", "variable 'y'", "int"},
+             {"x = 2147483648;", big, "assignment target", "int"},
+             {"x = -2147483649;", "-2147483649", "assignment target", "int"},
+             {"x = 65536 * 65536;", "4294967296", "assignment target", "int"},
+             {"x = 5000000000 / -1;", "-5000000000", "assignment target", "int"},
+             {"x = 5000000001 % 5000000000 + 2147483647;", big, "assignment target", "int"},
+             {"g(2147483648);", big, "argument 'n' to g", "int"},
+             {"x = g(2147483648);", big, "argument 'n' to g", "int"},
+             {"B(2147483648);", big, "argument 'i' to B", "int"},
+             {"b.set(128);", "128", "argument 'c' to set", "char"},
+             {"return 2147483648;", big, "return value", "int"},
+             {"b.i = 2147483648;", big, "assignment target", "int"},
+             {"b.c = -129;", "-129", "assignment target", "char"},
+             {"s = S(i=2147483648);", big, "field 'i' of S", "int"},
+             {"s.i = 2147483648;", big, "assignment target", "int"},
+             {"n[0] = 2147483648;", big, "array element", "int"},
+             {"n.push(2147483648);", big, "array element", "int"},
+             {"n.remove(2147483648);", big, "argument to remove", "int"},
+             {"let y: int[] = [1, 2147483648];", big, "array literal element", "int"},
+             {"let y: int[][] = [[1], [2147483648]];", big, "array literal element", "int"},
+             {"m.push([2147483648]);", big, "array literal element", "int"},
+             {"all([2147483648]);", big, "array literal element", "int"},
+             {"var y: int[2] = {1, 2147483648};", big, "fixed array element", "int"},
+             {"f[1] = 2147483648;", big, "array element", "int"},
+             {"*p = 2147483648;", big, "assignment target", "int"},
+             {"p[0] = 2147483648;", big, "array element", "int"},
+             {"for (x = 2147483648; x < 3; x = x + 1) { }", big, "assignment target", "int"},
+             {"c = 200;", "200", "assignment target", "char"},
+             {"let y: char[] = [128];", "128", "array literal element", "char"},
+             {"let y: long = 9223372036854775807 + 1;", "9223372036854775808", "variable 'y'", "long"},
+             {"let y = 9223372036854775807 * 9223372036854775807;", "85070591730234615847396907784232501249", "variable 'y'", "long"},
+             {"wide(-9223372036854775807 - 2);", "-9223372036854775809", "argument 'n' to wide", "long"},
+             {"x = 9223372036854775807 * 4 / 4;", "36893488147419103228", "assignment target", "int"}}) {
+        const string message = pointer_error(kPlaces + one.code + " return 0; }"), wanted = does_not_fit(one.number, one.where, one.type);
+        EXPECT_EQ(message.substr(0, wanted.size()), wanted) << one.code;
+    }
+    // The type that an array takes from its elements can be changed.
+    for (const string code : {"n.push(2147483648);", "n[0] = 2147483648;", "n.remove(2147483648);"})
+        EXPECT_NE(pointer_error(kPlaces + code + " return 0; }").find("; declare the type of the variable, as in 'var n: long[] = ...'"), string::npos) << code;
+    EXPECT_EQ(pointer_error(kPlaces + "var y: int[] = []; y.push(2147483648); return 0; }").find("declare the type"), string::npos);
+}
+TEST(IntegerRangeTest, NumbersAtTheLimitsAndValuesOfTheProgram) {
+    for (const string code : {"x = 2147483647; x = -2147483648; c = 127; c = -128;", "x = 5000000000 - 4999999999;", "x = 7 / 0;",
+                              "l = 5000000000; let y: long[] = [5000000000];", "l = 9223372036854775807; l = -9223372036854775807 - 1;",
+                              "l = 9223372036854775807 + 1 - 1;", "var d: double = 5000000000; var r: float = 5000000000;", "wide(5000000000);",
+                              "if (x == 5000000000 || g(1) < 5000000000) { return 1; }", "l = 5000000000; x = l; g(l); n.push(l); c = x;", "x = l * 5000000000;"})
+        EXPECT_EQ(pointer_error(kPlaces + code + " return 0; }"), "") << code;
+    EXPECT_EQ(pointer_error("func f() { return 5000000000; } func main() { return f(); }"), "");
+    // The arguments of a C function have the types of its header.
+    EXPECT_EQ(pointer_error("import \"stdlib.h\"; func main() -> int { labs(5000000000); return 0; }"), "");
+    // A number that the program calculates keeps its lower bits.
+    pointer_both("func g(n: int) -> int { return n; } func back() -> int { var l = 4294967301; return l; } func main() -> int { var l = 4294967301; var x: int = l; if (x != 5 || g(l) != 5 || back() != 5) { return 1; } "
+                 "x = l + 1; if (x != 6) { return 2; } var c: char = l + 123; if (c != -128) { return 3; } return 42; }", 42);
+}
+// The bytes of a text are numbers from -128 to 127 in a `char`.
+TEST(IntegerRangeTest, TextInAnArrayOfCharacters) {
+    pointer_both("func main() -> int { var s: char[4] = \"\xC3\xA9\"; if (s[0] != -61 || s[1] != -87 || s[2] != 0) { return 1; } return 42; }", 42);
+    pointer_both("func main() -> int { var s: int[3] = \"\xC3\xA9\"; if (s[0] != 195 || s[1] != 169 || s[2] != 0) { return 1; } return 42; }", 42);
+}
+
 // #283: an array literal without a declared type is an `int[]` if all its elements fit.
 TEST(ManagedValueTest, LiteralsWithoutATypeAreAsWideAsTheirElements) {
     const string functions = "class Box { var i: int; var l: long; constructor() { this.i = 1; this.l = 2; } }\n"

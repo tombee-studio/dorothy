@@ -1148,7 +1148,7 @@ DeclVar *Parser::parse_declvar(vector<Token> &tokens) {
                 if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
                     return new InitializedDeclArrayVar(
                         id_token.id, num_token.int_val,
-                        parse_array_initializer(tokens), vtype);
+                        parse_array_initializer(tokens, vtype), vtype);
                 } else {
                     return new DeclArrayVar(id_token.id, num_token.int_val, vtype);
                 }
@@ -1162,13 +1162,13 @@ DeclVar *Parser::parse_declvar(vector<Token> &tokens) {
     }
 }
 
-vector<Expression *> Parser::parse_array_initializer(vector<Token> &tokens) {
+vector<Expression *> Parser::parse_array_initializer(vector<Token> &tokens, VarType element) {
     // String literal shorthand: "hello" expands to {'h','e','l','l','o',0}
     if (tokens[_pos].type == Token::TK_RAWSTRING) {
         string s = tokens[_pos].id;
         _pos++;
         vector<Expression *> exprs;
-        for (unsigned char c : s) exprs.push_back(new IntExp(c));
+        for (unsigned char c : s) exprs.push_back(new IntExp(element == VarType::CHAR ? (signed char)c : c)); // a `char` is signed
         exprs.push_back(new IntExp(0));
         return exprs;
     }
@@ -1285,7 +1285,7 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
         if (consume(tokens, (Token::Type)']').type == Token::NONE)
             throw ParseError("expected ']'", tokens[_pos]);
         if (consume(tokens, (Token::Type)'=').type != Token::NONE) {
-            auto vals = parse_array_initializer(tokens);
+            auto vals = parse_array_initializer(tokens, vtype);
             if (consume(tokens, (Token::Type)';').type == Token::NONE)
                 throw ParseError("expected ';'", tokens[_pos]);
             return new DeclVarSt(
