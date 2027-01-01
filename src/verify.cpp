@@ -438,6 +438,15 @@ class Verifier {
     void copy_fields(State &s, const Value &from, const Value &to) {
         for (auto &f : *fields_of(from.type)) write_field(s, to, f.name, read_field(s, from, f.name));
     }
+    // Nothing is known about the fields of a struct value, for the reason in the tag.
+    void forget_fields(State &s, const Value &object, const string &tag) {
+        auto fields = fields_of(object.type);
+        if (!fields) throw TooComplex();
+        for (auto &f : *fields) {
+            if (f.type == VarType::STRUCT) forget_fields(s, read_field(s, object, f.name), tag);
+            else s.heap[slot_of(object, f.name)] = unknown(field_type(f), tag);
+        }
+    }
     Value copied(State &s, const Value &v) {
         Value copy = v;
         copy.e = number(objects++);
@@ -790,7 +799,9 @@ class Verifier {
                 TypeInfo t;
                 if (arrays[i].base == VarType::ARRAY) t = arrays[i].info.get_element_type();
                 else if (x->getPointee()) t = *x->getPointee();
-                out[i].second = unknown(t, "the elements of arrays are not followed");
+                const string tag = "the elements of arrays are not followed";
+                out[i].second = unknown(t, tag);
+                if (t.base_type == VarType::STRUCT) forget_fields(out[i].first, out[i].second, tag);
             }
             return out;
         }

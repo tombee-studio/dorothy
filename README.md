@@ -435,6 +435,7 @@ counted and freed as soon as nothing refers to them:
   refer to the same array. An array owns its string, class and array elements:
   `push`, `arr[i] = x` and array literals retain them; overwriting, `remove` and
   freeing the array release them (`Array<Array<T>>` is released recursively).
+  A struct element owns the references in its fields in the same way.
 - **Temporaries**: a concatenation, an array literal, or a string or array returned by
   a function is owned by the statement and freed at its end unless something stored
   it. A function returning a class, a string or an array hands the caller its own
@@ -538,6 +539,11 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
   - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise.
   - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+  - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
+    `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
+    does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
+    they do for a struct in a field. `arr.remove` does not accept structs, and `p = arr[i];` cannot
+    replace an existing variable; `dorothy check` reports these uses as `struct.element`.
 - **Memory**: On the LLVM target an array is freed together with the strings, objects
   and arrays it holds when its last reference goes away (see
   [Memory management](#memory-management-arc-and-weak)).

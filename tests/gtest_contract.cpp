@@ -143,6 +143,19 @@ TEST(ContractTest, Functions) {
            "func main() { return g(two(1)); }");
 }
 
+// What is read from an array element is unknown, and not a counterexample.
+TEST(ContractTest, StructsInArrays) {
+    const string type = "struct P { var x: int; constructor(x: int) { this.x = x; } }\n";
+    const string main = "\nfunc main() -> int { var ps: P[] = [P(5)]; return f(ps); }";
+    const string spec = "spec func f(a: P[]) -> int { writes P.x; ensures result == 2; } spec func main() -> int { writes P.x; }";
+    const string code = type + "func f(a: P[]) -> int { a[0].x = 1; var p: P = a[0]; p.x = 2; return p.x + a[0].x - 1; }" + main;
+    left_to_run_time(spec, code, "the elements of arrays are not followed");
+    EXPECT_EQ(run(spec, code), 2);
+    // A copy is followed like any other variable.
+    proved("spec func f(a: P[]) -> int { ensures result >= 0; }", type +
+           "func f(a: P[]) -> int { let p: P = a[0]; if (p.x < 0) { return 0; } return p.x; }" + main);
+}
+
 TEST(ContractTest, MissingOperandsAreErrors) {
     found("spec func z(a: int) -> int { ensures a > 0 ==> ; }", "func z(a: int) -> int { return 0; }",
           "s.spec.dorothy:1:44: expected an expression on both sides of '==>'");
