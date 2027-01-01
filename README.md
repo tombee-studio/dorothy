@@ -84,14 +84,14 @@ The exit code of the process is the return value of `main()`.
 
 ```sh
 dorothy --emit-llvm script.txt > out.ll
-clang -o program out.ll
+clang -o program out.ll -lm
 ./program
 ```
 
 Or run directly in a pipeline:
 
 ```sh
-dorothy --emit-llvm script.txt | clang -x ir - -o program
+dorothy --emit-llvm script.txt | clang -x ir - -o program -lm
 ./program
 ```
 
@@ -110,6 +110,7 @@ It needs the linker, C headers and libraries of that target (for `win`, `llc` an
 | :--- | :--- | :--- | :--- |
 | SDL2 | `-lmingw32 -lSDL2main -lSDL2` | `sdl2-config --libs` | `sdl2-config --libs` |
 | SDL2_ttf | `-lSDL2_ttf` | `-lSDL2_ttf` | `-lSDL2_ttf` |
+| The C math library (also for `%` of real numbers) | | `-lm` | `-lm` |
 | OpenGL | `-lopengl32` | `-lGL` | `-framework OpenGL` |
 
 OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
@@ -182,6 +183,9 @@ var pi = 3.14159;       // inferred as double
 
 A `char` is signed (-128 to 127) in a variable, in a fixed-size array (`char[n]`) and
 through a pointer. Indexing a `string` (`s[i]`) gives the byte as 0 to 255 instead.
+
+`%` also works with `float` and `double`. The result has the sign of the left side,
+as it does for integers: `-7.5 % 2` is `-1.5`.
 
 #### Raw pointers (`pointer`)
 

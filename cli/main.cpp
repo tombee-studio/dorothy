@@ -293,6 +293,11 @@ static int compile_unix(const string &ir_file, const string &out_file,
     }
     if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
     if (calls_opengl(content)) extra_libs += opengl_libs(target);
+    // `%` of real numbers becomes a call of fmod. Windows has it in the C library.
+#ifdef _WIN32
+    if (target != Target::NONE)
+#endif
+    extra_libs += " -lm";
 
     string cmd = find_llvm_clang() +
                  (target == Target::NONE ? "" : string(" --target=") + get_triple(target)) +

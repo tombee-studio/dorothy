@@ -300,6 +300,21 @@ if command -v clang >/dev/null 2>&1; then
     grep -q '@glFlush' "$gl/ir" && passed=$((passed + 1)) ||
         { failed=$((failed + 1)); echo 'FAILED: -t linux did not read GL/gl.h'; }
 
+    # `%` of real numbers needs the C math library, which Windows links by itself
+    remainder='func main() -> int { var x: double = 7.5; var y: double = 2.0; if (x % y == 1.5) { return 0; } return 1; }'
+    links linux -lm "$remainder"
+    links macos -lm "$remainder"
+    if [ "$(uname)" = Linux ]; then
+        mkdir "$tmp/math"
+        echo "$remainder" >"$tmp/math/remainder.dorothy"
+        if (cd "$tmp/math" && "$dorothy_path" -t linux remainder.dorothy && ./remainder) >"$tmp/out" 2>&1; then
+            passed=$((passed + 1))
+        else
+            failed=$((failed + 1))
+            echo 'FAILED: build and run a program that uses the remainder of real numbers' && head -n 5 "$tmp/out"
+        fi
+    fi
+
     # With the real linker and library
     if [ "$(uname)" = Linux ] && [ -f /usr/include/GL/gl.h ]; then
         mkdir "$tmp/real"

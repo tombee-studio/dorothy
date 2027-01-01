@@ -38,7 +38,7 @@ static int pointer_native(const string &source, const string &flags = "") {
     close(mkstemps(ll,3)); close(mkstemp(bin));
     { std::ofstream out(ll); out << ir; }
     string errors = string(bin)+".err";
-    int status = system(("clang -Wno-override-module " + flags + " " + string(ll) + " -o " + bin + " 2>" + errors).c_str());
+    int status = system(("clang -Wno-override-module " + flags + " " + string(ll) + " -o " + bin + " -lm 2>" + errors).c_str());
     if (status) {
         std::ifstream in(errors); std::ostringstream message; message << in.rdbuf();
         remove(ll); remove(bin); remove(errors.c_str());
@@ -614,4 +614,13 @@ TEST(ConversionTest, IntegerLiterals) {
         SCOPED_TRACE(body);
         pointer_both("func main() -> int { " + body + " }", 42);
     }
+}
+
+// ===== #250: the remainder of real numbers =====
+
+TEST(ConversionTest, RemainderOfRealNumbers) {
+    pointer_each_real("func main() -> int { var x: @T = 7.0; var y: @T = 4.0; var n: int = 4; var z: @T = x % y; if (z != 3.0) { return 1; } "
+        "if (x % n != 3.0) { return 2; } if (n % (x - 4.5) != 1.5) { return 3; } x = -7.5; if (x % 2 != -1.5) { return 4; } "
+        "if (7.5 % -2.0 != 1.5) { return 5; } n = x % y; if (n != -3) { return 6; } if (1 + x % 2 * 2 != -2.0) { return 7; } "
+        "if (7 % 4 != 3) { return 8; } var r = x % y; if (r != -3.5) { return 9; } return 42; }");
 }

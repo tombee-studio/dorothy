@@ -39,6 +39,7 @@ struct Code {
         FSUB,
         FMUL,
         FDIV,
+        FMOD,
         FEQ,
         FNE,
         FLT,

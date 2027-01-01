@@ -1,5 +1,6 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include "../include/contract.hpp"
 #include "../include/cpu.hpp"
@@ -202,6 +203,11 @@ void CPU::run(Code code) {
             memcpy(&a, &reg[2], sizeof(float));
             memcpy(&b, &reg[3], sizeof(float));
             float r = a / b;
+            memcpy(&reg[2], &r, sizeof(float));
+            break;
+        }
+        case Code::FMOD: {
+            float r = std::fmod(real(reg[2]), real(reg[3]));
             memcpy(&reg[2], &r, sizeof(float));
             break;
         }
