@@ -764,9 +764,11 @@ TEST(ElementTest, ReferencesToTheSameArray) {
     element_proved("result == 6", "if (a != b) { return 6; } a[0] = 5; b[0] = 6; return a[0];");
     element_proved("result == 5", "a[0] = 5; b[1] = 6; return a[0];");
     element_proved("result == 5", "a[0] = 5; var c: int[] = [1]; c[0] = 6; return a[0];"); // a new one
-    element_open("result == 5", "var c: long[] = a; a[0] = 5; c[0] = 5000000000; return a[0];", "elements of another type");
-    found(element_spec("result == 1"), element_code("var c: long[] = a; c[0] = 5000000000; if (a[0] <= 2147483647) { return 1; } return 0;"),
-          "'result == 1' in f");
+    // An `int[]` is only used as a `long[]` through a pointer.
+    const string wider = "var d: int[] = a; var p: pointer<long[]> = &d; var c: long[] = *p; if (c.length == 0) { return 5; } ";
+    element_open("result == 5", wider + "a[0] = 5; c[0] = 5000000000; return a[0];", "elements of another type");
+    found(element_spec("result == 5"), element_code(wider + "c[0] = 5000000000; if (a[0] <= 2147483647) { return 5; } return 0;"),
+          "'result == 5' in f");
     // Objects in arrays.
     const string spec = "spec class C { var n: int; constructor() {} } spec func f(a: C[], i: int, j: int) -> int { requires a.length > 9; "
                         "requires i >= 0 && i < 9 && j >= 0 && j < 9; writes C.n; ensures ";

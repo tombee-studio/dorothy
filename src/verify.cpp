@@ -719,8 +719,10 @@ class Verifier {
         return t == VarType::CHAR || t == VarType::INT || t == VarType::LONG || is_reference(t);
     }
     // Arrays of references and of numbers cannot be converted into each other, and
-    // neither can those of other kinds of references. Returns 0 if it is not
-    // known which elements the array has.
+    // neither can those of other kinds of references. Those of different integers
+    // can only be the same through a pointer, such as a `pointer<long[]>` to a
+    // variable of type `int[]`. Returns 0 if it is not known which elements the
+    // array has.
     static int memory_of(const Value &array) {
         if (array.info.generic_args.empty()) return 0;
         const VarType t = array.info.get_element_type().base_type;
@@ -777,7 +779,7 @@ class Verifier {
                 if (tag.empty()) tag = "'remove' may have moved the elements of an array";
                 continue;
             }
-            // `int[]` and `long[]` can be the same array, with values that do not fit in an `int`.
+            // Through a pointer, `int[]` may be used as `long[]`, with values that do not fit in an `int`.
             if (access.width != read.width) { mixed = true; continue; }
             if (found) {
                 Value v;

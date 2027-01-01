@@ -416,6 +416,26 @@ TEST(ManagedValueTest, CannotBecomeANumber) {
     for (const string use : {"n = xs;", "var m: long = xs;", "take(xs);", "return xs;", "a.x = xs;", "var m: long[1] = {xs};"}) expect_error_at_line_3("array.type", use);
     for (const string use : {"n = a[0];", "a[0] = 1;", "n = d[0];"}) expect_error_at_line_3("array.receiver", use);
 }
+// #280: an array of `int` would receive numbers that do not fit.
+TEST(ManagedValueTest, ArraysOfDifferentIntegersAreDifferent) {
+    const vector<string> types = {"char", "int", "long"};
+    for (auto &from : types) for (auto &to : types) {
+        const string declared = "struct Q { var ys: Array<" + to + ">?; } class Box { var ys: " + to + "[]; constructor(ys: " + to + "[]) { this.ys = ys; } }\n"
+                                "func take(ys: " + to + "[]) -> int { return ys.length; } func give() -> " + from + "[] { return [1]; }\n"
+                                "func convert(xs: " + from + "[], yss: " + to + "[][], b: Box) -> " + to + "[] {\n";
+        for (const string use : {"var ys: " + to + "[] = xs;", string("yss[0] = xs;"), string("yss.push(xs);"), string("b.ys = xs;"), string("take(xs);"),
+                                 string("take(give());"), string("var c = Box(xs);"), string("var q = Q(ys=xs);"), string("yss = [xs];"),
+                                 "var zs: Array<Array<" + from + ">> = [xs]; yss = zs;", string("return xs;")}) {
+            const string message = pointer_error(declared + use + "\nreturn [1]; }\nfunc main() -> int { return 0; }");
+            if (from == to) { EXPECT_EQ(message, "") << use; continue; }
+            EXPECT_EQ(message.compare(0, 2, "4:"), 0) << use << "\n" << message;
+            EXPECT_NE(message.find("error[array.type]: an array of " + from + " cannot be converted to an array of " + to), string::npos) << use << "\n" << message;
+        }
+    }
+    // A literal takes the type that is declared. Variables keep their own in one without a type.
+    EXPECT_EQ(pointer_error("func take(xs: char[], ys: long[][]) -> int { return 0; } func main() -> int { var xs: int[] = [1]; var ys: int[] = []; var both = [xs, ys]; "
+                            "var zs: int[][] = [xs, [2], []]; zs = both; var ws: long[] = [xs[0]]; return take([1], [[1], ws]); }"), "");
+}
 TEST(ManagedValueTest, AddressesStillWork) {
     pointer_both("func main() -> int { var xs: int[2] = {4, 5}; *xs = *xs + 2; return *xs * 10 + xs[1]; }", 65);
     for (const string body : {"var xs: int[] = [1, 2]; var p: pointer<int[]> = &xs; (*p)[1] = 6; var ys: int[] = *p; if (ys[1] != 6) { return 1; } *p = [42]; return xs[0];",
