@@ -1,0 +1,10 @@
+// Only a literal is a `string` in the tree; the type of the other values is found later.
+func main() -> int {
+    let text = "a";
+    let same = ("a");
+    let joined = "a" + text + "c";
+    var equal = "a" == text && "a" != "b";
+    let first = "a"[0];
+    if (equal && joined == "aac" && first == 97) { return 0; }
+    return 1;
+}

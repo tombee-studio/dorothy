@@ -236,6 +236,23 @@ TEST(StringTest, LLVMStringChainedConcatenation) {
     EXPECT_EQ(run_llvm(src), 7);
 }
 
+// #338: an expression can follow the literal, also without a declared type.
+TEST(StringTest, LLVMInferredValueThatStartsWithALiteral) {
+    EXPECT_EQ(run_llvm(R"(
+func main() -> int {
+    let b: string = "b";
+    let joined = "a" + b + "c";
+    let equal = "b" == b;
+    let first = "a"[0];
+    var changed = "a" + b;
+    changed = "d";
+    let text: string = joined;
+    let number: int = equal + first;
+    if (text == "abc" && changed == "d" && number == 98) { return 7; }
+    return 0;
+})"), 7);
+}
+
 TEST(StringTest, LLVMStringComparisonNE) {
     std::string src =
         "func main(): int {\n"
