@@ -49,6 +49,7 @@ struct Reply {
   Answer answer = UNKNOWN;
   map<string, string> values; // for SAT: each of `names`, as an SMT-LIB term
   string reason;              // for UNKNOWN
+  bool gave_up = false;       // UNKNOWN is what Z3 itself answered; nothing went wrong
 };
 
 // Asks whether there are values that meet all conditions of `script`, which

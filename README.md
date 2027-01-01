@@ -747,6 +747,8 @@ contracts: 8 proved, 1 unproved, 0 may overflow, 0 violated (88% proved); 6 of 1
 
 `--stats` shows the same for each type and function. With `--json`, both are in a last line with the code `contract.summary`.
 
+When the built-in prover cannot decide a condition, Dorothy asks the SMT solver [Z3](https://github.com/Z3Prover/z3), if there is a `z3` (version 4.8.12 to 5.x) in `PATH`. It is optional, and not part of Dorothy. Set the environment variable `DOROTHY_Z3` to the path of another one, or to `off`. The line after `contracts:` tells whether it was used. See [the use of Z3](docs/spec/z3.md) (in Japanese).
+
 The compiler also checks that the index of an array is in range and that an integer is not divided by zero, in code with or without a contract:
 
 ```text

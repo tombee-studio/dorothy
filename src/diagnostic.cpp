@@ -17,7 +17,7 @@ string Diagnostic::text() const {
     return (location.empty() ? "" : location + ": ") + name + ": " + message;
 }
 
-static string quoted(const string &s) {
+string json_string(const string &s) {
     string out = "\"";
     for (unsigned char c : s) {
         if (c == '"' || c == '\\') out += string("\\") + (char)c;
@@ -34,9 +34,9 @@ static string quoted(const string &s) {
 string Diagnostic::json() const {
     string out;
     auto add = [&](const char *name, const string &value) {
-        out += (out.empty() ? "{" : ",") + quoted(name) + ":" + value;
+        out += (out.empty() ? "{" : ",") + json_string(name) + ":" + value;
     };
-    auto add_text = [&](const char *name, const string &value) { if (!value.empty()) add(name, quoted(value)); };
+    auto add_text = [&](const char *name, const string &value) { if (!value.empty()) add(name, json_string(value)); };
     add_text("code", code);
     add_text("severity", severity);
     add_text("target", target);
@@ -46,13 +46,13 @@ string Diagnostic::json() const {
     add_text("blame", blame);
     if (!values.empty()) {
         string object;
-        for (auto &value : values) object += (object.empty() ? "{" : ",") + quoted(value.first) + ":" + quoted(value.second);
+        for (auto &value : values) object += (object.empty() ? "{" : ",") + json_string(value.first) + ":" + json_string(value.second);
         add("values", object + "}");
     }
     add_text("example", example);
     if (!related.empty()) {
         string list;
-        for (auto &location : related) list += (list.empty() ? "[" : ",") + quoted(location);
+        for (auto &location : related) list += (list.empty() ? "[" : ",") + json_string(location);
         add("related", list + "]");
     }
     return out + "}";

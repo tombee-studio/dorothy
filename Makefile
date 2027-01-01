@@ -44,6 +44,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/linear_prover.cpp -o obj/linear_prover.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/lint.cpp -o obj/lint.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/z3.cpp -o obj/z3.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/z3_prover.cpp -o obj/z3_prover.o
 		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
@@ -68,7 +69,7 @@ test: | obj dist
 			tests/gtest_codegen_regressions.cpp \
 			tests/gtest_arc.cpp \
 			tests/gtest_array_ownership.cpp \
-			tests/gtest_z3.cpp \
+			tests/gtest_z3.cpp tests/gtest_z3_prover.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
 		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
@@ -104,6 +105,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/linear_prover.cpp -o obj/linear_prover.o
 		g++ -c --std=c++17 src/lint.cpp -o obj/lint.o
 		g++ -c --std=c++17 src/z3.cpp -o obj/z3.o
+		g++ -c --std=c++17 src/z3_prover.cpp -o obj/z3_prover.o
 		ar -rcs Lib/libdorothy.a obj/*.o
 obj dist Lib:
 		mkdir -p $@

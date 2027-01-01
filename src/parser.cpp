@@ -220,6 +220,7 @@ void Parser::reset() {
     _units.clear();
     _proofs.clear();
     _summary = ContractSummary();
+    _z3 = proof::Z3Usage();
     _example_tokens.clear();
     _examples.clear();
     _invariant_fields.clear();
@@ -282,7 +283,7 @@ void Parser::check_program() {
     try {
         verify_contracts({checked, _contracts, record,
                           [&](const string &type, const string &name) { return checker.effects_of(type, name); },
-                          _settings, strict, _warnings, _proofs});
+                          _settings, strict, _warnings, _proofs, _z3});
     } catch (const SpecError &) {
         summarize_contracts();
         throw;

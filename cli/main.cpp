@@ -404,6 +404,10 @@ Options for graph:
                          neighbors; repeat it for more
   --flow <name>          Draw this 'spec flow' instead of the types and functions
   --relation <name>      Draw this 'spec relation' instead
+
+Environment:
+  DOROTHY_Z3             The Z3 that helps to prove contracts: the path of the
+                         program, or 'off'; by default, the z3 in PATH if any
 )";
 
 static bool is_help(const string &arg) { return arg == "--help" || arg == "-h"; }

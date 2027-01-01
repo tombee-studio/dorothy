@@ -181,12 +181,13 @@ int run_check(const string &file, const CheckOptions &options, std::ostream &out
     auto examples = parsed ? parser.getExamples() : vector<Function *>();
     auto finish = [&]() {
         auto &contracts = parser.getContractSummary();
-        if (options.json && contracts.verified) out << contracts.json() << "\n";
+        if (options.json && contracts.verified) out << parser.getZ3Usage().json() << "\n" << contracts.json() << "\n";
         if (!options.json && options.stats)
             for (auto &unit : contracts.units) out << unit.first << ": " << unit.second.text() << "\n";
         out.flush();
         if (!options.json)
             err << "contracts: " << (contracts.verified ? contracts.total.text() : "not verified because of the errors above") << "\n";
+        if (!options.json && contracts.verified) err << parser.getZ3Usage().text() << "\n";
         if (!options.json || errors)
             err << errors << (errors == 1 ? " error, " : " errors, ") << passed << " of " << examples.size()
                 << (examples.size() == 1 ? " example" : " examples") << " passed" << std::endl;

@@ -66,7 +66,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation'; do
+                'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation' 'DOROTHY_Z3'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -173,6 +173,12 @@ cp "$tmp/unproved.dorothy" "$tmp/unproved.spec.dorothy" "$tmp/verify/"
 echo '{"verify": {"strict": true}}' >"$tmp/verify/.dorothy/settings.json"
 expect 0 'warning[contract.unproved]' '0 errors' check "$tmp/unproved.dorothy"
 expect 1 'error[contract.unproved]' '1 error' check --strict "$tmp/unproved.dorothy"
+before=${DOROTHY_Z3-}
+export DOROTHY_Z3=off
+expect 0 'warning[contract.unproved]' 'Z3 is turned off by DOROTHY_Z3' check "$tmp/unproved.dorothy"
+export DOROTHY_Z3="$tmp/nothing"
+expect 0 'warning[contract.unproved]' 'cannot be used: it is not a program' check "$tmp/unproved.dorothy"
+export DOROTHY_Z3="$before"
 expect 1 '{"code":"contract.unproved","severity":"error",' '1 error' check "$tmp/unproved.dorothy" --strict --json
 expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.dorothy"
 expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"

@@ -12,6 +12,7 @@
 #include "./settings.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
+#include "./z3_prover.hpp"
 
 using std::vector;
 
@@ -90,6 +91,7 @@ class Parser {
   map<string, std::set<string>> _units; // type or function -> the functions in it
   map<string, Proof> _proofs;
   ContractSummary _summary;
+  proof::Z3Usage _z3;
   string _example; // the name of the example being parsed, or ""
   bool _in_example = false;
   int _expect_count = 0;
@@ -120,6 +122,7 @@ public:
   const vector<Function *> &getExamples() const { return _examples; }
   void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
   const ContractSummary &getContractSummary() const { return _summary; }
+  proof::Z3Usage &getZ3Usage() { return _z3; }
   // `dorothy check --strict`, see StrictContracts.
   void setStrictContracts(bool on) { _strict_contracts = on; }
   // Every class, struct and function except `main` needs a spec. Only the tests

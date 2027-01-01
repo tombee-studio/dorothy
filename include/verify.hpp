@@ -10,6 +10,7 @@
 #include "./contract.hpp"
 #include "./settings.hpp"
 #include "./spec.hpp"
+#include "./z3_prover.hpp"
 
 // Where a contract that is not proved is an error: in the files whose settings have
 // `verify.strict`, and with `dorothy check --strict` in those that share their
@@ -39,6 +40,7 @@ struct VerifyInput {
   const StrictContracts &strict;
   vector<Diagnostic> &warnings;
   map<string, Proof> &proofs; // filled in, by the location of the clause
+  proof::Z3Usage &z3;         // filled in
 };
 
 // The severity ("off", "warning" or "error") of what is found about array
