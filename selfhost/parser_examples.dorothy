@@ -1,0 +1,60 @@
+// Parses short programs for the examples in parser_examples.spec.dorothy. The compiler does not
+// import this file.
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "lexer.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "parser.dorothy";
+import "syntax_dump.dorothy";
+import "parser_examples.spec.dorothy";
+
+// The program knows the class Shape, the struct Point and the trait Drawable.
+func parsed(text: string) -> Program {
+    let source: Buffer = Buffer();
+    let program: Program = Program();
+    let errors: Diagnostics = Diagnostics();
+    source.add(text);
+    program.types.set("Shape", kwClass());
+    program.types.set("Point", kwStruct());
+    program.types.set("Drawable", kwTrait());
+    Parser(Lexer(source, "a.dorothy", errors).lex(), program, errors).parseFile();
+    source.release();
+    return program;
+}
+// The function that the text starts with.
+func parsedFunction(text: string) -> Function {
+    let program: Program = parsed(text);
+    let function: Function? = program.items[0] as Function;
+    if (function == null) { return parsedFunction("func none() { }"); }
+    return function;
+}
+// The tree of an expression.
+func returned(text: string) -> any Expression {
+    let body: Block? = parsedFunction("func f() { return " + text + "; }").body as Block;
+    if (body == null) { return NullLiteral(0); }
+    let statement: Return? = body.statements[0] as Return;
+    if (statement == null) { return NullLiteral(0); }
+    return statement.value;
+}
+func lastPart(node: any Expression) -> any Expression {
+    let parts: Array<any Expression> = node.parts();
+    return parts[parts.length - 1];
+}
+// The declaration that the body of a function starts with.
+func firstDeclaration(text: string) -> Declare {
+    let body: Block? = parsedFunction("func f() { " + text + " }").body as Block;
+    if (body == null) { return firstDeclaration("var none = 0;"); }
+    let declaration: Declare? = body.statements[0] as Declare;
+    if (declaration == null) { return firstDeclaration("var none = 0;"); }
+    return declaration;
+}
+func typeOfFirst(text: string) -> string { return firstDeclaration(text).variable.type.text(); }
+func treeOf(text: string) -> string {
+    let out: Buffer = Buffer();
+    addTree(parsed(text), out);
+    let tree: string = out.text();
+    out.release();
+    return tree;
+}
