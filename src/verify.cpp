@@ -160,6 +160,13 @@ const size_t kMostAccesses = 24; // elements of arrays that a state remembers
 const size_t kMostCompared = 6;  // of those, how many one access is compared with by asking the prover
 const size_t kMostQuantified = 400; // questions of one method that may use what is known about all numbers of a range
 const long long kMostExpanded = 8; // numbers of a quantifier that are followed one by one
+const long long kFarFromLimits = 1LL << 40; // see may_wrap()
+const size_t kQuestion = 10;        // the work for a question to the prover, while following recursive functions
+const int kMostLevels = 2;          // how often the definition of a recursive function replaces a call
+const int kMostNested = 16;         // the same if the arguments are constant
+const size_t kMostUnfolded = 200;   // of both, for one method
+const size_t kMostInductions = 12;  // attempts for one method
+const size_t kMostInductive = 6000; // work for one attempt
 const char *const kQuantified = "it depends on a 'forall' or 'exists'";
 const long long kNewObject = 1LL << 40; // ids of objects made by the code
 const long long kLiteral = 1LL << 50;   // ids of the contents of strings
@@ -181,6 +188,15 @@ struct Slot { // a field
     bool operator<(const Slot &o) const { return std::tie(owner, path, object) < std::tie(o.owner, o.path, o.object); }
 };
 
+// A call of a function in Verifier::defined. Its result only depends on the
+// arguments, so the same call has the same result. Also a division by a positive
+// constant, with the name "/"; see Verifier::by_induction().
+struct Application {
+    string name;
+    vector<Lin> args;
+    Value result;
+};
+
 struct State : Facts { // what is known on a path
     map<string, Value> vars, entry; // entry: the parameters when the function was called
     map<Slot, Value> heap;
@@ -194,6 +210,7 @@ struct State : Facts { // what is known on a path
     string doubt;           // why this path may never be taken, or ""
     std::set<int> unclear;  // atoms about which more is known than the facts say; see assumed()
     std::set<string> needs; // recursive calls that have returned, by the name of the unit
+    vector<Application> applied;
     Value result;
 };
 typedef vector<State> States;
@@ -254,7 +271,8 @@ class Verifier {
     map<string, pair<const Statement *, vector<DeclVar *>>> bodies;
     map<string, vector<const CodeFact *>> facts;
     map<string, Written> written_by;
-    size_t work = 0, most_work = kMostWork;
+    mutable size_t work = 0;
+    size_t most_work = kMostWork;
     size_t inference = 0; // the work spent on relations
     mutable size_t quantified = 0; // questions with universal facts
     bool thorough = false; // whether to look for relations between loop variables
@@ -302,6 +320,34 @@ class Verifier {
 
     string unit, unit_type, location;
     int quiet = 0, depth = 0;
+    template <class T> struct Kept { // another value until the end of the block
+        T &now, before;
+        Kept(T &now, T next) : now(now), before(now) { now = next; }
+        ~Kept() { now = before; }
+    };
+
+    // How calls of the functions in `defined` are followed; see the part about
+    // recursive functions. CONTRACT: like those of any other recursive function.
+    enum Way { CONTRACT, UNFOLDING, INDUCTION } way = CONTRACT;
+    std::set<string> defined, considered; // considered: it is known whether they are in `defined`
+    std::set<string> unsure; // those of them whose `ensures` are not proved
+    struct Claim { // all of these facts never hold together
+        vector<Lin> le, ne;
+        vector<Application> others, fixed; // the result is an atom; `fixed` has the same arguments for all numbers
+    };
+    // That the facts of none of the claims hold, for all arguments of a function.
+    struct Hypothesis {
+        string name;
+        vector<int> params; // atoms
+        int result = -1;
+        vector<Claim> claims;
+    };
+    const Hypothesis *hypothesis = nullptr; // for the calls that are followed
+    map<string, std::set<string>> contract_calls; // the units that a contract calls
+    bool supposing = false; // following what may not happen, for a proof by induction
+    string root;            // the unit that is checked
+    int level = 0, nested = 0, wrapped_at = 0; // wrapped_at: the last answer of may_wrap() that is not 0
+    size_t unfolded = 0, inductions = 0;
     // What is being evaluated. A clause may not be there when the program runs,
     // so nothing can be concluded from an array index or a division in it.
     enum Checking { CODE, OWN_CLAUSE, OTHER_CLAUSE } checking = CODE;
@@ -512,8 +558,16 @@ class Verifier {
     Condition condition(const State &s) const { return Condition(atoms, s); }
     // For questions that decide how the code is followed. There can be very many.
     Verdict ask(Condition c) const {
+        count_question(c);
         if (!c.known.universals.empty() && ++quantified > kMostQuantified) c.ignores_universals = true;
         return quick.prove(c);
+    }
+    // Following recursive functions can take more questions than other work, and those with products are slow.
+    void count_question(const Condition &c) const {
+        if (way == CONTRACT) return;
+        size_t products = 0;
+        for (auto &l : c.known.le) for (auto &term : l.terms) products += is_product(term.first);
+        work += kQuestion * (1 + std::min<size_t>(products, 10));
     }
     // Whether the state is possible, as far as the facts about the atoms of `about` tell.
     bool possible(const State &s, const Lin &about) const {
@@ -549,6 +603,10 @@ class Verifier {
                 (*elements)[i].*part = changed;
             }
         if (elements) s.elements = elements;
+        for (auto &call : s.applied) {
+            for (auto &arg : call.args) arg = rewritten(arg, id, value);
+            change(call.result);
+        }
     }
     // These return false when the state becomes impossible.
     bool assume_le(State &s, const Lin &l) const {
@@ -661,6 +719,12 @@ class Verifier {
             helped = helped || verdict.second;
             return 0;
         }
+        // Near the limits of `long`, the numbers are often too large for the prover.
+        if (type == VarType::LONG && verdict.kind == Verdict::UNPROVED) {
+            auto smaller = c;
+            smaller.range = Range{e, -kFarFromLimits, kFarFromLimits};
+            if (ask(smaller).kind == Verdict::PROVED) return 0;
+        }
         Site site;
         site.origin.target = label_of(unit);
         site.type = type == VarType::INT ? "int" : type == VarType::CHAR ? "char" : "long";
@@ -668,8 +732,9 @@ class Verifier {
         size_t at = 0;
         while (at < sites.size() && !same_site(sites[at], site)) at++;
         if (at == sites.size()) sites.push_back(site);
+        wrapped_at = (int)at + 1;
         // What is assumed about a loop while looking for its invariants may be wrong.
-        if (!sites[at].certain && !relating && !simple && !exact) {
+        if (!sites[at].certain && !relating && !simple && !exact && !supposing) {
             describe(c, s);
             verdict = concluded(c, s, verdict);
             if (verdict.kind == Verdict::VIOLATED) {
@@ -1718,6 +1783,7 @@ class Verifier {
                 Lin r = combine(a.e, q, -divisor.constant);
                 state.le.push_back(scaled(r, -sign));
                 state.le.push_back(combine(scaled(r, sign), number(divisor.constant - 1), -1));
+                if (way == INDUCTION) state.applied.push_back({"/", {a.e, divisor}, integer(q)});
                 out.push_back({state, integer(remainder ? r : q)});
             }
             return;
@@ -1862,6 +1928,7 @@ class Verifier {
                     if (!no.empty()) weak.insert(name);
                 }
         }
+        if (way != CONTRACT && !self && defined.count(name)) return apply_all(states, name, args);
         // Effect-free code can be followed instead of described, but nothing is
         // known about a fraction either way.
         size_t dot = name.find('.');
@@ -2142,7 +2209,8 @@ class Verifier {
             States yes, no;
             branch(clause->getCond(), inner, yes, no);
             if (!quiet) {
-                for (auto &failing : no) judge(inner, failing, clause, site);
+                if (way != INDUCTION || !proved_by_induction(no, clause))
+                    for (auto &failing : no) judge(inner, failing, clause, site);
                 // It may only be true for numbers without a limit.
                 int site = s.overflow;
                 for (auto list : {&yes, &no}) for (auto &state : *list) if (!site) site = state.overflow;
@@ -2278,7 +2346,7 @@ class Verifier {
             c.origin = risk.origin;
             describe(c, s);
             const auto verdict = concluded(c, s, prover.prove(c), without_invariants() ? &doubted : nullptr);
-            if (verdict.kind == Verdict::PROVED) continue;
+            if (verdict.kind == Verdict::PROVED || (way == INDUCTION && by_induction({s}, failure))) continue;
             any = true;
             const bool certain = verdict.kind == Verdict::VIOLATED;
             if (!certain && !d.code.empty()) continue;
@@ -3053,14 +3121,655 @@ class Verifier {
         return out;
     }
 
+    // ----- Recursive functions -----
+    //
+    // Only tried where something is not proved without it, see use_definitions().
+    // A function in `defined` always ends and only calculates with integers, so
+    // its result is a mathematical function of its arguments. UNFOLDING replaces
+    // calls by the code of the function, a few times. INDUCTION proves a fact
+    // about the result of a call for all arguments.
+
+    // Whether the code does nothing but calculate with integers. Adds the
+    // functions that it calls to `calls`.
+    static bool is_integer(VarType t) { return t == VarType::CHAR || t == VarType::INT || t == VarType::LONG; }
+    bool calculates(const Expression *e, const std::set<string> &names, std::set<string> &calls) const {
+        if (dynamic_cast<const IntExp *>(e)) return true;
+        if (auto x = dynamic_cast<const Variable *>(e)) return names.count(x->getVarName()) > 0;
+        vector<Expression *> parts;
+        if (auto x = dynamic_cast<const CallFuncExp *>(e)) {
+            if (!bodies.count(x->getId())) return false;
+            calls.insert(x->getId());
+            parts = x->getArgs();
+        } else if (auto x = dynamic_cast<const Assign *>(e)) {
+            if (!dynamic_cast<const Variable *>(x->getLeftSide())) return false;
+            parts = {x->getLeftSide(), x->getExpr()};
+        } else if (dynamic_cast<const AddExp *>(e) || dynamic_cast<const SubExp *>(e) || dynamic_cast<const MulExp *>(e) ||
+                   dynamic_cast<const DivExp *>(e) || dynamic_cast<const ModExp *>(e) || dynamic_cast<const LogicalExp *>(e) ||
+                   dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e) || dynamic_cast<const LTExp *>(e) ||
+                   dynamic_cast<const LEExp *>(e) || dynamic_cast<const GTExp *>(e) || dynamic_cast<const GEExp *>(e)) {
+            parts = e->children();
+        } else {
+            return false;
+        }
+        for (auto part : parts) if (part && !calculates(part, names, calls)) return false;
+        return true;
+    }
+    bool calculates(const Statement *s, std::set<string> &names, std::set<string> &calls) const {
+        if (!s || dynamic_cast<const ContractBlock *>(s)) return true;
+        if (auto x = dynamic_cast<const Block *>(s)) {
+            for (auto child : x->getStatements()) if (!calculates(child, names, calls)) return false;
+            return true;
+        }
+        if (auto x = dynamic_cast<const DeclVarSt *>(s)) {
+            auto d = x->getDecl();
+            if (dynamic_cast<const DeclArrayVar *>(d)) return false;
+            auto initialized = dynamic_cast<const InitializedDeclVar *>(d);
+            if (!is_integer(d->getType()) && !(initialized && d->getType() == VarType::INFERRED)) return false;
+            if (initialized && !calculates(initialized->getInit(), names, calls)) return false;
+            names.insert(d->getId());
+            return true;
+        }
+        if (auto x = dynamic_cast<const IfSt *>(s))
+            return calculates(x->getCond(), names, calls) && calculates(x->getTrueSt(), names, calls) && calculates(x->getFalseSt(), names, calls);
+        if (auto x = dynamic_cast<const ReturnSt *>(s)) return x->getExpr() && calculates(x->getExpr(), names, calls);
+        if (auto x = dynamic_cast<const ExpressionSt *>(s)) return calculates(x->getExpr(), names, calls);
+        if (auto x = dynamic_cast<const CallFuncSt *>(s)) {
+            if (!bodies.count(x->getId())) return false;
+            calls.insert(x->getId());
+            for (auto arg : x->getArgs()) if (!calculates(arg, names, calls)) return false;
+            return true;
+        }
+        return false;
+    }
+    bool calculates(const string &name, std::set<string> &calls) const {
+        auto f = functions.find(name);
+        if (f == functions.end() || !bodies.count(name) || !is_integer(f->second->getRetType())) return false;
+        std::set<string> names;
+        for (auto p : bodies.at(name).second) {
+            if (!is_integer(p->getType())) return false;
+            names.insert(p->getId());
+        }
+        return calculates(bodies.at(name).first, names, calls);
+    }
+    // The units that the contract of a unit calls.
+    const std::set<string> &called_by_contract(const string &name) {
+        auto known = contract_calls.find(name);
+        if (known != contract_calls.end()) return known->second;
+        auto &out = contract_calls[name];
+        auto contract = in.contracts.find(name);
+        if (contract == in.contracts.end()) return out;
+        out = called_by(contract->second.requires_);
+        auto more = called_by(contract->second.ensures);
+        out.insert(more.begin(), more.end());
+        return out;
+    }
+    // All units that code or contracts get to from `start`, which is only in it
+    // if they get back there.
+    std::set<string> reachable(const std::set<string> &start) {
+        std::set<string> seen = start;
+        vector<string> pending(start.begin(), start.end());
+        while (!pending.empty()) {
+            const string name = pending.back();
+            pending.pop_back();
+            for (const std::set<string> *more : {(const std::set<string> *)&callees[name], &called_by_contract(name)})
+                for (auto &next : *more) if (seen.insert(next).second) pending.push_back(next);
+        }
+        return seen;
+    }
+    // Whether a recursive function belongs in `defined`.
+    bool has_definition(const string &name) {
+        std::set<string> code{name};
+        vector<string> pending{name};
+        while (!pending.empty()) {
+            std::set<string> calls;
+            if (!calculates(pending.back(), calls)) return false;
+            pending.pop_back();
+            for (auto &next : calls) if (code.insert(next).second) pending.push_back(next);
+        }
+        // What is known about a result must not depend on what is to be proved with it.
+        for (auto &other : reachable({name})) if (reachable(called_by_contract(other)).count(other)) return false;
+        // All of them have to end, without the assumption that no integer wraps around.
+        map<int, vector<Step>> steps;
+        for (auto &other : code) {
+            auto group = groups.find(other);
+            if (group == groups.end()) continue;
+            if (!follow_unit(other, "", false)) return false;
+            auto contract = in.contracts.find(other);
+            if (contract != in.contracts.end())
+                for (auto clause : contract->second.ensures) if (found.kept.count(clause)) unsure.insert(other);
+            auto &calls = steps[group->second];
+            calls.insert(calls.end(), ending.calls.begin(), ending.calls.end());
+        }
+        for (auto &group : steps) if (!must_end(group.second)) return false;
+        return true;
+    }
+    // Finds the functions in `defined` that the unit has to do with. Returns
+    // whether there are any.
+    bool finds_definitions(const string &name) {
+        bool any = false;
+        std::set<string> calls;
+        for (auto &group : groups) any = any || calculates(group.first, calls);
+        if (!any) return false; // as in most programs
+        any = false;
+        auto start = callees[name];
+        start.insert(name);
+        for (auto &other : reachable(start)) {
+            if (!groups.count(other) || other.find('.') != string::npos) continue;
+            if (considered.insert(other).second) {
+                // Nothing that is found on the way matters.
+                const Kept<Outcome> outcome(found, Outcome());
+                const Kept<Ending> end(ending, Ending());
+                const Kept<std::set<string>> invariants(weak, weak);
+                const Kept<vector<Site>> calculations(sites, sites);
+                const Kept<int> reliance(relied, 0);
+                const Kept<bool> wraps(strict, true), uncertain(doubted, false), help(helped, false), looping(loops, false);
+                if (has_definition(other)) defined.insert(other);
+            }
+            any = any || defined.count(other);
+        }
+        return any;
+    }
+
+    static bool all_constant(const vector<Value> &args) {
+        for (auto &a : args) if (!a.e.is_constant()) return false;
+        return true;
+    }
+    Results apply_all(const States &states, const string &name, const vector<Value> &args) {
+        Results out;
+        for (auto &s : states) {
+            auto more = apply(s, name, args);
+            out.insert(out.end(), more.begin(), more.end());
+        }
+        limit(out.size());
+        return out;
+    }
+    // Calls a function in `defined`, whose `requires` hold.
+    Results apply(State s, const string &name, const vector<Value> &args) {
+        for (auto &a : args) rely(s, a);
+        vector<string> names;
+        Results ends;
+        size_t questions = kMostCompared;
+        for (auto &known : s.applied) {
+            if (known.name != name || known.args.size() != args.size()) continue;
+            bool same = true;
+            for (size_t i = 0; i < args.size() && same; ++i) {
+                const Lin d = combine(args[i].e, known.args[i], -1);
+                if (d.is_constant()) { same = d.constant == 0; continue; }
+                same = questions > 0 && always_zero(s, d);
+                if (questions) questions--;
+            }
+            if (!same) continue;
+            for (auto &a : args) names.push_back(pin(s, a));
+            ends.push_back({s, known.result});
+            return supposed(ends, name, names);
+        }
+        for (auto &a : args) names.push_back(pin(s, a));
+        const bool constant = all_constant(args);
+        // What is proved about a function holds for its own recursive calls. That
+        // would be lost if they were replaced.
+        const bool own = checking == CODE && (supposing ? hypothesis && hypothesis->name == name && !constant : name == root);
+        const int most = supposing ? 1 : way == UNFOLDING ? kMostLevels : 0;
+        bool done = false;
+        if (!own && unfolded < kMostUnfolded && (constant ? nested < kMostNested : level < most)) {
+            unfolded++;
+            map<string, Value> locals;
+            auto &params = bodies.at(name).second;
+            for (size_t i = 0; i < params.size() && i < args.size(); ++i) locals[params[i]->getId()] = args[i];
+            const Kept<int> outside(depth, 0), deeper(nested, nested + 1), further(level, level + !constant);
+            try {
+                ends = inlined(s, name, locals);
+                done = ends.size() <= 16;
+            } catch (const TooComplex &) { if (work > most_work) throw; }
+        }
+        if (!done) ends = described(s, name, args);
+        for (auto &end : ends) {
+            Application call{name, {}, end.second};
+            for (auto &pinned : names) call.args.push_back(end.first.vars.at(pinned).e);
+            end.first.applied.push_back(call);
+        }
+        return supposed(ends, name, names);
+    }
+    // The result as the contract describes it, as in invoke().
+    Results described(const State &start, const string &name, const vector<Value> &args) {
+        static const ContractInfo none;
+        auto contract = in.contracts.find(name);
+        const ContractInfo &info = contract == in.contracts.end() ? none : contract->second;
+        approximated++;
+        // Only calls that really happen are checked when the program runs.
+        const bool checked = checking == CODE && !supposing;
+        Evaluating clause_mode(checking, OTHER_CLAUSE);
+        State s = start;
+        enter(s, scope_for(info, args, nullptr));
+        States states = exec_olds(info.olds, s);
+        for (auto &state : states) state.vars["result$"] = unknown(returned_by(name), "the contract of '" + name + "' does not say enough about its result");
+        for (auto clause : info.ensures) {
+            if (!checked && unsure.count(name)) break;
+            States next;
+            for (auto &state : states) {
+                States yes, no;
+                branch(clause->getCond(), state, yes, no);
+                yes = assumed(state, yes);
+                next.insert(next.end(), yes.begin(), yes.end());
+            }
+            states = next;
+            limit(states.size());
+        }
+        Results out;
+        for (auto &state : states) {
+            const Value v = state.vars.at("result$");
+            leave(state);
+            out.push_back({state, v});
+        }
+        return out;
+    }
+    TypeInfo returned_by(const string &name) const {
+        TypeInfo t;
+        t.base_type = functions.at(name)->getRetType();
+        return t;
+    }
+
+    // ----- Induction -----
+    //
+    // Something is proved if certain facts cannot hold together. If they are about
+    // y = f(x), suppose that they do, and that f needs as few recursive calls for
+    // x as possible. So they do not hold for the recursive calls of f(x). Follow
+    // the code of f for x. If its result is never y, there is no such x. This is
+    // right because f always ends. Nothing has to be known about f but its code.
+
+    // The same expression about other numbers. Returns false if that is too complex.
+    bool instance(const Lin &l, const map<int, Lin> &of, Lin &out) const {
+        out = number(l.constant);
+        for (auto &term : l.terms) {
+            auto factors = atoms[term.first].factors;
+            if (factors.empty()) factors = {term.first};
+            bool changes = false;
+            for (int id : factors) changes = changes || of.count(id);
+            if (!changes) { out = combine(out, atom(term.first), term.second); continue; }
+            Lin product = number(1), next;
+            for (int id : factors) {
+                auto it = of.find(id);
+                if (!multiply(product, it == of.end() ? atom(id) : it->second, next)) return false;
+                product = next;
+            }
+            out = combine(out, product, term.second);
+        }
+        return true;
+    }
+    bool has_any(const Lin &l, const std::set<int> &ids) const {
+        for (auto &term : l.terms) {
+            if (ids.count(term.first)) return true;
+            for (int factor : atoms[term.first].factors) if (ids.count(factor)) return true;
+        }
+        return false;
+    }
+    typedef map<int, string> Names; // variables that are pinned, by atom
+    static map<int, Lin> values_of(const State &s, const Names &names) {
+        map<int, Lin> out;
+        for (auto &name : names) out[name.first] = s.vars.at(name.second).e;
+        return out;
+    }
+    // After a call, whose arguments are pinned: adds what is supposed about it if
+    // it is one of the recursive calls. Unpins the arguments.
+    Results supposed(const Results &calls, const string &name, const vector<string> &pinned) {
+        Results out;
+        const bool inner = hypothesis && hypothesis->name == name && checking == CODE;
+        for (auto &call : calls) {
+            States states{call.first};
+            string result;
+            if (inner) {
+                result = pin(states[0], call.second);
+                Names names{{hypothesis->result, result}};
+                for (size_t i = 0; i < pinned.size(); ++i) names[hypothesis->params[i]] = pinned[i];
+                for (auto &claim : hypothesis->claims) {
+                    States next;
+                    for (auto &s : states) none_such(s, claim, names, next);
+                    states = next;
+                    limit(states.size());
+                }
+            }
+            for (auto &s : states) {
+                const Value v = inner ? unpin(s, result) : call.second;
+                for (auto &arg : pinned) s.vars.erase(arg);
+                out.push_back({s, v});
+            }
+        }
+        limit(out.size());
+        return out;
+    }
+    // The cases where the facts of the claim do not all hold for other numbers.
+    // Where it is not known that the numbers are possible, nothing is assumed.
+    void none_such(const State &start, const Claim &claim, const Names &given, States &out) {
+        const Kept<const Hypothesis *> nothing(hypothesis, nullptr); // other calls may need more steps
+        const size_t first = out.size();
+        vector<pair<State, Names>> now{{start, given}};
+        std::set<string> own; // pinned here
+        for (auto &other : claim.others) {
+            vector<pair<State, Names>> next;
+            for (auto &one : now) {
+                vector<Lin> args;
+                const auto values = values_of(one.first, one.second);
+                bool possible = true;
+                for (auto &arg : other.args) {
+                    args.push_back({});
+                    possible = possible && instance(arg, values, args.back());
+                }
+                Results results;
+                if (!possible || !other_call(one.first, other.name, args, results, out)) { out.push_back(one.first); continue; }
+                for (auto &r : results) {
+                    Names names = one.second;
+                    own.insert(names[other.result.e.terms.begin()->first] = pin(r.first, r.second));
+                    next.push_back({r.first, names});
+                }
+            }
+            now = next;
+            limit(now.size() + out.size());
+        }
+        for (auto &one : now) differ(one.first, claim, one.second, out);
+        for (size_t i = first; i < out.size(); ++i) for (auto &name : own) out[i].vars.erase(name);
+    }
+    // The states where one of the facts is wrong, without doing so twice.
+    void differ(State s, const Claim &claim, const Names &names, States &out) {
+        std::set<int> changed;
+        for (auto &name : names) changed.insert(name.first);
+        const auto values = values_of(s, names);
+        for (auto list : {&claim.le, &claim.ne})
+            for (auto &l : *list) {
+                if (!has_any(l, changed)) continue;
+                Lin now;
+                if (!instance(l, values, now)) { out.push_back(s); return; }
+                State wrong = s;
+                const bool equal = list == &claim.ne;
+                if (equal ? assume_eq(wrong, now) : assume_le(wrong, combine(number(1), now, -1))) out.push_back(wrong);
+                if (!(equal ? assume_ne(s, now) : assume_le(s, now))) return;
+            }
+    }
+    // Another function with the given arguments. `undefined` gets the states where
+    // it cannot be called. Returns false if that is not known.
+    bool other_call(const State &s, const string &name, const vector<Lin> &args, Results &out, States &undefined) {
+        vector<Value> values;
+        for (auto &arg : args) values.push_back(integer(arg));
+        if (name == "/") {
+            static const DivExp division(nullptr, nullptr);
+            for (auto &known : s.applied)
+                if (known.name == name && known.args == args) { out.push_back({s, known.result}); return true; }
+            operate(&division, s, values[0], values[1], out);
+            return true;
+        }
+        auto &params = bodies.at(name).second;
+        for (size_t i = 0; i < values.size(); ++i) {
+            values[i].base = params[i]->getType();
+            if (ask(fits(s, values[i].e, values[i].base)).kind != Verdict::PROVED) return false;
+        }
+        States states{s};
+        auto contract = in.contracts.find(name);
+        if (contract != in.contracts.end()) {
+            Evaluating clause_mode(checking, OTHER_CLAUSE);
+            for (auto clause : contract->second.requires_) {
+                States yes, no;
+                for (auto &state : states) {
+                    enter(state, scope_for(contract->second, values, nullptr));
+                    branch(clause->getCond(), state, yes, no);
+                }
+                for (auto list : {&yes, &no}) for (auto &state : *list) leave(state);
+                undefined.insert(undefined.end(), no.begin(), no.end());
+                states = yes;
+            }
+        }
+        out = apply_all(states, name, values);
+        return true;
+    }
+
+    // Instead of `y = n` claims `y <= n` (side 1) or `y >= n` (side -1), as `y != 0`
+    // says too little about the recursive calls. Returns false if there is no such fact.
+    static bool one_sided(Claim &claim, int result, int side) {
+        bool any = false;
+        const std::set<Lin> all(claim.le.begin(), claim.le.end());
+        vector<Lin> le;
+        for (auto &l : claim.le) {
+            auto term = l.terms.find(result);
+            const bool pair = term != l.terms.end() && all.count(scaled(l, -1));
+            any = any || pair;
+            if (!pair || (term->second > 0) == (side > 0)) le.push_back(l);
+        }
+        claim.le = le;
+        return any;
+    }
+    // Makes a claim of all integer facts of a state, and of those in `against`,
+    // for any arguments and any result of the call at the index `at`. A fact
+    // that is left out only makes the claim harder to prove.
+    bool claim_of(const State &s, const Facts &against, size_t at, const Hypothesis &all, int side, Claim &out) {
+        for (auto facts : {(const Facts *)&s, &against}) {
+            for (auto &l : facts->le) if (!has_any(l, s.replaced_)) out.le.push_back(l);
+            for (auto &l : facts->ne) if (!has_any(l, s.replaced_)) out.ne.push_back(l);
+        }
+        auto calls = s.applied;
+        vector<pair<Lin, int>> numbers; // what becomes which atom
+        for (size_t i = 0; i < all.params.size(); ++i) numbers.push_back({calls[at].args[i], all.params[i]});
+        numbers.push_back({calls[at].result.e, all.result});
+        std::set<int> changing(all.params.begin(), all.params.end());
+        changing.insert(all.result);
+        auto equal = [&](const Lin &a, const Lin &b) { for (int sign : {1, -1}) out.le.push_back(scaled(combine(a, b, -1), sign)); };
+        for (size_t i = 0; i < numbers.size(); ++i) {
+            const Lin value = numbers[i].first, name = atom(numbers[i].second);
+            std::set<int> inside;
+            for (auto &term : value.terms) inside.insert(atoms[term.first].factors.begin(), atoms[term.first].factors.end());
+            int chosen = -1;
+            for (auto &term : value.terms)
+                if (chosen < 0 && std::abs(term.second) == 1 && !is_product(term.first) && !changing.count(term.first) && !inside.count(term.first)) chosen = term.first;
+            if (chosen < 0) { equal(name, value); continue; }
+            const long long sign = value.terms.at(chosen);
+            Lin rest = value;
+            rest.terms.erase(chosen);
+            const Lin is = scaled(combine(name, rest, -1), sign);
+            auto change = [&](Lin &l) { l = rewritten(l, chosen, is); };
+            for (auto &l : out.le) change(l);
+            for (auto &l : out.ne) change(l);
+            for (auto &call : calls) { for (auto &arg : call.args) change(arg); change(call.result.e); }
+            for (auto &n : numbers) change(n.first);
+            const Atom &before = atoms[chosen], &now = atoms[numbers[i].second];
+            const bool plain = is == name;
+            if (before.low > kNoLow && !(plain && now.low >= before.low)) out.le.push_back(combine(number(before.low), is, -1));
+            if (before.high < kNoHigh && !(plain && now.high <= before.high)) out.le.push_back(combine(is, number(before.high), -1));
+        }
+        std::set<int> used;
+        for (auto list : {&out.le, &out.ne}) for (auto &l : *list) for (auto &term : l.terms) {
+            used.insert(term.first);
+            used.insert(atoms[term.first].factors.begin(), atoms[term.first].factors.end());
+        }
+        std::set<int> results;
+        for (size_t i = 0; i < calls.size(); ++i) {
+            auto &call = calls[i];
+            if (i == at || (call.name != "/" && !defined.count(call.name))) continue;
+            bool changes = false;
+            for (auto &arg : call.args) changes = changes || has_any(arg, changing);
+            const auto &e = call.result.e;
+            int id = e.terms.size() == 1 ? e.terms.begin()->first : -1;
+            if (id < 0 || !(e == atom(id)) || is_product(id) || changing.count(id) || results.count(id)) {
+                if (!changes || e.is_constant()) continue;
+                id = new_atom("", kNoLow, kNoHigh);
+                equal(atom(id), e);
+                used.insert(id);
+            }
+            if (!used.count(id)) continue;
+            results.insert(id);
+            Application other{call.name, call.args, integer(atom(id))};
+            (changes ? out.others : out.fixed).push_back(other);
+            if (changes) changing.insert(id);
+        }
+        if (side && !one_sided(out, all.result, side)) return false;
+        size_t facts = 0;
+        for (auto list : {&out.le, &out.ne}) for (auto &l : *list) facts += has_any(l, changing);
+        return facts <= 16 && out.others.size() <= 4;
+    }
+    // Follows the function for arguments for which the facts of the claim hold.
+    // Returns whether that is impossible.
+    bool impossible(const Hypothesis &all, const Claim &claim) {
+        auto &params = bodies.at(all.name).second;
+        State s;
+        s.le = claim.le; s.ne = claim.ne;
+        s.applied = claim.fixed;
+        for (auto &other : claim.others) if (other.name == "/") s.applied.push_back(other);
+        const size_t mine = s.applied.size();
+        vector<Value> args;
+        map<string, Value> locals;
+        Application call{all.name, {}, integer(atom(all.result))};
+        for (size_t i = 0; i < params.size(); ++i) {
+            Value v = integer(atom(all.params[i]));
+            v.base = params[i]->getType();
+            call.args.push_back(v.e);
+            args.push_back(v);
+            locals[params[i]->getId()] = v;
+        }
+        call.result.base = functions.at(all.name)->getRetType();
+        s.applied.push_back(call);
+        if (no_path(s)) return true;
+        States states{s};
+        auto contract = in.contracts.find(all.name);
+        if (contract != in.contracts.end()) states = assuming(states, contract->second.requires_, scope_for(contract->second, args, nullptr));
+        for (auto &other : claim.others) {
+            if (other.name == "/") continue;
+            States next;
+            for (auto &state : states) {
+                Results results;
+                States undefined; // not possible, as it was called
+                vector<Lin> given;
+                for (auto &arg : other.args) given.push_back(arg);
+                if (!other_call(state, other.name, given, results, undefined)) { next.push_back(state); continue; }
+                for (auto &r : results) {
+                    rely(r.first, r.second);
+                    if (assume_eq(r.first, combine(r.second.e, other.result.e, -1))) next.push_back(r.first);
+                }
+            }
+            states = next;
+            limit(states.size());
+        }
+        const Kept<const Hypothesis *> smaller(hypothesis, &all);
+        for (auto &state : states)
+            for (auto &end : inlined(state, all.name, locals)) {
+                rely(end.first, end.second);
+                if (!assume_eq(end.first, combine(end.second.e, end.first.applied[mine].result.e, -1))) continue;
+                if (!no_path(end.first)) return false;
+            }
+        return true;
+    }
+    bool no_path(const State &s) const {
+        auto c = condition(s);
+        add_path(c, s);
+        c.wants_example = false;
+        count_question(c);
+        return (unaided ? quick : prover).prove(c).kind == Verdict::PROVED;
+    }
+    // Whether none of the states is possible, where the facts in `against` also
+    // hold. Sets `relied` if that is only so as long as no integer wraps around.
+    bool by_induction(const States &failing, const Facts &against) {
+        if (quiet || supposing || failing.empty() || failing.size() > 4) return false;
+        for (size_t at = 0; at < failing[0].applied.size(); ++at) {
+            const string name = failing[0].applied[at].name;
+            bool usable = defined.count(name) > 0;
+            for (auto &s : failing) usable = usable && s.applied.size() > at && s.applied[at].name == name;
+            if (!usable) continue;
+            bool constant = true;
+            for (auto &arg : failing[0].applied[at].args) constant = constant && arg.is_constant();
+            if (constant) continue;
+            for (int side : {0, 1, -1}) if (proved_for(failing, against, at, side)) return true;
+        }
+        return false;
+    }
+    bool proved_for(const States &failing, const Facts &against, size_t at, int side) {
+        Hypothesis all;
+        all.name = failing[0].applied[at].name;
+        for (auto p : bodies.at(all.name).second) all.params.push_back(unknown(declared(p), "").e.terms.begin()->first);
+        all.result = unknown(returned_by(all.name), "").e.terms.begin()->first;
+        bool proved = true;
+        int site = 0;
+        {
+            const Kept<size_t> own(work, 0), limited(most_work, kMostInductive);
+            const Kept<int> silent(quiet, quiet + 1), reliance(relied, 0), wraps(wrapped_at, 0), outside(depth, 0);
+            const Kept<Checking> code(checking, CODE);
+            const Kept<bool> supposed(supposing, true);
+            try {
+                for (auto &s : failing) {
+                    Claim claim;
+                    proved = proved && claim_of(s, against, at, all, side, claim);
+                    all.claims.push_back(claim);
+                }
+                if (!proved || ++inductions > kMostInductions) return false;
+                for (auto &claim : all.claims) proved = proved && impossible(all, claim);
+            } catch (const TooComplex &) { proved = false; }
+            site = relied ? relied : wrapped_at;
+        }
+        if (proved && site && !strict && !relied) relied = site;
+        return proved;
+    }
+    // The same for a clause that does not hold in these states.
+    bool proved_by_induction(const States &no, const ContractSt *clause) {
+        States open;
+        for (auto &s : no) if (!no_path(s)) open.push_back(s);
+        const int before = relied;
+        relied = 0;
+        const bool proved = by_induction(open, {});
+        if (proved && relied) {
+            keep(clause);
+            found.assumed[clause].insert(relied);
+        }
+        if (before) relied = before;
+        return proved;
+    }
+
+    // Follows the unit again if something is not proved and it has to do with
+    // recursive functions. Removes what is proved in this way from the outcome.
+    // Returns how the unit was followed.
+    vector<Way> use_definitions(const string &name, const string &type, bool constructor, bool relations, Outcome &first) {
+        vector<Way> ways;
+        for (Way next : {UNFOLDING, INDUCTION}) {
+            bool open = !first.warnings.empty();
+            for (auto &d : first.risks) open = open || d.code == "array.unproved" || d.code == "division.unproved";
+            if (!open || (next == UNFOLDING && !finds_definitions(name))) break;
+            const Kept<std::set<string>> invariants(weak, weak);
+            const Kept<Ending> end(ending, ending);
+            const Kept<Way> now(way, next);
+            const Kept<bool> thoroughly(thorough, relations);
+            Outcome other;
+            std::swap(other, found);
+            const bool complete = follow_unit(name, type, constructor);
+            std::swap(other, found);
+            if (!complete) continue;
+            ways.push_back(next);
+            auto place = [](const Diagnostic &d) { return d.location + d.clause + d.target; };
+            std::set<string> left; // not proved in this way either
+            for (auto &d : other.warnings) left.insert(place(d));
+            vector<Diagnostic> warnings;
+            for (auto &d : first.warnings) {
+                bool wrong = false;
+                for (auto &error : other.errors)
+                    if (place(error) == place(d)) { first.errors.push_back(error); wrong = true; break; }
+                if (!wrong && left.count(place(d))) warnings.push_back(d);
+            }
+            first.warnings = warnings;
+            vector<Diagnostic> risks;
+            for (auto &d : first.risks) {
+                const Diagnostic *same = nullptr;
+                for (auto &risk : other.risks) if (place(risk) == place(d) && (!same || same->code == d.code)) same = &risk;
+                if (d.code.find(".unproved") == string::npos) risks.push_back(d);
+                else if (same) risks.push_back(same->code == d.code ? d : *same);
+            }
+            first.risks = risks;
+            keep_common(first.kept, other.kept);
+            keep_common(first.kept_requires, other.kept_requires);
+            keep_common(first.kept_invariants, other.kept_invariants);
+            for (auto &assumed : other.assumed) first.assumed[assumed.first].insert(assumed.second.begin(), assumed.second.end());
+        }
+        return ways;
+    }
+
     // ----- Units -----
 
     // Returns false if it is too complex.
     bool follow_unit(const string &name, const string &type, bool constructor) {
         auto &body = bodies.at(name);
-        unit = name; unit_type = type;
+        unit = root = name; unit_type = type;
         ending = Ending();
-        work = inference = quantified = 0;
+        work = inference = quantified = unfolded = inductions = 0;
         location.clear();
         auto contract = in.contracts.find(name);
         static const ContractInfo none;
@@ -3184,8 +3893,10 @@ class Verifier {
                 for (auto &assumed : second.assumed) first.assumed[assumed.first].insert(assumed.second.begin(), assumed.second.end());
             }
         }
+        const bool related = loops && relations;
+        const auto ways = complete ? use_definitions(name, type, constructor, related, first) : vector<Way>();
         if (!only_risks && doubted) confirm(name, type, constructor, first);
-        if (!only_risks && relied) without_assuming(name, type, constructor, loops && relations, first);
+        if (!only_risks && relied) without_assuming(name, type, constructor, related, first, ways);
         found = all;
         add_risks(name, first.risks, followed);
         if (only_risks) return;
@@ -3231,7 +3942,7 @@ class Verifier {
     // where the result of a calculation that may wrap around is not known, and
     // keeps every clause that is not proved in this way. It may not even have been
     // checked before, as a path can be impossible for numbers without a limit.
-    void without_assuming(const string &name, const string &type, bool constructor, bool relations, Outcome &first) {
+    void without_assuming(const string &name, const string &type, bool constructor, bool relations, Outcome &first, const vector<Way> &ways) {
         const auto before = weak;
         const int site = relied;
         found = Outcome();
@@ -3245,6 +3956,18 @@ class Verifier {
             unaided = true;
             complete = follow_unit(name, type, constructor);
             unaided = false;
+        }
+        for (Way next : complete ? ways : vector<Way>()) { // a clause is proved if one of them shows that
+            Outcome all;
+            std::swap(all, found);
+            weak = before;
+            const Kept<Way> now(way, next);
+            if (follow_unit(name, type, constructor)) {
+                keep_common(all.kept, found.kept);
+                keep_common(all.kept_requires, found.kept_requires);
+                keep_common(all.kept_invariants, found.kept_invariants);
+            }
+            std::swap(all, found);
         }
         strict = thorough = false;
         weak = before;
