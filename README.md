@@ -94,6 +94,25 @@ dorothy --emit-llvm script.txt | clang -x ir - -o program
 ./program
 ```
 
+### Build an executable for a target
+
+`-t` (or `--target`) builds an executable for `win`, `linux` or `macos` in the current directory:
+
+```sh
+dorothy -t linux script.txt
+./script
+```
+
+It needs the linker, C headers and libraries of that target (for `win`, `llc` and MinGW-w64). Libraries that the program uses are linked automatically:
+
+| The program uses | Windows | Linux | macOS |
+| :--- | :--- | :--- | :--- |
+| SDL2 | `-lmingw32 -lSDL2main -lSDL2` | `sdl2-config --libs` | `sdl2-config --libs` |
+| SDL2_ttf | `-lSDL2_ttf` | `-lSDL2_ttf` | `-lSDL2_ttf` |
+| OpenGL | `-lopengl32` | `-lGL` | `-framework OpenGL` |
+
+OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
+
 ---
 
 ## Language Reference

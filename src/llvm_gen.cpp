@@ -652,6 +652,16 @@ static std::map<string, CImportedFunc> parse_c_header_funcs(const string& header
         fprintf(f, "typedef char %s[sizeof(long)];\n", kLongSizeProbe);
         if (header_path.rfind("./", 0) == 0 || header_path.rfind("../", 0) == 0 || header_path[0] == '/')
             fprintf(f, "#include \"%s\"\n", header_path.c_str());
+        else if (header_path.rfind("GL/", 0) == 0)
+            // macOS keeps the OpenGL headers in a framework: <OpenGL/gl.h>. The
+            // preprocessor decides, so this follows the output target.
+            fprintf(f,
+                    "#if defined(__APPLE__) && __has_include(<OpenGL/%s>)\n"
+                    "#include <OpenGL/%s>\n"
+                    "#else\n"
+                    "#include <%s>\n"
+                    "#endif\n",
+                    header_path.c_str() + 3, header_path.c_str() + 3, header_path.c_str());
         else
             fprintf(f, "#include <%s>\n", header_path.c_str());
         fclose(f);

@@ -153,5 +153,103 @@ else
     echo 'clang not found: skipped dorothy check'
 fi
 
+# Libraries that -t links. Stand-ins for the linkers record their arguments, so this
+# needs no SDK of the target; only clang, which reads the headers.
+case $dorothy in
+    /*) dorothy_path=$dorothy ;;
+    *) dorothy_path=$PWD/$dorothy ;;
+esac
+gl=$tmp/gl
+mkdir -p "$gl/GL" "$gl/OpenGL" "$gl/llvm/bin" "$gl/path"
+echo 'void glClear(unsigned mask); void glFlush(void);' >"$gl/GL/gl.h"
+echo 'void glClear(unsigned mask); void glOnlyInFramework(void);' >"$gl/OpenGL/gl.h"
+echo 'int SDL_Init(unsigned flags);' >"$gl/sdl.h"
+cat >"$gl/llvm/bin/clang" <<EOF
+#!/bin/sh
+echo "\$*" >"$gl/link"
+for arg; do case \$arg in *.ll) cp "\$arg" "$gl/ir" ;; esac; done
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$gl/llvm/bin/llc"
+cp "$gl/llvm/bin/clang" "$gl/path/x86_64-w64-mingw32-gcc"
+chmod +x "$gl/llvm/bin/"* "$gl/path/"*
+
+# links <target> <text in the linker arguments, or !text that must be absent> <source> [<specs>]
+links() {
+    echo "${4-}" >"$gl/prog.spec.dorothy"
+    echo "import \"prog.spec.dorothy\"; $3" >"$gl/prog.dorothy"
+    : >"$gl/link"
+    (cd "$gl" && LLVM_PREFIX=$gl/llvm PATH=$gl/path:$PATH "$dorothy_path" -t "$1" prog.dorothy) >"$tmp/out" 2>&1
+    code=$?
+    case $2 in
+        !*) ! grep -qF -e "${2#!}" "$gl/link" ;;
+        *) grep -qF -e "$2" "$gl/link" ;;
+    esac
+    if [ $? -eq 0 ] && [ "$code" -eq 0 ] && [ -s "$gl/link" ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo "FAILED: dorothy -t $1, expected '$2' in the linker arguments (exit code $code): $3"
+        cat "$gl/link" && head -n 5 "$tmp/out"
+    fi
+}
+
+if command -v clang >/dev/null 2>&1; then
+    targets='linux macos'
+    # dorothy prefers an installed MinGW to the stand-in on PATH
+    if [ -x /usr/bin/x86_64-w64-mingw32-gcc ] || [ -x /usr/local/bin/x86_64-w64-mingw32-gcc ] ||
+       [ -x /opt/homebrew/bin/x86_64-w64-mingw32-gcc ]; then
+        echo 'MinGW-w64 found: skipped the linker arguments for win'
+    else
+        targets="$targets win"
+    fi
+    for target in $targets; do
+        case $target in
+            linux) lib=-lGL ;;
+            macos) lib='-framework OpenGL' ;;
+            win) lib=-lopengl32 ;;
+        esac
+        links $target "$lib" 'import "GL/gl.h"; func main() -> int { glClear(0); return 0; }'
+        links $target "$lib" 'import "GL/gl.h"; func glSetup() -> int { glClear(0); return 0; } func main() -> int { return glSetup(); }' \
+            'spec func glSetup() -> int;'
+        links $target "$lib" 'import "sdl.h"; import "GL/gl.h"; func main() -> int { SDL_Init(0); glClear(0); return 0; }'
+        links $target -lSDL2 'import "sdl.h"; import "GL/gl.h"; func main() -> int { SDL_Init(0); glClear(0); return 0; }'
+        # Not OpenGL: nothing, a header that is not used, similar names, and text
+        links $target "!$lib" 'func main() -> int { return 0; }'
+        links $target "!$lib" 'import "GL/gl.h"; func main() -> int { return 0; }'
+        links $target "!$lib" 'func glinda_key_down(k: int) -> int { return k; } func main() -> int { return glinda_key_down(0); }' \
+            'spec func glinda_key_down(k: int) -> int;'
+        links $target "!$lib" 'func main() -> int { return glClear(0); } func glClear(mask: int) -> int { return mask; }' \
+            'spec func glClear(mask: int) -> int;'
+        links $target "!$lib" 'class GLScene { var n: int; constructor() { this.n = 0; } } impl GLScene { func glDraw() -> int { return this.n; } } func main() -> int { let s = GLScene(); return s.glDraw(); }' \
+            'spec class GLScene { func glDraw() -> int; }'
+        links $target "!$lib" 'import "stdio.h"; func main() -> int { printf(" call void @glClear("); return 0; }'
+    done
+
+    # The same import reads the framework header for macOS, and GL/gl.h elsewhere
+    source='import "GL/gl.h"; func main() -> int { glClear(0); return 0; }'
+    links macos 'OpenGL' "$source"
+    grep -q '@glOnlyInFramework' "$gl/ir" && passed=$((passed + 1)) ||
+        { failed=$((failed + 1)); echo 'FAILED: -t macos did not read OpenGL/gl.h'; }
+    links linux 'GL' "$source"
+    grep -q '@glFlush' "$gl/ir" && passed=$((passed + 1)) ||
+        { failed=$((failed + 1)); echo 'FAILED: -t linux did not read GL/gl.h'; }
+
+    # With the real linker and library
+    if [ "$(uname)" = Linux ] && [ -f /usr/include/GL/gl.h ]; then
+        mkdir "$tmp/real"
+        echo 'import "GL/gl.h"; func main() -> int { if (glGetError() == 12345) { return 1; } return 0; }' >"$tmp/real/gl.dorothy"
+        if (cd "$tmp/real" && "$dorothy_path" -t linux gl.dorothy && ./gl) >"$tmp/out" 2>&1; then
+            passed=$((passed + 1))
+        else
+            failed=$((failed + 1))
+            echo 'FAILED: build and run a program that uses OpenGL' && head -n 5 "$tmp/out"
+        fi
+    else
+        echo 'GL/gl.h not found: skipped building a program that uses OpenGL'
+    fi
+else
+    echo 'clang not found: skipped the libraries that -t links'
+fi
+
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
