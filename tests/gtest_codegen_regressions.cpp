@@ -412,3 +412,26 @@ TEST(CHeaderTargetTest, UnsignedResultsAreNotNegative) {
     // An `int` keeps the same 32 bits, as in C.
     EXPECT_EQ(run_native(start + "var x: int = inet_addr(\"-\"); if (x == -1 && inet_addr(\"-\") == 4294967295) { return 42; } return 1; }"), 42);
 }
+
+// #230: the code of all classes comes with the first function, before the header.
+TEST(CHeaderTargetTest, HeadersAreKnownToEveryMethod) {
+    const string b = "import \"math.h\";\nclass B { var n: int; constructor() { this.n = ldexp(1.0, 1); } }\n"
+                     "impl B { func g(x: double) -> int { if (ldexp(x, 1) == 32.0) { return 39 + this.n; } return 0; } }\n";
+    const string one = "func one() -> int { return 1; }\n";
+    const string main = "func main() -> int { let b: B = B(); return b.g(16.0) + one(); }\n";
+    EXPECT_EQ(run_native(one + b + main), 42);
+    EXPECT_EQ(run_native(b + one + main), 42);
+    EXPECT_EQ(run_native("import ldexp;\n" + one + b + main), 42);
+}
+
+// #230: one declaration for each function, with the types of the header or the runtime.
+TEST(CHeaderTargetTest, ImportsByNameDoNotRepeatADeclaration) {
+    const string main = "func main() -> int { puts(\"a\"); return abs(-42); }\n";
+    const string names = "import puts;\nimport abs;\n", headers = "import \"stdio.h\";\nimport \"stdlib.h\";\n";
+    for (auto &imports : {names, names + names, names + headers, headers + names, headers + headers}) {
+        EXPECT_EQ(run_native(imports + main), 42) << imports;
+        string ir = emit_ir(imports + main);
+        EXPECT_NE(ir.find("declare i32 @puts(ptr)"), string::npos) << imports;
+        EXPECT_EQ(ir.find("declare i32 @abs(i32)") != string::npos, imports.find("stdlib.h") != string::npos) << imports;
+    }
+}

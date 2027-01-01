@@ -64,8 +64,9 @@ struct LLVMGenCtx {
     bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;
-    // C header import: function name -> signature (populated by ImportCHeader::llvm_emit)
+    // C header import: function name -> signature (populated by ImportCHeader::llvm_pre_register)
     std::map<std::string, CImportedFunc> c_imported_funcs;
+    std::set<std::string> named_imports;  // declared by `import name;`, without a signature
     // Array variable name -> raw alloca ptr register (for provenance-safe pointer passing)
     std::map<std::string, std::string> array_data_ptrs;
     // Fixed array variable name -> number of elements

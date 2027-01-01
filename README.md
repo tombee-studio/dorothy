@@ -117,7 +117,7 @@ It needs the linker, C headers and libraries of that target (for `win`, `llc` an
 
 OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
 
-Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name after the header, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
+Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
 
 ---
 

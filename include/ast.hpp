@@ -266,7 +266,8 @@ public:
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int);
   virtual void llvm_emit(LLVMGenCtx &);
-  void llvm_pre_register(LLVMGenCtx &);
+  // Makes the function known before the code of any function is generated.
+  virtual void llvm_pre_register(LLVMGenCtx &);
   const string &getName() const { return _id; }
   const string &getReceiverStruct() const { return _receiver_struct; }
   void setReceiverStruct(const string &name) { _receiver_struct = name; }
@@ -306,6 +307,7 @@ public:
   void print(ostream &, int) override {}
   void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                int) override {}
+  void llvm_pre_register(LLVMGenCtx &) override;
   void llvm_emit(LLVMGenCtx &) override;
   bool isImport() const override { return true; }
 };

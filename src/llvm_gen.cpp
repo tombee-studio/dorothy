@@ -3218,7 +3218,9 @@ bool is_runtime_c_function(const string& name) {
 
 // ===== ImportCHeader =====
 
-void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
+// The first function that is emitted brings the methods of all classes with it, so
+// the headers of every file must be known by then.
+void ImportCHeader::llvm_pre_register(LLVMGenCtx& ctx) {
     for (auto& pair : c_header_funcs(_header_path, ctx.target_triple)) {
         const auto& name = pair.first;
         auto& info = pair.second;
@@ -3238,11 +3240,14 @@ void ImportCHeader::llvm_emit(LLVMGenCtx& ctx) {
     ctx.out << "\n";
 }
 
+void ImportCHeader::llvm_emit(LLVMGenCtx&) {}
+
 // ===== ImportFunction =====
 
 void ImportFunction::llvm_emit(LLVMGenCtx& ctx) {
-    // Skip if already declared via a C header import
-    if (ctx.c_imported_funcs.count(_id)) return;
+    // A header or the runtime may declare the function, with its real types.
+    emit_all_classes(ctx);
+    if (ctx.c_imported_funcs.count(_id) || !ctx.named_imports.insert(_id).second) return;
     ctx.out << "declare i64 @" << _id << "(...)\n\n";
 }
 
