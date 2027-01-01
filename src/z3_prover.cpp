@@ -3,10 +3,16 @@
 
 #include "../include/diagnostic.hpp"
 #include "../include/quantifiers.hpp"
+#include "../include/real_prover.hpp"
 
 namespace proof {
 
 namespace {
+
+// For conditions on floating-point numbers. Even `x * y <= 1.0` for numbers from 0 to
+// 1 takes more work than other conditions, and many calculations are hopeless.
+const unsigned kRealWork = 3000000; // see z3::Limits
+const int kMostCalculations = 8;
 
 string text_of(long long n) { // without calculating -n, which may not fit
     string digits = std::to_string(n);
@@ -72,7 +78,7 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     ids = atoms_about(c);
     ids.insert(c.shown.begin(), c.shown.end());
     vector<Lin> rows, different;
-    relevant(c, ids, rows, different);
+    auto reals = relevant_facts(c, ids, rows, different);
     std::set<int> used;
     auto reached = reached_universals(c, ids, used);
     Accesses accesses;
@@ -80,9 +86,7 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     if (reached.empty()) {
         ids = atoms_about(c);
         ids.insert(c.shown.begin(), c.shown.end());
-        rows.clear();
-        different.clear();
-        relevant(c, ids, rows, different);
+        reals = relevant_facts(c, ids, rows, different);
         accesses = relevant_accesses(c, ids);
     } else if (c.known.elements) {
         for (size_t i = 0; i < c.known.elements->size(); ++i) {
@@ -91,16 +95,16 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
             position.push_back(i);
         }
     }
-    if (!accesses.empty() || !reached.empty()) {
-        rows.clear();
-        different.clear();
-        relevant(c, ids, rows, different);
-    }
+    if (!accesses.empty() || !reached.empty()) reals = relevant_facts(c, ids, rows, different);
     std::map<int, string> names;
     string script;
     for (int id : ids) {
         const string name = names[id] = "a" + std::to_string(names.size());
         auto &atom = c.atoms[id];
+        if (atom.real.kind != Real::NONE) { // so are those that it is made of
+            script += real_to_smt(c.atoms, id, name, names);
+            continue;
+        }
         if (!atom.factors.empty()) { // these have smaller ids
             script += "(define-fun " + name + " () Int (*";
             for (int factor : atom.factors) script += " " + names.at(factor);
@@ -116,6 +120,8 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     for (auto &l : rows)
         if (with_limits || l.terms.size() != 1 || (l.constant > -INT_MAX && l.constant < INT_MAX)) script += "(assert (<= " + text_of(l, names) + " 0))\n";
     for (auto &l : different) script += "(assert (not (= " + text_of(l, names) + " 0)))\n";
+    for (auto &fact : reals) script += real_to_smt(fact, names);
+    if (!reals.empty()) script += integers_to_smt(c.atoms, ids, names, [&](const Lin &l) { return text_of(l, names); });
     if (c.range) {
         const string value = text_of(c.range->e, names);
         script += "(assert (or (< " + value + " " + text_of(c.range->low) + ") (> " + value + " " + text_of(c.range->high) + ")))\n";
@@ -178,22 +184,36 @@ Verdict Z3Prover::prove(const Condition &c) const {
     std::set<int> all = atoms_about(c), memories;
     all.insert(c.shown.begin(), c.shown.end());
     const bool about_universals = !reached_universals(c, all, memories).empty();
+    const bool real = about_reals(c);
+    int calculations = 0;
+    if (real) {
+        v.reason = "it uses floating-point numbers";
+        if (!calculates(c.atoms, ids)) return v; // the built-in prover knows all about it
+        for (int id : ids) calculations += c.atoms[id].real.kind > Real::ROUNDED;
+    }
     auto known = _known.find(script);
     if (known == _known.end()) {
         _usage.open++;
         z3::Reply reply;
         if (_usage.z3().ready()) {
-            if (_usage.failed || _usage.open - _usage.skipped > _usage.most_asked || _usage.unknown - _usage.inconclusive >= _usage.most_unknown) {
+            // These two kinds of `unknown` do not count for other conditions.
+            const int others = _usage.unknown - _usage.inconclusive - _usage.reals_unknown;
+            if (_usage.failed || calculations > kMostCalculations || _usage.open - _usage.skipped > _usage.most_asked ||
+                (real ? _usage.reals_unknown >= _usage.most_reals_unknown : others >= _usage.most_unknown)) {
                 _usage.skipped++;
             } else {
                 vector<string> names;
-                for (size_t i = 0; i < ids.size(); ++i) names.push_back("a" + std::to_string(i));
+                for (size_t i = 0; i < ids.size() && !real; ++i) names.push_back("a" + std::to_string(i));
                 bool products = false;
                 for (int id : ids) products = products || !c.atoms[id].factors.empty();
                 if (products) reply = z3::ask(_usage.z3(), to_smt(c, ids, false), {});
-                if (reply.answer != z3::UNSAT) reply = z3::ask(_usage.z3(), script, names);
-                (reply.answer == z3::UNSAT ? _usage.proved : reply.answer == z3::SAT && !about_universals ? _usage.violated : _usage.unknown)++;
-                if (reply.answer == z3::SAT && about_universals) _usage.inconclusive++;
+                z3::Limits limits;
+                if (real) limits.work = kRealWork;
+                if (reply.answer != z3::UNSAT) reply = z3::ask(_usage.z3(), script, names, limits);
+                const bool example = reply.answer == z3::SAT, certain = !about_universals && !real;
+                (reply.answer == z3::UNSAT ? _usage.proved : example && certain ? _usage.violated : _usage.unknown)++;
+                if (example && !certain) _usage.inconclusive++;
+                if (!example && real && reply.answer != z3::UNSAT) _usage.reals_unknown++;
                 _usage.failed = reply.answer == z3::UNKNOWN && !reply.gave_up;
             }
         }
@@ -204,7 +224,7 @@ Verdict Z3Prover::prove(const Condition &c) const {
         v = Verdict();
         v.kind = Verdict::PROVED;
     } else if (reply.answer == z3::SAT) {
-        if (about_universals) return v;
+        if (about_universals || real) return v; // not all is known about floating-point numbers
         size_t i = 0;
         for (int id : ids)
             if (!c.atoms[id].factors.empty()) i++; // it may be too large

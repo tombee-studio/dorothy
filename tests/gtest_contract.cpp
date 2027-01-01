@@ -1547,3 +1547,185 @@ TEST(SummaryTest, JsonAndUnits) {
     parse_json(json.out.substr(last), "summary.json"); // throws when it is not valid
     EXPECT_FALSE(contains(check("", "func main( {", true).out, "contract.summary"));
 }
+
+// ===== Floating-point numbers =====
+//
+// What needs calculations is in gtest_z3_prover.cpp.
+
+namespace {
+string real_f(const string &clauses, const string &result = "double", const string &parameter = "double") {
+    return "spec func f(x: " + parameter + ") -> " + result + " { " + clauses + " }";
+}
+string real_body(const string &body, const string &result = "double", const string &parameter = "double") {
+    return "func f(x: " + parameter + ") -> " + result + " { " + body + " }";
+}
+const string kReal = "because it uses floating-point numbers";
+}
+
+TEST(RealTest, ComparesWithoutCalculating) {
+    const string spec = "spec func need(x: double) -> int { requires x >= 0.0; } ", need = "func need(x: double) -> int { return 0; } ";
+    proved(spec, need + "func g(x: double) -> int { if (x >= 0.0) { return need(x); } return 0; }");
+    proved(spec, need + "func g(x: double) -> int { var y: double = x; if (y < 0.5 || y != y) return 0; var z = y; return need(z); }");
+    proved(spec, need + "func g() -> int { return need(0.0) + need(-0.0) + need(2) + need(1.0 / 0.0); }");
+    left_to_run_time(spec, need + "func g() -> int { return need(-1.5); }", kReal);
+    proved(real_f("ensures result >= -1.5 && result <= 1.0;"), real_body("if (x > 1.0) return 1; if (x >= -1.5) return x; return -1.5;"));
+    proved(real_f("requires x > 0.0; ensures result == x && result != 0.0;"), real_body("return x;"));
+}
+
+TEST(RealTest, NanIsNotOrdered) {
+    const string spec = "spec func need(x: double) -> int { requires x >= 0.0; } ", need = "func need(x: double) -> int { return 0; } ";
+    left_to_run_time(spec, need + "func g(x: double) -> int { if (!(x < 0.0)) { return need(x); } return 0; }", kReal);
+    left_to_run_time(spec, need + "func g(x: double) -> int { if (x < 0.0) { return 0; } return need(x); }", kReal);
+    left_to_run_time(real_f("ensures result == x;"), real_body("return x;"), kReal);
+    proved(real_f("requires x == x; ensures result == x;"), real_body("return x;"));
+    proved(real_f("ensures result != result;"), real_body("return 0.0 / 0.0;"));
+    left_to_run_time(real_f("ensures result <= 1.0 || result > 1.0;"), real_body("return x;"), kReal);
+    proved(real_f("ensures !(result <= 1.0) || result <= 1.0;"), real_body("return x;"));
+}
+
+TEST(RealTest, ZerosAreEqualButNotTheSame) {
+    proved(real_f("requires x == 0.0; ensures result == -0.0 && result >= 0.0;"), real_body("return x;"));
+    left_to_run_time(real_f("requires x == 0.0; ensures 1.0 / result > 0.0;"), real_body("return x;"), kReal);
+}
+
+TEST(RealTest, StoringAsFloatRounds) {
+    proved(real_f("requires x == x; ensures result == x;", "float", "float"), real_body("var y: float = x; return y;", "float", "float"));
+    left_to_run_time(real_f("requires x == x; ensures result == x;", "float"), real_body("return x;", "float"), kReal);
+    left_to_run_time(real_f("ensures result == 0.1;", "float"), real_body("return 0.1;", "float"), kReal);
+    left_to_run_time(real_f("ensures x != 0.1;", "int", "float"), real_body("return 0;", "int", "float"), kReal);
+    // Rounding keeps the order, but not strictly.
+    proved(real_f("requires x >= 0.5; ensures result >= 0.5;", "float"), real_body("return x;", "float"));
+    left_to_run_time(real_f("requires x > 0.5; ensures result > 0.5;", "float"), real_body("return x;", "float"), kReal);
+    left_to_run_time(real_f("requires x >= 0.7; ensures result >= 0.7;", "float"), real_body("return x;", "float"), kReal);
+}
+
+TEST(RealTest, IntegersAreNeverNan) {
+    proved("spec func f(n: int) -> double { requires n >= 3; ensures result >= 2.5 && result == result; }", "func f(n: int) -> double { return n; }");
+    proved("spec func f(n: int) -> double { requires n > 0; ensures result > 0; }", "func f(n: int) -> double { return n; }");
+    // 9007199254740993 becomes 9007199254740992.
+    left_to_run_time("spec func f(n: long) -> double { requires n > 9007199254740992; ensures result > 9007199254740992.0; }",
+                     "func f(n: long) -> double { return n; }", kReal);
+    // The result of a C function may be a floating-point number.
+    left_to_run_time("spec func f() -> double { ensures result == result; }",
+                     "import \"math.h\"; func f() -> double { var s = sqrt(-1.0); s = s * 2; return s; }", kReal);
+}
+
+TEST(RealTest, WhatIsNotFollowedIsUnknown) {
+    left_to_run_time(real_f("ensures result >= 0.0;"), real_body("var y: double = 0.0; var i: int = 0; while (i < 9) { y = x; i = i + 1; } return y;"), kReal);
+    left_to_run_time(real_f("ensures result == 1.0;"), real_body("var y: double = 1.0; var p: pointer<double> = &y; *p = 2.0; return y;"), "because it depends on a pointer");
+    left_to_run_time(real_f("ensures result == 2.5;"), real_body("var n: int = 0; return n = 2.5;"), kReal);
+    left_to_run_time(real_f("ensures result == 0.1;"), real_body("var a: float[] = [1.0]; return a[0] = 0.1;"), kReal);
+    left_to_run_time(real_f("ensures result == 2.5;"), real_body("var a: int[] = [1]; return a[0] = 2.5;"), kReal);
+}
+
+TEST(RealTest, FieldsKeepTheirValues) {
+    const string spec = R"(
+class B { var p: float; var q: double; constructor() { } }
+spec class B { invariant this.p >= 0.0; func set(v: float) -> int { requires v >= 0.0; } func get() -> float { ensures result >= 0.0; } writes B.p; }
+)";
+    proved(spec, "impl B { func set(v: float) -> int { this.p = v; return 0; } func get() -> float { return this.p; } }");
+    left_to_run_time(spec, "impl B { func set(v: float) -> int { this.p = this.q; return 0; } func get() -> float { return this.p; } }", kReal);
+}
+
+// A number that is the same for all numbers of a quantifier is told apart from one
+// that is another one for each, such as an element.
+TEST(RealTest, Quantifiers) {
+    const string parameters = "(x: double, n: int, k: int, a: int[], b: double[])", code = "func f" + parameters + " -> double { return x; }";
+    auto spec = [&](const string &clauses) {
+        return "spec func f" + parameters + " -> double { requires k >= 0 && k < n && n <= a.length && n <= b.length; " + clauses + " }";
+    };
+    proved(spec("requires x >= 0.0; ensures forall i in 0..n : x >= 0.0;"), code);
+    proved(spec("requires forall i in 0..n : x >= 0.0; ensures result >= 0.0;"), code);
+    proved(spec("requires exists i in 0..n : x >= 0.0; ensures result >= 0.0;"), code);
+    left_to_run_time(spec("requires forall i in 1..n : x >= 0.0; ensures result >= 0.0;"), code, kReal); // maybe for no number
+    left_to_run_time(spec("requires forall i in 0..n : !(x < 0.0); ensures result >= 0.0;"), code, kReal); // NaN
+    left_to_run_time(spec("requires forall i in 0..n : b[i] >= 0.0; ensures x >= 0.0;"), code, kReal);
+    left_to_run_time(spec("requires b[k] >= 0.0; ensures forall i in 0..n : b[i] >= 0.0;"), code, kReal);
+    left_to_run_time(spec("requires exists i in 0..n : b[i] >= 0.0; ensures b[k] >= 0.0;"), code, kReal);
+    left_to_run_time(spec("requires exists i in 0..n : i >= x; ensures k >= x;"), code, kReal);
+    // Integers that became floating-point numbers.
+    proved(spec("requires forall i in 0..n : a[i] >= 1; ensures a[k] >= 0.5;"), code);
+    left_to_run_time(spec("requires forall i in 0..n : a[i] >= 1; ensures a[k] >= 1.5;"), code, kReal);
+    proved(spec("requires forall i in 0..n : a[i] >= 1; ensures forall i in 0..n : a[i] > 0.5;"), code);
+    left_to_run_time(spec("requires forall i in 0..n : a[i] >= 0.5; ensures a[k] >= 1;"), code, "because");
+    // The one that exists is not the first one.
+    left_to_run_time(spec("requires exists i in k..n : a[i] <= 0; ensures a[k] <= 0;"), code, "because");
+    left_to_run_time("spec func f" + parameters + " -> double { requires n >= 0 && n <= a.length && k >= 0 && k < a.length; "
+                     "requires (exists i in k..n : a[i] <= 0); requires (n <= a[k]); ensures n == 0; }", code, "because");
+}
+
+// The header tells whether the result of a C function is an integer.
+TEST(CResultTest, RealNumbersAreNoIntegers) {
+    const string spec = "spec func f() -> int { ensures result == 0; }", imports = "import \"stdlib.h\"; import \"math.h\"; ";
+    auto f = [&](const string &body) { return imports + "func f() -> int { " + body + " return 0; }"; };
+    const string between = "if (s < 1) { if (!(s <= 0)) { return 1; } }";
+    left_to_run_time(spec, f("var s = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("let s: double = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("let s: float = atof(\"0.5\"); " + between), kReal);
+    left_to_run_time(spec, f("var s = atof(\"0.25\"); s = s * 2; " + between), kReal);
+    left_to_run_time(spec, f("var s = 1 + atof(\"0.25\") - 1; " + between), kReal);
+    left_to_run_time(spec, f("var s = atof(\"0.5\"); if (s * 2 == 1) { return 1; }"), kReal);
+    left_to_run_time(spec, f("var s = sqrt(-1.0); if (!(s < 0) && !(s >= 0)) { return 1; }"), kReal); // NaN
+    left_to_run_time(spec, f("if (atof(\"0.5\")) { return 1; }"), kReal);
+    // But what is known about a real number is used, and it is an integer once it is stored as one.
+    proved(spec, f("var s = atof(\"0.5\"); if (s > 1) { if (!(s >= 0.5)) { return 1; } }"));
+    const string loop = "var n = atof(\"2.5\"); var i = 0; while (i < n) { i = i + 1; } ";
+    left_to_run_time(spec, f(loop + "if (i > 0) { if (i != n) { return 1; } }"), kReal);
+    proved(spec, f("let s: int = atof(\"0.5\"); " + between));
+    proved(spec, f("let s: long = atof(\"0.5\"); " + between));
+
+    const string code = f("var s = atof(\"0.5\"); " + between) + " func main() -> int { if (f() == 1) return 42; return 0; }";
+    EXPECT_EQ(run(spec, code, false), 42);
+    EXPECT_NE(run(spec, code), 42); // it stops
+}
+
+TEST(CResultTest, IntegersAreStillIntegers) {
+    const string spec = "spec func f() -> int { ensures result == 0; }";
+    for (string call : {"atoi(\"1\")", "atol(\"1\")", "abs(-1)", "strlen(\"a\")"}) {
+        const string start = "import \"stdlib.h\"; func f() -> int { var s = " + call + "; ";
+        proved(spec, start + "if (s < 1) { if (!(s <= 0)) { return 1; } } return 0; }");
+        found(spec, start + "s = s * 2; if (s == 1) { return 1; } return 0; }", "overflow.unproved"); // otherwise it is proved
+        left_to_run_time(spec, start + "if (s < 0) { return 1; } return 0; }", "it depends on the C function '" + call.substr(0, call.find('(')));
+    }
+}
+
+TEST(CResultTest, WithoutADeclarationNothingIsKnown) {
+    const string spec = "spec func f(a: int[]) -> int { requires a.length > 0; ensures result == 0; }";
+    for (string import_ : {"import some_c_function; ", "import \"no_such_header.h\"; "}) {
+        auto f = [&](const string &body) { return import_ + "func f(a: int[]) -> int { " + body + " return 0; }"; };
+        const string why = "it depends on the C function 'some_c_function'", between = "if (s < 1) { if (!(s <= 0)) { return 1; } }";
+        left_to_run_time(spec, f("var s = some_c_function(1); " + between), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); s = s * 2 + 1; " + between), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); if (!(s == s)) { return 1; }"), why);
+        left_to_run_time(spec, f("var s = some_c_function(1); let x: double = s; if (x != x) { return 1; }"), kReal);
+        left_to_run_time(spec, f("var s = some_c_function(1); s = 0; if (s != 0) { return 1; }"), "because the type of the result of a C function is not known");
+        proved(spec, f("let s: int = some_c_function(1); " + between)); // it is stored as an integer
+        found(spec, f("var s = some_c_function(1); a[s] = 1;"), "array.unproved");
+        found(spec, f("var s = some_c_function(1); return 0 / s;"), "division.unproved");
+    }
+}
+
+// The verifier relies on this: both backends calculate with `double`, and round
+// once to `float` what is stored, passed or returned as one.
+TEST(RealTest, BothBackendsRoundAlike) {
+    const string code = R"(
+func same(x: float) -> float { return x; }
+func narrow(x: double) -> float { return x; }
+func none(x: double) { return x; }
+func main() -> int {
+    var r: int = 0; var x: float = 0.1; var y = x; y = 0.1;
+    if (x != 0.1 && x + 0.0 == x && y == 0.1) r = r + 1;
+    if (same(0.1) == x && narrow(0.1) == x && narrow(0.1) != 0.1) r = r + 2;
+    var n: long = 9007199791611905; var d: double = n; var twice: float = d; var once: float = n;
+    if (once != twice && same(n) == once) r = r + 4;
+    var nan: double = 0.0 / 0.0;
+    if (nan != nan && !(nan == nan) && !(nan < 1.0) && !(nan >= 1.0)) r = r + 8;
+    var none_: double; var z: double = 0.0 * -1.0;
+    if (none_ == 0.0 && 1.0 / z < 0.0 && 1.0 / -0.0 > 0.0 && none(2.5) == 2) r = r + 16;
+    if (x * 3 != 0.3 && 0.1 + 0.2 != 0.3 && (x = 0.1) != 0.1) r = r + 32;
+    return r;
+}
+)";
+    EXPECT_EQ(run("", code), 63);
+    EXPECT_EQ(run_bytecode("", code), 63);
+}

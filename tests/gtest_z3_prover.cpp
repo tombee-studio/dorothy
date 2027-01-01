@@ -6,11 +6,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <sstream>
 
 #include "../include/check.hpp"
 #include "../include/linear_prover.hpp"
+#include "../include/quantifiers.hpp"
 #include "../include/settings.hpp"
 #include "../include/z3_prover.hpp"
 
@@ -446,4 +448,247 @@ TEST(Z3ProverOffTest, ThePairAsksTheSecondOnlyWhenTheFirstCannotTell) {
             EXPECT_EQ(verdict.second, open && second != Verdict::UNPROVED);
             EXPECT_EQ(verdict.reason, open && second != Verdict::UNPROVED ? "second" : "first");
         }
+}
+
+// ===== Floating-point numbers =====
+
+namespace {
+string real_spec(const string &clauses, const string &result = "double") { return "spec func f(x: double, y: double) -> " + result + " { " + clauses + " }"; }
+string real_code(const string &body, const string &result = "double") { return "func f(x: double, y: double) -> " + result + " { " + body + " }"; }
+struct RealCase { string spec, code; };
+
+// These are true, and a calculation has to be followed to see it.
+const vector<RealCase> kRealTrue = {
+    {real_spec("requires x >= 0.0; ensures result <= x;"), real_code("return x * 0.5;")},
+    {real_spec("requires x < 1000.0 && x > -1000.0; ensures result > x;"), real_code("return x + 1.0;")},
+    {real_spec("requires x == x; ensures result >= 0.0;"), real_code("return x * x;")},
+    {real_spec("requires x >= 0.0 && y >= 0.0; ensures result >= x;"), real_code("return x + y;")},
+    {real_spec("requires x == 1.0; ensures result == 0.5;"), real_code("return x / 2.0;")},
+    {real_spec("requires x != x; ensures result != result;"), real_code("return x + y;")},
+    {real_spec("requires x > 1.0; ensures result == 0.0;"), real_code("if (x + 1.0 < x) return 1.0; return 0.0;")},
+};
+// These are not, though all but the last would be for real numbers.
+const vector<RealCase> kRealFalse = {
+    {real_spec("requires x == 0.1 && y == 0.2; ensures result == 0.3;"), real_code("return x + y;")},
+    {real_spec("requires x > 0.0; ensures result > x;"), real_code("return x + 1.0;")},
+    {real_spec("ensures result >= 0.0;"), real_code("return x * x;")},                                // NaN
+    {real_spec("requires x == x; ensures result == 0.0;"), real_code("return x - x;")},               // infinity
+    {real_spec("requires x > 0.0; ensures result > 0.0;"), real_code("return x * 0.5;")},             // becomes zero
+    {real_spec("requires x > 0.0 && y > 0.0; ensures result < 1.0 / 0.0;"), real_code("return x + y;")}, // overflow
+    {real_spec("requires x == 0.1; ensures result == x * 3.0;", "float"), real_code("return x * 3.0;", "float")},
+    {real_spec("requires x == x && y == y; ensures result == x;"), real_code("return x + y - y;")},
+};
+bool left_open(const Checked &c) {
+    return c.code == 0 && contains(c.out, "warning[contract.unproved]") && contains(c.out, "because it uses floating-point numbers");
+}
+} // namespace
+
+TEST_F(Z3ProverTest, CalculatesWithFloatingPointNumbers) {
+    for (auto &c : kRealTrue) EXPECT_EQ(check(c.spec, c.code).out, "") << c.spec << c.code;
+}
+// The counterexamples of Z3 do not make an error of it.
+TEST_F(Z3ProverTest, DoesNotCalculateWithRealNumbers) {
+    for (auto &c : kRealFalse) { auto r = check(c.spec, c.code); EXPECT_TRUE(left_open(r)) << c.spec << c.code << r.out; }
+}
+TEST(Z3ProverOffTest, LeavesCalculationsToRunTime) {
+    Z3Off off;
+    for (auto list : {&kRealTrue, &kRealFalse})
+        for (auto &c : *list) { auto r = check(c.spec, c.code); EXPECT_TRUE(left_open(r)) << c.spec << c.code << r.out; }
+}
+
+// Random facts: whatever a prover calls impossible must not hold for any of the
+// values that are tried, which are the unusual ones.
+namespace {
+struct RealQuestion {
+    vector<Atom> atoms;
+    Facts known;
+    Condition condition() const {
+        Condition c(atoms, known);
+        for (auto &fact : known.reals) { c.subject.insert(fact.a); c.subject.insert(fact.b); }
+        return c;
+    }
+};
+const double kHuge = std::numeric_limits<double>::infinity();
+const vector<double> kSamples = {0.0, -0.0, 1.0, -1.0, 0.5, 0.1, (float)0.1, 2.0, 3.0, 16777217.0, 1e39, -1e39, 5e-324, -5e-324,
+                                 1e-46, std::numeric_limits<double>::max(), (double)std::numeric_limits<float>::max(),
+                                 kHuge, -kHuge, std::numeric_limits<double>::quiet_NaN()};
+const vector<long long> kIntegers = {0, 1, -1, 3, 16777217, 9007199254740993, LLONG_MAX, LLONG_MIN};
+
+// The atoms 0 and 1 are not known, 2 is an integer, and the others are made of them.
+RealQuestion random_question(std::mt19937 &random, bool calculations) {
+    auto pick = [&](int n) { return (int)(random() % (unsigned)n); };
+    RealQuestion q;
+    auto add = [&](Real real) { Atom a{"", kNoLow, kNoHigh}; a.real = real; q.atoms.push_back(a); };
+    for (int i = 0; i < 2; ++i) { Real r; r.kind = Real::ANY; r.single = pick(3) == 0; add(r); }
+    add(Real());
+    { Real r; r.kind = Real::INTEGER; r.integer = atom(2); r.single = pick(2); add(r); }
+    for (int n = 2 + pick(3); n > 0; --n) {
+        auto operand = [&] { int id = pick((int)q.atoms.size() - 1); return id >= 2 ? id + 1 : id; }; // not the integer
+        Real r;
+        const int kind = pick(calculations ? 6 : 2);
+        if (kind == 0) { r.kind = Real::CONSTANT; r.value = kSamples[pick((int)kSamples.size())]; }
+        else if (kind == 1) { r.kind = Real::ROUNDED; r.a = operand(); }
+        else { r.kind = vector<Real::Kind>{Real::ADD, Real::SUB, Real::MUL, Real::DIV}[kind - 2]; r.a = operand(); r.b = operand(); }
+        r.size = r.kind >= Real::ADD ? 1 + q.atoms[r.a].real.size + q.atoms[r.b].real.size : r.kind == Real::ROUNDED ? q.atoms[r.a].real.size : 0;
+        add(r);
+    }
+    auto fact = [&] {
+        auto operand = [&] { int id = pick((int)q.atoms.size() - 1); return id >= 2 ? id + 1 : id; };
+        return RealFact{(RealFact::Op)pick(3), operand(), operand(), pick(2) == 0};
+    };
+    for (int n = 2 + pick(4); n > 0; --n) q.known.reals.push_back(fact());
+    if (pick(2)) q.known.le.push_back(combine(number(pick(3)), atom(2), pick(2) ? 1 : -1));
+    return q;
+}
+bool holds_somewhere(const RealQuestion &q) {
+    for (double x : kSamples) for (double y : kSamples) for (long long n : kIntegers) {
+        vector<double> v;
+        for (auto &a : q.atoms) {
+            auto &r = a.real;
+            switch (r.kind) {
+            case Real::NONE: v.push_back(0); break;
+            case Real::ANY: { double d = v.empty() ? x : y; v.push_back(r.single ? (float)d : d); break; }
+            case Real::CONSTANT: v.push_back(r.value); break;
+            case Real::INTEGER: v.push_back(r.single ? (double)(float)n : (double)n); break;
+            case Real::ROUNDED: v.push_back((float)v[r.a]); break;
+            case Real::ADD: v.push_back(v[r.a] + v[r.b]); break;
+            case Real::SUB: v.push_back(v[r.a] - v[r.b]); break;
+            case Real::MUL: v.push_back(v[r.a] * v[r.b]); break;
+            case Real::DIV: v.push_back(v[r.a] / v[r.b]); break;
+            }
+        }
+        bool all = true;
+        for (auto &l : q.known.le) all = all && (Wide)l.constant + (Wide)l.terms.at(2) * n <= 0;
+        for (auto &f : q.known.reals) {
+            const double a = v[f.a], b = v[f.b];
+            all = all && (f.op == RealFact::EQ ? a == b : f.op == RealFact::LT ? a < b : a <= b) == f.holds;
+        }
+        if (all) return true;
+    }
+    return false;
+}
+} // namespace
+
+TEST(Z3ProverOffTest, NeverProvesWhatIsFalseForFloatingPointNumbers) {
+    std::mt19937 random(198);
+    int proved = 0;
+    for (int i = 0; i < 2000; ++i) {
+        auto q = random_question(random, i % 2);
+        const auto verdict = LinearProver().prove(q.condition());
+        ASSERT_NE(verdict.kind, Verdict::VIOLATED) << i;
+        if (verdict.kind != Verdict::PROVED) continue;
+        proved++;
+        ASSERT_FALSE(holds_somewhere(q)) << i;
+    }
+    EXPECT_GT(proved, 200);
+}
+TEST_F(Z3ProverTest, NeverProvesWhatIsFalseForFloatingPointNumbers) {
+    std::mt19937 random(199);
+    int proved = 0;
+    for (int i = 0; i < 20;) {
+        auto q = random_question(random, true);
+        int calculations = 0;
+        for (auto &a : q.atoms) calculations += a.real.kind > Real::ROUNDED;
+        if (calculations > 2) continue; // takes long
+        ++i;
+        Z3Usage usage;
+        const auto verdict = Z3Prover(usage).prove(q.condition());
+        ASSERT_NE(verdict.kind, Verdict::VIOLATED) << i;
+        if (verdict.kind != Verdict::PROVED) continue;
+        proved++;
+        ASSERT_FALSE(holds_somewhere(q)) << i;
+    }
+    EXPECT_GT(proved, 2);
+}
+
+namespace {
+// large_elements() without the change, and with floating-point numbers made of a2: a5 = a2,
+// a6 = 4.5, a7 = (float)a5, a8 = a7 + a6.
+Facts large_real_elements(vector<Atom> &atoms) {
+    Facts known = large_elements(atoms);
+    known.elements = std::make_shared<Accesses>(Accesses{known.elements->back()});
+    auto add = [&](Real::Kind kind, double value, int a, int b) {
+        Atom now{"", kNoLow, kNoHigh};
+        now.real.kind = kind; now.real.value = value; now.real.a = a; now.real.b = b;
+        atoms.push_back(now);
+    };
+    add(Real::INTEGER, 0, -1, -1);
+    atoms.back().real.integer = atom(2);
+    add(Real::CONSTANT, 4.5, -1, -1);
+    add(Real::ROUNDED, 0, 5, -1);
+    add(Real::ADD, 0, 7, 6);
+    atoms.back().real.size = 1;
+    return known;
+}
+Condition about(const vector<Atom> &atoms, Facts &known, vector<RealFact> facts) {
+    known.reals = facts;
+    Condition c(atoms, known);
+    for (auto &fact : facts) { c.subject.insert(fact.a); c.subject.insert(fact.b); }
+    return c;
+}
+} // namespace
+
+// The atoms that are left have other numbers, also in what floating-point numbers are made of.
+TEST(Z3ProverOffTest, UniversalFactsAboutIntegersThatBecameReal) {
+    vector<Atom> atoms;
+    Facts known = large_real_elements(atoms);
+    Grounded g;
+    ASSERT_TRUE(ground(about(atoms, known, {{RealFact::LE, 8, 6, true}}), g));
+    auto place = [&](int id) { return (int)(std::find(g.original.begin(), g.original.end(), id) - g.original.begin()); };
+    ASSERT_LT(place(8), 8); // those that belong to the universal fact are left out
+    EXPECT_EQ(g.reals, (vector<RealFact>{{RealFact::LE, place(8), place(6), true}}));
+    EXPECT_EQ(g.atoms[place(8)].real.a, place(7));
+    EXPECT_EQ(g.atoms[place(8)].real.b, place(6));
+    EXPECT_EQ(g.atoms[place(7)].real.a, place(5));
+    EXPECT_EQ(g.atoms[place(5)].real.integer, atom(place(2)));
+    // a2 is at least 5.
+    EXPECT_EQ(LinearProver().prove(about(atoms, known, {{RealFact::LT, 7, 6, true}})).kind, Verdict::PROVED);
+    EXPECT_EQ(LinearProver().prove(about(atoms, known, {{RealFact::LE, 6, 7, true}})).kind, Verdict::UNPROVED);
+    known.universals[0].usable = false;
+    EXPECT_EQ(LinearProver().prove(about(atoms, known, {{RealFact::LT, 7, 6, true}})).kind, Verdict::UNPROVED);
+}
+
+TEST_F(Z3ProverTest, CalculatesWithUniversalFacts) {
+    vector<Atom> atoms;
+    Facts known = large_real_elements(atoms);
+    Atom nine{"", kNoLow, kNoHigh};
+    nine.real.kind = Real::CONSTANT; nine.real.value = 9;
+    atoms.push_back(nine);
+    atoms.push_back(atoms[8]);
+    atoms.back().real.a = 5; // not rounded to `float`, which takes longer
+    Z3Usage usage;
+    const auto low = about(atoms, known, {{RealFact::LE, 10, 9, true}}); // a2 + 4.5 <= 9
+    EXPECT_EQ(LinearProver().prove(low).kind, Verdict::UNPROVED);
+    EXPECT_EQ(Z3Prover(usage).prove(low).kind, Verdict::PROVED);
+    EXPECT_EQ(Z3Prover(usage).prove(about(atoms, known, {{RealFact::LE, 9, 10, true}})).kind, Verdict::UNPROVED);
+    EXPECT_EQ(usage.violated, 0);
+}
+
+// An example is no violation where there are floating-point numbers, and is quick. What
+// Z3 cannot answer has a limit of its own.
+TEST_F(Z3ProverTest, FloatingPointNumbersHaveTheirOwnLimit) {
+    vector<Atom> atoms;
+    Facts known = large_real_elements(atoms);
+    known.universals.clear();
+    auto real = [&](int i) { return about(atoms, known, {{i ? RealFact::LT : RealFact::LE, 5, 6, true}}); };
+    Z3Usage usage;
+    const Z3Prover prover(usage);
+    EXPECT_EQ(prover.prove(real(0)).kind, Verdict::UNPROVED);
+    EXPECT_EQ(usage.unknown, 1);
+    EXPECT_EQ(usage.inconclusive, 1);
+    EXPECT_EQ(usage.reals_unknown, 0);
+    EXPECT_TRUE(contains(usage.text(), " settled 0 of 1 condition ")) << usage.text();
+    usage.most_reals_unknown = 0; // only for these
+    prover.prove(real(1));
+    EXPECT_EQ(usage.skipped, 1);
+    EXPECT_EQ(ask(prover, 1).kind, Verdict::VIOLATED);
+    EXPECT_EQ(usage.skipped, 1);
+
+    Z3Usage other;
+    other.most_unknown = 0; // and this is for all others
+    const Z3Prover second(other);
+    second.prove(real(0));
+    EXPECT_EQ(other.skipped, 0);
+    EXPECT_EQ(ask(second, 1).kind, Verdict::UNPROVED);
+    EXPECT_EQ(other.skipped, 1);
 }
