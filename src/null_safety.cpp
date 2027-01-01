@@ -293,6 +293,12 @@ class NullChecker {
         if (dynamic_cast<const Variable *>(target)) return type(VarType::LONG);
         auto value = expr(target, f);
         not_struct_element(target, value, "the operand of '&'");
+        if (auto index = dynamic_cast<const ArrayIndex *>(target)) {
+            Flow copy = f;
+            if (expr(index->getPointer(), copy).type.base_type == VarType::ARRAY)
+                type_error("array.address", "the address of an element of a dynamic array cannot be taken, because the "
+                           "elements move when the array grows; copy the element to a variable, or use a fixed-size array");
+        }
         return value.type;
     }
     // A value read through a pointer. Memory is not tracked, so a pointer found

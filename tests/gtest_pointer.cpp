@@ -274,6 +274,43 @@ TEST(PointerDerefTest, ValuesAreCheckedAgainstThePointee) {
     EXPECT_THROW(pointer_parse("func main() -> int { var s: string = \"a\"; var p: pointer<string> = &s; *p = 1; return 0; }"), CompileError);
 }
 
+// ===== #219: the elements of a dynamic array have no address =====
+
+static string pointer_error(const string &source) {
+    try { pointer_ir(source); } catch (const CompileError &e) { return e.what(); }
+    return "";
+}
+static void expect_no_element_address(const string &before, const string &statement) {
+    string message = pointer_error(before + "\nfunc main() -> int {\n" + statement + "\nreturn 0; }");
+    EXPECT_EQ(message.compare(0, 2, "3:"), 0) << statement << "\n" << message;
+    EXPECT_NE(message.find("error[array.address]"), string::npos) << statement << "\n" << message;
+}
+TEST(DynamicArrayAddressTest, IsRejectedForEveryElementType) {
+    for (const string item : {"char 1", "int 1", "long 1", "float 1.5", "double 1.5", "string \"a\"", "pointer null", "Node Node()"}) {
+        string type = item.substr(0, item.find(' ')), value = item.substr(item.find(' ') + 1);
+        for (const string array : {"Array<" + type + ">", type + "[]"})
+            expect_no_element_address("class Node { var x: int; }", "var xs: " + array + " = [" + value + "]; var p = &xs[0];");
+    }
+}
+TEST(DynamicArrayAddressTest, IsRejectedForEveryIndexAndUse) {
+    for (const string use : {"var p: pointer<int> = &xs[1];", "var p: pointer = &xs[1];", "var p = &xs[3];", "var p = &xs[-1];",
+                             "*&xs[0] = 9;", "var x = *&xs[0];", "take(&xs[0]);", "var p = &(xs[0]);", "var ps: pointer[] = [&xs[0]];"})
+        expect_no_element_address("func take(p: pointer<int>) -> int { return 0; }", "var xs: Array<int> = [1, 2, 3]; " + use);
+}
+TEST(DynamicArrayAddressTest, IsRejectedForEveryArrayExpression) {
+    for (const string use : {"var p = &inferred[0];", "var p = &b.xs[0];", "var p = &s.xs[0];", "var p = &make()[0];",
+                             "var p = &nested[0][0];", "var q = &xs; var p = &(*q)[0];"})
+        expect_no_element_address("class Box { var xs: int[]; constructor() { this.xs = [1]; } } struct S { var xs: int[]; constructor() { this.xs = [1]; } } func make() -> int[] { return [1]; }",
+            "var xs: int[] = [1]; var inferred = [1]; var b = Box(); var s = S(); var nested: Array<Array<int> > = [[1]]; " + use);
+}
+TEST(DynamicArrayAddressTest, OtherAddressesStillWork) {
+    EXPECT_EQ(pointer_native("class Node { var x: int; constructor(x: int) { this.x = x; } } struct P { var x: int; var y: int; } "
+        "func main() -> int { var xs: int[] = [1, 2, 3]; var x = xs[1]; var p = &x; *p = 9; xs[1] = x; "
+        "if (xs[1] != 9) { return 1; } if (xs.length != 3) { return 2; } "
+        "var q = &xs; if ((*q)[2] != 3) { return 3; } var ns: Node[] = [Node(4)]; var r = &ns[0].x; *r = 5; "
+        "if (ns[0].x != 5) { return 4; } var ss: pointer[] = [&x]; var t = ss[0]; if (t != &x) { return 5; } return 42; }"), 42);
+}
+
 // ===== #220: the elements of a fixed array have the width and the kind of its element type =====
 
 // For programs that use a real element in a way the VM does not support yet.

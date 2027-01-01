@@ -3789,6 +3789,10 @@ string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
 string ArrayIndex::llvm_lval(LLVMGenCtx& ctx) {
     VarType elem_type = llvm_declared_type(ctx);
     if (elem_type == VarType::STRUCT) throw CompileError("cannot take the address of a struct in an array");
+    // The null-safety pass reports this with a location. The value of a dynamic
+    // array is the address of its header, not of its elements.
+    if (!_has_pointee && _pointer->llvm_declared_type(ctx) == VarType::ARRAY)
+        throw CompileError("cannot take the address of an element of a dynamic array");
     string tstr = llvm_type_str(elem_type);
     const string varname = indexed_variable(_pointer);
     string arr_ptr;

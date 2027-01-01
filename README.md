@@ -538,6 +538,11 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
   - `arr.push(elem)`: Appends an element to the end of the array.
   - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise.
   - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
+  - `&arr[index]` is a compile error (`array.address`) for every element type and index. `push` can move
+    the elements, which would leave the pointer dangling, and each element is kept in an 8-byte slot whose
+    contents differ from a variable of type `T` (an `int` or `float`, for example). Copy the element to a
+    variable and write it back, or use a fixed-size array (`var xs: int[3];`), whose elements never move.
+    The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
