@@ -190,13 +190,6 @@ TEST(IntegrationTest, ArrayReadWrite) {
 
 // --- 変数型 ---
 
-// float のビット表現を int として取得するヘルパー
-static int float_bits(float f) {
-    int bits;
-    memcpy(&bits, &f, sizeof(float));
-    return bits;
-}
-
 TEST(IntegrationTest, CharVariableAssignment) {
     // char は 1 バイト整数。値の代入と参照が正しく動作する
     EXPECT_EQ(run_program(
@@ -205,42 +198,41 @@ TEST(IntegrationTest, CharVariableAssignment) {
 }
 
 TEST(IntegrationTest, LongVariableAssignment) {
-    // long は 8 バイト整数。VM では int 幅で扱われるが代入・返却は正常
+    // long は 8 バイト整数
     EXPECT_EQ(run_program(
         "func main() { var l: long = 999; return l; }"),
         999);
 }
 
 TEST(IntegrationTest, FloatZeroValue) {
-    // 0.0 のビット表現は 0 なので、float 変数に 0.0 を代入して返すと 0 になる
+    // main の戻り値は終了コードなので、実数は整数に変換される
     EXPECT_EQ(run_program(
         "func main() { var x: float = 0.0; return x; }"),
-        float_bits(0.0f));
+        0);
 }
 
 TEST(IntegrationTest, FloatAddition) {
-    // 1.0 + 1.0 = 2.0 のビット表現と一致することを確認
     EXPECT_EQ(run_program(
         "func main() { var x: float = 1.0; var y: float = 1.0; return x + y; }"),
-        float_bits(2.0f));
+        2);
 }
 
 TEST(IntegrationTest, FloatSubtraction) {
     EXPECT_EQ(run_program(
         "func main() { var x: float = 5.0; var y: float = 2.0; return x - y; }"),
-        float_bits(3.0f));
+        3);
 }
 
 TEST(IntegrationTest, FloatMultiplication) {
     EXPECT_EQ(run_program(
         "func main() { var x: float = 2.0; var y: float = 3.0; return x * y; }"),
-        float_bits(6.0f));
+        6);
 }
 
 TEST(IntegrationTest, FloatDivision) {
     EXPECT_EQ(run_program(
         "func main() { var x: float = 9.0; var y: float = 3.0; return x / y; }"),
-        float_bits(3.0f));
+        3);
 }
 
 TEST(IntegrationTest, CharFunctionArg) {
@@ -288,7 +280,7 @@ TEST(IntegrationTest, LetConstAssignThrows) {
 TEST(IntegrationTest, VarFloatWithInit) {
     EXPECT_EQ(run_program(
         "func main() { var f: float = 2.0; return f * f; }"),
-        float_bits(4.0f));
+        4);
 }
 
 TEST(IntegrationTest, MultipleTypedVariables) {

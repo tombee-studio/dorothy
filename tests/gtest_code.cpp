@@ -59,7 +59,7 @@ TEST(CodeTest, GetCodeFromNameRoundtrip) {
         {"INT", Code::INT},     {"FEQ", Code::FEQ},     {"FNE", Code::FNE},
         {"FLT", Code::FLT},     {"FLE", Code::FLE},     {"FGT", Code::FGT},
         {"FGE", Code::FGE},     {"ITOF", Code::ITOF},   {"FTOI", Code::FTOI},
-        {"FMOD", Code::FMOD},
+        {"FMOD", Code::FMOD},     {"NARROW", Code::NARROW},
     };
     for (auto& [name, mnemonic] : cases) {
         EXPECT_EQ(Code::getCodeFromName(name), mnemonic) << "failed for: " << name;

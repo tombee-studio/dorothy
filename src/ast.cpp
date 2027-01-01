@@ -102,10 +102,16 @@ static VMStructReceiver vm_struct_receiver(Expression *expression) {
     throw CompileError("VM method receiver must be a struct variable, this, or a struct field");
 }
 
-// Convert the value in a register between integers and real numbers.
+// Convert the number in a register to another type, with the size of that type.
 static void convert(vector<Code>& ofs, int reg, VarType from, VarType to) {
-    if (is_float_type(from) != is_float_type(to))
-        ofs.push_back(Code::makeCode(is_float_type(to) ? Code::ITOF : Code::FTOI, reg, 0));
+    if (from == to) return;
+    if (is_float_type(to) && !is_float_type(from)) {
+        ofs.push_back(Code::makeCode(Code::ITOF, reg, (int)to));
+        return;
+    }
+    if (is_float_type(from) && !is_float_type(to)) ofs.push_back(Code::makeCode(Code::FTOI, reg, 0));
+    if (to == VarType::CHAR || to == VarType::INT || to == VarType::FLOAT)
+        ofs.push_back(Code::makeCode(Code::NARROW, reg, (int)to));
 }
 
 // Evaluate a condition and leave in register 2 whether it is not zero. Unlike its
@@ -300,7 +306,7 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
                 ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                convert(ofs, 3, si->getArgs()[pi]->compile_type(vars), ctor->params[pi].second);
+                convert(ofs, 3, si->getArgs()[pi]->compile_declared_type(vars), ctor->params[pi].second);
                 ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
             }
             compile_call_site(ofs, _struct_name, si->location);
@@ -323,9 +329,9 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
         return;
     }
 
-    VarType init_type = _init->compile_type(vars), type = _type;
+    VarType init_type = _init->compile_declared_type(vars), type = _type;
     if (type == VarType::INFERRED) {
-        type = init_type;
+        type = canonical_type(init_type);
         if (is_float_type(type)) vars["$t:" + _id] = (int)type;
     }
 
@@ -404,7 +410,7 @@ void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
         _values[i]->compile(ofs, vars, functions, offset);
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-        convert(ofs, 3, _values[i]->compile_type(vars), _type);
+        convert(ofs, 3, _values[i]->compile_declared_type(vars), _type);
         ofs.push_back(Code::makeCode(Code::POP, 2, 0));
         ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
     }
@@ -613,12 +619,11 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
         }
     }
     if (!_receiver_struct.empty()) {
-        vars["$method-return-type"] = (int)_ret_type;
         g_this_struct = _receiver_struct;
         g_var_struct_types["$this"] = _receiver_struct;
-    } else if (_id != "main" || _has_explicit_ret_type) {
-        vars["$return-type"] = (int)_ret_type;
     }
+    // The result of `main` is the exit code, whatever its type is.
+    vars["$return-type"] = (int)(_id == "main" ? VarType::INT : _ret_type);
     _body->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::PUSHI, 0, 0));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
@@ -670,15 +675,10 @@ void ReturnSt::print(ostream& os, int tab) {
 
 void ReturnSt::compile(vector<Code>& ofs, map<string, int>& vars,
                        map<string, int>& functions, int offset) {
-    auto method_return = vars.find("$method-return-type");
-    if (method_return != vars.end() &&
-        is_float_type((VarType)method_return->second) != is_float_type(_exp->compile_type(vars)))
-        throw CompileError("VM struct methods require matching integer/floating return representations");
     _exp->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
-    // Without a declared type, `main` returns the value as it is.
     auto return_type = vars.find("$return-type");
-    if (return_type != vars.end()) convert(ofs, 2, _exp->compile_type(vars), (VarType)return_type->second);
+    if (return_type != vars.end()) convert(ofs, 2, _exp->compile_declared_type(vars), (VarType)return_type->second);
     ofs.push_back(Code::makeCode(Code::MOVE, 1, 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::MOVE, 0, 3));
@@ -717,7 +717,7 @@ void Assign::compile(vector<Code>& ofs, map<string, int>& vars,
     _leftside->lcompile(ofs, vars, functions, offset);
     _expr->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-    convert(ofs, 3, _expr->compile_type(vars), _leftside->compile_type(vars));
+    convert(ofs, 3, _expr->compile_declared_type(vars), _leftside->compile_declared_type(vars));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
     ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
@@ -1065,9 +1065,8 @@ void FloatExp::print(ostream& os, int tab) { os << _float_val; }
 
 void FloatExp::compile(vector<Code>& ofs, map<string, int>& vars,
                        map<string, int>& functions, int offset) {
-    float f = (float)_float_val;
-    int bits;
-    memcpy(&bits, &f, sizeof(float));
+    int64_t bits;
+    memcpy(&bits, &_float_val, sizeof(bits));
     ofs.push_back(Code::makeCode(Code::PUSHI, bits, 0));
 }
 
@@ -1096,10 +1095,14 @@ void ArrayIndex::print(ostream& os, int tab) {
 }
 
 VarType ArrayIndex::compile_type(map<string, int>& vars) const {
-    if (_has_pointee) return canonical_type(_pointee.base_type);
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType ArrayIndex::compile_declared_type(map<string, int>& vars) const {
+    if (_has_pointee) return _pointee.base_type;
     auto array = dynamic_cast<const Variable *>(_pointer);
     auto element = array ? vars.find("$e:" + array->getVarName()) : vars.end();
-    return element != vars.end() ? canonical_type((VarType)element->second) : VarType::LONG;
+    return element != vars.end() ? (VarType)element->second : VarType::LONG;
 }
 
 void ArrayIndex::compile(vector<Code>& codes, map<string, int>& vars,
@@ -1165,8 +1168,12 @@ VarType Variable::llvm_etype(LLVMGenCtx& ctx) const {
 }
 
 VarType Variable::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType Variable::compile_declared_type(map<string, int>& vars) const {
     auto it = vars.find("$t:" + _id);
-    return (it != vars.end()) ? canonical_type((VarType)it->second) : VarType::LONG;
+    return (it != vars.end()) ? (VarType)it->second : VarType::LONG;
 }
 
 void Variable::compile(vector<Code>& codes, map<string, int>& vars,
@@ -1218,21 +1225,31 @@ static int pending_call(map<string, int>& functions, const string& name) {
 }
 
 VarType CallFuncExp::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType CallFuncExp::compile_declared_type(map<string, int>& vars) const {
     auto it = vars.find("$ret:" + _id);
-    return it != vars.end() ? canonical_type((VarType)it->second) : VarType::LONG;
+    return it != vars.end() ? (VarType)it->second : VarType::LONG;
+}
+
+// Push the value of an argument as the type of its parameter.
+static void compile_argument(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                             int offset, Expression* argument, VarType type) {
+    argument->compile(ofs, vars, functions, offset);
+    VarType from = argument->compile_declared_type(vars);
+    if (from == type) return;
+    ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    convert(ofs, 3, from, type);
+    ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
 }
 
 void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
                           map<string, int>& functions, int offset) {
     for (size_t i = 0; i < _args.size(); i++) {
-        _args[i]->compile(ofs, vars, functions, offset);
         auto param = functions.find("$param:" + _id + ":" + to_string(i));
-        if (param == functions.end()) continue;
-        VarType from = _args[i]->compile_type(vars), to = (VarType)param->second;
-        if (is_float_type(from) == is_float_type(to)) continue;
-        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-        convert(ofs, 3, from, to);
-        ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
+        compile_argument(ofs, vars, functions, offset, _args[i], param != functions.end() ?
+                         (VarType)param->second : _args[i]->compile_declared_type(vars));
     }
     int address = functions[_id];
     if (!address && functions.count("$forward:" + _id)) address = pending_call(functions, _id);
@@ -1302,6 +1319,10 @@ void MemberAccess::lcompile(vector<Code>& codes, map<string, int>& vars,
 }
 
 VarType MemberAccess::compile_type(map<string, int>& vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType MemberAccess::compile_declared_type(map<string, int>& vars) const {
     const string& varname = _object->getVarName();
     auto it = g_var_struct_types.find(varname);
     if (it == g_var_struct_types.end()) return VarType::LONG;
@@ -1312,7 +1333,7 @@ VarType MemberAccess::compile_type(map<string, int>& vars) const {
             const auto& sdef = g_struct_defs[struct_name];
             int fidx = sdef.fieldIndex(path.substr(0, dot));
             if (fidx < 0) return VarType::LONG;
-            if (dot == string::npos) return canonical_type(sdef.fields[fidx].type);
+            if (dot == string::npos) return sdef.fields[fidx].type;
             struct_name = sdef.fields[fidx].struct_name;
             path = path.substr(dot + 1);
         }
@@ -1405,9 +1426,6 @@ void CallMethodExp::compile(vector<Code>& codes, map<string, int>& vars,
     auto it = def.methods.find(_method_name);
     if (it == def.methods.end()) throw CompileError(("unknown struct method: " + _method_name).c_str());
     if (_args.size() != it->second->params.size()) throw CompileError("incorrect struct method argument count");
-    for (size_t i = 0; i < _args.size(); ++i)
-        if (is_float_type(it->second->params[i]->getType()) != is_float_type(_args[i]->compile_type(vars)))
-            throw CompileError("VM struct methods require matching integer/floating argument representations");
 
     if (receiver.root == "$this" && vars.count("$thisptr"))
         Variable("$thisptr").compile(codes, vars, functions, offset);
@@ -1419,7 +1437,8 @@ void CallMethodExp::compile(vector<Code>& codes, map<string, int>& vars,
         codes.push_back(Code::makeCode(Code::SUB, 0, 0));
         codes.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     }
-    for (auto arg : _args) arg->compile(codes, vars, functions, offset);
+    for (size_t i = 0; i < _args.size(); ++i)
+        compile_argument(codes, vars, functions, offset, _args[i], it->second->params[i]->getType());
     string function = def.name + "." + callee();
     int address = functions.count(function) ? functions.at(function) : 0;
     if (!address) address = pending_call(functions, function);
@@ -1433,11 +1452,15 @@ void CallMethodExp::lcompile(vector<Code>&, map<string, int>&, map<string, int>&
     throw CompileError("cannot use method call as lvalue");
 }
 
-VarType CallMethodExp::compile_type(map<string, int> &) const {
+VarType CallMethodExp::compile_type(map<string, int> &vars) const {
+    return canonical_type(compile_declared_type(vars));
+}
+
+VarType CallMethodExp::compile_declared_type(map<string, int> &) const {
     auto receiver = vm_struct_receiver(_object);
     const auto &def = g_struct_defs.at(receiver.type);
     auto method = def.methods.find(_method_name);
-    return method == def.methods.end() ? VarType::LONG : canonical_type(method->second->ret_type);
+    return method == def.methods.end() ? VarType::LONG : method->second->ret_type;
 }
 
 VarType CallMethodExp::llvm_etype(LLVMGenCtx& ctx) const {

@@ -30,22 +30,22 @@ using std::ifstream;
 using std::ofstream;
 using std::string;
 
-int print(int sp, int *_memory) {
+int print(int sp, Cell *_memory) {
     cout << _memory[sp];
     return 0;
 }
 
-int nl(int sp, int *_memory) {
+int nl(int sp, Cell *_memory) {
     cout << endl;
     return 0;
 }
 
-int put(int sp, int *_memory) {
+int put(int sp, Cell *_memory) {
     cout << static_cast<char>(_memory[sp]);
     return 0;
 }
 
-int input(int sp, int *_memory) {
+int input(int sp, Cell *_memory) {
     cin >> _memory[sp + 1];
     return 0;
 }

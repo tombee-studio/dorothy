@@ -1046,11 +1046,11 @@ static string llvm_coerce(LLVMGenCtx& ctx, const string& val,
         return ptr;
     }
     if (from_canonical == VarType::DOUBLE && !is_float_type(to_declared)) {
-        // double → integer
+        // double → integer. One that is too large for a small type wraps around,
+        // like a `long`; fptosi to that type would give an undefined value.
         string conv = ctx.fresh("conv");
-        ctx.out << "  " << conv << " = fptosi double " << val
-                << " to " << llvm_type_str(to_declared) << "\n";
-        return conv;
+        ctx.out << "  " << conv << " = fptosi double " << val << " to i64\n";
+        return llvm_coerce(ctx, conv, VarType::LONG, to_declared);
     }
     if (from_canonical == VarType::LONG && is_float_type(to_declared)) {
         // integer → float/double
@@ -1269,6 +1269,12 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
         return result;
     }
     if (auto init = dynamic_cast<const StructInit *>(expr)) return make_type(VarType::STRUCT, init->getStructName());
+    auto literal = dynamic_cast<const ArrayLiteralExp *>(expr);
+    if (literal && literal->getElementType().base_type != VarType::INFERRED) {
+        auto result = make_type(VarType::ARRAY, "Array");
+        result.generic_args = {literal->getElementType()};
+        return result;
+    }
     if (dynamic_cast<const StringExp *>(expr)) return make_type(VarType::STRING);
     if (dynamic_cast<const FloatExp *>(expr)) return make_type(VarType::DOUBLE);
     return make_type(VarType::LONG);
@@ -1946,7 +1952,7 @@ static void emit_class_method(LLVMGenCtx& ctx, const string& cname, MethodInfo* 
     ctx.current_ret_is_pointer = (m->ret_type == VarType::POINTER);
     ctx.current_ret_is_string = (m->ret_type == VarType::STRING);
     ctx.current_ret_is_array = (m->ret_type == VarType::ARRAY);
-    ctx.current_method_ret_type = canonical_type(m->ret_type);
+    ctx.current_method_ret_type = m->ret_type;
     ctx.terminated = false;
     ctx.current_function = cname + "." + m->name;
     ctx.scopes.clear();
@@ -2464,6 +2470,8 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
                     type.base_type == VarType::STRUCT) info.generic_args = {type};
                 break;
             }
+            if (info.generic_args.empty() && is_float_type(literal->getElementType().base_type))
+                info.generic_args = {TypeInfo{VarType::DOUBLE, "", false, {}}};
         }
         string val = _init->llvm_rval(ctx);
         string ptr_val = ctx.fresh("init.arr");
@@ -2878,7 +2886,8 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
     }
 
     if (is_float_type(ctx.current_method_ret_type)) {
-        val = llvm_coerce(ctx, val, etype, VarType::DOUBLE);
+        val = llvm_to_canonical(ctx, llvm_coerce(ctx, val, etype, ctx.current_method_ret_type),
+                                ctx.current_method_ret_type);
         ctx.emit_release_all_scopes();
         release_pending_ref_temps(ctx);
         ctx.out << "  ret double " << val << "\n";
@@ -2895,6 +2904,10 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
         ctx.out << "  " << conv << " = fptosi double " << val << " to i64\n";
         val = conv;
     }
+    // The result has the size of the declared type, unless it is an address.
+    VarType declared = _exp->llvm_declared_type(ctx), result = ctx.current_method_ret_type;
+    if ((result == VarType::CHAR || result == VarType::INT) && is_number(declared))
+        val = llvm_to_canonical(ctx, llvm_coerce(ctx, val, VarType::LONG, result), result);
     if (ctx.current_function == "main") {
         string trunc_reg = ctx.fresh("ret.i32");
         ctx.out << "  " << trunc_reg << " = trunc i64 " << val << " to i32\n";
@@ -3049,13 +3062,8 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     ctx.current_ret_is_pointer = (_ret_type == VarType::POINTER);
     ctx.current_ret_is_string = (_ret_type == VarType::STRING);
     ctx.current_ret_is_array = (_ret_type == VarType::ARRAY);
-    // Free functions return i64 unless declared float/double (main always returns i32).
-    if (!_receiver_struct.empty())
-        ctx.current_method_ret_type = canonical_type(_ret_type);
-    else if (_id != "main" && is_float_type(_ret_type))
-        ctx.current_method_ret_type = VarType::DOUBLE;
-    else
-        ctx.current_method_ret_type = VarType::LONG;
+    // Functions return i64 unless declared float/double (main always returns i32).
+    ctx.current_method_ret_type = _id == "main" ? VarType::LONG : _ret_type;
     ctx.terminated = false;
     ctx.current_function = _id;
     ctx.scopes.clear();
@@ -3175,6 +3183,13 @@ static bool emit_struct_store(LLVMGenCtx &ctx, const TypeInfo &element, Expressi
     return true;
 }
 
+// Convert a number to the element type of a dynamic array. Returns the type it has then.
+static VarType emit_element_number(LLVMGenCtx &ctx, VarType element, VarType type, string &val) {
+    if (!is_number(element) || !is_number(type)) return type;
+    val = llvm_to_canonical(ctx, llvm_coerce(ctx, val, type, element), element);
+    return canonical_type(element);
+}
+
 // Store `expr` (already evaluated to `val`) into an array element through
 // `call` (push or set, whose argument list is completed here). The runtime
 // retains the value when the array owns elements of its kind; a reference
@@ -3188,11 +3203,8 @@ static void emit_array_store(LLVMGenCtx &ctx, Expression *array, Expression *exp
     if (value_kind != kElemOther && value_kind != kind && !returned_class)
         emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), val);
     VarType et = expr->llvm_etype(ctx);
-    VarType element = resolve_expr_type(ctx, array).get_element_type().base_type;
-    if (value_kind == kElemOther && is_number(element) && is_number(et)) {
-        val = llvm_to_canonical(ctx, llvm_coerce(ctx, val, et, element), element);
-        et = canonical_type(element);
-    }
+    if (value_kind == kElemOther)
+        et = emit_element_number(ctx, resolve_expr_type(ctx, array).get_element_type().base_type, et, val);
     string val_i64 = val;
     if (et == VarType::DOUBLE || et == VarType::FLOAT) {
         val_i64 = ctx.fresh("elem.bitcast");
@@ -3526,7 +3538,7 @@ string EQExp::llvm_rval(LLVMGenCtx& ctx) {
     return emitCmp(ctx, _left, _right, "eq",  "oeq");
 }
 string NEExp::llvm_rval(LLVMGenCtx& ctx) {
-    return emitCmp(ctx, _left, _right, "ne",  "one");
+    return emitCmp(ctx, _left, _right, "ne",  "une");
 }
 string LTExp::llvm_rval(LLVMGenCtx& ctx) {
     return emitCmp(ctx, _left, _right, "slt", "olt");
@@ -4091,10 +4103,11 @@ string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
             continue;
         string elem_rval = _elements[i]->llvm_rval(ctx);
         int value_kind = value_ref_kind(ctx, _elements[i]);
+        VarType et = _elements[i]->llvm_etype(ctx);
+        if (value_kind == kElemOther) et = emit_element_number(ctx, _element_type.base_type, et, elem_rval);
         bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, _elements[i]);
         if (value_kind != kElemOther && value_kind != kind && !returned_class)
             emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), elem_rval);
-        VarType et = _elements[i]->llvm_etype(ctx);
         string val_i64 = elem_rval;
         if (et == VarType::DOUBLE || et == VarType::FLOAT) {
             val_i64 = ctx.fresh("elem.bitcast");
@@ -4217,7 +4230,8 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
                 throw CompileError("arr.remove() cannot compare structs");
             string val = _args[0]->llvm_rval(ctx);
             own_class_temporary(ctx, _args[0], val);
-            VarType et = _args[0]->llvm_etype(ctx);
+            VarType et = emit_element_number(ctx, resolve_expr_type(ctx, _object).get_element_type().base_type,
+                                             _args[0]->llvm_etype(ctx), val);
             string val_i64 = val;
             if (et == VarType::DOUBLE || et == VarType::FLOAT) {
                 val_i64 = ctx.fresh("remove.bitcast");

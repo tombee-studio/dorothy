@@ -187,6 +187,11 @@ through a pointer. Indexing a `string` (`s[i]`) gives the byte as 0 to 255 inste
 `%` also works with `float` and `double`. The result has the sign of the left side,
 as it does for integers: `-7.5 % 2` is `-1.5`.
 
+Expressions compute with `long` and `double`. A number is converted to the declared
+type when it is stored in a variable, field or array element, passed as an argument or
+returned: a real number loses its fraction, and an integer that is too large for the type
+wraps around. The VM and native programs give the same results.
+
 #### Raw pointers (`pointer`)
 
 `pointer` is a built-in primitive type, distinct from `long` and class references.

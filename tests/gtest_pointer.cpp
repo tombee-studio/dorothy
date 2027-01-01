@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -656,4 +657,163 @@ TEST(ConversionTest, ChainedAssignments) {
     EXPECT_EQ(pointer_native("class C { var v: double; var n: int; } func main() -> int { var c = C(); var xs: Array<double> = [0.5]; var x: double; "
         "x = c.n = 2.5; if (x != 2.0) { return 1; } x = c.v = 3; if (x != 3.0) { return 2; } x = xs[0] = 4; if (x != 4.0) { return 3; } "
         "if (xs[0] != 4.0) { return 4; } xs.push(5); if (xs[1] != 5.0) { return 5; } return 42; }"), 42);
+}
+
+// ===== Every pair of numeric types gives the same result on both backends =====
+
+namespace {
+// A number as an expression computes it: a 64-bit integer or a double.
+struct Number { bool real; long long i; double d; };
+Number whole(long long i) { return {false, i, 0}; }
+Number fraction(double d) { return {true, 0, d}; }
+double as_real(const Number &n) { return n.real ? n.d : (double)n.i; }
+bool is_true(const Number &n) { return n.real ? n.d != 0 : n.i != 0; }
+
+struct NumericType { string name; vector<Number> left, right; };
+const vector<NumericType> kNumericTypes = {
+    {"char", {whole(100), whole(-128), whole(0)}, {whole(7), whole(-3), whole(2)}},
+    {"int", {whole(100000), whole(-2147483648LL), whole(0)}, {whole(3), whole(-65536), whole(2147483647)}},
+    {"long", {whole(3000000000), whole(-9000000000001), whole(0)}, {whole(7), whole(-3000000000), whole(2)}},
+    {"float", {fraction(0.1f), fraction(-2.5), fraction(0)}, {fraction(0.75), fraction(-3.3f), fraction(16777216)}},
+    {"double", {fraction(0.1), fraction(-3000000000.5), fraction(0)}, {fraction(0.3), fraction(-7.75), fraction(1e10)}},
+};
+
+// The value of a variable of this type after the number is stored in it.
+Number stored(const Number &n, const string &type) {
+    if (type == "double") return fraction(as_real(n));
+    if (type == "float") return fraction(n.real ? (float)n.d : (float)n.i);
+    long long i = n.real ? (long long)n.d : n.i;
+    return whole(type == "char" ? (signed char)i : type == "int" ? (int)i : i);
+}
+string literal(const Number &n) {
+    if (!n.real) return std::to_string(n.i);
+    char text[400];
+    snprintf(text, sizeof(text), "%.60f", n.d); // exact, without an exponent
+    return text;
+}
+Number calculate(char op, const Number &a, const Number &b) {
+    if (a.real || b.real) {
+        double x = as_real(a), y = as_real(b);
+        return fraction(op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y : op == '/' ? x / y : std::fmod(x, y));
+    }
+    unsigned long long x = a.i, y = b.i;
+    return whole(op == '+' ? x + y : op == '-' ? x - y : op == '*' ? x * y : op == '/' ? a.i / b.i : a.i % b.i);
+}
+bool compare(const string &op, const Number &a, const Number &b) {
+    auto test = [&](auto x, auto y) {
+        return op == "==" ? x == y : op == "!=" ? x != y : op == "<" ? x < y : op == "<=" ? x <= y : op == ">" ? x > y : x >= y;
+    };
+    return a.real || b.real ? test(as_real(a), as_real(b)) : test(a.i, b.i);
+}
+
+// A program that returns the number of the first check that fails, or 0.
+struct Checks {
+    vector<string> names{"none"};
+    string code;
+    // Also halves the value, because that depends on whether it is an integer.
+    void equal(const string &expression, const Number &expected, const string &before = "") {
+        code += before;
+        for (auto &check : {std::make_pair("(" + expression + ")", expected),
+                            std::make_pair("(" + expression + ") / 2", calculate('/', expected, whole(2)))}) {
+            code += "if (" + check.first + " != " + literal(check.second) + ") { return " + std::to_string(names.size()) + "; }\n";
+            names.push_back(before + check.first + " is not " + literal(check.second));
+        }
+    }
+};
+
+// Checks a for the types T and U, with `a` of type T and `b` of type U. `fill`
+// adds the checks for one pair of values.
+template <typename Fill>
+void each_pair(const string &definitions, bool vm, Fill fill) {
+    for (auto &t : kNumericTypes) for (auto &u : kNumericTypes) {
+        SCOPED_TRACE(t.name + " and " + u.name);
+        Checks checks;
+        string source = definitions, calls;
+        for (size_t i = 0; i < t.left.size(); i++) {
+            string name = "check" + std::to_string(i);
+            checks.code += "func " + name + "() -> int { var a: @T = " + literal(t.left[i]) + "; var b: @U = " + literal(u.right[i]) + ";\n";
+            fill(checks, t.left[i], u.right[i], stored(t.left[i], u.name), t.name, u.name);
+            checks.code += "return 0; }\n";
+            calls += "r = " + name + "(); if (r) { return r; } ";
+        }
+        ASSERT_LT(checks.names.size(), 256u); // the exit code has 8 bits
+        source += checks.code + "func main() -> int { var r: int; " + calls + "return 0; }";
+        for (auto &type : {std::make_pair(string("@T"), t.name), std::make_pair(string("@U"), u.name)})
+            for (size_t at; (at = source.find(type.first)) != string::npos;) source.replace(at, 2, type.second);
+        if (vm) EXPECT_EQ(checks.names.at(pointer_vm(source)), "none") << "on the VM";
+        EXPECT_EQ(checks.names.at(pointer_native(source)), "none") << "native";
+    }
+}
+} // namespace
+
+TEST(NumericTypesTest, Operators) {
+    each_pair("", true, [](Checks &c, const Number &a, const Number &b, const Number &, const string &, const string &) {
+        for (char op : string("+-*/%")) c.equal(string("a ") + op + " b", calculate(op, a, b));
+        for (const string op : {"==", "!=", "<", "<=", ">", ">="}) c.equal("a " + op + " b", whole(compare(op, a, b)));
+        c.equal("a && b", whole(is_true(a) && is_true(b)));
+        c.equal("a || b", whole(is_true(a) || is_true(b)));
+        c.equal("!a", whole(!is_true(a)));
+        c.equal("-a", calculate('-', whole(0), a));
+        c.equal("n", whole(is_true(a) ? 111 : 1000),
+                "var n: int = 0; if (a) { n = 1; } else { n = 1000; } var w: @T = a; while (w) { w = 0; n = n + 10; } "
+                "for (w = a; w; w = 0) { n = n + 100; }\n");
+    });
+}
+TEST(NumericTypesTest, Conversions) {
+    each_pair("struct S { var t: @T; var u: @U; } impl S { func in(x: @U) -> long { this.u = x; return 0; } func out() -> @U { return this.t; } }\n"
+              "struct K { var u: @U; constructor(u: @U) { this.u = u; } }\n"
+              "func argument(x: @U) -> @U { return x; } func result(x: @T) -> @U { return x; }\n", true,
+              [](Checks &c, const Number &a, const Number &b, const Number &to, const string &t, const string &u) {
+        c.equal("x", to, "var x: @U = a;\n");
+        c.equal("x", to, "x = 0; x = a;\n");
+        c.equal("x = a", to);
+        c.equal("back", stored(to, t), "var back: @T; back = x = a;\n");
+        c.equal("x", stored(calculate('*', a, b), u), u == "char" || u == "int" || u == "long" ? "x = a * b;\n" : "x = a; x = x * 0 + a * b;\n");
+        c.equal("same", a, "var same = a;\n");
+        c.equal("argument(a)", to);
+        c.equal("result(a)", to);
+        c.equal("s.u", to, "var s = S(); s.t = a; s.u = a;\n");
+        c.equal("s.out()", to, "s.in(b);\n");
+        c.equal("s.u", to, "s.in(a);\n");
+        c.equal("k.u", to, "var k = K(a);\n");
+        c.equal("xs[0]", to, "var xs: @U[2] = {a, b};\n");
+        c.equal("xs[1]", to, "xs[1] = a;\n");
+        c.equal("x", to, "x = 0; var p: pointer<@U> = &x; *p = a;\n");
+    });
+}
+// Classes and dynamic arrays need the LLVM backend.
+TEST(NumericTypesTest, NativeConversions) {
+    each_pair("class C { var t: @T; var u: @U; constructor(u: @U) { this.u = u; } } impl C { func in(x: @U) -> long { this.u = x; return 0; } "
+              "func out() -> @U { return this.t; } }\n"
+              "func first(xs: Array<@U>) -> @U { return xs[0]; } func make(x: @T) -> Array<@U> { return [x]; }\n", false,
+              [](Checks &c, const Number &a, const Number &b, const Number &to, const string &, const string &) {
+        c.equal("o.u", to, "var o = C(a);\n");
+        c.equal("o.out()", to, "o.t = a; o.in(b);\n");
+        c.equal("o.u", to, "o.in(a);\n");
+        c.equal("o.u", to, "o.u = b; o.u = a;\n");
+        c.equal("xs[0]", to, "var xs: Array<@U> = [a, b];\n");
+        c.equal("xs[1]", to, "xs[1] = a;\n");
+        c.equal("xs[2]", to, "xs.push(a);\n");
+        c.equal("xs[0] = a", to);
+        c.equal("first([a])", to);
+        c.equal("ys[0]", to, "var ys = make(a);\n");
+        c.equal("zs[1]", a.real || b.real ? fraction(as_real(a)) : a, "var zs = [b, a];\n");
+    });
+}
+TEST(NumericTypesTest, LiteralsAndSpecialValues) {
+    pointer_both("func main() -> int { var x: long = 9223372036854775807; if (x / 4294967296 != 2147483647) { return 1; } x = x + 1; if (x > 0) { return 2; } "
+        "var n: int = -2147483648; if (n != -2147483647 - 1) { return 3; } n = n - 1; if (n != 2147483647) { return 4; } return 42; }", 42);
+    pointer_both("func main() -> int { var zero: double = 0.0; var nan: double = zero / zero; if (nan == nan) { return 1; } if (nan < 0 || nan >= 0) { return 2; } "
+        "if (nan != nan && 1.0 / zero > 1000000000000.0) { return 42; } return 3; }", 42);
+    for (const string type : {"", "-> char ", "-> int ", "-> long ", "-> float ", "-> double "}) // the exit code
+        pointer_both("func main() " + type + "{ var x: double = 42.75; return x; }", 42);
+    EXPECT_THROW(pointer_parse("func main() -> int { return 9223372036854775808; }"), LexerError);
+    EXPECT_THROW(pointer_parse("func main() -> int { var xs: int[4294967298]; return 0; }"), CompileError);
+}
+TEST(NumericTypesTest, AnArrayWithoutATypeIsRealWhenAnElementIs) {
+    EXPECT_EQ(pointer_native("func half() -> double { return 0.5; } func main() -> int { var x: float = 1.5; var a = [x, 2]; if (a[0] + a[1] != 3.5) { return 1; } "
+        "var b = [1, 2.5]; if (b[0] / 2 != 0.5 || b[1] != 2.5) { return 2; } var c = [[half(), 2]]; if (c[0][0] + c[0][1] != 2.5) { return 3; } "
+        "var d = [7, 2]; if (d[0] / d[1] != 3) { return 4; } var e: Array<double> = [1, 2]; e.remove(1); if (e.size() != 1 || e[0] != 2.0) { return 5; } "
+        "return 42; }"), 42);
+    EXPECT_THROW(pointer_parse("class Node { var x: int; } func main() -> int { var a = [1]; var b: Array<Node> = a; return 0; }"), CompileError);
 }

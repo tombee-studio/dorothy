@@ -1238,7 +1238,8 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
             ti.type_name = "Array";
             auto first = ale->getElements().empty() ? nullptr : dynamic_cast<StructInit*>(ale->getElements()[0]);
             string element = first ? first->getStructName() : "long";
-            ti.generic_args.push_back({first ? VarType::STRUCT : VarType::LONG, first ? element : "", false, {}});
+            // The element type of other literals depends on all of their elements.
+            if (first) ti.generic_args.push_back({VarType::STRUCT, element, false, {}});
             return new DeclVarSt(new InitializedDeclVar(
                 id_token.id, VarType::ARRAY, is_const, init, "Array<" + element + ">", false, ti));
         }
