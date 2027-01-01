@@ -1,8 +1,16 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/diagnostic.hpp"
 
+#include <filesystem>
 #include <regex>
 #include <sstream>
+
+string display_path(const string &path) {
+    namespace fs = std::filesystem;
+    std::error_code ignored;
+    string relative = fs::path(path).lexically_relative(fs::current_path(ignored)).generic_string();
+    return relative.empty() || relative.compare(0, 2, "..") == 0 ? path : relative;
+}
 
 string Diagnostic::text() const {
     string name = severity == "unimplemented" ? severity : severity + (code.empty() ? "" : "[" + code + "]");

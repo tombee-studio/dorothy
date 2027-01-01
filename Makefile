@@ -30,6 +30,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/settings.cpp -o obj/settings.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/contract.cpp -o obj/contract.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/verify.cpp -o obj/verify.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/check.cpp -o obj/check.o
@@ -43,7 +44,7 @@ test: | obj dist
 			tests/gtest_struct.cpp \
 			tests/gtest_recursive_methods.cpp \
 			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
-			tests/gtest_contract.cpp tests/gtest_graph.cpp \
+			tests/gtest_contract.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \
@@ -73,6 +74,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o
+		g++ -c --std=c++17 src/settings.cpp -o obj/settings.o
 		g++ -c --std=c++17 src/contract.cpp -o obj/contract.o
 		g++ -c --std=c++17 src/verify.cpp -o obj/verify.o
 		g++ -c --std=c++17 src/check.cpp -o obj/check.o

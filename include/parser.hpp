@@ -7,6 +7,7 @@
 
 #include "./ast.hpp"
 #include "./contract.hpp"
+#include "./settings.hpp"
 #include "./spec.hpp"
 #include "./token.hpp"
 
@@ -51,6 +52,7 @@ class Parser {
   vector<vector<Token>> _spec_tokens; // `spec` and `stereotype` declarations
   vector<SpecDef> _specs;
   vector<Diagnostic> _warnings;
+  SettingsFinder _settings;
 
   // What the names in a clause mean.
   struct ClauseScope {

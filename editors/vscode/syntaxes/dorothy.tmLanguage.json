@@ -192,10 +192,12 @@
           }
         },
         {
-          "match": "\\b(stereotype)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:\\{|//|$))",
+          "match": "\\b(stereotype)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(for)\\s+(class|struct)\\b)?(?=\\s*(?:\\{|//|$))",
           "captures": {
             "1": { "name": "keyword.other.spec.dorothy" },
-            "2": { "name": "entity.name.type.stereotype.dorothy" }
+            "2": { "name": "entity.name.type.stereotype.dorothy" },
+            "3": { "name": "keyword.other.spec.dorothy" },
+            "4": { "name": "storage.type.class.dorothy" }
           }
         }
       ]
@@ -230,6 +232,17 @@
             "1": { "name": "keyword.other.spec.dorothy" },
             "2": { "name": "keyword.other.spec.dorothy" },
             "3": { "name": "constant.language.none.dorothy" }
+          }
+        },
+        {
+          "name": "keyword.other.spec.dorothy",
+          "match": "\\bused\\s+only\\s+by\\b"
+        },
+        {
+          "match": "\\b(var)\\s+(none)\\b(?=\\s*;)",
+          "captures": {
+            "1": { "name": "storage.type.variable.dorothy" },
+            "2": { "name": "constant.language.none.dorothy" }
           }
         },
         {

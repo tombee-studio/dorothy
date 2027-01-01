@@ -30,6 +30,19 @@ class C { constructor() {} }
 )";
 } // namespace
 
+TEST(GraphTest, UsedOnlyByLimitsTheUsers) {
+    auto graph = draw(kTypes + R"(
+stereotype Store { used only by Service; }
+stereotype Service { }
+spec class A as Store { uses only none; var n: int; }
+spec class B as Service { uses only A; }
+spec class C { uses only A; writes A.n; }
+)");
+    EXPECT_EQ(graph.code, 0) << graph.err;
+    EXPECT_TRUE(contains(graph.out, "n_B --> n_A")) << graph.out;
+    EXPECT_FALSE(contains(graph.out, "n_C --") || contains(graph.out, "n_C -.")) << graph.out;
+}
+
 TEST(GraphTest, DrawsUsesAndWrites) {
     auto graph = draw(kTypes + R"(
 spec class A { uses only none; }

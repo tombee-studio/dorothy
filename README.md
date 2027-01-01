@@ -559,6 +559,7 @@ spec class Account as DomainLogic {
 - `uses only` limits the types and functions that are used directly.
 - `writes` lists the fields that may be changed. Once a type has a `spec`, other code needs a declaration to write to its fields.
 - To give several names to one of these, write them in a block, one on each line: `exposes only {` … `}`. Commas are not allowed.
+- A `stereotype` names a role. Besides the three rules above, it can say that it is only `for class` or `for struct`, which properties and methods each type must have (`var id: int;`, `func count() -> int;`), that the types have no visible properties (`var none;`), and who may use them (`used only by ApplicationService;`).
 - `spec trait T`, `spec impl T for C` and `spec func f(...)` describe traits, implementations and functions.
 
 Contracts are proved at compile time:
@@ -581,6 +582,12 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
 Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
+
+To require a stereotype too, put this in `.dorothy/settings.json` at the root of the project. Each source file follows the nearest settings in the directories above it, so imported libraries outside the project are not affected. See [the settings](docs/spec/settings.md) (in Japanese).
+
+```json
+{ "architecture": { "requireStereotype": { "class": true, "struct": false } } }
+```
 
 An `example "name" { ... expect condition; }` block is a test. `dorothy check <file> [--json]` reports every problem and runs each example in its own process.
 
