@@ -244,7 +244,7 @@ TEST(PointerDerefTest, UntypedPointersUseALong) {
 TEST(PointerDerefTest, ReadsAndWritesForeignMemory) {
     EXPECT_EQ(pointer_native("import \"stdlib.h\"; func main() -> int { var p: pointer<int> = calloc(2, 4); "
         "if (p == null) { return 1; } p[1] = 7; *p = -1; if (p[0] != -1) { return 2; } if (p[1] != 7) { return 3; } "
-        "if (*(p + 4) != 7) { return 4; } free(p); return 42; }"), 42);
+        "if (*(p + 1) != 7) { return 4; } free(p); return 42; }"), 42);
 }
 TEST(PointerDerefTest, PointersToClassesKeepReferenceCounts) {
     EXPECT_EQ(pointer_native("import \"stdio.h\"; class Node { var x: int; constructor(x: int) { this.x = x; } } "
@@ -816,4 +816,48 @@ TEST(NumericTypesTest, AnArrayWithoutATypeIsRealWhenAnElementIs) {
         "var d = [7, 2]; if (d[0] / d[1] != 3) { return 4; } var e: Array<double> = [1, 2]; e.remove(1); if (e.size() != 1 || e[0] != 2.0) { return 5; } "
         "return 42; }"), 42);
     EXPECT_THROW(pointer_parse("class Node { var x: int; } func main() -> int { var a = [1]; var b: Array<Node> = a; return 0; }"), CompileError);
+}
+
+// #258: `+` and `-` count the elements an address points to, as in C.
+TEST(PointerArithmeticTest, CountsElementsOfEveryType) {
+    pointer_each_type("func second(p: pointer<@T>) -> @T { if (p == null) { return @1; } return *(p + 1); } "
+        "func main() -> int { var xs: @T[4] = {@4, @5, @6, @7}; var n: int = 2; if (*(xs + 1) != @5) { return 1; } "
+        "if (*(n + xs) != @6) { return 2; } var p: pointer<@T> = &xs[0]; var q: pointer<@T> = p + 1; if (*q != @5) { return 3; } "
+        "q = q + n; if (*q != @7) { return 4; } if (*(q - 1) != @6) { return 5; } if (q - p != 3) { return 6; } "
+        "if (p - q != -3) { return 7; } *(p + 2) = @9; if (xs[2] != @9 || xs[1] != @5 || xs[3] != @7) { return 8; } "
+        "if ((xs + 1)[1] != @9) { return 9; } if (second(xs + 2) != @7) { return 10; } var r = xs + 1; if (*r != @5) { return 11; } "
+        "if (q - xs != 3 || xs - q != -3) { return 12; } if (!(p < q) || p + 3 != q) { return 13; } return 42; }");
+}
+TEST(PointerArithmeticTest, AFixedArrayIsTheAddressOfItsFirstElement) {
+    pointer_each_type("func second(p: pointer<@T>) -> @T { if (p == null) { return @1; } return p[1]; } "
+        "func main() -> int { var xs: @T[3] = {@4, @5, @6}; var p = xs; if (*(p + 1) != @5) { return 1; } "
+        "var q: pointer<@T> = xs; q = xs + 1; if (q[1] != @6) { return 2; } if (second(xs) != @5) { return 3; } "
+        "var sum: @T = @0; var i: int = 0; while (i < 3) { sum = sum + *p; p = p + 1; i = i + 1; } "
+        "if (sum != @5 * @3) { return 4; } return 42; }");
+}
+TEST(PointerArithmeticTest, PointersToPointers) {
+    pointer_both("func main() -> int { var xs: int[3] = {4, 5, 6}; var p = xs + 1; var pp = &p; if (*(*pp + 1) != 6) { return 1; } "
+        "*pp = *pp - 1; if (*p != 4) { return 2; } return 42; }", 42);
+}
+TEST(PointerArithmeticTest, APlainPointerCountsBytes) {
+    EXPECT_EQ(pointer_native("func main() -> int { var xs: int[3] = {4, 5, 6}; var p: pointer = xs; var q: pointer = p + 8; "
+        "var r: pointer<int> = q; if (r == null) { return 1; } if (*r != 6) { return 2; } if (q - p != 8) { return 3; } return 42; }"), 42);
+    // The VM has no bytes, so it must not give another result.
+    for (const string use : {"p = p + 1;", "p = 1 + p;", "p = p - 1;", "return p - p;"}) {
+        try {
+            pointer_vm("func main() -> int {\nvar n: int = 1; var p: pointer = &n;\n" + use + " return 0; }");
+            ADD_FAILURE() << use;
+        } catch (const CompileError &e) {
+            EXPECT_EQ(string(e.what()).compare(0, 2, "3:"), 0) << e.what();
+            EXPECT_NE(string(e.what()).find("pointer<T>"), string::npos) << e.what();
+        }
+    }
+}
+TEST(PointerArithmeticTest, OtherOperationsAreErrors) {
+    for (const string use : {"p + p", "xs + xs", "1 - p", "-p", "p * 2", "xs / 2", "p % 2", "p + 1.5", "xs + 1.5", "p - d", "1.0 + p", "ds - p", "plain - p"}) {
+        string message = pointer_error("func main() -> int {\nvar xs: int[2] = {1, 2}; var ds: double[2] = {1.0, 2.0}; var d: double = 1.0; "
+            "var p: pointer<int> = xs; var plain: pointer = xs;\nvar x = " + use + "; return 0; }");
+        EXPECT_EQ(message.compare(0, 2, "3:"), 0) << use << "\n" << message;
+        EXPECT_NE(message.find("error[pointer.arithmetic]"), string::npos) << use << "\n" << message;
+    }
 }

@@ -233,6 +233,23 @@ opaque handle: writing through a plain `pointer` to a smaller variable changes t
 memory next to it. Dorothy does not check that an address fits the `T` of the pointer
 it is stored in.
 
+Adding an integer to a `pointer<T>`, or subtracting one, moves it by that many elements, as
+in C, so `*(ptr + i)` is `ptr[i]`. The difference of two pointers to the same type is the
+number of elements between them. The value of a fixed-size array is the address of its first
+element, a `pointer<T>`:
+
+```dorothy
+var xs: int[3] = {4, 5, 6};
+var first: pointer<int> = xs;  // the same as &xs[0]
+var last = xs + 2;             // pointer<int>, to the 6
+var count = last - first;      // 2
+```
+
+A plain `pointer` is counted in bytes instead, which suits opaque memory from C, such as the
+fields of a C struct. The memory of the VM has no bytes, so the VM reports arithmetic on a plain
+`pointer` as a compile error rather than giving another result. Other arithmetic, such as
+`p * 2`, `p + 1.5` or the sum of two pointers, is a compile error (`pointer.arithmetic`).
+
 The value of a dynamic array, a `string` or an object is not an address for the program:
 `*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
 an array or an object (`operand.type`) and storing an array in a number (`array.type`).
@@ -591,7 +608,8 @@ counts the 0 at its end. The length is at least 1. An index is an integer
 
 An index that is out of range, also in `&xs[i]`, ends the program with an
 `IndexOutOfBoundsException` and exit code 1, on the VM and in a native build, also with
-optimization. A pointer to an element does not know the length, so `p[i]` is not checked.
+optimization. A pointer to an element does not know the length, so `p[i]` and `*(xs + i)` are
+not checked.
 
 ---
 

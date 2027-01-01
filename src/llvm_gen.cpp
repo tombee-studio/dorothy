@@ -2608,6 +2608,11 @@ void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
 
 // ===== DeclArrayVar =====
 
+// The size of a value in an array or behind a pointer.
+static int byte_size(VarType type) {
+    return type == VarType::CHAR ? 1 : type == VarType::INT || type == VarType::FLOAT ? 4 : 8;
+}
+
 // Like other variables, the elements without an initial value are 0 or null.
 void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
     allocate(ctx);
@@ -2615,9 +2620,8 @@ void DeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
 }
 
 void DeclArrayVar::clear(LLVMGenCtx& ctx) const {
-    int size = _type == VarType::CHAR ? 1 : _type == VarType::INT || _type == VarType::FLOAT ? 4 : 8;
     ctx.out << "  call void @llvm.memset.p0.i64(ptr " << ctx.array_data_ptrs.at(_id) << ", i8 0, i64 "
-            << (long long)_num * size << ", i1 false)\n";
+            << (long long)_num * byte_size(_type) << ", i1 false)\n";
 }
 
 void DeclArrayVar::allocate(LLVMGenCtx& ctx) {
@@ -3435,7 +3439,29 @@ static string emitBinOp(LLVMGenCtx& ctx, Expression* left, Expression* right,
     return reg;
 }
 
+// Addresses are counted in elements, as in C, and here they are numbers of bytes.
+static string emit_pointer_arithmetic(LLVMGenCtx& ctx, const PointerArithmetic& pointers, Expression* left,
+                                      Expression* right, const string& op) {
+    int size = pointers.bytes ? 1 : byte_size(pointers.element.base_type);
+    auto scaled = [&](const string& count) {
+        if (size == 1) return count;
+        string bytes = ctx.fresh("offset");
+        ctx.out << "  " << bytes << " = mul i64 " << count << ", " << size << "\n";
+        return bytes;
+    };
+    string l = left->llvm_rval(ctx), r = right->llvm_rval(ctx);
+    if (pointers.kind == PointerArithmetic::LEFT) r = scaled(r);
+    if (pointers.kind == PointerArithmetic::RIGHT) l = scaled(l);
+    string result = ctx.fresh();
+    ctx.out << "  " << result << " = " << op << " i64 " << l << ", " << r << "\n";
+    if (pointers.kind != PointerArithmetic::DIFFERENCE || size == 1) return result;
+    string count = ctx.fresh("distance");
+    ctx.out << "  " << count << " = sdiv i64 " << result << ", " << size << "\n";
+    return count;
+}
+
 string AddExp::llvm_rval(LLVMGenCtx& ctx) {
+    if (pointers.kind != PointerArithmetic::NONE) return emit_pointer_arithmetic(ctx, pointers, _left, _right, "add");
     VarType lt = _left->llvm_etype(ctx);
     VarType rt = _right->llvm_etype(ctx);
     if (lt == VarType::STRING || rt == VarType::STRING) {
@@ -3457,6 +3483,7 @@ string AddExp::llvm_rval(LLVMGenCtx& ctx) {
 }
 
 string SubExp::llvm_rval(LLVMGenCtx& ctx) {
+    if (pointers.kind != PointerArithmetic::NONE) return emit_pointer_arithmetic(ctx, pointers, _left, _right, "sub");
     return emitBinOp(ctx, _left, _right, "sub", "fsub");
 }
 
