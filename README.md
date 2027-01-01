@@ -700,8 +700,8 @@ impl Component for Gravity {
 
 `getComponent` returns `any Component?`; `as` turns it into the class, or `null`
 if it is another one. Modules that a game can extend take an object implementing
-a trait: `GlindaAudio.setAmbient()`, `MunchkinScriptChecker.setHooks()`,
-`MunchkinScreen.setHooks()` and `MunchkinScreens.setMaker()`.
+a trait: `GlindaApp.setCloseHandler()`, `GlindaAudio.setAmbient()`,
+`MunchkinScriptChecker.setHooks()`, `MunchkinScreen.setHooks()` and `MunchkinScreens.setMaker()`.
 
 Every class and function has a `spec` in the `.spec.dorothy` file next to its
 module. Change settings with the methods it exposes, such as `setStepDt()`; code
@@ -714,6 +714,36 @@ explicitly destroys SDL resources and resets the handles during cleanup.
 Keyboard examples obtain `SDL_GetKeyboardState(pointer.null)` as a `pointer`
 and use `glinda_key_down(state, scancode)` to read individual bytes. Raw pointer
 indexing reads `long`-sized values and should not be used for SDL's byte array.
+
+### Ending an App
+
+`GlindaApp.run` returns when the user presses Esc or closes the window, or when the
+app calls `stop()`. Both of the user's ways out can be changed:
+
+- `app.setQuitOnEscape(0)` leaves Esc to the app, for example to close a menu.
+  Read it like any other key, with `glinda_key_down(state, 41)`.
+- `app.setCloseHandler(handler)` asks `handler` each time the user tries to close
+  the window. `allowsClose` returns 1 to end `run`, or 0 to keep it going. It is
+  not asked about Esc or `stop()`.
+
+```dorothy
+class ConfirmClose {
+    var asked: int;
+    constructor() { this.asked = 0; }
+}
+
+// The first try only shows a question; the second one closes the window.
+impl GlindaCloseHandler for ConfirmClose {
+    func allowsClose(app: GlindaApp) -> int {
+        if (this.asked == 1) { return 1; }
+        this.asked = 1;
+        return 0;
+    }
+}
+
+app.setQuitOnEscape(0);
+app.setCloseHandler(ConfirmClose());
+```
 
 ### Modules
 
