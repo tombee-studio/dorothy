@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "dorothy_runner.hpp"
+#include "../include/check.hpp"
 #include "../include/cpu.hpp"
 #include <filesystem>
 
@@ -290,6 +291,240 @@ TEST(SpecTest, Stereotypes) {
     expect_ok(kData + "stereotype S { writes Account.balance; } spec class Other as S { writes Account.balance; }", poke);
     expect_error(kData + "stereotype S { uses only none; } spec class Other as S { uses only Account; writes Account.balance; }", poke,
                  "Other.f uses 'Account'");
+}
+
+TEST(SpecTest, StereotypeKind) {
+    expect_ok(kData + "stereotype S for struct { } spec struct Point as S { }", "");
+    expect_ok(kData + "stereotype C for class { uses only none; } spec class Other as C { }", "");
+    expect_error("class Other { }\nstereotype S for struct { }\nspec class Other as S { }", "",
+                 "s.spec.dorothy:3:21: error[stereotype.kind]: class Other cannot have stereotype S, which is for a struct at ");
+    expect_error(kData + "stereotype C for class { } spec struct Point as C { }", "", "error[stereotype.kind]: struct Point");
+    expect_error("stereotype S for struct { } spec class Later as S { }", "", "error[stereotype.kind]"); // before it is implemented
+    expect_error("stereotype S for trait { }", "", "expected 'class' or 'struct' after 'for'");
+}
+
+TEST(SpecTest, StereotypeProperties) {
+    const string role = kData + "stereotype S { var x: int; } ";
+    // The property is a part of the spec of each type, so other code can refer to it.
+    expect_ok(role + "spec class Other as S { } spec struct Point as S { }",
+              "func f(o: Other, p: Point) -> int { return o.x + p.x; }");
+    expect_ok(role + "spec class Other as S { var x: int; }", "");
+    expect_error(role + "spec class Account as S { }", "", "unimplemented: Account: var x: int (stereotype S)");
+    expect_error(kData + "stereotype S { var x: long; } spec class Other as S { }", "",
+                 "error[spec.signature]: 'var x: long' of stereotype S at ");
+    expect_error(kData + "stereotype S { weak var x: Account?; } spec class Other as S { }", "", "error[spec.signature]");
+    expect_error(role + "spec class Other as S { } spec class Account { }", "func f(a: Account) -> int { return a.balance; }",
+                 "error[property.access]");
+    expect_error("stereotype S { var x: int; var x: int; }", "", "error[spec.duplicate]");
+    expect_error("stereotype S for struct { weak var x: int; }", "", "'weak' cannot be used in a struct");
+}
+
+TEST(SpecTest, StereotypeWithoutProperties) {
+    const string role = "class Other { var x: int; constructor() { this.x = 0; } }\nstereotype S { var none; }\n";
+    expect_ok(role + "spec class Other as S { }", "");
+    expect_error(role + "spec class Other as S {\nvar x: int; }", "",
+                 "s.spec.dorothy:4:1: error[stereotype.property]: Other cannot have the property 'x'");
+    expect_error("stereotype S { var none; var x: int; }", "", "'var none' cannot be used together with a property");
+    expect_error("stereotype S { var none; var none; }", "", "can only be written once");
+    // `none` is still a name.
+    expect_ok("class N { var none: int; constructor() { this.none = 0; } } stereotype S { var none: int; } spec class N as S { }", "");
+    expect_error(kData + "spec class Other { var none; }", "", "expected ':'");
+}
+
+TEST(SpecTest, StereotypeMethods) {
+    const string role = kData + "stereotype S { func area() -> int; } spec class Other as S { }";
+    expect_ok(role, "impl Other { func area() -> int { return 1; } func more() { } }");
+    expect_ok(role, "impl Shape for Other { func area() -> int { return 1; } }"); // the method of a trait counts
+    expect_error(role, "", "unimplemented: Other: func area() -> int (stereotype S)");
+    expect_error(role, "impl Other { func area(n: int) -> int { return n; } }",
+                 "error[spec.signature]: 'func area() -> int' of stereotype S at ");
+    expect_error("stereotype S { func f() { } }", "", "expected ';'; a stereotype only gives the signature");
+    expect_error("stereotype S { func f(); func f(); }", "", "error[spec.duplicate]");
+    expect_error("stereotype S { requires 1; }", "", "'requires' cannot be used here");
+    expect_error("stereotype S { invariant 1; }", "", "'invariant' cannot be used here");
+}
+
+TEST(SpecTest, UsedOnlyBy) {
+    const string role = kData + "stereotype Store { used only by {\nService\nmain\n} }\n"
+                        "stereotype Service { }\nspec class Account as Store { var balance: int; }\n";
+    const string with_boot = kData + "stereotype Store { used only by {\nboot\nmain\n} } spec class Account as Store { var balance: int; }";
+    const string service = "impl Other { func f() -> int { let a = Account(1); return a.balance; } }";
+    expect_ok(role + "spec class Other as Service { }", service);
+    expect_error(role + "spec class Other { }", service,
+                 "error[used.violation]: Other.f uses 'Account', but is not in 'used only by' of stereotype Store at ");
+    // Another type of the same stereotype is not an exception, but the type itself is.
+    expect_error(role + "spec class Other as Store { }", service, "error[used.violation]");
+    expect_ok(role, "impl Account { func copy() -> Account { return Account(this.balance); } }");
+    expect_ok(with_boot, "func boot() -> Account { return Account(1); } func main() -> int { return boot().balance; }");
+    expect_error(role, "func other(a: Account) { }", "other uses 'Account'");
+    expect_error(with_boot, "func boot() -> Account { return Account(1); } func other() -> int { return boot().balance; }",
+                 "other uses 'Account'"); // the type is inferred
+    expect_error(role, "class Holder { var a: Account; constructor(a: Account) { this.a = a; } }", "Holder.constructor uses 'Account'");
+    // Neither an example nor a use through a trait counts.
+    expect_ok(role, "example \"e\" { expect Account(1).balance == 1; }");
+    expect_ok(role, "impl Shape for Account { func area() -> int { return 1; } } func f(s: any Shape) -> int { return s.area(); }");
+    // Both sides must allow it.
+    expect_error(role + "spec class Other as Service { uses only none; }", service, "error[uses.violation]");
+
+    for (string name : {"Missing", "Shape", "puts"})
+        expect_error(kData + "stereotype S { used only by " + name + "; }", "import \"stdio.h\"; func g() { puts(\"\"); }",
+                     "error[constraint.unknown]: '" + name + "' is not a class, struct, function or stereotype");
+    expect_error("stereotype S { used only by none; }", "", "'none' cannot be used here");
+    expect_error("stereotype S { used only by { } }", "", "expected a name");
+    expect_error("stereotype S { used only A; }", "", "expected 'by' after 'used only'");
+    expect_error("stereotype S { used by A; }", "", "expected 'only' after 'used'");
+    expect_error("stereotype S { used only by A; used only by B; }", "", "can only be written once");
+    expect_error(kData + "spec class Other { used only by Account; }", "", "'used' cannot be used here");
+}
+
+namespace {
+// A program with settings. `.git` keeps the search for them inside the folder.
+struct Project {
+    std::filesystem::path root = std::filesystem::weakly_canonical(std::filesystem::temp_directory_path()) / scratch().filename();
+    Project() {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "app" / ".git");
+    }
+    ~Project() { std::filesystem::remove_all(root); }
+    void write(const string &path, const string &text) const {
+        std::filesystem::create_directories((root / path).parent_path());
+        std::ofstream(root / path) << text;
+    }
+    void settings(const string &text) const { write("app/.dorothy/settings.json", text); }
+    void require(const string &kinds) const { settings("{\"architecture\": {\"requireStereotype\": {" + kinds + "}}}"); }
+
+    // What a build reports. `dorothy check`, with and without --json, must report the same.
+    string error() const {
+        string file = (root / "app/main.dorothy").string(), message;
+        Parser parser;
+        vector<Diagnostic> found;
+        try {
+            parser.parse_file(file);
+        } catch (const SpecError &e) {
+            message = e.what();
+            found = e.diagnostics;
+        } catch (const std::exception &e) {
+            message = e.what();
+            found = Diagnostic::parse(message);
+        }
+        string text, json;
+        for (auto &d : found) {
+            text += d.text() + "\n";
+            json += d.json() + "\n";
+        }
+        for (bool as_json : {false, true}) {
+            CheckOptions options;
+            options.json = as_json;
+            std::ostringstream out, err;
+            EXPECT_EQ(run_check(file, options, out, err), found.empty() ? 0 : 1);
+            EXPECT_EQ(out.str(), as_json ? json : text);
+        }
+        return message;
+    }
+};
+bool contains(const string &text, const string &part) { return text.find(part) != string::npos; }
+} // namespace
+
+TEST(SpecTest, RequiredStereotypes) {
+    Project project;
+    project.write("app/main.dorothy", "import \"s.spec.dorothy\";\nclass Enemy { } struct Position { } class Player { } func main() { return 0; }\n");
+    project.write("app/s.spec.dorothy",
+                  "stereotype State { writes none; }\nspec class Player as State { }\nspec class Enemy { }\nspec struct Position { }\n");
+    const string enemy = "s.spec.dorothy:3:1: error[stereotype.required]: class Enemy requires a stereotype\n  required by ";
+    const string position = "s.spec.dorothy:4:1: error[stereotype.required]: struct Position requires a stereotype\n  required by ";
+    EXPECT_EQ(project.error(), ""); // no settings
+
+    for (string text : {"{}", "{\"lint\": [1]}", "{\"architecture\": {}}", "{\"architecture\": {\"requireStereotype\": {}}}"}) {
+        project.settings(text);
+        EXPECT_EQ(project.error(), "") << text;
+    }
+    project.require("\"class\": false, \"struct\": false");
+    EXPECT_EQ(project.error(), "");
+    project.require("\"class\": true");
+    string error = project.error();
+    EXPECT_TRUE(contains(error, enemy)) << error;
+    EXPECT_TRUE(contains(error, "settings.json (architecture.requireStereotype.class)")) << error;
+    EXPECT_FALSE(contains(error, "Position") || contains(error, "Player")) << error;
+    project.require("\"class\": false, \"struct\": true");
+    error = project.error();
+    EXPECT_TRUE(contains(error, position)) << error;
+    EXPECT_FALSE(contains(error, "Enemy")) << error;
+    project.require("\"class\": true, \"struct\": true");
+    error = project.error();
+    EXPECT_TRUE(contains(error, enemy) && contains(error, position)) << error;
+
+    // The other rules stay: an unknown stereotype and a missing spec.
+    project.write("app/s.spec.dorothy", "stereotype State { writes none; }\nspec class Player as Stat { }\nspec struct Position as State { }\n");
+    error = project.error();
+    EXPECT_TRUE(contains(error, "error[stereotype.unknown]: 'Stat'")) << error;
+    EXPECT_TRUE(contains(error, "error[spec.required]: class Enemy")) << error;
+    EXPECT_FALSE(contains(error, "stereotype.required")) << error;
+    project.write("app/s.spec.dorothy", "stereotype State { }\nspec class Player as State { }\nspec class Enemy as State { }\n"
+                                        "spec struct Position as State { }\n");
+    EXPECT_EQ(project.error(), "");
+}
+
+TEST(SpecTest, RequiredStereotypeIsReportedAsJson) {
+    Project project;
+    project.write("app/main.dorothy", "import \"s.spec.dorothy\";\nclass Enemy { }\n");
+    project.write("app/s.spec.dorothy", "spec class Enemy { }");
+    project.require("\"class\": true");
+    std::ostringstream out, err;
+    CheckOptions options;
+    options.json = true;
+    EXPECT_EQ(run_check((project.root / "app/main.dorothy").string(), options, out, err), 1);
+    for (string part : {"{\"code\":\"stereotype.required\",\"severity\":\"error\",\"target\":\"Enemy\"", "s.spec.dorothy:1:1\"",
+                        "\"related\":[", "settings.json:1:50\"]"})
+        EXPECT_TRUE(contains(out.str(), part)) << part << " got: " << out.str();
+}
+
+// A file follows the settings nearest to it, wherever the program is started and
+// whatever imports it.
+TEST(SpecTest, LibrariesFollowTheirOwnSettings) {
+    Project project;
+    project.write("app/main.dorothy", "import \"../lib/lib.dorothy\";\nimport \"vendor/v.dorothy\";\n");
+    project.write("lib/.git/HEAD", "");
+    project.write("lib/lib.dorothy", "import \"lib.spec.dorothy\"; class Lib { } struct LibValue { }");
+    project.write("lib/lib.spec.dorothy", "spec class Lib { } spec struct LibValue { }");
+    project.write("app/vendor/v.dorothy", "import \"v.spec.dorothy\"; class Vendored { }");
+    project.write("app/vendor/v.spec.dorothy", "spec class Vendored { }");
+    project.require("\"class\": true");
+    auto before = std::filesystem::current_path();
+    for (auto directory : {before, project.root, project.root / "app", project.root / "lib"}) {
+        std::filesystem::current_path(directory);
+        string error = project.error();
+        EXPECT_TRUE(contains(error, "class Vendored requires")) << directory << error;
+        EXPECT_FALSE(contains(error, "class Lib ") || contains(error, "LibValue")) << directory << error;
+    }
+    std::filesystem::current_path(before);
+    project.write("app/vendor/.dorothy/settings.json", "{}");
+    EXPECT_EQ(project.error(), "");
+    project.write("lib/.dorothy/settings.json", "{\"architecture\": {\"requireStereotype\": {\"struct\": true}}}");
+    string error = project.error();
+    EXPECT_TRUE(contains(error, "struct LibValue requires")) << error;
+    EXPECT_FALSE(contains(error, "class Lib ")) << error;
+}
+
+TEST(SpecTest, MistakesInTheSettings) {
+    Project project;
+    project.write("app/main.dorothy", "func main() { return 0; }\n"); // nothing depends on the settings
+    const vector<std::pair<string, string>> cases = {
+        {"{\n  \"architecture\": {\n", "settings.json:3:1: error[settings.syntax]: expected a key in double quotes, but the file ends"},
+        {"[]", "settings.json:1:1: error[settings.value]: the settings must be an object"},
+        {"{\"architecture\": 1}", "settings.json:1:18: error[settings.value]: 'architecture' must be an object, not a number"},
+        {"{\"architecture\": {\"requireStereotype\": true}}", "'architecture.requireStereotype' must be an object, not true"},
+        {"{\"architecture\": {\"requireStereotype\": {\"class\": \"yes\"}}}",
+         "'architecture.requireStereotype.class' must be true or false, not a string"},
+        {"{\"architecture\": {\"requireStereotype\": {\"struct\": null}}}",
+         "'architecture.requireStereotype.struct' must be true or false, not null"},
+        {"{\"architecture\": {\"requireStereotype\": {\"clas\": true}}}", "has no key 'clas'; it can have 'class', 'struct'"},
+        {"{\"architecture\": {\"requireStereotypes\": {}}}", "'architecture' has no key 'requireStereotypes'"},
+    };
+    for (auto &entry : cases) {
+        project.settings(entry.first);
+        string error = project.error();
+        EXPECT_TRUE(contains(error, entry.second)) << entry.second << " got: " << error;
+    }
 }
 
 // Several names are written in a block, one on each line.

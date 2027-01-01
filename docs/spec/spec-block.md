@@ -1,6 +1,6 @@
 # spec 仕様書
 
-- 状態: 草案。8つの構文、JSON 診断（8章）、`dorothy check`（9章）を実装済み
+- 状態: 草案。8つの構文、プロジェクト設定による `stereotype` の必須化（5.5）、JSON 診断（8章）、`dorothy check`（9章）を実装済み
 - 対象: Dorothy 言語コア
 - 前提: [class・impl・trait 仕様書](class-impl-trait.md)
 
@@ -117,7 +117,9 @@ ImplItem       = Signature "{" { Ensures | Writes } "}" ;
 SpecFunc       = "spec" Signature
                  ( ";" | "{" { Requires | Ensures | Uses | Writes } "}" ) ;
 
-Stereotype     = "stereotype" ID "{" { Uses | Writes | Exposes } "}" ;
+Stereotype     = "stereotype" ID [ "for" ( "class" | "struct" ) ] "{" { RoleItem } "}" ;
+RoleItem       = Property | "var" "none" ";" | Signature ";"
+               | Uses | UsedBy | Writes | Exposes ;
 Example        = "example" STRING "{" { Statement | Expect } "}" ;
 
 Requires       = "requires" Expression ";" ;
@@ -126,15 +128,16 @@ Invariant      = "invariant" Expression ";" ;
 Expect         = "expect" Expression ";" ;
 
 Uses           = "uses" "only" ( "none" ";" | ID ";" | "{" ID { NEWLINE ID } "}" ) ;
+UsedBy         = "used" "only" "by" ( ID ";" | "{" ID { NEWLINE ID } "}" ) ;
 Writes         = "writes" ( "none" ";" | FieldRef ";" | "{" FieldRef { NEWLINE FieldRef } "}" ) ;
 FieldRef       = ( "this" | ID ) "." ID ;
 Exposes        = "exposes" "only" ( "none" ";" | Exposed ";" | "{" Exposed { NEWLINE Exposed } "}" ) ;
 Exposed        = ID | "impl" ID ;
 ```
 
-`requires`、`ensures`、`invariant`、`expect` は何度でも書け、すべてを満たさなければならない。`uses only`、`writes`、`exposes only` は、1つのブロックに1つだけ書ける。
+`requires`、`ensures`、`invariant`、`expect` は何度でも書け、すべてを満たさなければならない。`uses only`、`used only by`、`writes`、`exposes only` は、1つのブロックに1つだけ書ける。
 
-`uses only`、`writes`、`exposes only` に複数の名前を書くときは、波かっこの中に1行に1つずつ書く。`,` や `;` で区切ることはできない。空のブロックは書けず、何も許可しない場合は `none` を使う。
+`uses only`、`used only by`、`writes`、`exposes only` に複数の名前を書くときは、波かっこの中に1行に1つずつ書く。`,` や `;` で区切ることはできない。空のブロックは書けず、何も許可しない場合は `none` を使う。`used only by` に `none` は使えない。
 
 ```dorothy
 writes {
@@ -175,6 +178,7 @@ writes {
 - `;` で終えると、シグネチャだけを定める。
 - trait のデフォルト実装は、それを使う型の `impl` の一部とみなして検査する。
 - すべての `class`、`struct`、関数に `spec` が必要である。`main`、`trait`、C 関数は除く。なければ `spec.required` のエラーとし、通常のビルドでも `dorothy check` でも検査する。
+- 型の `spec` に `as` を必須とするかは、プロジェクトの設定で決める（5.5）。既定では任意である。
 
 ### 3.4 プロパティ
 
@@ -187,6 +191,7 @@ writes {
 - 型の外には、ほかの型、関数、`main`、`example` と、ほかの型や関数の契約を含む。`T` 自身の契約では、`spec` にないプロパティも使える。
 - 同じ型の別の実体のプロパティは、参照できる。
 - 値についての条件は、`ensures` か `invariant` に書く。
+- `stereotype` に書いたプロパティは、それを付けた型の `spec` にも書いたものとして扱う（5.4）。
 
 ```dorothy
 spec class Player {
@@ -402,7 +407,18 @@ stereotype Repository {
 
 ### 5.4 stereotype
 
-`uses only`、`writes`、`exposes only` をまとめ、名前を付ける。
+設計上の役割に名前を付け、その役割の型に共通する制約をまとめる。役割の名前と制約はプロジェクトが決める。組み込みの `stereotype` はない。
+
+| 書き方 | 意味 |
+|---|---|
+| `stereotype S for class`、`stereotype S for struct` | `S` を付けられるのは、`class` だけ、または `struct` だけである。省略すれば、どちらにも付けられる |
+| `var 名前: 型;` | `S` の型は、このプロパティを必ず持つ |
+| `var none;` | `S` の型は、外から参照できるプロパティを持たない |
+| `func 名前(引数) -> 型;` | `S` の型は、このシグネチャのメソッドを必ず持つ |
+| `uses only` | `S` の型が使ってよいもの（5.1） |
+| `used only by` | `S` の型を使ってよいもの |
+| `writes` | `S` の型が書き込んでよい、他の型のフィールドの上限（5.2） |
+| `exposes only` | `S` の型が公開するもの（5.3） |
 
 ```dorothy
 stereotype GameComponent {
@@ -422,13 +438,77 @@ spec class MoveComponent as GameComponent {
 }
 ```
 
+```dorothy
+// 保存先を知っているのは、この役割の型だけである
+stereotype Repository for class {
+    var none;
+    func count() -> int;
+    used only by {
+        ApplicationService
+        main
+    }
+}
+
+// 識別子で区別するもの
+stereotype Entity for class {
+    var id: int;
+}
+```
+
 - 1つの型に付けられるのは1つだけである。
 - `stereotype` と `spec` の制約は、**両方を満たさなければならない**。`spec` の側で制約を緩めることはできない。
 - `stereotype` の `writes` は上限を示すだけで、書き込みを許可しない。他の型への書き込みには `spec` 側の宣言も必要である。`stereotype` で省略すれば、上限はない。
 - `stereotype` の `writes` に `this` は使えない。
 - `stereotype` は別の `stereotype` を引き継げない。
-- 契約は書けない。契約は、個々の型のフィールドや引数に依存するためである。
+- 契約は書けない。契約は、個々の型のフィールドや引数に依存するためである。メソッドは `;` で終え、シグネチャだけを書く。
 - 名前は、型や trait と同じ名前空間に属する。
+
+**プロパティ**
+
+- `stereotype` に書いたプロパティは、型の `spec` に書かなくても、型の外から参照できる（3.4）。役割に共通するものを、型ごとに繰り返さずに済ませるためである。
+- 実装にない場合は未実装とし、型などが違えば `spec.signature` のエラーにする。`spec` にも同じプロパティを書いた場合は、両方が実装と一致しなければならない。
+- `var none;` は、型の `spec` にプロパティを書くことを禁じる。実装が `spec` に書かないプロパティを持つことは妨げない。`var none;` と、プロパティの宣言は、同じ `stereotype` に書けない。
+
+**メソッド**
+
+- 固有のメソッドでも、trait のメソッドでもよい。
+- 定めるのは、存在することとシグネチャだけである。外部に公開するかは `exposes only` で決まる。
+
+**used only by**
+
+`uses only` が使う側を縛るのに対し、使われる側から相手を縛る。`uses only` のない型や関数が新しく増えても、検査できる。
+
+- 名前に書けるのは、`stereotype`、`class`、`struct`、型に属さない関数（`main` を含む）である。
+- 「使った」の基準は 5.1 と同じで、直接の使用だけを検査する。違反は、使った側の位置に報告する。
+- その型自身は、書かなくても使える。同じ `stereotype` の別の型は、書かなければ使えない。
+- `main` も特別に扱わない。`main` で組み立てるなら、`main` を書く。
+- `any` を通した使用は trait の使用であり、対象にならない。`example` も対象にならない。
+- 使う側に `uses only` があれば、両方が許可していなければならない。
+
+### 5.5 stereotype の必須化
+
+どの種類の型に `as` を必須とするかは、`.dorothy/settings.json` で指定する。設定ファイルの探し方と、import したライブラリでの扱いは、[プロジェクト設定](settings.md)で定める。
+
+```json
+{
+  "architecture": {
+    "requireStereotype": {
+      "class": true,
+      "struct": false
+    }
+  }
+}
+```
+
+- `class` と `struct` は個別に指定する。省略した場合は `false` で、従来どおり任意である。
+- 必須の型の `spec` に `as` がなければ、`stereotype.required` のエラーにする。位置は `spec` の宣言で、適用する設定も、その `spec` を書いたファイルの場所から決める。
+- `spec` がない場合は `spec.required`、`as` の後が未定義の名前の場合は `stereotype.unknown` のままである。
+- 検査するのは、役割を指定したかと、実装が役割の制約を守っているかである。役割の名前や分類が責務に合っているかは、設計レビューで確認する。
+
+```text
+game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stereotype
+  required by .dorothy/settings.json (architecture.requireStereotype.class)
+```
 
 ## 6. example
 
@@ -465,10 +545,10 @@ example "Player は位置を持つ" {
 | `spec.implementation` | `.spec.dorothy` に `impl` か通常の関数がある |
 | `spec.duplicate` | 同じ対象の `spec` が複数ある |
 | `spec.kind` | `spec` の後に `class` か `struct` がない。または、実際の型の種類と違う（3.3） |
-| `spec.signature` | シグネチャかプロパティが実装と一致しない |
+| `spec.signature` | シグネチャかプロパティが実装と一致しない。`stereotype` に書いたものを含む |
 | `spec.trait_method` | 型の `spec` に trait のメソッドを書いた |
 | `spec.required` | `class`、`struct`、関数に `spec` がない（3.3） |
-| `unimplemented` | `spec` にあるものが実装されていない |
+| `unimplemented` | `spec` か `stereotype` にあるものが実装されていない |
 | `contract.type` | 条件式が整数型ではない |
 | `contract.impure` | 条件式に代入か、純粋でない呼び出しがある |
 | `contract.name` | 引数でない名前を使った。`result`、`old`、`this` を使えない場所で使った。または引数の名前にした |
@@ -482,16 +562,22 @@ example "Player は位置を持つ" {
 | `invariant.write` | `invariant` で使うフィールドに、許可されない経路で書き込んだ |
 | `uses.violation` | `uses only` にないものを使った |
 | `uses.unspecified` | `uses only` で許可した `trait` に `spec` がない（警告） |
+| `used.violation` | `used only by` にない型や関数が、その `stereotype` の型を使った |
 | `writes.violation` | 宣言のないフィールドに書き込んだ |
 | `property.access` | `spec` にないプロパティを、型の外から参照した（3.4） |
 | `exposes.call` | 公開していないメソッドを外部から呼んだ |
 | `exposes.trait` | `exposes only` にない trait を実装した |
 | `stereotype.unknown` | `as` の後の名前が `stereotype` ではない |
-| `constraint.unknown` | `uses only` や `writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
+| `stereotype.required` | 設定で必須とした種類の型の `spec` に `as` がない（5.5） |
+| `stereotype.kind` | `for` で指定した種類と違う型に `stereotype` を付けた |
+| `stereotype.property` | `var none;` のある `stereotype` を付けた型の `spec` にプロパティがある |
+| `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
 | `example.no_expect` | `example` に `expect` がない |
 | `example.duplicate` | 同じファイルに同名の `example` がある |
 
 `requires` の `spec impl` への記述のように、3章の文法が許さないものは構文エラーとする。
+
+設定ファイルの誤りは、`settings.read`、`settings.syntax`、`settings.value` で報告する（[プロジェクト設定](settings.md)）。
 
 実行時の結果には、次のコードを使う。
 
@@ -569,7 +655,7 @@ dorothy graph <file> [--focus <名前>]...
 | 破線の枠 | `uses only` がなく、使う相手を制限していない |
 
 - 示すのは**許可**であり、実際に使っているかどうかではない。
-- `uses only` に書いた `stereotype` は、それを付けた型に展開する。`spec` と `stereotype` の両方に `uses only` があれば、両方が許可したものだけを示す。
+- `uses only` に書いた `stereotype` は、それを付けた型に展開する。`spec` と `stereotype` の両方に `uses only` があれば、両方が許可したものだけを示す。相手の `stereotype` の `used only by` が許可しないものも示さない。
 - C 関数、`exposes only` に書いた trait、自分自身のフィールドへの書き込みは示さない。
 - `--focus` を付けると、その型や関数と、直接つながる相手だけを示す。何度でも書ける。
 - 静的な検査は行わないので、未実装や違反があっても出力できる。構文エラーがある場合や、使う型の宣言も `spec` も読み込めない場合は出力できない。
@@ -607,5 +693,24 @@ Glinda と Munchkin には、すべてのクラスと関数に `spec` がある�
 | `case` | `\|\|` を使った `ensures` | 正常系と異常系の見やすさ、条件の漏れの検出 |
 | `states` | `ensures` と `example` | 遷移表と、書いた例以外の遷移の検査 |
 | `property` | `example` | 入力の自動生成 |
+
+`stereotype` に書く制約のうち、次のものも採用しなかった。
+
+| 制約 | 理由 | 代わりの書き方 |
+|---|---|---|
+| 型名の規則（`Cmd` で始める、など） | 名前だけの規則で、設計の制約ではない。LINT（issue #174）で扱う | LINT の設定 |
+| 複数の `stereotype` を付ける | 制約を1つの `stereotype` に書き並べれば、既存の構文で同じ検査ができる。また、`as` の1語から役割を読み取れなくなる | 組み合わせた役割に名前を付け、1つの `stereotype` にする |
+| 別の `stereotype` を引き継ぐ | 同上。加えて、役割の制約を知るために複数の宣言をたどる必要が生じる | 同上 |
+| メソッドの契約 | 条件は個々の型のフィールドや引数に依存する | `spec trait` の契約 |
+
+採用した制約が 1.2 の基準を満たす理由は、次のとおりである。
+
+| 制約 | 既存の構文で検査できない理由 | 必要になる設計の例 |
+|---|---|---|
+| `for class`、`for struct` | `spec class` か `spec struct` かは型ごとに選べ、役割としては決められない | 値オブジェクト、メッセージ、同一性を持つエンティティ |
+| `var 名前: 型;` | trait はフィールドを持てず、型の `spec` への書き忘れは検出できない | エンティティの識別子、イベントの時刻 |
+| `var none;` | `exposes only` はプロパティを対象にしない | リポジトリ、サービス、状態機械 |
+| `func ...;` | `exposes only impl A` でも実装を強制できるが、ほかの公開メソッドを一切持てなくなる | リポジトリ、コンポーネント、コマンド |
+| `used only by` | `uses only` は使う側に書くので、書いていない型や新しく増えた型からの使用を防げない | 階層構造、フレームワークの内部の型 |
 
 後から追加する場合の候補は、詳細設計で使う場面が多い `case` と `states` である。1.2 の基準で判断する。

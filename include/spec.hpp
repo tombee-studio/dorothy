@@ -10,6 +10,7 @@
 
 #include "./ast.hpp"
 #include "./diagnostic.hpp"
+#include "./settings.hpp"
 #include "./token.hpp"
 
 // A name in `uses only`, `writes` or `exposes only`.
@@ -57,9 +58,13 @@ struct SpecDef {
   SpecName stereotype; // after `as`, or an empty name
   SpecList uses, writes, exposes;
   SpecMethod constructor; // the signature is null when it is not specified
-  vector<SpecField> fields; // TYPE only
+  vector<SpecField> fields; // TYPE, and STEREOTYPE for every type that has it
   vector<SpecClause> invariants;
   vector<SpecMethod> methods; // FUNCTION has exactly one
+  // STEREOTYPE only
+  string only_kind;       // after `for`: "class", "struct" or "" for both
+  bool no_fields = false; // `var none;`
+  SpecList used_by;       // `used only by`
 };
 
 // Something the code of a type or function does, found while type checking.
@@ -95,6 +100,13 @@ struct CodeRecord {
   vector<pair<string, CallMethodExp *>> self_calls; // calls on `this`, with its type
 };
 
+// The kinds of types that need a stereotype, from
+// `architecture.requireStereotype`: the location of the setting, or "".
+struct StereotypeRule {
+  string for_class, for_struct;
+};
+StereotypeRule stereotype_rule(const Settings &); // throws SpecError
+
 // Checks the program in g_class_defs, g_struct_defs and `program`. Both
 // functions report everything they find in one CompileError.
 class SpecChecker {
@@ -102,6 +114,7 @@ class SpecChecker {
   map<string, const Function *> _functions;
   bool _has_c_header = false;
   vector<Diagnostic> &_warnings;
+  SettingsFinder &_settings;
   vector<Diagnostic> _errors;
   string _target; // what is being checked, for the diagnostics
   map<string, const SpecDef *> _types, _traits, _function_specs, _stereotypes;
@@ -113,13 +126,16 @@ class SpecChecker {
   void finish();
 
   void check_type(const SpecDef &);
-  void check_fields(const SpecDef &);
+  void check_role(const SpecDef &);
+  void check_fields(const SpecDef &constraint, const string &type);
+  void check_stereotype_methods(const SpecDef &stereotype, const string &type);
   void check_trait_methods(const SpecDef &);
   void check_function(const SpecDef &);
   void check_exposed(const SpecDef &constraint, const string &type);
   void check_names(const SpecDef &, const std::set<CodeFact> &);
   void check_written_fields(const SpecDef &, const SpecList &);
   void check_uses(const CodeFact &);
+  void check_used(const CodeFact &);
   void check_write(const CodeFact &);
   void check_method_writes(const SpecDef &, const SpecMethod &, const std::set<CodeFact> &);
   void check_call(const CodeFact &);
@@ -137,7 +153,7 @@ class SpecChecker {
 
 public:
   SpecChecker(const vector<SpecDef> &specs, const vector<Function *> &program,
-              vector<Diagnostic> &warnings);
+              vector<Diagnostic> &warnings, SettingsFinder &settings);
   // Why a method, or function for an empty type, has effects, or "". Valid after check_code.
   string effects_of(const string &type, const string &name) const {
     std::set<string> visited;

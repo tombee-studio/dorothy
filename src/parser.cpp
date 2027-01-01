@@ -198,6 +198,7 @@ void Parser::reset() {
     _spec_tokens.clear();
     _specs.clear();
     _warnings.clear();
+    _settings = SettingsFinder();
     _example_tokens.clear();
     _examples.clear();
     _invariant_fields.clear();
@@ -218,6 +219,9 @@ void Parser::resolve_specs() {
 }
 
 void Parser::check_program() {
+    // Report a mistake in the settings even when no type depends on them.
+    for (auto &file : _loaded_files)
+        if (auto settings = _settings.find(file)) stereotype_rule(*settings);
     resolve_specs();
     std::set<string> names;
     for (auto &tokens : _example_tokens) {
@@ -225,7 +229,7 @@ void Parser::check_program() {
             throw ParseError("error[example.duplicate]: this file already has an example \"" + tokens[1].id + "\"", tokens[1]);
         parse_example(tokens);
     }
-    SpecChecker checker(_specs, _functions, _warnings);
+    SpecChecker checker(_specs, _functions, _warnings, _settings);
     checker.check_declarations(_require_spec);
     weave_contracts();
     auto checked = _functions;
@@ -773,8 +777,16 @@ SpecDef Parser::parse_spec(vector<Token> &tokens) {
         Token at = tokens[_pos];
         spec.name = name("stereotype name");
         if (_defined_types.count(spec.name)) throw ParseError("redefinition of type '" + spec.name + "'", at);
+        if (consume(tokens, Token::KW_FOR).type != Token::NONE) {
+            spec.is_struct = consume(tokens, Token::KW_STRUCT).type != Token::NONE;
+            if (!spec.is_struct && consume(tokens, Token::KW_CLASS).type == Token::NONE)
+                throw ParseError("expected 'class' or 'struct' after 'for'", tokens[_pos]);
+            spec.only_kind = spec.is_struct ? "struct" : "class";
+        }
         open();
-        parse_spec_items(tokens, spec, nullptr, {"uses", "writes", "exposes"});
+        parse_spec_items(tokens, spec, nullptr, {"var", "weak", "func", "uses", "used", "writes", "exposes"});
+        if (spec.no_fields && !spec.fields.empty())
+            throw ParseError("'var none' cannot be used together with a property", at);
     } else if (tokens[_pos].type == Token::KW_FUNC) {
         spec.kind = SpecDef::FUNCTION;
         SpecMethod function;
@@ -831,7 +843,12 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
         bool misplaced = contract && !method; // in a type, trait or impl these only appear inside a method
         if (word.empty() || !allowed.count(word) || misplaced)
             throw ParseError(word.empty() ? "unexpected text in a spec" : "'" + word + "' cannot be used here", at);
-        if (word == "var" || word == "weak") {
+        if (word == "var" && spec.kind == SpecDef::STEREOTYPE && tokens[_pos + 1].type == Token::TK_ID &&
+            tokens[_pos + 1].id == "none" && tokens[_pos + 2].type == (Token::Type)';') {
+            if (spec.no_fields) throw ParseError("'var none' can only be written once", at);
+            spec.no_fields = true;
+            _pos += 3;
+        } else if (word == "var" || word == "weak") {
             SpecField field;
             field.location = at.location();
             field.is_weak = consume(tokens, Token::KW_WEAK).type != Token::NONE;
@@ -874,7 +891,10 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
                 if (other.signature->name == item.signature->name)
                     throw ParseError("error[spec.duplicate]: '" + item.signature->name + "' is already specified at " +
                                      other.signature->location, at);
-            bool only_signature = spec.kind == SpecDef::TYPE && consume(tokens, (Token::Type)';').type != Token::NONE;
+            bool is_stereotype = spec.kind == SpecDef::STEREOTYPE;
+            if (is_stereotype && tokens[_pos].type != (Token::Type)';')
+                throw ParseError("expected ';'; a stereotype only gives the signature of a method", tokens[_pos]);
+            bool only_signature = (is_stereotype || spec.kind == SpecDef::TYPE) && consume(tokens, (Token::Type)';').type != Token::NONE;
             if (!only_signature) {
                 if (consume(tokens, (Token::Type)'{').type == Token::NONE) throw ParseError("expected '{'", tokens[_pos]);
                 std::set<string> items{"ensures"};
@@ -886,14 +906,15 @@ void Parser::parse_spec_items(vector<Token> &tokens, SpecDef &spec, SpecMethod *
         } else {
             // For a function, the constraints are those of the whole spec.
             bool in_method = method && spec.kind != SpecDef::FUNCTION;
-            SpecList &list = in_method ? method->writes : word == "uses" ? spec.uses : word == "writes" ? spec.writes : spec.exposes;
+            SpecList &list = in_method ? method->writes : word == "uses" ? spec.uses : word == "writes" ? spec.writes :
+                             word == "used" ? spec.used_by : spec.exposes;
             if (list.present) throw ParseError("'" + word + "' can only be written once", at);
             list = parse_spec_list(tokens, word);
         }
     }
 }
 
-// uses only X;  |  writes X;  |  exposes only X;
+// uses only X;  |  writes X;  |  exposes only X;  |  used only by X;
 // Two or more names are written in a block, one on each line: uses only { ... }
 SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
     SpecList list;
@@ -902,6 +923,12 @@ SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
     if (keyword != "writes") {
         if (!at_word(tokens, "only")) throw ParseError("expected 'only' after '" + keyword + "'", tokens[_pos]);
         _pos++;
+    }
+    if (keyword == "used") {
+        if (!at_word(tokens, "by")) throw ParseError("expected 'by' after 'used only'", tokens[_pos]);
+        _pos++;
+        if (at_word(tokens, "none") && tokens[_pos + 1].type == (Token::Type)';')
+            throw ParseError("'none' cannot be used here; nothing could use the types of this stereotype", tokens[_pos]);
     }
     if (at_word(tokens, "none") && tokens[_pos + 1].type == (Token::Type)';') {
         _pos += 2;
@@ -930,7 +957,7 @@ SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
         reject_separator(',');
     };
     if (consume(tokens, (Token::Type)'{').type != Token::NONE) {
-        if (tokens[_pos].type == (Token::Type)'}') throw ParseError("expected a name; write 'none' to allow nothing", tokens[_pos]);
+        if (tokens[_pos].type == (Token::Type)'}') throw ParseError(string("expected a name") + (keyword == "used" ? "" : "; write 'none' to allow nothing"), tokens[_pos]);
         while (consume(tokens, (Token::Type)'}').type == Token::NONE) {
             if (at_word(tokens, "none")) throw ParseError("'none' cannot be used in a block", tokens[_pos]);
             if (!list.names.empty() && tokens[_pos].line == tokens[_pos - 1].line)
