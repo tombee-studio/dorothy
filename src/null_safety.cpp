@@ -327,6 +327,12 @@ class NullChecker {
         if (v.type.base_type == VarType::CLASS || is_float(v.type.base_type))
             type_error("array.receiver", description(v.type) + " has no elements to use with '[ ]'");
     }
+    void index(const Expression *e, Flow &f) {
+        auto v = expr(e, f);
+        not_struct(e, v, "an index");
+        if (managed(v.type) || is_float(v.type.base_type))
+            type_error("array.index", description(v.type) + " cannot be used as an index; it must be an integer");
+    }
     // What the address `e`, whose value is `v`, points to. An address that does
     // not say so (`pointer`, a C result, a number) is used as one of a `long`.
     TypeInfo pointee(const Expression *e, const Value &v, const Flow &f) const {
@@ -427,7 +433,7 @@ class NullChecker {
             else if (auto index = dynamic_cast<ArrayIndex *>(lhs)) {
                 auto arr = expr(index->getPointer(), f);
                 indexed(index->getPointer(), arr, f);
-                demand(arr, "array receiver"); not_struct(index->getIndex(), expr(index->getIndex(), f), "an index");
+                demand(arr, "array receiver"); this->index(index->getIndex(), f);
                 target = arr.type.get_element_type();
                 if (arr.type.base_type == VarType::POINTER) {
                     target = pointee(index->getPointer(), arr, f);
@@ -436,6 +442,9 @@ class NullChecker {
             } else if (auto var = dynamic_cast<Variable *>(lhs)) {
                 auto it = f.vars.find(var->getVarName());
                 if (it != f.vars.end()) target = it->second.type;
+                // The checks of its indices need the array it was declared with.
+                if (it != f.vars.end() && it->second.fixed_array)
+                    type_error("array.assign", "the fixed-size array '" + var->getVarName() + "' cannot be assigned; assign its elements");
             } else {
                 auto slot = expr(lhs, f);
                 if (dynamic_cast<Access *>(lhs)) target = slot.type;
@@ -582,7 +591,7 @@ class NullChecker {
         if (auto a = dynamic_cast<const ArrayIndex *>(e)) {
             auto array = expr(a->getPointer(), f);
             indexed(a->getPointer(), array, f);
-            demand(array, "array receiver"); not_struct(a->getIndex(), expr(a->getIndex(), f), "an index");
+            demand(array, "array receiver"); index(a->getIndex(), f);
             if (array.type.base_type == VarType::POINTER) {
                 auto t = pointee(a->getPointer(), array, f);
                 const_cast<ArrayIndex *>(a)->setPointee(t);

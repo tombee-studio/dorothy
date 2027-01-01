@@ -17,6 +17,13 @@ void CPU::run() {
 
 void CPU::add(int (*func)(int, int*)) { funcs.push_back(func); }
 
+// Ends the program like the checks of the LLVM backend do.
+void CPU::stop(const std::string& message) {
+    std::cout << message << std::endl;
+    reg[2] = 1;
+    _exit = true;
+}
+
 void CPU::contract(Code code) {
     int *sp = &reg[SP_INDEX];
     switch (code.op1) {
@@ -95,10 +102,13 @@ void CPU::run(Code code) {
             reg[2] = reg[2] * reg[3];
             break;
         case Code::DIV:
-            reg[2] = reg[2] / reg[3];
+            // The smallest integer divided by -1 is not an integer; it wraps around.
+            if (reg[3] == 0) stop("ArithmeticException: division by zero");
+            else reg[2] = reg[3] == -1 ? (int)(0u - (unsigned)reg[2]) : reg[2] / reg[3];
             break;
         case Code::MOD:
-            reg[2] = reg[2] % reg[3];
+            if (reg[3] == 0) stop("ArithmeticException: division by zero");
+            else reg[2] = reg[3] == -1 ? 0 : reg[2] % reg[3];
             break;
         case Code::JE:
             if (reg[2]) pc = code.op1;
@@ -220,6 +230,10 @@ void CPU::run(Code code) {
         }
         case Code::FTOI:
             reg[code.op1] = (int)real(reg[code.op1]);
+            break;
+        case Code::CHECK:
+            if (reg[3] < 0 || reg[3] >= code.op1)
+                stop("IndexOutOfBoundsException: index " + std::to_string(reg[3]));
             break;
         case Code::CLEAR:
             // A fixed-size array can be larger than what is left of the stack.

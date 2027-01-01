@@ -331,7 +331,8 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
 }
 
 // The variable of a fixed array holds the address of the first element.
-static void set_array_type(map<string, int>& vars, const string& id, VarType element) {
+static void set_array_type(map<string, int>& vars, const string& id, VarType element, int length) {
+    vars["$n:" + id] = length;
     vars["$t:" + id] = (int)VarType::POINTER;
     vars["$e:" + id] = (int)element;
 }
@@ -345,7 +346,7 @@ void DeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                            map<string, int>& functions, int offset) {
     if (!vars[_id]) {
         DeclVar::compile(ofs, vars, functions, offset);
-        set_array_type(vars, _id, _type);
+        set_array_type(vars, _id, _type, _num);
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
         ofs.push_back(Code::makeCode(Code::PUSHI, _num, 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
@@ -1100,11 +1101,8 @@ VarType ArrayIndex::compile_type(map<string, int>& vars) const {
 
 void ArrayIndex::compile(vector<Code>& codes, map<string, int>& vars,
                          map<string, int>& functions, int offset) {
-    _pointer->compile(codes, vars, functions, offset);
-    _index->compile(codes, vars, functions, offset);
-    codes.push_back(Code::makeCode(Code::POP, 3, 0));
+    lcompile(codes, vars, functions, offset);
     codes.push_back(Code::makeCode(Code::POP, 2, 0));
-    codes.push_back(Code::makeCode(Code::ADD, 0, 0));
     codes.push_back(Code::makeCode(Code::LOAD, 2, 2));
     codes.push_back(Code::makeCode(Code::PUSHR, 2, 0));
 }
@@ -1114,6 +1112,10 @@ void ArrayIndex::lcompile(vector<Code>& ofs, map<string, int>& vars,
     _pointer->compile(ofs, vars, functions, offset);
     _index->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    // The length of a fixed array is known; that of the memory at a pointer is not.
+    auto array = _has_pointee ? nullptr : dynamic_cast<const Variable *>(_pointer);
+    auto length = array ? vars.find("$n:" + array->getVarName()) : vars.end();
+    if (length != vars.end()) ofs.push_back(Code::makeCode(Code::CHECK, length->second, 0));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::ADD, 0, 0));
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));

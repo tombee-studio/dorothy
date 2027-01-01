@@ -32,13 +32,13 @@ static int pointer_vm(const string &source) {
     codes.insert(codes.begin()+3, Code::makeCode(Code::EXIT, 0, 0));
     CPU cpu; cpu.set(codes); return cpu.exe();
 }
-static int pointer_native(const string &source) {
+static int pointer_native(const string &source, const string &flags = "") {
     auto ir = pointer_ir(source);
     char ll[] = "/tmp/dorothy_pointer_XXXXXX.ll", bin[] = "/tmp/dorothy_pointer_XXXXXX";
     close(mkstemps(ll,3)); close(mkstemp(bin));
     { std::ofstream out(ll); out << ir; }
     string errors = string(bin)+".err";
-    int status = system(("clang -Wno-override-module " + string(ll) + " -o " + bin + " 2>" + errors).c_str());
+    int status = system(("clang -Wno-override-module " + flags + " " + string(ll) + " -o " + bin + " 2>" + errors).c_str());
     if (status) {
         std::ifstream in(errors); std::ostringstream message; message << in.rdbuf();
         remove(ll); remove(bin); remove(errors.c_str());
@@ -421,6 +421,70 @@ TEST(ManagedValueTest, AddressesStillWork) {
                               "var s: string = \"abc\"; var p: pointer<string> = &s; *p = *p + \"d\"; if (s[3] != 100) { return 1; } return 42;",
                               "var n: long = 42; var p: long = &n; return *p;"})
         EXPECT_EQ(pointer_native("func main() -> int { " + body + " }"), 42) << body;
+}
+
+// ===== #245: indices of fixed arrays and divisors are checked at run time =====
+
+// Runs the body of `main` on the VM and natively, with and without optimization.
+static void each_backend(const string &body, int code, const string &output) {
+    const string source = "func main() -> int { var xs: int[3] = {5, 6, 7}; var i: int = 0; var n: int = 0; " + body + " return 42; }";
+    for (const string backend : {"VM", "-O0", "-O2"}) {
+        SCOPED_TRACE(backend + ": " + body);
+        testing::internal::CaptureStdout(); // also of the processes that it starts
+        int result = -1;
+        try { result = backend == "VM" ? pointer_vm(source) : pointer_native(source, backend); } catch (const std::exception &e) { ADD_FAILURE() << e.what(); }
+        EXPECT_EQ(testing::internal::GetCapturedStdout(), output);
+        EXPECT_EQ(result, code);
+    }
+}
+static void stops_at_index(const string &body, const string &index) { each_backend(body, 1, "IndexOutOfBoundsException: index " + index + "\n"); }
+static void stops_at_zero(const string &body) { each_backend(body, 1, "ArithmeticException: division by zero\n"); }
+
+TEST(RuntimeCheckTest, IndicesOfFixedArrays) {
+    stops_at_index("i = 3; n = xs[i];", "3");
+    stops_at_index("i = -1; n = xs[i];", "-1");
+    stops_at_index("for (i = 0; i < 9; i = i + 1) { xs[i] = 1; }", "3");
+    stops_at_index("i = -2; xs[i] = 1;", "-2");
+    stops_at_index("xs[3] = 1;", "3");
+    stops_at_index("n = xs[0 - 1];", "-1");
+    stops_at_index("i = 3; var p = &xs[i];", "3");
+    stops_at_index("n = xs[xs[0]];", "5");
+    stops_at_index("var ys: char[2]; ys[xs[1]] = 1;", "6");
+    stops_at_index("var ys: double[2]; if (ys[i + 2] == 0.0) { return 2; }", "2");
+    each_backend("for (i = 0; i < 3; i = i + 1) { xs[i] = xs[2 - i]; } if (xs[0] + xs[2] != 14) { return 1; }", 42, "");
+    each_backend("i = 3; if (i < 3 && xs[i]) { return 1; }", 42, "");
+    each_backend("var p = &xs[1]; if (p[i] != 6) { return 1; }", 42, ""); // the length is not known here
+}
+TEST(RuntimeCheckTest, TheLengthIsThatOfTheVariableInScope) {
+    for (const string flags : {"-O0", "-O2"})
+        EXPECT_EQ(pointer_native("func get(xs: int[], i: int) -> int { return xs[i]; } func main() -> int { var i: int = 4; var xs: int[5] = {1, 2, 3, 4, 42}; "
+                                 "if (1) { var xs: int[6]; xs[i + 1] = 3; } if (1) { var xs: int[] = [1, 2, 3, 4, 5, 6, 7]; if (xs[6] != 7) { return 2; } } "
+                                 "if (get([0, 0, 0, 0, 0, 0, 3], 6) != 3) { return 3; } if (xs[i] != 42) { return 4; } return xs[i + 1]; }", flags), 1);
+    pointer_both("struct P { var v: int; constructor(xs: pointer<int>) { this.v = 0; if (xs != null) { this.v = xs[2]; } } } "
+                 "func main() -> int { var ys: int[3] = {1, 2, 42}; var xs: int[1]; var p = P(&ys[0]); return p.v + xs[0]; }", 42);
+}
+TEST(RuntimeCheckTest, Divisors) {
+    stops_at_zero("i = 5 / n;");
+    stops_at_zero("i = 5 % n;");
+    stops_at_zero("i = 5 / 0;");
+    stops_at_zero("i = 5 % (xs[0] - 5);");
+    stops_at_zero("if (5 / n) { return 2; }");
+    each_backend("if (n != 0 && 5 / n) { return 1; }", 42, "");
+    each_backend("n = -4; if (9 / n != -2 || 9 % n != 1 || -9 / 4 != -2 || -9 % 4 != -1) { return 1; }", 42, "");
+    each_backend("n = -1; if (7 / n != -7 || 7 % n != 0 || 7 / -1 != -7 || 7 % -1 != 0) { return 1; }", 42, "");
+    // The smallest `int` and `long` by -1.
+    each_backend("var x: int = 1; for (i = 0; i < 31; i = i + 1) { x = x * 2; } n = -1; i = x / n; if (i != x || x % n != 0) { return 1; }", 42, "");
+    EXPECT_EQ(pointer_native("func main() -> int { var x: long = 1; var i: int = 0; for (i = 0; i < 63; i = i + 1) { x = x * 2; } var n: int = -1; "
+                             "if (x / n != x || x % n != 0) { return 1; } return 42; }", "-O2"), 42);
+    // A real number is not checked.
+    each_backend("var d: double = 1.0; if (d / n < 100.0) { return 1; }", 42, "");
+}
+TEST(RuntimeCheckTest, WhatIsKnownBeforeIsAnError) {
+    for (const string array : {"var ys: int[2] = {1, 2};", "var ys: int[] = [1, 2];"})
+        for (const string use : {"n = ys[1.0];", "ys[d] = 1;", "n = ys[\"a\"];", "n = ys[xs];"})
+            expect_error_at_line_3("array.index", array + " " + use);
+    for (const string use : {"ys = zs;", "ys = 5;", "ys = &n;"})
+        expect_error_at_line_3("array.assign", "var ys: int[2] = {1, 2}; var zs: int[2]; " + use);
 }
 
 // #253: elements without an initial value are 0, and there cannot be too many values.

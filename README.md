@@ -293,6 +293,10 @@ func main() {
 }
 ```
 
+Dividing an integer by 0 with `/` or `%` ends the program with an `ArithmeticException`
+and exit code 1, on the VM and in a native build. A division of real numbers by 0 gives
+an infinity or NaN.
+
 ---
 
 ### Null-Safety
@@ -571,7 +575,12 @@ var name: char[8] = "abc";      // the characters, and 0 at the end
 ```
 
 More initial values than elements is a compile error (`array.initializer`); a string
-counts the 0 at its end. The length is at least 1.
+counts the 0 at its end. The length is at least 1. An index is an integer
+(`array.index`), and the array as a whole cannot be assigned (`array.assign`).
+
+An index that is out of range, also in `&xs[i]`, ends the program with an
+`IndexOutOfBoundsException` and exit code 1, on the VM and in a native build, also with
+optimization. A pointer to an element does not know the length, so `p[i]` is not checked.
 
 ---
 
