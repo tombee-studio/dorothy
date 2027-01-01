@@ -234,6 +234,60 @@ TEST(Z3ProverOffTest, WritesElements) {
     EXPECT_FALSE(contains(to_smt(c, ids), "m0"));
 }
 
+namespace {
+// In the array 1, all elements from 0 up to but not including a0 were larger than 4. Then the
+// one at a1 was changed to 9. a2 is what the one at a0 - 1 is now.
+Facts large_elements(vector<Atom> &atoms) {
+    atoms = {{"", 1, 99}, {"", 0, 99}, {"", kNoLow, kNoHigh}, {"", kNoLow, kNoHigh}, {"", kNoLow, kNoHigh}};
+    auto fact = std::make_shared<Universal>();
+    fact->first = 3;
+    fact->bound = {3};
+    fact->ranges = {{number(0), atom(0)}};
+    fact->outer = {0};
+    fact->never = {{{combine(number(0), atom(3), -1), combine(combine(atom(3), atom(0), -1), number(1), 1), combine(atom(4), number(4), -1)}, {},
+                    {{ElementAccess::READ, number(1), atom(3), atom(4)}}}};
+    Facts known;
+    known.universals = {{fact, 0, true}};
+    known.elements = std::make_shared<Accesses>(Accesses{{ElementAccess::WRITE, number(1), atom(1), number(9)},
+                                                         {ElementAccess::READ, number(1), combine(atom(0), number(1), -1), atom(2)}});
+    return known;
+}
+} // namespace
+
+TEST(Z3ProverOffTest, WritesUniversalFacts) {
+    vector<Atom> atoms;
+    Facts known = large_elements(atoms);
+    Condition c(atoms, known);
+    c.against.le = {combine(atom(2), number(4), -1)};
+    std::set<int> ids;
+    const string script = to_smt(c, ids);
+    const size_t at = script.find("(assert (forall ((b0 Int)) (not (and true"), change = script.find("(define-fun m1 ");
+    EXPECT_NE(at, string::npos) << script;
+    EXPECT_LT(at, change) << script; // it is about the elements before the change
+    EXPECT_TRUE(contains(script, "(select (select m0 1) (+ 0 (* 1 b0)))")) << script;
+    EXPECT_EQ(ids, (std::set<int>{0, 1, 2}));
+    EXPECT_EQ(LinearProver().prove(c).kind, Verdict::PROVED);
+    known.universals[0].usable = false;
+    EXPECT_FALSE(contains(to_smt(c, ids), "forall"));
+    EXPECT_EQ(LinearProver().prove(c).kind, Verdict::UNPROVED);
+}
+
+TEST_F(Z3ProverTest, UsesUniversalFacts) {
+    vector<Atom> atoms;
+    Facts known = large_elements(atoms);
+    Z3Usage usage;
+    Z3Prover prover(usage);
+    Condition c(atoms, known);
+    c.against.le = {combine(atom(2), number(4), -1)};
+    EXPECT_EQ(prover.prove(c).kind, Verdict::PROVED);
+    // There is an example, but it is not known whether the fact rules it out.
+    c.against.le = {combine(atom(2), number(5), -1)};
+    EXPECT_EQ(prover.prove(c).kind, Verdict::UNPROVED);
+    known.universals[0].usable = false;
+    EXPECT_EQ(prover.prove(c).kind, Verdict::UNPROVED);
+    EXPECT_EQ(usage.violated, 0);
+}
+
 TEST_F(Z3ProverTest, ProvesMoreAboutElements) {
     for (int count : {3, 20}) {
         vector<Atom> atoms;

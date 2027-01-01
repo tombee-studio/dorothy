@@ -72,6 +72,7 @@ class Parser {
     map<string, TypeInfo> types; // of the parameters and `result`
     // Filled in while parsing.
     bool in_old = false;
+    map<string, string> bound; // variables of the quantifiers around this
     vector<Statement *> olds;  // declarations that save the values of `old`
     map<string, string> shown; // see ContractSt::shown
     std::set<FlowStateExp *> ambiguous; // states of several flows
@@ -85,7 +86,7 @@ class Parser {
     string name;       // the method or function to call
   };
   ClauseScope *_clause = nullptr;
-  int _old_count = 0;
+  int _old_count = 0, _quantifier_count = 0;
   bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false;
   string _main_file;
   map<string, std::set<string>> _units; // type or function -> the functions in it
@@ -182,6 +183,7 @@ private:
   SpecClause take_clause(vector<Token> &, const ClauseScope &);
   Expression *parse_clause(const SpecClause &, ClauseScope &);
   Expression *parse_clause_name(vector<Token> &);
+  Expression *parse_quantifier(vector<Token> &);
   ClauseScope clause_scope(ContractSt::Kind, const SpecDef &, const SpecMethod &);
   void add_checks(vector<Statement *> &, const vector<SpecClause> &, ClauseScope &, const Checked &);
   Statement *checked_body(const Checked &, const vector<pair<const SpecDef *, const SpecMethod *>> &specs,

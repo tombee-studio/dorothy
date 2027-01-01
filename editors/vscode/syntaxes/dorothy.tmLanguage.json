@@ -262,6 +262,15 @@
     "spec-clauses": {
       "patterns": [
         {
+          "comment": "forall i in 0..n : condition; elsewhere these words are names",
+          "match": "(?<!\\.)\\b(forall|exists)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(in)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "variable.parameter.dorothy" },
+            "3": { "name": "keyword.other.spec.dorothy" }
+          }
+        },
+        {
           "comment": "old and result have a meaning only in ensures",
           "begin": "\\bensures\\b(?=\\s+[^=;,):\\s])",
           "beginCaptures": {
@@ -379,6 +388,10 @@
         {
           "name": "keyword.operator.logical.dorothy",
           "match": "==>"
+        },
+        {
+          "name": "keyword.operator.range.dorothy",
+          "match": "\\.\\."
         },
         {
           "name": "keyword.operator.comparison.dorothy",

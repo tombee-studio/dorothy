@@ -101,6 +101,11 @@ void Lexer::tokenize(const string &p, int* ppos) {
     if (tokenize_operator(p, ppos, '[')) return;
     if (tokenize_operator(p, ppos, ']')) return;
     if (tokenize_operator(p, ppos, ':')) return;
+    if (p.compare(*ppos, 2, "..") == 0) {
+        *ppos += 2;
+        tokens.push_back(Token::make_operator(Token::TK_RANGE));
+        return;
+    }
     if (tokenize_operator(p, ppos, '.')) return;
     if (tokenize_operator(p, ppos, '?')) return;
     if (tokenize_str(p, ppos)) return;

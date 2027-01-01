@@ -63,6 +63,7 @@ void compile_call_site(vector<Code> &codes, const string &callee, const string &
 
 void ContractSt::compile(vector<Code> &codes, map<string, int> &vars, map<string, int> &functions, int offset) {
     if (!needed) return;
+    QuantifierExp::declare(_cond, codes, vars, functions, offset);
     if (_kind != EXPECT) codes.push_back(Code::makeCode(Code::CONTRACT, Code::ENTER, 0));
     _cond->compile(codes, vars, functions, offset);
     if (_kind != EXPECT) codes.push_back(Code::makeCode(Code::CONTRACT, Code::LEAVE, 0));
@@ -113,6 +114,7 @@ static string token_text(const Token &t) {
         case Token::TK_AND: return "&&";
         case Token::TK_OR: return "||";
         case Token::TK_IMPLIES: return "==>";
+        case Token::TK_RANGE: return "..";
         default: break;
     }
     if (!t.id.empty()) return t.id;
@@ -172,6 +174,38 @@ Expression *Parser::parse_clause(const SpecClause &clause, ClauseScope &scope) {
     return exp;
 }
 
+// forall i in low..high : condition
+// `forall` and `exists` are only special before a name and `in`, so they can
+// still be the names of parameters and functions.
+Expression *Parser::parse_quantifier(vector<Token> &tokens) {
+    ClauseScope &scope = *_clause;
+    const Token word = tokens[_pos], name = tokens[_pos + 1];
+    if ((word.id != "forall" && word.id != "exists") || name.type != Token::TK_ID || tokens[_pos + 2].type != Token::TK_ID ||
+        tokens[_pos + 2].id != "in") return nullptr;
+    auto fail = [&](const string &code, const string &message, const Token &at) { throw ParseError("error[" + code + "]: " + message, at); };
+    if (scope.kind == ContractSt::INVARIANT) fail("invariant.expression", "an invariant cannot use '" + word.id + "'", word);
+    if (scope.in_old) fail("contract.name", "'" + word.id + "' cannot be used in 'old'", word);
+    if (scope.names.count(name.id) || scope.bound.count(name.id) || name.id == "result" || name.id == "old")
+        fail("contract.name", "'" + name.id + "' already has a meaning here; use another name", name);
+    _pos += 3;
+    auto part = [&](Expression *exp, const string &what) {
+        if (!exp) throw ParseError("expected " + what + "; write '" + word.id + " " + name.id + " in low..high : condition'", tokens[_pos]);
+        return exp;
+    };
+    auto expect = [&](Token::Type type, const string &text) {
+        if (consume(tokens, type).type == Token::NONE) part(nullptr, "'" + text + "'");
+    };
+    auto low = part(parse_add(tokens), "the first number");
+    expect(Token::TK_RANGE, "..");
+    auto high = part(parse_add(tokens), "the end of the range");
+    expect((Token::Type)':', ":");
+    const string id = name.id + "$q" + to_string(_quantifier_count++);
+    scope.bound[name.id] = id;
+    auto body = part(parse_expression(tokens), "a condition");
+    scope.bound.erase(name.id);
+    return new QuantifierExp(word.id == "forall", name.id, id, low, high, body);
+}
+
 // Names that mean something else in a clause. Returns null for the rest.
 Expression *Parser::parse_clause_name(vector<Token> &tokens) {
     ClauseScope &scope = *_clause;
@@ -186,6 +220,13 @@ Expression *Parser::parse_clause_name(vector<Token> &tokens) {
         return nullptr;
     }
     if (token.type != Token::TK_ID) return nullptr;
+    if (auto quantifier = parse_quantifier(tokens)) return quantifier;
+    auto bound = scope.bound.find(token.id);
+    if (bound != scope.bound.end() && tokens[_pos + 1].type != (Token::Type)'(') {
+        if (scope.in_old) fail("contract.name", "'" + token.id + "' cannot be used in 'old', whose value is saved once before the call");
+        _pos++;
+        return new Variable(bound->second);
+    }
     bool named = scope.names.count(token.id) || (token.id == "result" && scope.has_result);
     if (!named && !_flows.empty())
         if (auto state = parse_clause_state(tokens)) return state;

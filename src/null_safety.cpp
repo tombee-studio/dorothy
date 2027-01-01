@@ -702,6 +702,21 @@ class NullChecker {
             }
             return {type(VarType::LONG)};
         }
+        if (auto quantifier = dynamic_cast<const QuantifierExp *>(e)) {
+            for (auto end : {quantifier->getLow(), quantifier->getHigh()}) {
+                auto value = expr(end, f);
+                settle(value);
+                if (value.null_literal || reference(value.type.base_type) || value.type.base_type == VarType::STRUCT || is_float(value.type.base_type))
+                    type_error("contract.type", "the range of '" + quantifier->name + "' must be given by integers");
+            }
+            Flow inner = f; // nothing that the body proves is known afterwards
+            inner.vars[quantifier->id] = {type(VarType::LONG), true};
+            auto value = expr(quantifier->getBody(), inner);
+            if (value.null_literal || reference(value.type.base_type) || value.type.base_type == VarType::STRUCT || floating(quantifier->getBody(), inner))
+                type_error("contract.type", "the condition for '" + quantifier->name + "' must be an integer, where 0 means that it does not hold");
+            f = join(f, inner);
+            return {type(VarType::LONG)};
+        }
         auto children = e->children();
         bool comparison = dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e);
         Value left{type(VarType::LONG)}, right = left;
@@ -747,7 +762,7 @@ class NullChecker {
         if (!e) return;
         for (auto child : parts_of(e)) collect_values(child, f, check);
         string name = path(e);
-        if (name.empty() || dynamic_cast<ThisExpr *>(e)) return;
+        if (name.empty() || dynamic_cast<ThisExpr *>(e) || QuantifierExp::binds(name)) return;
         Flow copy = f;
         Value value;
         try {
@@ -784,6 +799,10 @@ class NullChecker {
             facts = nullptr;
             check->values.clear();
             collect_values(check->getCond(), before, check);
+            // When a `forall` does not hold, its variable still has the number for which it does not.
+            auto all = dynamic_cast<const QuantifierExp *>(check->getCond());
+            for (; all && all->all; all = dynamic_cast<const QuantifierExp *>(all->getBody()))
+                check->values.push_back({all->name, new Variable(all->id), VarType::LONG});
             facts = saved;
         };
         if (check->getKind() == ContractSt::EXPECT) run();

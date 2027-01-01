@@ -131,6 +131,9 @@ Ensures        = "ensures" Expression ";" ;
 Invariant      = "invariant" Expression ";" ;
 Expect         = "expect" Expression ";" ;
 
+(* requires と ensures の Expression の中で使える（4.16） *)
+Quantifier     = ( "forall" | "exists" ) ID "in" Expression ".." Expression ":" Expression ;
+
 Uses           = "uses" "only" ( "none" ";" | ID ";" | "{" ID { NEWLINE ID } "}" ) ;
 UsedBy         = "used" "only" "by" ( ID ";" | "{" ID { NEWLINE ID } "}" ) ;
 Writes         = "writes" ( "none" ";" | FieldRef ";" | "{" FieldRef { NEWLINE FieldRef } "}" ) ;
@@ -156,6 +159,7 @@ writes {
 
 - `result` と `old` は `ensures` の中でだけ特別な意味を持つ。`ensures` を書くメソッドや関数の引数に、この名前は使えない。
 - `example` の中では、文の先頭の `expect` は常に `Expect` である。
+- `forall` と `exists` は、`requires` と `ensures` の中で、後に「名前 `in`」が続くときだけ量化子になる。それ以外では、引数や関数の名前として使える。`in` も同じである。
 
 ### 3.2 書く場所
 
@@ -252,7 +256,7 @@ spec class Player {
 ### 4.4 invariant
 
 - 型の `spec` にだけ書ける。
-- 使えるのは、`this` のフィールド、その中の `struct` のフィールド、配列の `length` である。他のオブジェクトのフィールドと、メソッドの呼び出しは使えない。
+- 使えるのは、`this` のフィールド、その中の `struct` のフィールド、配列の `length` である。他のオブジェクトのフィールド、メソッドの呼び出し、量化子（4.16）は使えない。
 - 使うフィールドは、`T` の `impl` とコンストラクタの中で、`this` を通してだけ書き込める。同じ型の別の実体への `other.balance = 0` もエラーになる。書き込みの後に検査されない経路をなくすためである。
 - 違反の責任は**実装側**にある。
 
@@ -305,6 +309,7 @@ func pay(a: Account, n: int) { if (n > 0) a.withdraw(n); return 0; } // 成り�
 - ループの結果のうち、次の「ループ」で推論できること以外
 - 契約に書かれていない、副作用のある関数の結果
 - `as` で型が違った場合の `null`
+- 量化子のうち、4.16 に書いたもの
 - 経路が多すぎるか、調べる手間が上限を超える関数。ほかの関数の検証には影響しない。ただし、`invariant` が崩れている間に呼ぶかもしれないので、その関数が `this` を通して呼ぶメソッドは、`invariant` を仮定せずに検証する
 
 **通るとは限らない経路**
@@ -781,6 +786,60 @@ Payment: none; 1 of 1 function without a contract
 }
 ```
 
+### 4.16 量化子
+
+`forall` は範囲のすべての数について、`exists` は少なくとも1つの数について、条件が成り立つことを表す。
+
+```dorothy
+spec func largest(a: long[]) -> long {
+    requires a.length > 0;
+    ensures forall i in 0..a.length : a[i] <= result;
+    ensures exists i in 0..a.length : a[i] == result;
+}
+```
+
+- 範囲は必ず書く。`low..high` は `low` 以上 `high` 未満で、**上端を含まない**。範囲を省くと、実行時に検査できない条項になるためである。
+- **空の範囲**（`high <= low`）では、`forall` は成り立ち、`exists` は成り立たない。
+- 条件は、できるだけ右まで続く。`forall i in 0..n : a[i] > 0 && b[i] > 0` の条件は `&&` の右側も含む。短くするには、全体をかっこで囲む。
+- 変数の型は `long` で、代入はできない。引数、外側の量化子の変数、`result`、`old` と同じ名前は使えない（`contract.name`）。
+- 範囲の両端は整数、条件は4.1の条件式である。両端には外側の量化子の変数を使える。整列は `forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j]` と書く。
+- `!`、`&&`、`==>` などと組み合わせられる。
+- 使えるのは `requires` と `ensures` である。`old(...)` の中、`example` の `expect`、`invariant` では使えない。`invariant` は、メソッドを呼ぶたびに前後で検査し、配列の要素も使えないためである。
+
+**構文について**: `..` は `spec relation` の多重度（`0..*`）と同じ記号だが、あちらは上限を含む。量化子で上端を含めないのは、`0..a.length` がそのまま配列の添字になり、`while (i < n)` と同じ範囲になるためである。
+
+**コンパイル時の検証**
+
+| 使い方 | 証明できること |
+|---|---|
+| 条項が、範囲のすべてで成り立つことを示す（`ensures` の `forall` など） | 範囲の中の、値の分からない1つの数について成り立てば、すべてで成り立つ |
+| 仮定した `forall` を使う | コードや条項が読む要素の添字に当てはめる。`requires forall i in 0..a.length : a[i] > 0` があれば、範囲内の `a[k]` は正である。要素を書き換えた後は、書き換えた要素だけを除いて使う |
+| 両端の差が8以下の定数 | 1つずつ調べる |
+| 空の範囲 | 条件を調べずに決まる |
+
+成り立たない `exists` は、すべての数で条件が成り立たないことなので、仮定した `forall` と同じように使う。`forall` の違反では、成り立たなかった数も示す。
+
+```text
+s.spec.dorothy:3:5: error[contract.ensures]: 'forall i in 0..n : i < 5' in f does not hold when n = 6, i = 5
+```
+
+次のものは、`contract.unproved` の警告を出し、実行時に検査する。
+
+- **ループが埋めた配列と、ループで調べた配列**。`while (i < a.length) { a[i] = 0; i = i + 1; }` の後の `forall i in 0..a.length : a[i] == 0` には、「`i` より前の要素は0である」という不変条件が要る。今の推論（4.6）は、配列の要素を扱わない（[issue #286](https://github.com/tombee-studio/dorothy/issues/286)）。配列に書き込まないループの後で、`requires` の `forall` を使うことはできる。
+- 仮定した `forall` の条件の中に `exists` があるもの（逆も同じ）。分かることは使わないが、誤って成り立つとも違反とも言わない。
+- 仮定した `forall` の条件が、契約だけを使う関数の結果、浮動小数点数、オブジェクトのフィールドを通した要素（`a[i].x`）、変数での割り算を使うもの。
+- 仮定した `forall` と合わない反例かもしれないもの。反例を確定できるのは、仮定した量化子の範囲がすべて空になる場合だけである。
+- 当てはめる添字が16個を超えるものや、読み書きが多く、同じ要素かどうかの場合分けが上限を超えるもの。[Z3](z3.md) があれば、添字を選ばずに `forall` のまま渡すので、さらに証明できることがある。
+
+**実行時の検査**: 範囲を `low` から順に調べ、結果が決まった所で止まる。両端は初めに1度だけ計算する。
+
+- 手間は、範囲の長さに比例する。入れ子では、それぞれの長さの積になる。長さ `n` の配列の整列を上の書き方で調べると、約 `n * n / 2` 回になる。
+- 範囲が長くても、**検査を省いたり、途中で打ち切ったりしない**。黙って省くと、警告の出た条項を実行時に確かめるという約束（10章）が崩れるためである。条項が実行時の検査になることは、`contract.unproved` の警告で必ず分かる。
+- 手間が問題になるときは、隣どうしだけを比べる（`forall i in 1..a.length : a[i - 1] <= a[i]`）など、入れ子を減らして書く。Strict Contracts モード（4.14）にすれば、実行時の検査が残らないことを確かめられる。`--no-contracts`（4.8）は、実行時の検査をすべて除く。
+- 条件の中の添字が範囲外なら、ほかの条項と同じように、そこでプログラムが終わる（4.11）。
+
+場合分けの検査（4.10）では、量化子の中身を調べない。
+
 ## 5. 静的な制約
 
 ### 5.1 uses only
@@ -1024,7 +1083,7 @@ example "Player は位置を持つ" {
 | `unimplemented` | `spec` か `stereotype` にあるものが実装されていない |
 | `contract.type` | 条件式が整数型ではない |
 | `contract.impure` | 条件式に代入か、純粋でない呼び出しがある |
-| `contract.name` | 引数でない名前を使った。`result`、`old`、`this` を使えない場所で使った。または引数の名前にした |
+| `contract.name` | 引数でない名前を使った。`result`、`old`、`this` を使えない場所で使った。または引数の名前にした。量化子の変数に、すでに意味のある名前を付けた（4.16） |
 | `contract.requires` | 呼び出しが `requires` を満たさない（呼び出し側の責任） |
 | `contract.ensures` | 実装が `ensures` を満たさない（実装側の責任） |
 | `contract.invariant` | 実装が `invariant` を満たさない（実装側の責任） |

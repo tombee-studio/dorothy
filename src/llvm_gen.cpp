@@ -3643,6 +3643,41 @@ string LogicalExp::llvm_rval(LLVMGenCtx& ctx) {
     return result;
 }
 
+string QuantifierExp::llvm_rval(LLVMGenCtx& ctx) {
+    string low = _low->llvm_rval(ctx), high = _high->llvm_rval(ctx);
+    string slot = ctx.fresh("quantifier"), result_slot = ctx.fresh("quantifier.slot");
+    string cond = ctx.freshLabel("quantifier.cond"), body = ctx.freshLabel("quantifier.body");
+    string next = ctx.freshLabel("quantifier.next"), decided = ctx.freshLabel("quantifier.decided");
+    string end = ctx.freshLabel("quantifier.end");
+    ctx.allocas() << "  " << slot << " = alloca i64\n  " << result_slot << " = alloca i64\n";
+    ctx.vars[id] = slot;
+    ctx.var_types[id] = VarType::LONG;
+    ctx.out << "  store i64 " << low << ", ptr " << slot << "\n"
+            << "  store i64 " << all << ", ptr " << result_slot << "\n"
+            << "  br label %" << cond << "\n";
+    ctx.startBlock(cond);
+    string now = ctx.fresh("quantifier.now"), inside = ctx.fresh("quantifier.inside");
+    ctx.out << "  " << now << " = load i64, ptr " << slot << "\n"
+            << "  " << inside << " = icmp slt i64 " << now << ", " << high << "\n"
+            << "  br i1 " << inside << ", label %" << body << ", label %" << end << "\n";
+    ctx.startBlock(body);
+    RefTempScope temps(ctx);
+    string holds = emit_truth(ctx, _body);
+    temps.flush();
+    ctx.out << "  br i1 " << holds << ", label %" << (all ? next : decided) << ", label %" << (all ? decided : next) << "\n";
+    ctx.startBlock(next);
+    string more = ctx.fresh("quantifier.more");
+    ctx.out << "  " << more << " = add i64 " << now << ", 1\n"
+            << "  store i64 " << more << ", ptr " << slot << "\n"
+            << "  br label %" << cond << "\n";
+    ctx.startBlock(decided);
+    ctx.out << "  store i64 " << !all << ", ptr " << result_slot << "\n  br label %" << end << "\n";
+    ctx.startBlock(end);
+    string result = ctx.fresh("quantifier.value");
+    ctx.out << "  " << result << " = load i64, ptr " << result_slot << "\n";
+    return result;
+}
+
 string EQExp::llvm_rval(LLVMGenCtx& ctx) {
     return emitCmp(ctx, _left, _right, "eq",  "oeq");
 }

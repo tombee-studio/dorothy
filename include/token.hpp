@@ -51,6 +51,7 @@ struct Token {
         TK_IMPLIES, // ==>
         KW_TRAIT,
         KW_IMPL,
+        TK_RANGE, // ..
     } type;
 
     long long int_val;

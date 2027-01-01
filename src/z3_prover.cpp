@@ -2,6 +2,7 @@
 #include "../include/z3_prover.hpp"
 
 #include "../include/diagnostic.hpp"
+#include "../include/quantifiers.hpp"
 
 namespace proof {
 
@@ -19,6 +20,52 @@ string text_of(const Lin &l, const std::map<int, string> &names) {
     return sum + ")";
 }
 
+// The elements of the arrays at some moment: memory -> m0, m1, ...
+typedef std::map<int, string> Memories;
+
+string element(const ElementAccess &access, const Memories &memories, const std::map<int, string> &names) {
+    return "(select (select " + memories.at(access.memory) + " " + text_of(access.array, names) + ") " + text_of(access.index, names) + ")";
+}
+
+// One assertion for each case. What the condition does not have is left out.
+string universal_to_smt(const Condition &c, const Universal &fact, const Memories &memories, const std::map<int, string> &names) {
+    string script;
+    for (auto &one : fact.never) {
+        auto all = names;
+        string variables, facts;
+        int count = 0;
+        // Elements are written as what they are, and products as well.
+        auto name = [&](const Lin &l) {
+            for (auto &term : l.terms) {
+                vector<int> ids = c.atoms[term.first].factors;
+                ids.push_back(term.first); // after its factors
+                for (int id : ids) {
+                    if (!fact.owns(c.atoms, id)) continue;
+                    string &text = all[id];
+                    if (!text.empty()) continue;
+                    auto &factors = c.atoms[id].factors;
+                    if (factors.empty()) {
+                        variables += "(" + (text = "b" + std::to_string(count++)) + " Int)";
+                        continue;
+                    }
+                    string product = "(*";
+                    for (int factor : factors) product += " " + all.at(factor);
+                    all[id] = product + ")";
+                }
+            }
+        };
+        for (int id : fact.bound) name(linear::atom(id));
+        for (auto &read : one.reads) {
+            name(read.array); name(read.index);
+            all[read.value.terms.begin()->first] = element(read, memories, all);
+        }
+        for (auto &l : one.le) { name(l); facts += " (<= " + text_of(l, all) + " 0)"; }
+        for (auto &l : one.ne) { name(l); facts += " (not (= " + text_of(l, all) + " 0))"; }
+        script += "(assert (forall (" + variables + ") (not (and true" + facts + "))))\n";
+    }
+    return script;
+}
+
 } // namespace
 
 string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
@@ -26,8 +73,25 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     ids.insert(c.shown.begin(), c.shown.end());
     vector<Lin> rows, different;
     relevant(c, ids, rows, different);
-    const auto accesses = relevant_accesses(c, ids);
-    if (!accesses.empty()) {
+    std::set<int> used;
+    auto reached = reached_universals(c, ids, used);
+    Accesses accesses;
+    vector<size_t> position; // of the accesses in the condition
+    if (reached.empty()) {
+        ids = atoms_about(c);
+        ids.insert(c.shown.begin(), c.shown.end());
+        rows.clear();
+        different.clear();
+        relevant(c, ids, rows, different);
+        accesses = relevant_accesses(c, ids);
+    } else if (c.known.elements) {
+        for (size_t i = 0; i < c.known.elements->size(); ++i) {
+            if (!used.count((*c.known.elements)[i].memory)) continue;
+            accesses.push_back((*c.known.elements)[i]);
+            position.push_back(i);
+        }
+    }
+    if (!accesses.empty() || !reached.empty()) {
         rows.clear();
         different.clear();
         relevant(c, ids, rows, different);
@@ -59,11 +123,29 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
     // m0, m1, ... each hold the elements of all arrays that may be the same.
     // Every change gives a new one.
     const string inner = "(Array Int Int)", type = "(Array Int " + inner + ")";
-    std::map<int, string> memories;
+    Memories memories;
     int count = 0;
-    for (auto &access : accesses) {
-        string &now = memories[access.memory];
+    auto declare = [&](int memory) {
+        string &now = memories[memory];
         if (now.empty()) script += "(declare-const " + (now = "m" + std::to_string(count++)) + " " + type + ")\n";
+    };
+    // The universal facts from before the next access.
+    auto assume = [&](size_t next) {
+        const size_t end = next < position.size() ? position[next] : SIZE_MAX;
+        for (size_t &i : reached) {
+            if (i == SIZE_MAX || c.known.universals[i].position > end) continue;
+            if (c.known.universals[i].usable) {
+                for (auto &one : c.known.universals[i].fact->never) for (auto &read : one.reads) declare(read.memory);
+                script += universal_to_smt(c, *c.known.universals[i].fact, memories, names);
+            }
+            i = SIZE_MAX;
+        }
+    };
+    for (size_t i = 0; i < accesses.size(); ++i) {
+        auto &access = accesses[i];
+        assume(i);
+        declare(access.memory);
+        string &now = memories[access.memory];
         const string array = text_of(access.array, names), elements = "(select " + now + " " + array + ")";
         const string index = text_of(access.index, names), value = text_of(access.value, names);
         if (access.kind == ElementAccess::READ) {
@@ -76,6 +158,7 @@ string to_smt(const Condition &c, std::set<int> &ids, bool with_limits) {
         script += "(define-fun m" + number + " () " + type + " (store " + now + " " + array + " " + changed + "))\n";
         now = "m" + number;
     }
+    assume(accesses.size());
     return script;
 }
 
@@ -90,12 +173,17 @@ Verdict Z3Prover::prove(const Condition &c) const {
     v.involved.insert(c.shown.begin(), c.shown.end());
     vector<Lin> unused;
     relevant(c, v.involved, unused, unused);
+    // What is known about all numbers of a range may be more than Z3 is told, so
+    // that an example says nothing.
+    std::set<int> all = atoms_about(c), memories;
+    all.insert(c.shown.begin(), c.shown.end());
+    const bool about_universals = !reached_universals(c, all, memories).empty();
     auto known = _known.find(script);
     if (known == _known.end()) {
         _usage.open++;
         z3::Reply reply;
         if (_usage.z3().ready()) {
-            if (_usage.failed || _usage.open - _usage.skipped > _usage.most_asked || _usage.unknown >= _usage.most_unknown) {
+            if (_usage.failed || _usage.open - _usage.skipped > _usage.most_asked || _usage.unknown - _usage.inconclusive >= _usage.most_unknown) {
                 _usage.skipped++;
             } else {
                 vector<string> names;
@@ -104,7 +192,8 @@ Verdict Z3Prover::prove(const Condition &c) const {
                 for (int id : ids) products = products || !c.atoms[id].factors.empty();
                 if (products) reply = z3::ask(_usage.z3(), to_smt(c, ids, false), {});
                 if (reply.answer != z3::UNSAT) reply = z3::ask(_usage.z3(), script, names);
-                (reply.answer == z3::UNSAT ? _usage.proved : reply.answer == z3::SAT ? _usage.violated : _usage.unknown)++;
+                (reply.answer == z3::UNSAT ? _usage.proved : reply.answer == z3::SAT && !about_universals ? _usage.violated : _usage.unknown)++;
+                if (reply.answer == z3::SAT && about_universals) _usage.inconclusive++;
                 _usage.failed = reply.answer == z3::UNKNOWN && !reply.gave_up;
             }
         }
@@ -115,6 +204,7 @@ Verdict Z3Prover::prove(const Condition &c) const {
         v = Verdict();
         v.kind = Verdict::PROVED;
     } else if (reply.answer == z3::SAT) {
+        if (about_universals) return v;
         size_t i = 0;
         for (int id : ids)
             if (!c.atoms[id].factors.empty()) i++; // it may be too large

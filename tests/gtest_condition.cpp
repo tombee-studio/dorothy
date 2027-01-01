@@ -284,6 +284,95 @@ TEST(ElementConditionTest, AgreesWithTryingAllNumbers) {
     EXPECT_LT(answers[Verdict::UNPROVED], 30);
 }
 
+// ===== Facts about all numbers of a range =====
+
+// Random conditions agree with trying all small numbers and elements.
+TEST(UniversalConditionTest, AgreesWithTryingAllNumbers) {
+    std::mt19937 random(187);
+    auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
+    const int I = 0, J = 1, X = 2, kRead = 3, kOwn = 7; // kRead and after: what was read; kOwn and after: of universal facts
+    const int kMost = 2;
+    std::map<int, int> answers;
+    for (int n = 0; n < 3000; ++n) {
+        vector<Atom> atoms(kOwn, Atom{"", 0, kMost});
+        auto index = [&] { return pick(0, 3) ? var(pick(I, J)) : number(pick(0, kMost)); };
+        int values = kRead;
+        Accesses accesses;
+        Facts known;
+        auto add_universal = [&] {
+            auto fact = std::make_shared<Universal>();
+            const int b = fact->first = (int)atoms.size(), e = b + 1;
+            atoms.insert(atoms.end(), 2, kAny);
+            const Lin low = pick(0, 1) ? number(0) : index(), high = pick(0, 1) ? number(kMost + 1) : plus(index(), pick(0, 1));
+            fact->bound = {b};
+            fact->ranges = {{low, high}};
+            for (int cases = pick(1, 2); cases > 0; --cases) {
+                Universal::Case one;
+                one.le = {minus(low, var(b)), plus(minus(var(b), high), 1)};
+                Lin value = var(e);
+                if (pick(0, 5)) one.reads = {read(number(1), var(b), var(e))}; else value = var(b);
+                if (pick(0, 4) == 0) one.ne.push_back(minus(var(b), var(pick(I, J))));
+                const Lin l = plus(pick(0, 1) ? minus(value, var(pick(I, X))) : value, pick(-1, 1));
+                if (pick(0, 2)) one.le.push_back(pick(0, 1) ? l : minus(number(0), l)); else one.ne.push_back(l);
+                fact->never.push_back(one);
+            }
+            for (int id : {I, J, X}) fact->outer.insert(id);
+            known.universals.push_back({fact, accesses.size(), pick(0, 9) != 0});
+        };
+        for (int count = pick(1, 5); count > 0; --count) {
+            if (pick(0, 2) == 0 && known.universals.size() < 2) add_universal();
+            if (pick(0, 2) == 0) accesses.push_back(write(number(1), index(), pick(0, 1) ? var(X) : number(pick(0, kMost))));
+            else if (values < kOwn) accesses.push_back(read(number(1), index(), var(values++)));
+        }
+        if (known.universals.empty()) add_universal();
+        if (pick(0, 2) == 0) known.le.push_back(plus(minus(var(pick(I, J)), var(pick(I, J))), pick(-1, 1)));
+        known.elements = std::make_shared<Accesses>(accesses);
+        Condition c(atoms, known);
+        for (int id = 0; id < values; ++id) c.subject.insert(id);
+        (pick(0, 2) ? c.against.le : c.against.ne).push_back(plus(minus(var(pick(0, values - 1)), pick(0, 1) ? var(pick(0, values - 1)) : number(1)), pick(-1, 1)));
+
+        // All numbers and elements from 0 to kMost. What is read follows from them.
+        auto holds = [&](Model &model, vector<long long> elements) {
+            auto all = [&](const vector<Lin> &le, const vector<Lin> &ne) {
+                for (auto &l : le) if (value_in(l, model) > 0) return false;
+                for (auto &l : ne) if (value_in(l, model) == 0) return false;
+                return true;
+            };
+            for (size_t i = 0; i <= accesses.size(); ++i) {
+                for (auto &universal : known.universals) {
+                    if (universal.position != i || !universal.usable) continue;
+                    for (int b = 0; b <= kMost; ++b)
+                        for (auto &one : universal.fact->never) {
+                            model[universal.fact->first] = b;
+                            model[universal.fact->first + 1] = elements[b];
+                            if (all(one.le, one.ne)) return false;
+                        }
+                }
+                if (i == accesses.size()) break;
+                const long long value = value_in(accesses[i].value, model);
+                auto &element = elements.at(value_in(accesses[i].index, model));
+                if (accesses[i].kind == ElementAccess::WRITE) element = value; else model[accesses[i].value.terms.begin()->first] = element;
+            }
+            return all(known.le, known.ne) && all(c.against.le, c.against.ne);
+        };
+        bool any = false;
+        for (int code = 0; code < 729 && !any; ++code) {
+            vector<long long> numbers;
+            for (int i = 0, rest = code; i < 6; ++i, rest /= 3) numbers.push_back(rest % 3);
+            Model model{{I, numbers[0]}, {J, numbers[1]}, {X, numbers[2]}};
+            any = holds(model, {numbers[3], numbers[4], numbers[5]});
+        }
+        const auto verdict = LinearProver().prove(c);
+        answers[verdict.kind]++;
+        if (verdict.kind == Verdict::PROVED) { ASSERT_FALSE(any) << n; }
+        if (verdict.kind == Verdict::VIOLATED) { ASSERT_TRUE(any) << n; }
+        if (verdict.kind == Verdict::UNPROVED && !any) answers[-1]++;
+    }
+    EXPECT_GT(answers[Verdict::PROVED], 300);
+    EXPECT_GT(answers[Verdict::VIOLATED], 100);
+    EXPECT_LT(answers[-1], 200); // not proved, but true for these numbers
+}
+
 // ===== Products of elements =====
 
 TEST(ElementConditionTest, MultipliesElements) {

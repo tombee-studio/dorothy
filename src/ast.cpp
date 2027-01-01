@@ -2,6 +2,7 @@
 #include <cstring>
 #include "../include/ast.hpp"
 #include "../include/contract.hpp"
+#include "../include/typechecker.hpp"
 #include "../include/utils.hpp"
 
 // ===== Global struct & class registry =====
@@ -985,6 +986,62 @@ void LogicalExp::compile(vector<Code>& ofs, map<string, int>& vars,
         land(right_end);
     }
     land(end);
+}
+
+void QuantifierExp::print(ostream& os, int tab) {
+    os << "(" << (all ? "forall " : "exists ") << name << " in ";
+    _low->print(os, tab);
+    os << "..";
+    _high->print(os, tab);
+    os << " : ";
+    _body->print(os, tab);
+    os << ")";
+}
+
+void QuantifierExp::declare(Expression* exp, vector<Code>& ofs, map<string, int>& vars,
+                            map<string, int>& functions, int offset) {
+    if (!exp) return;
+    if (auto quantifier = dynamic_cast<QuantifierExp*>(exp))
+        for (string id : {quantifier->id, quantifier->id + "$end"})
+            if (!vars.count(id)) DeclVar(id).compile(ofs, vars, functions, offset);
+    for (auto part : parts_of(exp)) declare(part, ofs, vars, functions, offset);
+}
+
+void QuantifierExp::compile(vector<Code>& ofs, map<string, int>& vars,
+                            map<string, int>& functions, int offset) {
+    Variable variable(id), end(id + "$end");
+    auto store = [&](Variable& target) { // what is on top of the stack
+        target.lcompile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
+    };
+    auto jump = [&](Code::Mnemonic op) {
+        ofs.push_back(Code::makeCode(op, 0, 0));
+        return ofs.size() - 1;
+    };
+    auto land = [&](size_t from) { ofs[from].op1 = ofs.size() - 1 + offset; };
+
+    _low->compile(ofs, vars, functions, offset);
+    _high->compile(ofs, vars, functions, offset);
+    store(end);
+    store(variable);
+    const int top = ofs.size() - 1 + offset;
+    LTExp(&variable, &end).compile(ofs, vars, functions, offset);
+    ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    size_t finished = jump(Code::JNE);
+    compile_truth(ofs, vars, functions, offset, _body);
+    size_t decided = jump(all ? Code::JNE : Code::JE);
+    IntExp one(1);
+    AddExp(&variable, &one).compile(ofs, vars, functions, offset);
+    store(variable);
+    ofs.push_back(Code::makeCode(Code::JMP, top, 0));
+    land(finished);
+    ofs.push_back(Code::makeCode(Code::PUSHI, all, 0));
+    size_t done = jump(Code::JMP);
+    land(decided);
+    ofs.push_back(Code::makeCode(Code::PUSHI, !all, 0));
+    land(done);
 }
 
 void LTExp::print(ostream& os, int tab) {

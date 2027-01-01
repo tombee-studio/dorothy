@@ -1,5 +1,6 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/linear_prover.hpp"
+#include "../include/quantifiers.hpp"
 
 #include <algorithm>
 
@@ -203,15 +204,36 @@ static bool wrong_read(const Condition &c, const Accesses &accesses, const Model
 
 // Like solve_products(), but each read must also give the value that the element
 // has. Cases are only told apart where the example is wrong about it. That also
-// helps if the example is wrong about a product.
-static Answer solve_with(const Condition &c, const vector<int> &products, const Accesses &accesses, const vector<Lin> &rows, const vector<Lin> &different, Model &model, int &cases) {
+// helps if the example is wrong about a product. The facts of one of `never` do
+// not hold together.
+static Answer solve_with(const Condition &c, const vector<int> &products, const Accesses &accesses, const vector<Lin> &rows, const vector<Lin> &different, Model &model, int &cases, const vector<Facts> &never = {}) {
     if (cases <= 0) return UNSURE;
     cases -= products.empty() ? 1 : kProductCases;
     bool found = false;
     const Answer answer = solve_products(c, products, rows, different, model, &found);
     if (answer == IMPOSSIBLE || !found) return answer;
     size_t before, now;
-    if (!wrong_read(c, accesses, model, answer == POSSIBLE, before, now)) return answer;
+    if (!wrong_read(c, accesses, model, answer == POSSIBLE, before, now)) {
+        for (auto &facts : never) {
+            bool all = true;
+            Wide value;
+            for (auto &l : facts.le) all = all && exact(c.atoms, l, model, value, answer == POSSIBLE) && value <= 0;
+            for (auto &l : facts.ne) all = all && exact(c.atoms, l, model, value, answer == POSSIBLE) && value != 0;
+            if (!all) continue;
+            bool unsure = false; // one of them has to be wrong
+            auto possible = [&](const vector<Lin> &wrong) {
+                auto more = rows;
+                more.insert(more.end(), wrong.begin(), wrong.end());
+                const Answer answer = solve_with(c, products, accesses, more, different, model, cases, never);
+                unsure = unsure || answer == UNSURE;
+                return answer == POSSIBLE;
+            };
+            for (auto &l : facts.le) if (possible({combine(number(1), l, -1)})) return POSSIBLE;
+            for (auto &l : facts.ne) if (possible({l, scaled(l, -1)})) return POSSIBLE;
+            return unsure ? UNSURE : IMPOSSIBLE;
+        }
+        return answer;
+    }
     // Either the values are equal, or the places are not, or the element was
     // changed in between. There is no other case.
     const ElementAccess &a = accesses[before], &b = accesses[now];
@@ -220,7 +242,7 @@ static Answer solve_with(const Condition &c, const vector<int> &products, const 
         auto more = rows, unequal = different;
         for (auto &l : zeros) { more.push_back(l); more.push_back(scaled(l, -1)); }
         unequal.insert(unequal.end(), others.begin(), others.end());
-        const Answer answer = solve_with(c, products, accesses, more, unequal, model, cases);
+        const Answer answer = solve_with(c, products, accesses, more, unequal, model, cases, never);
         unsure = unsure || answer == UNSURE;
         return answer == POSSIBLE;
     };
@@ -327,7 +349,7 @@ static Answer exceeds(const Condition &c, bool below, std::set<int> &ids, Model 
     return UNSURE;
 }
 
-Verdict LinearProver::prove(const Condition &c) const {
+static Verdict without_universals(const Condition &c) {
     if (c.range) {
         Verdict found;
         found.kind = Verdict::PROVED;
@@ -366,6 +388,101 @@ Verdict LinearProver::prove(const Condition &c) const {
     Verdict found = verdict(answer, ids, model);
     if (found.kind == Verdict::UNPROVED && !products_in(c, ids).empty()) found.reason = kProduct;
     return found;
+}
+
+// ===== Universal facts =====
+
+// Most of the facts in `never` have only one that is not known to hold. That one is
+// wrong, which needs no cases. Returns false if the rows are impossible.
+static bool use_certain(Grounded &g) {
+    vector<Facts> open;
+    auto impossible = [&](const vector<Lin> &more) {
+        auto rows = g.rows;
+        rows.insert(rows.end(), more.begin(), more.end());
+        Model unused;
+        try { return solve(rows, {}, unused) == IMPOSSIBLE; } catch (const TooComplex &) { return false; }
+    };
+    for (auto &facts : g.never) {
+        Facts rest;
+        for (auto &l : facts.le) if (!impossible({combine(number(1), l, -1)})) rest.le.push_back(l);
+        for (auto &l : facts.ne) if (!impossible({l, scaled(l, -1)})) rest.ne.push_back(l);
+        if (rest.le.size() + rest.ne.size() > 1) { open.push_back(rest); continue; }
+        if (rest.le.empty() && rest.ne.empty()) return false;
+        for (auto &l : rest.le) g.rows.push_back(combine(number(1), l, -1));
+        for (auto &l : rest.ne) { g.rows.push_back(l); g.rows.push_back(scaled(l, -1)); }
+    }
+    g.never = open;
+    return true;
+}
+
+// `plain` is the answer without the universal facts.
+static Verdict with_universals(const Condition &c, const Verdict &plain) {
+    Grounded g;
+    if (!ground(c, g)) return plain;
+    const Facts none;
+    const Condition compact(g.atoms, none);
+    vector<int> products;
+    for (size_t i = 0; i < g.atoms.size(); ++i) if (!g.atoms[i].factors.empty()) products.push_back((int)i);
+    vector<vector<Lin>> questions{{}}; // the goal fails in one of these ways
+    if (g.range) {
+        questions.clear();
+        auto add = [&](const Lin &l, Wide constant) { // what does not fit cannot be asked here
+            Lin row = l;
+            row.constant = in_range(constant);
+            questions.push_back({row});
+        };
+        const Lin &e = g.range->e;
+        add(e, (Wide)e.constant - g.range->low + 1);
+        add(scaled(e, -1), (Wide)g.range->high + 1 - e.constant);
+    }
+    Verdict v = plain;
+    v.kind = Verdict::UNPROVED;
+    if (plain.kind == Verdict::VIOLATED) v.reason = "it depends on a 'forall' or 'exists' that the compiler cannot decide";
+    const auto rows = g.rows;
+    bool proved = use_certain(g);
+    if (proved) {
+        for (auto &question : questions) {
+            auto more = g.rows;
+            more.insert(more.end(), question.begin(), question.end());
+            Model unused;
+            int cases = kMostCases / 2; // these have more facts
+            if (solve_with(compact, products, g.elements, more, g.different, unused, cases, g.never) != IMPOSSIBLE) { proved = false; break; }
+        }
+    } else {
+        proved = true;
+    }
+    if (proved) {
+        v = Verdict();
+        v.kind = Verdict::PROVED;
+        return v;
+    }
+    if (!c.wants_example || plain.kind != Verdict::VIOLATED) return v;
+    // All universal facts hold where their ranges are empty.
+    for (auto &question : questions) {
+        auto more = rows;
+        more.insert(more.end(), question.begin(), question.end());
+        more.insert(more.end(), g.empty.begin(), g.empty.end());
+        Model model;
+        int cases = kMostCases;
+        if (solve_with(compact, products, g.elements, more, g.different, model, cases) != POSSIBLE) continue;
+        v = Verdict();
+        v.kind = Verdict::VIOLATED;
+        v.involved = g.involved;
+        for (size_t i = 0; i < g.original.size(); ++i)
+            if (g.original[i] >= 0 && g.atoms[i].factors.empty()) v.example[g.original[i]] = value_in(atom((int)i), model);
+        return v;
+    }
+    return v;
+}
+
+Verdict LinearProver::prove(const Condition &c) const {
+    const Verdict plain = without_universals(c);
+    if (c.known.universals.empty() || c.ignores_universals || plain.kind == Verdict::PROVED) return plain;
+    try { return with_universals(c, plain); } catch (const TooComplex &) {} // the numbers became too large
+    Verdict v = plain;
+    v.kind = Verdict::UNPROVED;
+    v.reason = kTooComplex;
+    return v;
 }
 
 } // namespace proof

@@ -19,6 +19,7 @@ struct Z3Usage {
   std::optional<z3::Solver> solver; // null until it is needed
   int open = 0;     // conditions that came to Z3Prover
   int proved = 0, violated = 0, unknown = 0; // the answers of Z3
+  int inconclusive = 0; // of the unknown ones, where there is an example but a 'forall' may rule it out; these are quick
   int skipped = 0;  // not asked because of the limits, or because Z3 failed
   bool failed = false; // Z3 itself did not work
 

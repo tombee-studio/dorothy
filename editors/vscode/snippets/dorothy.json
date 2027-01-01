@@ -301,6 +301,20 @@
     ],
     "description": "Result for each condition; the compiler looks for gaps and conflicts"
   },
+  "For all": {
+    "prefix": "forall",
+    "body": [
+      "forall ${1:i} in ${2:0}..${3:a.length} : ${4:a[i] >= 0}"
+    ],
+    "description": "Condition for every number of a range, without its end; in requires and ensures"
+  },
+  "Exists": {
+    "prefix": "exists",
+    "body": [
+      "exists ${1:i} in ${2:0}..${3:a.length} : ${4:a[i] == result}"
+    ],
+    "description": "Condition for at least one number of a range, without its end; in requires and ensures"
+  },
   "Invariant": {
     "prefix": "invariant",
     "body": [
