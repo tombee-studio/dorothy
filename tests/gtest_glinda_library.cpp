@@ -304,3 +304,83 @@ func main() -> int {
                         true),
             0);
 }
+
+// Runs an app that sends itself one event in frame 2 and calls stop() in frame 6.
+// Frame 3 reads the event, and is still drawn when the event ends the app.
+// `setup` changes the app before it runs. Returns the number of frames that ran
+// plus 10 for each call of the close handler, or 99 if SDL could not start.
+static int run_app(const std::string &setup, int event_type, int keycode) {
+  setenv("SDL_VIDEODRIVER", "dummy", 1);
+  return run_dorothy(R"(
+import "frameworks/glinda/glinda.dorothy";
+class Driver {
+    var app: GlindaApp; var frames: int; var asked: int;
+    constructor(app: GlindaApp) { this.app = app; this.frames = 0; this.asked = 0; }
+}
+impl Component for Driver {
+    func getName() -> string { return "Driver"; }
+    func update(owner: Entity) {
+        this.frames = this.frames + 1;
+        if (this.frames == 2) {
+            var event: int[24];
+            memset(event, 0, 96);
+            event[0] = )" + std::to_string(event_type) + R"(;
+            event[5] = )" + std::to_string(keycode) + R"(;
+            SDL_PushEvent(event);
+        }
+        if (this.frames == 6) { this.app.stop(); }
+    }
+}
+class Answer {
+    var driver: Driver; var allow: int; var stops: int;
+    constructor(driver: Driver, allow: int, stops: int) {
+        this.driver = driver; this.allow = allow; this.stops = stops;
+    }
+}
+impl GlindaCloseHandler for Answer {
+    func allowsClose(app: GlindaApp) -> int {
+        this.driver.asked = this.driver.asked + 1;
+        if (this.stops == 1) { app.stop(); }
+        return this.allow;
+    }
+}
+func main() -> int {
+    let app: GlindaApp = GlindaApp(64, 48);
+    if (app.initSDL("test") != 0) { return 99; }
+    app.setFrameDelay(0);
+    let driver: Driver = Driver(app);
+    let e: Entity = Entity();
+    e.addComponent(driver);
+    let scene: Scene = Scene();
+    scene.addEntity(e);
+    app.setScene(scene);
+    )" + setup + R"(
+    app.run();
+    return driver.frames + (driver.asked * 10);
+}
+)");
+}
+
+static const int kSdlQuit = 256, kSdlKeyDown = 768, kEsc = 27;
+
+TEST(GlindaLibraryTest, EscAndCloseEndTheAppByDefault) {
+  EXPECT_EQ(run_app("", kSdlKeyDown, kEsc), 3);
+  EXPECT_EQ(run_app("", kSdlQuit, 0), 3);
+  EXPECT_EQ(run_app("", kSdlKeyDown, 'a'), 6);
+}
+
+TEST(GlindaLibraryTest, EscCanBeLeftToTheApp) {
+  EXPECT_EQ(run_app("app.setQuitOnEscape(0);", kSdlKeyDown, kEsc), 6);
+  EXPECT_EQ(run_app("app.setQuitOnEscape(0);", kSdlQuit, 0), 3);
+  EXPECT_EQ(run_app("app.setQuitOnEscape(0); app.setQuitOnEscape(1);",
+                    kSdlKeyDown, kEsc), 3);
+}
+
+TEST(GlindaLibraryTest, CloseHandlerDecidesWhetherToEnd) {
+  EXPECT_EQ(run_app("app.setCloseHandler(Answer(driver, 0, 0));", kSdlQuit, 0), 16);
+  EXPECT_EQ(run_app("app.setCloseHandler(Answer(driver, 1, 0));", kSdlQuit, 0), 13);
+  // stop() inside the handler wins over its answer.
+  EXPECT_EQ(run_app("app.setCloseHandler(Answer(driver, 0, 1));", kSdlQuit, 0), 13);
+  // The handler is not asked about Esc.
+  EXPECT_EQ(run_app("app.setCloseHandler(Answer(driver, 0, 0));", kSdlKeyDown, kEsc), 3);
+}
