@@ -144,8 +144,14 @@ static string find_mingw_gcc() {
     return "x86_64-w64-mingw32-gcc";
 }
 
+// The name of a file without its folder and extension. Elsewhere than on Windows,
+// '\' can be part of a name.
 static string file_stem(const string &path) {
+#ifdef _WIN32
+    size_t slash = path.find_last_of("/\\:");
+#else
     size_t slash = path.rfind('/');
+#endif
     size_t dot   = path.rfind('.');
     size_t start = (slash == string::npos) ? 0 : slash + 1;
     if (dot != string::npos && dot > start)

@@ -478,6 +478,34 @@ else
     done
 fi
 
+# outputs <input file> <executable>: -t makes it in the current folder, and nothing beside the input
+outputs() {
+    rm -rf "$tmp/place"
+    mkdir -p "$tmp/place/sub"
+    cp "$a" "$tmp/place/sub/x.y.dorothy"
+    [ -n "$windows" ] || cp "$a" "$tmp/place/sub\\x.y.dorothy"
+    (cd "$tmp/place" && LLVM_PREFIX=$gl/llvm PATH=$gl/path:$PATH "$dorothy_path" -t linux "$1") >"$tmp/out" 2>&1
+    if grep -qxF "output: $2" "$tmp/out" && grep -qF -e "-o $2 " "$gl/link" && [ "$(ls "$tmp/place/sub")" = x.y.dorothy ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo "FAILED: dorothy -t linux $1, expected the output '$2'" && head -n 5 "$tmp/out" && cat "$gl/link"
+    fi
+}
+
+if [ -z "$windows" ] || [ -f "$tmp/run.exe" ]; then
+    outputs sub/x.y.dorothy x.y
+    outputs ./sub/x.y.dorothy x.y
+    if [ -n "$windows" ]; then
+        outputs 'sub\x.y.dorothy' x.y
+        outputs '.\sub/x.y.dorothy' x.y
+        outputs './sub\x.y.dorothy' x.y
+        outputs "$(cygpath -w "$tmp")\\place\\sub\\x.y.dorothy" x.y
+    else
+        outputs 'sub\x.y.dorothy' 'sub\x.y' # '\' is part of the name
+    fi
+fi
+
 # With the real linker on Windows. Without llc, clang takes its place.
 if [ -n "$windows" ] && [ -f "$tmp/run.exe" ] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
     mkdir "$tmp/llc"

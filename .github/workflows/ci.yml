@@ -93,8 +93,8 @@ jobs:
         run: make test-z3
 
   # ------------------------------------------------------------------ #
-  # The CLI on Windows. The test suite itself needs POSIX (sys/wait.h,   #
-  # mkstemp), so this checks the basic commands and the Z3 part only.    #
+  # The CLI on Windows. The GoogleTest suite needs POSIX (sys/wait.h,    #
+  # mkstemp), so this checks the command line and the Z3 part only.      #
   # ------------------------------------------------------------------ #
   windows:
     name: Windows (CLI)
@@ -114,6 +114,7 @@ jobs:
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-gtest
             mingw-w64-ucrt-x86_64-pkgconf
+            diffutils
             make
 
       - name: Install Z3
@@ -130,6 +131,9 @@ jobs:
         run: |
           mkdir -p dist
           g++ -w --std=c++17 cli/main.cpp src/*.cpp -static -o dist/dorothy.exe
+
+      - name: Test the command line
+        run: sh tests/cli_test.sh dist/dorothy.exe
 
       # The exit code is what main() returns: 0 when all checks of the sample pass.
       - name: Run a sample on the VM
