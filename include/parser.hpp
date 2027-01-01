@@ -25,6 +25,9 @@ public:
         _token(token) {}
 };
 
+// The source text of the tokens from `from` up to, but not including, `to`.
+string tokens_text(const vector<Token> &tokens, int from, int to);
+
 class Parser {
   int _pos;
   string _current_class;

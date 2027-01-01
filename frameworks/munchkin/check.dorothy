@@ -217,6 +217,7 @@ impl MunchkinCommandTable {
     // Reads what a command takes from its parameters and, for the older
     // `on command_<name>`, from how its body uses arg().
     func define(tokens: Array<MunchkinToken>, at: int, path: string, strict: int) -> int {
+        if (at < 0 || at >= tokens.length) { return 0; }
         let head: MunchkinToken = tokens[at];
         var name: string = head.text;
         if (strict == 0) { name = mck_substr(head.text, 8, mck_str_len(head.text) - 8); }
@@ -247,6 +248,7 @@ impl MunchkinCommandTable {
         var i: int = at; var depth: int = 0; var first: int = 0;
         // What was required before the latest parameter.
         var before: int = 0;
+        if (at < 0 || at >= tokens.length) { return 0; }
         let open: MunchkinToken = tokens[at];
         if (open.kind != 12) { return 0; }
         while ((i + 2) < tokens.length) {
@@ -272,6 +274,7 @@ impl MunchkinCommandTable {
         }
     }
     func readCall(target: MunchkinCommandSpec, tokens: Array<MunchkinToken>, at: int) {
+        if (at < 0 || at + 3 >= tokens.length) { return 0; }
         var spec: MunchkinCommandSpec = target;
         let function: MunchkinToken = tokens[at];
         let open: MunchkinToken = tokens[at + 1];
@@ -545,7 +548,8 @@ impl MunchkinScriptChecker {
         return this.failed == 0;
     }
     func at(index: int) -> MunchkinToken {
-        if (index < this.tokens.length) { return this.tokens[index]; }
+        if (index >= 0 && index < this.tokens.length) { return this.tokens[index]; }
+        if (this.tokens.length == 0) { return MunchkinToken(0, "", 0, 0.0, 0); }
         return this.tokens[this.tokens.length - 1];
     }
     func kind() -> int { let t: MunchkinToken = this.at(this.pos); return t.kind; }

@@ -26,6 +26,23 @@ class BreakoutMonitorComponent {
     }
 }
 
+impl BreakoutMonitorComponent {
+    // Puts the ball under the first brick that is left.
+    func followBrick() {
+        var bi: int = 0;
+        var searching: int = 1;
+        while (bi < this.runtime.instances.length && searching == 1) {
+            var bInst: MunchkinInstance = this.runtime.instances[bi];
+            if (mck_and(bInst.alive == 1, mck_str_eq(bInst.tag, "brick")) == 1) {
+                var targetX: MunchkinValue = this.runtime.getPathValue(bInst.name + ".Transform.x", null);
+                this.runtime.setPathValue("ball.Transform.x", null, targetX);
+                searching = 0;
+            }
+            bi = bi + 1;
+        }
+    }
+}
+
 impl Component for BreakoutMonitorComponent {
     func getName() -> string {
         return "BreakoutMonitor";
@@ -40,16 +57,7 @@ impl Component for BreakoutMonitorComponent {
         var ballCenter: double = ballXVal.asNumber() + 7.0;
         var padCenter: double = padXVal.asNumber() + 50.0;
         if (this.frameCount > 345) {
-            var bi: int = 0;
-            while (bi < this.runtime.instances.length) {
-                var bInst: MunchkinInstance = this.runtime.instances[bi];
-                if (mck_and(bInst.alive == 1, mck_str_eq(bInst.tag, "brick")) == 1) {
-                    var targetX: MunchkinValue = this.runtime.getPathValue(bInst.name + ".Transform.x", null);
-                    this.runtime.setPathValue("ball.Transform.x", null, targetX);
-                    bi = this.runtime.instances.length;
-                }
-                bi = bi + 1;
-            }
+            this.followBrick();
         }
 
         if (ballCenter < padCenter - 10.0) {

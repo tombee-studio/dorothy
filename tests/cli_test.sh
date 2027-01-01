@@ -120,6 +120,22 @@ expect 1 '' 'cannot be used together' graph --relation R --focus S "$tmp/relatio
 expect 1 '' 'cannot be used together' graph --relation R --flow F "$tmp/relation.dorothy"
 expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 
+# Array indices and divisors are warnings, unless the settings say otherwise
+mkdir -p "$tmp/verify/.dorothy"
+echo 'func main() -> int { let a: int[] = [1]; if (a.length > 5) { return a[9] / 0; } return 0; }' >"$tmp/verify.dorothy"
+echo 'func main() -> int { let a: int[] = [1]; if (a.length == 1) { return 0; } return a[1]; }' >"$tmp/verify/fine.dorothy"
+echo 'func main() -> int { let a: int[] = [1]; if (a[0] == 1) { return 0; } return a[1]; }' >"$tmp/verify/index.dorothy"
+cp "$tmp/verify/index.dorothy" "$tmp/index.dorothy"
+echo '{"verify": {"rules": {"array.unproved": "error"}}}' >"$tmp/verify/.dorothy/settings.json"
+expect 0 'define' '' --emit-llvm "$tmp/verify.dorothy"
+expect 0 'define' '' --emit-llvm "$tmp/verify/fine.dorothy"
+expect 0 'define' 'warning[array.unproved]' --emit-llvm "$tmp/index.dorothy"
+expect 0 'warning[array.unproved]' '0 errors' check "$tmp/index.dorothy"
+expect 1 '' 'error[array.unproved]' --emit-llvm "$tmp/verify/index.dorothy"
+expect 1 'error[array.unproved]' '1 error' check "$tmp/verify/index.dorothy"
+echo '{"verify": {"rules": {"array.bound": "error"}}}' >"$tmp/verify/.dorothy/settings.json"
+expect 1 "has no key 'array.bound'" '1 error' check "$tmp/verify/index.dorothy"
+
 # A missing operand is the same error in every mode, not a crash
 for op in '==' '!=' '<' '>' '<=' '>=' '+' '-' '*' '/' '%' '==>'; do
     echo "func main() -> int { var a: int = 3; return a $op ; }" >"$tmp/operand.dorothy"

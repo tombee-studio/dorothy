@@ -76,11 +76,13 @@ impl GlindaRegionMap {
     // --- Names ---
 
     func named(at: int, prefix: string) -> int {
+        if (at < 0 || at >= this.regions.length) { return 0; }
         let region: GlindaRegion = this.regions[at];
         return strncmp(region.name, prefix, strlen(prefix)) == 0;
     }
     // The name without its first `skip` characters.
     func nameAfter(at: int, skip: int) -> string {
+        if (at < 0 || at >= this.regions.length) { return ""; }
         let region: GlindaRegion = this.regions[at];
         // The address of the name's first character
         let name: pointer = strstr(region.name, "");

@@ -657,6 +657,14 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+The compiler also checks that the index of an array is in range and that an integer is not divided by zero, in code with or without a contract:
+
+```text
+main.dorothy:3:12: warning[array.bounds]: 'a[i]' in get is out of bounds when i = -1, a.length = 0
+```
+
+`array.bounds` and `division.zero` come with values for which it goes wrong. `array.unproved` and `division.unproved` mean that the compiler cannot tell. An `if` or a `requires` that rules the values out is enough to end the warning. To make them errors, or turn them off, set `verify.rules` in `.dorothy/settings.json`, such as `{"verify": {"rules": {"array.bounds": "error"}}}`.
+
 `A ==> B` means `!A || B`. Use it to write a decision table. The compiler checks the table before there is an implementation: it warns about an input that no case covers (`contract.incomplete`) and rejects cases that ask for different results for the same input (`contract.conflict`), in both cases with the values of such an input. What it cannot decide is a `contract.undecided` warning.
 
 ```dorothy

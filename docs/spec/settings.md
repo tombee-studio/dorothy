@@ -29,10 +29,25 @@
 |---|---|---|---|
 | `architecture.requireStereotype.class` | 真偽値 | `false` | `spec class` に `as` を必須とする |
 | `architecture.requireStereotype.struct` | 真偽値 | `false` | `spec struct` に `as` を必須とする |
+| `verify.rules.<コード>` | 文字列 | `"warning"` | 配列の添字とゼロ除算の診断の重大度。`"off"`、`"warning"`、`"error"` のどれか |
 | `lint.rules.<規則>` | 文字列またはオブジェクト | 規則ごと | `dorothy lint` の規則の重大度と上限。[LINT 仕様書](lint.md) の4章 |
 
 - `architecture` と `requireStereotype` には、上のキーだけを書ける。綴りの誤りで規則が無効になるのを防ぐためである。
-- 適用する設定は、`spec` を書いたファイルの場所から決める。規則の内容は [spec 仕様書](spec-block.md) の 5.5 に書く。
+- `verify.rules` に書けるコードは、`array.bounds`、`array.unproved`、`division.zero`、`division.unproved` である。意味は [spec 仕様書](spec-block.md) の 4.11 に書く。次の例では、確定した違反だけをエラーにする。
+
+```json
+{
+  "verify": {
+    "rules": {
+      "array.bounds": "error",
+      "division.zero": "error"
+    }
+  }
+}
+```
+
+- `verify` の設定は、診断の対象になる式のあるファイルの場所から決める。
+- `architecture` の設定は、`spec` を書いたファイルの場所から決める。規則の内容は [spec 仕様書](spec-block.md) の 5.5 に書く。
 
 ## 4. エラー
 

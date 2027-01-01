@@ -208,6 +208,7 @@ public:
   DeclArrayVar(string id, int num, VarType type = VarType::LONG,
                bool is_const = false)
       : DeclVar(id, type, is_const), _num(num) {}
+  int getNum() const { return _num; }
 
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
@@ -600,6 +601,8 @@ public:
   Expression *getLeft() const { return _left; }
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
+  string location; // "file:line:column" of the operator, or ""
+  string text, right_text; // the source text, for messages
   DivExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -631,6 +634,7 @@ public:
   Expression *getLeft() const { return _left; }
   Expression *getRight() const { return _right; }
   vector<Expression *> children() const override { return {_left, _right}; }
+  string location, text, right_text; // see DivExp
   ModExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -915,6 +919,7 @@ class ArrayIndex : public Expression {
   bool _has_pointee = false;
 
 public:
+  string location, text, pointer_text, index_text; // for messages; see DivExp
   ArrayIndex(Expression *pointer, Expression *index)
       : _pointer(pointer), _index(index) {}
 
