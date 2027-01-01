@@ -22,6 +22,10 @@ struct CImportedFunc {
     bool is_variadic;
 };
 
+// C functions that the generated code declares itself, so that a program can
+// call them without importing their header.
+bool is_runtime_c_function(const std::string &name);
+
 struct LLVMGenCtx {
     std::ostream& out;
     // Output target, whose ABI C headers are read for. Empty: the default

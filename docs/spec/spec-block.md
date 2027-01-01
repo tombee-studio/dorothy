@@ -543,6 +543,24 @@ game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stere
   required by .dorothy/settings.json (architecture.requireStereotype.class)
 ```
 
+### 5.6 未定義の名前
+
+`spec` の有無に関係なく、宣言のない名前を使ったコードをエラーにする。関数、メソッド、コンストラクタ、`example` の本体を、実行されない部分も含めて検査し、見つかったものをすべて報告する。
+
+| 名前 | C ヘッダーの import なし | C ヘッダーの import あり |
+|---|---|---|
+| 変数 | `undefined.variable` | `undefined.variable` |
+| 関数 | `undefined.function` | 報告しない |
+
+- 変数は、同じ関数の中で宣言より後なら、宣言したブロックの外でも使える。
+- 関数は、プログラムのどこに書いても、宣言の前から使える。ただし、VM は後で宣言する関数の呼び出しに対応していないので、コードを生成するときにエラーになる。`import put;` のように名前を指定して import したものも、宣言とみなす。
+- 生成するコードが自分で宣言する C 関数（`malloc`、`realloc`、`free`、`strlen`、`strcpy`、`strcat`、`strcmp`、`puts`、`printf`、`exit`）は、import しなくても呼べる。ただし、VM では呼べない。
+- C ヘッダーの関数は、コードを生成するまで分からない。5.1 と同じ理由で、import したプログラムでは、見つからない関数を C 関数とみなす。import したファイルのどれか1つに C ヘッダーがあれば、プログラム全体がこの扱いになる。存在しない関数は、実行ファイルを作るときに分かる。
+- **C の定数、変数、マクロは使えない。** `EOF` や `stdout` などの名前はコードを生成できないので、ヘッダーを import していても `undefined.variable` にする。引数のあるマクロは関数と区別できないので、`check` では報告しない。
+- `break` と `continue` は実装していない。文として書くと、同じ名前の変数があっても `unsupported.statement` にする。予約語ではないので、変数の名前には使える。
+
+契約の条件式は、この検査の対象にしない。引数でない名前は `contract.name`、見つからない関数は `contract.impure` になる。
+
 ## 6. example
 
 ```dorothy
@@ -605,6 +623,9 @@ example "Player は位置を持つ" {
 | `stereotype.kind` | `for` で指定した種類と違う型に `stereotype` を付けた |
 | `stereotype.property` | `var none;` のある `stereotype` を付けた型の `spec` にプロパティがある |
 | `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
+| `undefined.variable` | 宣言のない変数を使った（5.6） |
+| `undefined.function` | 宣言のない関数を呼んだ。C ヘッダーを import したプログラムでは報告しない（5.6） |
+| `unsupported.statement` | 実装していない `break` か `continue` を書いた（5.6） |
 | `example.no_expect` | `example` に `expect` がない |
 | `example.duplicate` | 同じファイルに同名の `example` がある |
 
@@ -713,7 +734,7 @@ dorothy graph <file> --relation <名前>
 
 ## 11. 実装の状況
 
-検査は通常のコンパイルでも行う。宣言と実装の照合、コードの検査、契約の検証の順に進み、問題のあった段階で、見つかったものをまとめて報告する。
+検査は通常のコンパイルでも行う。宣言と実装の照合、未定義の名前の検査（5.6）、コードの検査、契約の検証の順に進み、問題のあった段階で、見つかったものをまとめて報告する。
 
 契約の検証（`src/verify.cpp`）に、外部の証明器は使わない。整数の一次式の範囲で、反例があるかどうかを判定する。
 

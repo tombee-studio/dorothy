@@ -27,6 +27,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/parser.cpp -o obj/parser.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/names.cpp -o obj/names.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/diagnostic.cpp -o obj/diagnostic.o
@@ -55,6 +56,7 @@ test: | obj dist
 			tests/gtest_glinda_library.cpp \
 			tests/gtest_typechecker.cpp \
 			tests/gtest_null_safety.cpp \
+			tests/gtest_names.cpp \
 			tests/gtest_string.cpp \
 			tests/gtest_constants.cpp \
 			tests/gtest_array.cpp \
@@ -74,6 +76,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/parser.cpp -o obj/parser.o
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
+		g++ -c --std=c++17 src/names.cpp -o obj/names.o
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o

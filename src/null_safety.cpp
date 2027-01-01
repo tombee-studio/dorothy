@@ -2,6 +2,21 @@
 #include "../include/typechecker.hpp"
 #include <set>
 
+vector<Expression *> parts_of(const Expression *e) {
+    if (auto member = dynamic_cast<const MemberAccess *>(e)) return {member->getObject()};
+    if (auto call = dynamic_cast<const CallFuncExp *>(e)) return call->getArgs();
+    if (auto call = dynamic_cast<const CallMethodExp *>(e)) {
+        auto parts = call->getArgs();
+        parts.insert(parts.begin(), call->getObject());
+        return parts;
+    }
+    if (auto init = dynamic_cast<const ClassInit *>(e)) return init->getArgs();
+    if (auto init = dynamic_cast<const StructInit *>(e)) return init->getArgs();
+    if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) return literal->getElements();
+    if (auto index = dynamic_cast<const ArrayIndex *>(e)) return {index->getPointer(), index->getIndex()};
+    return e->children();
+}
+
 namespace {
 bool reference(VarType t) {
     return t == VarType::CLASS || t == VarType::ARRAY || t == VarType::STRING || t == VarType::POINTER;
@@ -437,20 +452,6 @@ class NullChecker {
         if (dynamic_cast<const AddExp *>(e) && left.type.base_type == VarType::STRING) return left;
         if (dynamic_cast<const FloatExp *>(e)) return {type(VarType::DOUBLE)};
         return {type(VarType::LONG)};
-    }
-    static vector<Expression *> parts_of(const Expression *e) {
-        if (auto member = dynamic_cast<const MemberAccess *>(e)) return {member->getObject()};
-        if (auto call = dynamic_cast<const CallFuncExp *>(e)) return call->getArgs();
-        if (auto call = dynamic_cast<const CallMethodExp *>(e)) {
-            auto parts = call->getArgs();
-            parts.insert(parts.begin(), call->getObject());
-            return parts;
-        }
-        if (auto init = dynamic_cast<const ClassInit *>(e)) return init->getArgs();
-        if (auto init = dynamic_cast<const StructInit *>(e)) return init->getArgs();
-        if (auto literal = dynamic_cast<const ArrayLiteralExp *>(e)) return literal->getElements();
-        if (auto index = dynamic_cast<const ArrayIndex *>(e)) return {index->getPointer(), index->getIndex()};
-        return e->children();
     }
     static bool is_float(VarType t) { return t == VarType::FLOAT || t == VarType::DOUBLE; }
     bool floating(const Expression *e, Flow &f) {

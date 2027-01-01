@@ -369,6 +369,24 @@ static int lint_command(int argc, char **argv) {
     return run_lint(input_file, options, cout, cerr);
 }
 
+static void emit_program(LLVMGenCtx &ctx, const vector<Function *> &program) {
+    for (auto func : program) {
+        if (!func->isImport())
+            ctx.defined_funcs.insert(func->getName());
+    }
+    for (auto func : program) {
+        func->llvm_pre_register(ctx);
+    }
+    for (auto func : program) {
+        func->llvm_emit(ctx);
+    }
+}
+
+static int compile_error(const std::exception &e) {
+    cerr << "error: " << e.what() << endl;
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && string(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
@@ -419,26 +437,19 @@ int main(int argc, char **argv) {
         program = parser.parse_file(input_file);
         for (auto &warning : parser.getWarnings()) cerr << warning << endl;
     } catch (const std::exception &e) {
-        cerr << "error: " << e.what() << endl;
-        return 1;
+        return compile_error(e);
     }
 
     if (target != Target::NONE) {
         string tmp_file = string("/tmp/dorothy_") + file_stem(input_file) + ".ll";
-        {
+        try {
             ofstream tmp(tmp_file);
             tmp << "target triple = \"" << get_triple(target) << "\"\n\n";
             LLVMGenCtx ctx(tmp, get_triple(target));
-            for (auto func : program) {
-                if (!func->isImport())
-                    ctx.defined_funcs.insert(func->getName());
-            }
-            for (auto func : program) {
-                func->llvm_pre_register(ctx);
-            }
-            for (auto func : program) {
-                func->llvm_emit(ctx);
-            }
+            emit_program(ctx, program);
+        } catch (const std::exception &e) {
+            remove(tmp_file.c_str());
+            return compile_error(e);
         }
 
         string out_file = file_stem(input_file) + get_exe_ext(target);
@@ -453,25 +464,26 @@ int main(int argc, char **argv) {
     }
 
     if (emit_llvm) {
-        LLVMGenCtx ctx(cout);
-        for (auto func : program) {
-            if (!func->isImport())
-                ctx.defined_funcs.insert(func->getName());
+        std::ostringstream ir; // so that an error leaves no partial output
+        try {
+            LLVMGenCtx ctx(ir);
+            emit_program(ctx, program);
+        } catch (const std::exception &e) {
+            return compile_error(e);
         }
-        for (auto func : program) {
-            func->llvm_pre_register(ctx);
-        }
-        for (auto func : program) {
-            func->llvm_emit(ctx);
-        }
+        cout << ir.str();
         return 0;
     }
 
     map<string, int> vars;
     map<string, int> functions;
     std::vector<Code> codes;
-    for (auto function : program) {
-        function->compile(codes, vars, functions, 4);
+    try {
+        for (auto function : program) {
+            function->compile(codes, vars, functions, 4);
+        }
+    } catch (const std::exception &e) {
+        return compile_error(e);
     }
     codes.insert(codes.begin(),
                  Code::makeCode(Code::CALL, functions["main"], 0));

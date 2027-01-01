@@ -45,6 +45,10 @@ echo 'spec flow F { initial A; A -> B; terminal B; }' >"$tmp/flow.spec.dorothy"
 echo 'import "flow.spec.dorothy"; func main() { return 0; }' >"$tmp/flow.dorothy"
 echo 'spec relation R { S 1 -> 0..1 T; } spec struct S { var t: T?; } spec struct T { var n: int; }' >"$tmp/relation.spec.dorothy"
 echo 'import "relation.spec.dorothy"; func main() { return 0; }' >"$tmp/relation.dorothy"
+echo 'func main() -> int { return missing; }' >"$tmp/variable.dorothy"
+echo 'func main() -> int { return missing(); }' >"$tmp/function.dorothy"
+echo 'func main() -> int { while (1) { break; } return 0; }' >"$tmp/break.dorothy"
+echo 'import "stdio.h"; func main() -> int { return missing(); }' >"$tmp/header.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -143,6 +147,19 @@ expect 0 '{"code":"lint.naming","severity":"warning",' '' lint --json "$style"
 expect 1 'style.dorothy:1:19: error[lint.naming]:' '1 error, 0 warnings' lint "$tmp/strict/style.dorothy"
 expect 1 '{"code":"lint.naming","severity":"error",' '1 error' lint --json "$tmp/strict/style.dorothy"
 expect 1 'error[compile]: file not found' '1 error' lint "$tmp/missing.dorothy"
+
+# Undefined names are ordinary errors in every mode
+for error in "variable:1:29: error[undefined.variable]: undefined variable 'missing'" \
+             "function:1:29: error[undefined.function]: undefined function 'missing'" \
+             "break:1:34: error[unsupported.statement]: 'break' is not supported"; do
+    file=${error%%:*}.dorothy
+    expect 1 "$file:${error#*:}" '1 error' check "$tmp/$file"
+    expect 1 "$file:1:" '1 error' check --json "$tmp/$file"
+    expect 1 '' "$file:${error#*:}" "$tmp/$file"
+    expect 1 '' "$file:${error#*:}" --emit-llvm "$tmp/$file"
+done
+# The VM has no C functions; this is only found when code is generated
+expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.dorothy"
 
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then

@@ -39,6 +39,13 @@ class TypeChecker {
     void check(const vector<Function *> &program);
 };
 
+// The expressions directly inside an expression. An assignment has none.
+vector<Expression *> parts_of(const Expression *);
+
+// Throws a SpecError with every variable and function that is used but not
+// declared. `program` also holds the imports, and the examples to check.
+void check_names(const vector<Function *> &program);
+
 // Mandatory source-level nullability analysis, before either backend runs.
 // `record` receives what the code uses, calls and writes when it is not null.
 void check_null_safety(const vector<Function *> &program, CodeRecord *record = nullptr);

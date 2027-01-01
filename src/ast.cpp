@@ -1184,8 +1184,7 @@ void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
         }
         ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     } else {
-        throw CompileError(
-            format("undefined function: %s", _id.c_str()).c_str());
+        throw CompileError(((location.empty() ? "" : location + ": ") + "undefined function: " + _id).c_str());
     }
 }
 
