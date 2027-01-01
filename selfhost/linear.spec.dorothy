@@ -1,0 +1,109 @@
+// The design of the linear expressions and their solver. See #322.
+
+spec class IdSet {
+    var ids: Array<int>;
+
+    func size() -> int { writes none; }
+    func at(i: int) -> int { writes none; }
+    func has(id: int) -> int { writes none; }
+    func add(id: int) -> int;
+    func addAll(others: IdSet);
+    func addList(others: Array<int>);
+    func addTerms(l: Lin);
+    func copy() -> IdSet { writes none; }
+    func fill(ids: Array<int>);
+
+    example "a set is in ascending order" {
+        let ids: IdSet = IdSet();
+        ids.add(5);
+        ids.add(2);
+        expect ids.add(5) == 0;
+        expect ids.size() == 2;
+        expect ids.at(0) == 2;
+        expect ids.has(5);
+        expect ids.has(3) == 0;
+    }
+}
+spec class IdMap {
+    var ids: Array<int>;
+    var values: Array<long>;
+
+    func size() -> int { writes none; }
+    func has(id: int) -> int { writes none; }
+    func get(id: int, missing: long) -> long { writes none; }
+    func set(id: int, value: long);
+    func clear();
+    func copyFrom(other: IdMap);
+    func append(id: int, value: long);
+}
+spec func placeIn(ids: Array<int>, id: int) -> int;
+
+spec class Lin {
+    var constant: long;
+    var terms: Array<long>;
+
+    func isConstant() -> int { writes none; }
+    func count() -> int { writes none; }
+    func id(i: int) -> int { writes none; }
+    func factor(i: int) -> long { writes none; }
+    func factorOf(id: int) -> long { writes none; }
+    func sameTerms(other: Lin) -> int { writes none; }
+    func equals(other: Lin) -> int { writes none; }
+    func isAtom() -> int { writes none; }
+    func withConstant(constant: long) -> Lin { writes none; }
+    func without(id: int) -> Lin { writes none; }
+    func addTerm(id: int, factor: long);
+}
+spec func number(value: long) -> Lin;
+spec func atomOf(id: int) -> Lin;
+spec func combine(work: Work, a: Lin, b: Lin, factor: long) -> Lin;
+spec func scaled(work: Work, a: Lin, factor: long) -> Lin;
+spec func plusLong(work: Work, a: Lin, value: long) -> Lin;
+spec func oneMinus(work: Work, l: Lin) -> Lin;
+spec func valueIn(work: Work, l: Lin, numbers: IdMap) -> long;
+spec func addRows(to: Array<Lin>, rows: Array<Lin>);
+spec func joined(a: Array<Lin>, b: Array<Lin>) -> Array<Lin>;
+
+spec func impossible() -> int { uses only none; }
+spec func possible() -> int { uses only none; }
+spec func unsure() -> int { uses only none; }
+spec func solve(work: Work, rows: Array<Lin>, different: Array<Lin>, example: IdMap, depth: int) -> int;
+spec func solveAround(work: Work, rows: Array<Lin>, different: Array<Lin>, l: Lin, example: IdMap, depth: int) -> int;
+spec func solveRows(work: Work, rows: Array<Lin>, example: IdMap) -> int;
+
+spec class Table {
+    var width: int;
+    var count: int;
+    var isFull: int;
+    var cells: Array<long>;
+
+    func constant(row: int) -> Wide { writes none; }
+    func factor(row: int, column: int) -> long { writes none; }
+    func next() -> int;
+    func setNext(column: int, factor: long);
+    func copyNext(from: Table, row: int);
+    func combineNext(work: Work, a: Table, x: int, p: long, b: Table, y: int, q: long);
+    func add(work: Work, constant: Wide);
+    func addSmallest(work: Work, constant: Wide) -> int;
+    func isZero(row: int) -> int { writes none; }
+    func find(start: int, hash: long, sign: long) -> int { writes none; }
+    func matches(start: int, other: int, sign: long) -> int { writes none; }
+}
+spec func commonDivisor(a: long, b: long) -> long;
+spec class Step {
+    var column: int;
+    var rows: Table;
+}
+spec class Elimination {
+    exposes only run;
+}
+
+example "integers are found between the limits" {
+    let work: Work = Work();
+    let found: IdMap = IdMap();
+    let most: Lin = plusLong(work, scaled(work, atomOf(0), 3), -6);
+    expect solve(work, [most, oneMinus(work, atomOf(0))], [plusLong(work, atomOf(0), -1)], found, 0) == possible();
+    expect found.get(0, 0) == 2;
+    expect solve(work, [most, plusLong(work, scaled(work, atomOf(0), -1), 3)], [], found, 0) == impossible();
+    expect work.recovers() == 0;
+}

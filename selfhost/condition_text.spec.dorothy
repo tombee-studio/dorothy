@@ -1,0 +1,40 @@
+// The design of the verification conditions as text. See #322.
+
+spec class Fields {
+    func nextLine() -> int;
+    func isEmpty() -> int { writes none; }
+    func isIndented() -> int { writes none; }
+    func more() -> int { writes none; }
+    func hasText() -> int { writes none; }
+    func takes(word: string) -> int;
+    func number() -> long;
+    func numberOr(missing: long) -> long;
+    func lin() -> Lin;
+    func ids() -> Array<int>;
+    func real() -> double;
+    func text() -> string;
+    func fail();
+    func byte(at: long) -> int { writes none; }
+    func skipSpaces();
+    func digits() -> long;
+}
+spec func isEnd(byte: int) -> int;
+spec func hexDigit(byte: int) -> int;
+spec class Question {
+    exposes only {
+        read
+        answer
+    }
+}
+spec func readRealKind(line: Fields) -> int;
+spec func readAccess(line: Fields, kind: int) -> ElementAccess;
+spec func nameOfVerdict(kind: int) -> string;
+spec func printExample(example: IdMap);
+spec func printInvolved(ids: IdSet);
+spec func quoted(text: string) -> string;
+spec func proveConditions(file: pointer);
+
+example "a text has no special characters" {
+    expect quoted("a 'b'") == "\"a 'b'\"";
+    expect quoted("\"\\\n") == "\"\\22\\5C\\0A\"";
+}

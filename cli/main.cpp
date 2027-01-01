@@ -15,6 +15,7 @@
 #endif
 
 #include "../include/check.hpp"
+#include "../include/condition_text.hpp"
 #include "../include/cpu.hpp"
 #include "../include/graph.hpp"
 #include "../include/lexer.hpp"
@@ -530,10 +531,12 @@ int main(int argc, char **argv) {
     if (argc > 1 && string(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
     bool emit_llvm = false;
-    // For the development of the compiler, and so not in the help: `--emit-tokens` and
-    // `--emit-ast`. See syntax_dump.hpp.
+    // For the development of the compiler, and so not in the help. See
+    // docs/spec/selfhost-compare.md.
     void (*emit_syntax)(const string &, std::ostream &) = nullptr;
-    bool emit_c_functions = false; // the same; the input is a C header, such as stdio.h
+    bool emit_c_functions = false; // the input is a C header, such as stdio.h
+    bool emit_conditions = false;  // what the verifier asks the prover
+    bool prove = false;            // the input is what `--emit-conditions` prints
     Target target = Target::NONE;
     const char *input_file = nullptr;
     bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true, verify = true;
@@ -567,6 +570,10 @@ int main(int argc, char **argv) {
             emit_syntax = print_syntax_tree;
         } else if (arg == "--emit-c-functions") {
             emit_c_functions = true;
+        } else if (arg == "--emit-conditions") {
+            emit_conditions = true;
+        } else if (arg == "--prove-conditions") {
+            prove = true;
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) return usage_error("--target requires an argument (win|linux|macos)");
             target = parse_target(argv[++i]);
@@ -607,6 +614,18 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (prove) {
+        ifstream conditions(input_file);
+        if (!conditions) return compile_error(std::runtime_error("file not found: " + string(input_file)));
+        try {
+            proof::prove_conditions(conditions, cout);
+        } catch (const std::exception &e) {
+            return compile_error(e);
+        }
+        return 0;
+    }
+
+    if (emit_conditions) proof::condition_log = &cout;
     Parser parser;
     parser.setEmitRuntimeChecks(emit_runtime_checks);
     parser.setVerify(verify);
@@ -617,6 +636,7 @@ int main(int argc, char **argv) {
     } catch (const std::exception &e) {
         return compile_error(e);
     }
+    if (emit_conditions) return 0;
 
     if (target != Target::NONE) {
         // Generated before the folder is made, so an error here leaves no files.

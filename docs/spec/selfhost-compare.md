@@ -58,7 +58,7 @@ ast: 1 program, 1 different
 
 ## 2. 工程
 
-Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-c-functions` は開発用で、`--help` には載せない。
+Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-c-functions`、`--emit-conditions`、`--prove-conditions` は開発用で、`--help` には載せない。
 
 | `--stage` | 渡すオプション | 比べるもの | 主に使う issue |
 |---|---|---|---|
@@ -67,9 +67,12 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 | `errors` | `--no-verify --no-contracts --emit-llvm` | 標準エラーと終了コードだけ | #312、#313、#319 |
 | `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
 | `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
+| `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #321、#323、#324 |
+| `proofs` | `--prove-conditions` | 検証条件に対する証明器の答え | #322、#325 |
 
 - 指定しなければ、`tokens`、`ast`、`ir` を比べる。`errors` で比べるものは、`ir` に含まれる。
 - `c-functions` は、プログラムではなく、指定したプログラムが `import` する C ヘッダーを 1 つずつ比べる。それぞれ、`-t` なしと、`-t linux`、`-t win`、`-t macos` の 4 回である。関数が 1 つも見つからなければ、そのヘッダーがないとみなして `SKIPPED` と表示し、失敗にはしない。`clang` が要る。
+- `proofs` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
 - `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
@@ -233,8 +236,84 @@ clang -O2 -Wno-override-module -o dist/c_headers c_headers.ll
 sh selfhost/compare.sh --stage c-functions dist/dorothy dist/c_headers
 ```
 
-## 7. 変えるとき
+## 7. 検証条件
 
-- 出力の形を変えるときは、`src/syntax_dump.cpp`（C ヘッダーの関数は `src/llvm_gen.cpp` の `print_c_functions`）、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
+検証条件の意味は [検証条件の仕様書](verification-conditions.md) にある。ここでは、その書き方だけを決める。
+
+- `--emit-conditions <プログラム>` は、プログラムを検証しながら、証明器に渡した条件を順に出力する。ビルドはしない。標準エラーには、いつもと同じ警告やエラーを書く。エラーで終わっても、それまでの条件は出力に残る。
+- `--prove-conditions <ファイル>` は、その形のファイルを読んで、条件ごとの答えを出力する。
+- どちらも内蔵の証明器だけを使う。Z3 を使うと、条件がコンピュータごとに変わるためである。
+
+### 7.1 条件
+
+`condition` か `rows` の行から、次のその行までが 1 つの問いである。中の行の順序は、答えに影響する。
+
+```
+condition "near.dorothy:4:15" "near" "10 / values[at]"
+atom -2147483648 2147483647 - -
+atom -2147483648 2147483647 - - "the value of 'values[at]' is not known"
+le 1,0:1
+read 1 0,0:1 0 0,1:1
+against-le 0,1:1
+```
+
+- **式**は `定数,番号:係数,番号:係数` と書く。番号は原子の番号で、小さい順に並ぶ。`1,0:1,2:-3` は `1 + a0 - 3 * a2` である。
+- 条件に関係する原子だけを、元の順序のまま 0 から番号を付け直して書く。答えも仕事の量も変わらない。
+- 理由などの文字列は、3 章の書き方で `"` で囲む。空なら書かない。
+
+| 行 | 意味 |
+|---|---|
+| `condition ["位置" "対象" "原文"]` | `Condition`。文字列は、診断になる条件にだけ付く |
+| `rows` | `cases` が `solve` に直接渡す行。続くのは `le` と `ne` だけで、原子の行はない |
+| `atom 下限 上限 least greatest ["理由"]` | 次の番号の原子（整数）。制限がなければ `-` |
+| `product 番号... ["理由"]` | 積。番号は因数 |
+| `real any float ["理由"]`、`real any double` | 分からない実数。`float` は、`float` で表せるもの |
+| `real integer float 式`、`real integer double 式` | 整数を実数にしたもの |
+| `real constant 実数` | 定数。`nan`、`inf`、`-inf` もある |
+| `real rounded a` | `a` を `float` に丸めたもの |
+| `real add a b`（と `sub`、`mul`、`div`） | 計算の結果 |
+| `le 式`、`ne 式` | 分かっていること。式が 0 以下、0 でない |
+| `holds lt a b`、`fails lt a b`（と `eq`、`le`） | 実数の比較が成り立つ、成り立たない |
+| `read メモリ 配列 添字 値`、`write メモリ 配列 添字 値` | 要素の読み書き。メモリは番号で、ほかは式 |
+| `lose メモリ 配列` | 配列全体が分からなくなる |
+| `universal 位置 usable 最初の番号`（か `unusable`） | 範囲のすべての数についての事実。位置は、その前に済んだ読み書きの数 |
+| ` outer 番号...`、` bound 番号 下限 上限`、` case`、`  le 式`、`  ne 式`、`  read ...` | `universal` の中身。字下げして続ける |
+| `against-le 式`、`against-ne 式` | 結論の否定 |
+| `range 最小 最大 式` | 式がこの範囲から出るかどうか |
+| `subject 番号...`、`shown 番号...`、`replaced 番号...` | `Condition` の同じ名前のもの |
+| `no-example`、`ignores-universals`、`brief`、`vague "理由"`、`doubt "理由"` | 同じく |
+
+### 7.2 答え
+
+```
+1 violated 542
+  example 0:-8 1:0
+  involved 0 1
+  concluded unproved "the value of 'f(x)' is not known"
+```
+
+最初の行は `番号 答え 仕事の量` である。答えは `proved`、`violated`、`unproved` で、`rows` では `possible`、`impossible`、`unsure`、`too-complex` になる。仕事の量は、`solve` が調べた数の個数で、検証器が関数ごとの上限に使う。答えが同じでもこれが違えば、検証の結果が変わりうる。反例（`example`）、関係する原子（`involved`）、理由（`reason`）は、あるときだけ続く。`conclude()` が答えを変えるときは、`concluded` の行が付く。
+
+### 7.3 証明器を比べる
+
+```sh
+dist/dorothy --no-verify --emit-llvm selfhost/prover_main.dorothy > prover.ll
+clang -O2 -Wno-override-module -o dist/prover prover.ll -lm
+sh selfhost/compare.sh --stage proofs dist/dorothy dist/prover
+```
+
+すべてのプログラムの条件は数 GB になり、数分かかる。
+
+- プログラムの条件には、`universal` が出てこない。`tests/gtest_selfhost.cpp` の `ProverMatchesTheOneInCpp` が、すべての種類の行を含む条件を乱数で作って比べる。
+- GoogleTest が作る条件は、環境変数 `DOROTHY_TEST_CONDITIONS` で集められる。Z3 を使うテストはこのとき失敗するが、条件は集まる。
+
+```sh
+DOROTHY_TEST_CONDITIONS=tests.txt dist/test_runner --gtest_filter='*Condition*:*Contract*:*Z3Prover*'
+sh selfhost/compare.sh --stage proofs dist/dorothy dist/prover tests.txt
+```
+
+## 8. 変えるとき
+
+- 出力の形を変えるときは、`src/syntax_dump.cpp`（C ヘッダーの関数は `src/llvm_gen.cpp` の `print_c_functions`、検証条件は `src/condition_text.cpp`）、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
 - 工程を加えるときは、`selfhost/compare.sh` の `run` にオプションを書く。たとえば #320 では、`--no-contracts` を外した `--no-verify --emit-llvm` が使える。`--no-verify` ではすべての契約を実行時に検査するので、検証器を移す前でも比べられる。
 - 道具と出力の形のテストは `sh tests/compare_test.sh dist/dorothy` で、CI でも動く。コンパイラを指定しなければ、道具だけを短い時間で調べる。

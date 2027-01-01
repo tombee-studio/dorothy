@@ -15,6 +15,7 @@
 #include <climits>
 #include <functional>
 
+#include "../include/condition_text.hpp"
 #include "../include/linear.hpp"
 #include "../include/parser.hpp"
 
@@ -510,6 +511,7 @@ class CaseChecker {
         }
         for (auto &d : different) if (d.is_constant() && d.constant == 0) return IMPOSSIBLE;
         if (!tighten(rows, different)) return IMPOSSIBLE;
+        if (proof::condition_log) proof::write_rows(*proof::condition_log, rows, different);
         auto answer = solve(rows, different, model);
         if (answer == POSSIBLE)
             for (auto r = replacements.rbegin(); r != replacements.rend(); ++r) model[r->first] = value_in(r->second, model);

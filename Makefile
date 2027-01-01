@@ -43,6 +43,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/linear.cpp -o obj/linear.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/condition.cpp -o obj/condition.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/linear_prover.cpp -o obj/linear_prover.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/condition_text.cpp -o obj/condition_text.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/quantifiers.cpp -o obj/quantifiers.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/real_prover.cpp -o obj/real_prover.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/lint.cpp -o obj/lint.o
@@ -110,6 +111,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/linear.cpp -o obj/linear.o
 		g++ -c --std=c++17 src/condition.cpp -o obj/condition.o
 		g++ -c --std=c++17 src/linear_prover.cpp -o obj/linear_prover.o
+		g++ -c --std=c++17 src/condition_text.cpp -o obj/condition_text.o
 		g++ -c --std=c++17 src/quantifiers.cpp -o obj/quantifiers.o
 		g++ -c --std=c++17 src/real_prover.cpp -o obj/real_prover.o
 		g++ -c --std=c++17 src/lint.cpp -o obj/lint.o

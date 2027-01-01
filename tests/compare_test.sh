@@ -90,6 +90,30 @@ shows 'DIFFERENT: c-functions own.h -t win'
 shows 'c-functions: 8 headers, 6 different, 1 skipped'
 printf 'one\n10\nthree\n' >"$programs/good.dorothy"
 
+# The conditions of the reference, answered by both
+compiler asks <<'END'
+echo "$*" >>"$0.calls"
+case $1 in
+    --emit-conditions) if grep -q wrong "$file"; then echo "error: wrong" >&2; exit 1; fi
+                       if grep -q -e one -e while "$file"; then echo condition; fi ;;
+    *) sed 's/condition/proved/; s/against.*/0/' "$file" ;;
+esac
+END
+compiler answers <<'END'
+[ "$1" = --prove-conditions ] || exit 1
+sed 's/condition/proved/; s/against.*/0/; s/rows/unsure/' "$file"
+END
+printf 'rows\n' >"$tmp/rows.txt"
+compares 0 --stage conditions --stage proofs "$tmp/asks" "$tmp/asks" "$programs/good.dorothy"
+shows 'conditions: 1 program, 0 different'
+shows 'proofs: 1 program, 0 different'
+compares 1 --stage proofs "$tmp/asks" "$tmp/answers" "$programs" "$tmp/rows.txt"
+shows "DIFFERENT: proofs $tmp/rows.txt"
+shows '    other:     unsure'
+shows 'proofs: 2 programs, 1 different'
+if grep -qxF -e "--prove-conditions $tmp/rows.txt" "$tmp/asks.calls"; then pass; else fail 'a file with conditions is not used itself' "$tmp/asks.calls"; fi
+compares 2 --stage conditions "$tmp/asks" "$tmp/answers" "$programs"
+
 # The first line that differs
 compiler changed <<'END'
 "${0%/*}/same" "$@" | sed 's/three/four/'
@@ -491,10 +515,77 @@ END
     "$dorothy" --emit-c-functions -t macos ./own.h >"$tmp/log"
     shows 'size i64 i64'
     shows 'real double float double i1 i16 i8 i8'
+    # The conditions of a program, and their answers
+    cat >near.dorothy <<'END'
+import "near.spec.dorothy";
+func near(values: Array<int>, at: int) -> int {
+    if (at < 0 || at >= values.length) { return 0; }
+    return 10 / values[at];
+}
+func main() -> int { return near([5], 0); }
+END
+    echo 'spec func near(values: Array<int>, at: int) -> int;' >near.spec.dorothy
+    "$dorothy" --emit-conditions near.dorothy 2>/dev/null | tr -d '\r' >log
+    for line in 'condition "near.dorothy:4:15" "near" "10 / values[at]"' 'le 1,1:1,2:-1' 'read 1 0,0:1 0,1:1 0,3:1' \
+                'atom -2147483648 2147483647 - - "the value of '"'values[at]'"' is not known"' 'against-le 0,3:1'; do
+        shows "$line"
+    done
+    cat >conditions.txt <<'END'
+condition
+atom 0 9 - -
+atom -5 - 0 100 "the \22tag\22"
+product 0 1
+le 3,0:-1
+against-le 1,2:1
+
+condition "a.dorothy:1:2" "f" "a + 1"
+atom - - -9 9
+range -5 5 1,0:1
+shown 0
+condition
+atom 0 9 - -
+atom 0 9 - -
+atom - - - -
+atom - - - -
+read 0 1 0,0:1 0,2:1
+universal 1 usable 2
+ outer 1
+ bound 2 0 0,1:1
+ case
+  le 0,2:-1
+  le 1,1:-1,2:1
+  le 0,3:1
+  read 0 1 0,2:1 0,3:1
+le 1,0:1,1:-1
+against-le 0,2:1
+rows
+le 1,0:2
+ne 1,0:1
+rows
+le 1,0:1
+le 1,0:-1
+END
+    prints 'the answers to conditions' --prove-conditions conditions.txt <<'END'
+1 unproved 438
+  involved 0 1 2
+  reason "it multiplies two values that are not constant"
+  concluded unproved "the \22tag\22"
+2 violated 2
+  example 0:5
+  involved 0
+3 proved 170
+4 possible 5
+  example 0:-2
+5 impossible 4
+END
+    printf 'condition\nle 1,0\n' >wrong.txt
+    prints 'a condition that is wrong' --prove-conditions wrong.txt <<'END'
+error: not a line of a condition: le 1,0
+END
     cd "$root" || exit 1
 
     "$dorothy" --help >"$tmp/log"
-    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-c-functions' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
+    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-c-functions' -e '-conditions' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
 
     # Each program of the repository has tokens and a tree
     find example frameworks selfhost/*.dorothy -type f -name '*.dorothy' >"$tmp/files"
@@ -530,6 +621,19 @@ END
         cd "$root" || exit 1
     else
         fail 'building selfhost/c_headers_main.dorothy' "$tmp/log"
+    fi
+
+    # The Dorothy version of the prover
+    case $(uname) in MINGW* | MSYS* | CYGWIN*) math= ;; *) math=-lm ;; esac
+    if "$dorothy" --no-verify --emit-llvm selfhost/prover_main.dorothy >"$tmp/prover.ll" 2>"$tmp/log" &&
+        clang -O2 -Wno-override-module -o "$tmp/prover.exe" "$tmp/prover.ll" $math 2>"$tmp/log"; then
+        compares 0 --stage proofs "$dorothy" "$tmp/prover.exe" frameworks/glinda example/spec_demo selfhost/string_map.dorothy "$tmp/conditions.txt"
+        "$tmp/prover.exe" --prove-conditions "$tmp/wrong.txt" >"$tmp/log" 2>&1
+        tr -d '\r' <"$tmp/log" >"$tmp/out"
+        mv "$tmp/out" "$tmp/log"
+        shows 'error: not a line of a condition: le 1,0'
+    else
+        fail 'building selfhost/prover_main.dorothy' "$tmp/log"
     fi
 fi
 

@@ -7,6 +7,10 @@
 #include <iostream>
 #include <string>
 
+// The text in double quotes. Every byte that is not printable ASCII, and '"' and '\', as '\' and two hexadecimal
+// digits: the same rule as for a string in LLVM IR.
+std::string quoted(const std::string &text);
+
 // The tokens of one file, without those of the files it imports.
 void print_tokens(const std::string &filepath, std::ostream &);
 
