@@ -3179,15 +3179,20 @@ static bool emit_struct_store(LLVMGenCtx &ctx, const TypeInfo &element, Expressi
 // `call` (push or set, whose argument list is completed here). The runtime
 // retains the value when the array owns elements of its kind; a reference
 // the array does not track is pinned, and a class returned at +1 by a call is
-// handed to the array.
+// handed to the array. A number is first converted to the element type, also in `val`.
 static void emit_array_store(LLVMGenCtx &ctx, Expression *array, Expression *expr,
-                             const string &val, const string &call) {
+                             string &val, const string &call) {
     int kind = array_elem_kind(ctx, array);
     int value_kind = value_ref_kind(ctx, expr);
     bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, expr);
     if (value_kind != kElemOther && value_kind != kind && !returned_class)
         emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), val);
     VarType et = expr->llvm_etype(ctx);
+    VarType element = resolve_expr_type(ctx, array).get_element_type().base_type;
+    if (value_kind == kElemOther && is_number(element) && is_number(et)) {
+        val = llvm_to_canonical(ctx, llvm_coerce(ctx, val, et, element), element);
+        et = canonical_type(element);
+    }
     string val_i64 = val;
     if (et == VarType::DOUBLE || et == VarType::FLOAT) {
         val_i64 = ctx.fresh("elem.bitcast");
@@ -3348,7 +3353,8 @@ string Assign::llvm_rval(LLVMGenCtx& ctx) {
     string store_val = llvm_coerce(ctx, val, src_canonical, tgt_declared);
     ctx.out << "  store " << tstr << " " << store_val << ", ptr " << ptr << "\n";
     release_class_owners(ctx, owners);
-    return val;  // return canonical source value for chained assignment
+    if (tgt_declared == VarType::POINTER) return val;
+    return llvm_to_canonical(ctx, store_val, tgt_declared);  // the value that the left side has now
 }
 
 // ===== Binary arithmetic =====

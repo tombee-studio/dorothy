@@ -640,3 +640,20 @@ TEST(ConversionTest, RealConditions) {
         "if (less(1.0)) { return 2; } if (less(1.5)) { n = 0; } if (n) { return 3; } var p = P(); if (p.v) { return 4; } p.v = 0.5; if (!p.v) { return 5; } "
         "var xs: @T[2] = {0.0, 0.5}; if (xs[0]) { return 6; } if (xs[1]) { return 42; } return 7; }");
 }
+
+// ===== #252: the value of an assignment is the value that the left side has then =====
+
+TEST(ConversionTest, ChainedAssignments) {
+    pointer_both("func main() -> int { var x: double; var y: double; y = x = 1; if (y == 1.0) { return 42; } return 1; }", 42);
+    pointer_both("func main() -> int { var x: double; var y: double; y = x = 1.0; if (y == 1.0) { return 42; } return 1; }", 42);
+    pointer_each_real("func id(x: @T) -> @T { return x; } struct P { var n: int; var v: @T; } func main() -> int { var i: int; var j: long; var x: @T; var y: @T; "
+        "i = x = 2; if (i != 2 || x != 2.0) { return 1; } x = i = 2.5; if (i != 2 || x != 2.0) { return 2; } "
+        "y = i = x = 7.75; if (x != 7.75 || i != 7 || y != 7.0) { return 3; } j = y = i = 3.5; if (j != 3 || y != 3.0) { return 4; } "
+        "if ((x = 3) / 2 != 1.5) { return 5; } if ((i = 3.5) / 2 != 1) { return 6; } if (id(i = 4.5) != 4.0) { return 7; } "
+        "var p = P(); p.v = p.n = 1.5; if (p.v != 1.0) { return 8; } p.n = p.v = 2; if (p.n != 2 || p.v != 2.0) { return 9; } "
+        "var xs: @T[2]; var ns: int[2]; xs[0] = ns[1] = 5.5; if (xs[0] != 5.0) { return 10; } ns[0] = xs[1] = 6; if (ns[0] != 6 || xs[1] != 6.0) { return 11; } "
+        "var q: pointer<@T> = &x; y = *q = 8; if (y != 8.0) { return 12; } if (x = 0) { return 13; } var z = x = 3; if (z / 2 != 1.5) { return 14; } return 42; }");
+    EXPECT_EQ(pointer_native("class C { var v: double; var n: int; } func main() -> int { var c = C(); var xs: Array<double> = [0.5]; var x: double; "
+        "x = c.n = 2.5; if (x != 2.0) { return 1; } x = c.v = 3; if (x != 3.0) { return 2; } x = xs[0] = 4; if (x != 4.0) { return 3; } "
+        "if (xs[0] != 4.0) { return 4; } xs.push(5); if (xs[1] != 5.0) { return 5; } return 42; }"), 42);
+}
