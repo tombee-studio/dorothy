@@ -1,33 +1,5 @@
-// The compiler written in Dorothy. So far it can only print the tokens or the syntax tree of a
-// file:
-//
-//     dorothy-selfhost --emit-tokens main.dorothy
-//     dorothy-selfhost --emit-ast main.dorothy
-import "stdio.h";
-import "buffer.dorothy";
-import "diagnostics.dorothy";
-import "files.dorothy";
-import "lexer.dorothy";
-import "ast.dorothy";
-import "parser.dorothy";
-import "syntax_dump.dorothy";
+// The compiler written in Dorothy, for Linux and macOS. See compiler.dorothy.
+import "paths_posix.dorothy";
+import "compiler.dorothy";
 
-func main(argc: int, argv: pointer<string>) -> int {
-    let errors: Diagnostics = Diagnostics();
-    let source: Buffer = Buffer();
-    let out: Buffer = Buffer();
-    let program: Program = Program();
-    if (argv == null || argc != 3) { errors.fail("", "", "use --emit-tokens <file> or --emit-ast <file>"); return 1; }
-    let option: string = argv[1];
-    if (option != "--emit-tokens" && option != "--emit-ast") { errors.fail("", "", "unknown option '" + option + "'"); }
-    if (readFile(argv[2], source) < 0) { errors.fail("", "", "file not found: " + argv[2]); return 1; }
-    let tokens: Array<Token> = Lexer(source, argv[2], errors).lex();
-    if (option == "--emit-tokens") {
-        addTokens(tokens, out);
-    } else {
-        Parser(tokens, program, errors).parseFile();
-        addTree(program, out);
-    }
-    printf("%s", out.bytes);
-    return 0;
-}
+func main(argc: int, argv: pointer<string>) -> int { return run(argc, argv, PosixPaths()); }

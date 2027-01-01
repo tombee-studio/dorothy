@@ -1,0 +1,59 @@
+// The paths of files, for the compiler written in Dorothy.
+//
+// What differs between the systems is behind the trait Paths: PosixPaths for Linux and macOS, and
+// WindowsPaths. Dorothy has no conditional compilation, and each of them needs functions that the
+// other system does not have, so main.dorothy and main_windows.dorothy choose one.
+//
+//     paths.full("./lib/../main.dorothy");                     // "/home/me/main.dorothy"
+//     shownPath("/home/me/lib/list.dorothy", paths);           // "lib/list.dorothy" in /home/me
+//
+// All paths are UTF-8, also on Windows.
+import "string.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "paths.spec.dorothy";
+
+trait Paths {
+    // The full path of a file or a folder, without '.', '..' and links. "" if it does not exist.
+    func full(path: string) -> string;
+    // The path, which is relative to the folder unless it is absolute.
+    func join(folder: string, path: string) -> string;
+    // Between the parts of a full path: '/' or '\'.
+    func separator() -> int;
+    // An argument of main() as UTF-8.
+    func argument(text: string) -> string;
+}
+
+// The folder in which a path is: "" for "main.dorothy", and "/" for "/main.dorothy".
+func folderOf(path: string, paths: any Paths) -> string {
+    let other: int = paths.separator();
+    var end: long = strlen(path);
+    while (end > 0 && path[end - 1] != '/' && path[end - 1] != other) { end = end - 1; }
+    let root: long = end;
+    while (end > 0 && (path[end - 1] == '/' || path[end - 1] == other)) { end = end - 1; }
+    if (end == 0) { return substr(path, 0, root); }
+    return substr(path, 0, end);
+}
+
+// A full path as the errors show it: without the current folder, and then with '/' on Windows too.
+func shownPath(full: string, paths: any Paths) -> string {
+    let separator: int = paths.separator();
+    var folder: string = paths.full(".");
+    if (!endsWith(folder, fromByte(separator))) { folder = folder + fromByte(separator); }
+    // The C++ version does the same with a file below the current folder, if its name starts so.
+    if (!startsWith(full, folder) || hasAt(full, strlen(folder), "..")) { return full; }
+    return replaceByte(rest(full, strlen(folder)), separator, '/');
+}
+
+func replaceByte(text: string, from: int, to: int) -> string {
+    let result: Buffer = Buffer();
+    var i: long = 0;
+    if (from == to) { return text; }
+    while (text[i] != 0) {
+        if (text[i] == from) { result.addByte(to); } else { result.addByte(text[i]); }
+        i = i + 1;
+    }
+    let replaced: string = result.text();
+    result.release();
+    return replaced;
+}

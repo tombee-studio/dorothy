@@ -1,0 +1,12 @@
+// The design of the paths. See #311.
+
+spec trait Paths {
+    func full(path: string) -> string { }
+    func join(folder: string, path: string) -> string { }
+    func separator() -> int { }
+    func argument(text: string) -> string { }
+}
+
+spec func folderOf(path: string, paths: any Paths) -> string;
+spec func shownPath(full: string, paths: any Paths) -> string;
+spec func replaceByte(text: string, from: int, to: int) -> string;

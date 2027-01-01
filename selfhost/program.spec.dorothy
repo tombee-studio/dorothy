@@ -1,0 +1,118 @@
+// The design of what a program contains. See #311.
+
+spec class SourceFile {
+    var name: string;
+    var folder: string;
+    var tokens: Array<Token>;
+
+    func isSpec() -> int { writes none; }
+}
+spec class Slice {
+    var file: SourceFile;
+    var first: int;
+    var end: int;
+    var hasBody: int;
+
+    func start() -> Token { writes none; }
+}
+
+spec trait Item {
+    func label() -> string { }
+}
+spec class Function {
+    var at: Token;
+    var name: string;
+    var owner: string;
+    var fromTrait: string;
+    var parameters: Array<Variable>;
+    var result: Type?;
+    var body: any Statement?;
+
+    func setBody(body: any Statement?);
+    func setTrait(name: string);
+    func signature() -> string { writes none; }
+    func matches(other: Function) -> int { writes none; }
+}
+spec class ImportFunction {
+    var at: Token;
+}
+spec class ImportHeader {
+    var at: Token;
+}
+
+spec class Field {
+    var at: Token;
+    var type: Type;
+    var isWeak: int;
+}
+spec class Definition {
+    var at: Token;
+    var kind: int;
+    var fields: Array<Field>;
+    var maker: Function?;
+    var methods: Array<Function>;
+    var numbers: StringMap;
+    var slots: Array<Function?>;
+    var traits: Array<Token>;
+    var bodies: Array<Slice?>;
+    var defaults: Array<Function>;
+
+    func name() -> string { writes none; }
+    func field(name: string) -> Field? { writes none; }
+    func method(name: string) -> Function? { writes none; }
+    func addField(field: Field);
+    func setMaker(maker: Function);
+    func addMethod(method: Function);
+    func addDeclaration(method: Function, body: Slice?);
+    func addTrait(name: Token);
+    func addSlot(method: Function?);
+    func implementation(name: string) -> Token? { writes none; }
+}
+spec class Implementation {
+    var fromTrait: Token?;
+    var type: Token;
+    var methods: Array<Slice>;
+}
+
+spec class Flow {
+    var at: Token;
+    var name: string;
+    var states: Array<Token>;
+    var initials: Array<Token>;
+    var terminals: Array<Token>;
+    var transitions: Array<Transition>;
+
+    func addState(state: Token);
+    func addTransition(transition: Transition);
+}
+spec class Transition {
+    var from: Token;
+    var to: Token;
+}
+spec func numberOf(list: Array<Token>, text: string) -> int;
+
+spec class Program {
+    var items: Array<any Item>;
+    var functions: StringMap;
+    var types: StringMap;
+    var onlySpecs: StringMap;
+    var definitions: Array<Definition>;
+    var defined: StringMap;
+    var flows: Array<Flow>;
+    var implementations: Array<Implementation>;
+    var files: Array<SourceFile>;
+    var loaded: StringMap;
+    var specs: Array<Slice>;
+    var examples: Array<Slice>;
+
+    func definition(name: string) -> Definition? { writes none; }
+    func add(item: any Item);
+    func addFunction(function: Function);
+    func addFile(file: SourceFile, full: string);
+    func addImplementation(implementation: Implementation);
+    func addSpec(spec: Slice);
+    func addExample(example: Slice);
+    func addFlow(flow: Flow);
+    func define(type: Definition);
+    func flow(name: string) -> Flow? { writes none; }
+}

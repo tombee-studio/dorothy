@@ -1,17 +1,30 @@
 // Parses short programs for the examples in parser_examples.spec.dorothy. The compiler does not
-// import this file.
+// import this file. It imports the compiler, so that checking it checks all of it.
 import "buffer.dorothy";
 import "diagnostics.dorothy";
 import "token.dorothy";
 import "lexer.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
+import "program.dorothy";
+import "paths.dorothy";
 import "parser.dorothy";
 import "syntax_dump.dorothy";
+import "compiler.dorothy";
 import "parser_examples.spec.dorothy";
 
+// For programs without an import.
+class NoPaths {}
+impl Paths for NoPaths {
+    func full(path: string) -> string { return ""; }
+    func join(folder: string, path: string) -> string { return path; }
+    func separator() -> int { return '/'; }
+    func argument(text: string) -> string { return text; }
+}
+
 // The program knows the class Shape, the struct Point and the trait Drawable.
-func parsed(text: string) -> Program {
+func parsed(text: string) -> Program { return parsedFile("a.dorothy", text); }
+func parsedFile(name: string, text: string) -> Program {
     let source: Buffer = Buffer();
     let program: Program = Program();
     let errors: Diagnostics = Diagnostics();
@@ -19,9 +32,18 @@ func parsed(text: string) -> Program {
     program.types.set("Shape", kwClass());
     program.types.set("Point", kwStruct());
     program.types.set("Drawable", kwTrait());
-    Parser(Lexer(source, "a.dorothy", errors).lex(), program, errors).parseFile();
+    let file: SourceFile = SourceFile(name, "", Lexer(source, name, errors).lex());
+    let parser: Parser = Parser(file, NoPaths(), program, errors);
+    parser.parseFile();
+    parser.addMethods();
     source.release();
     return program;
+}
+// The type with this name in the text.
+func typeIn(text: string, name: string) -> Definition {
+    let type: Definition? = parsed(text).definition(name);
+    if (type == null) { return typeIn("class None { }", "None"); }
+    return type;
 }
 // The function that the text starts with.
 func parsedFunction(text: string) -> Function {

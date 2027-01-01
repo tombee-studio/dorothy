@@ -189,11 +189,23 @@ shows "error: unknown option '--emit-ast'"
 compiler silent </dev/null
 compares 2 --stage ast "$same" "$tmp/silent" "$programs"
 
+# Two paths that only differ in characters that the name of a file cannot have
+mkdir "$tmp/names" "$tmp/names/a b" "$tmp/names/a_b"
+echo one >"$tmp/names/a b/c.dorothy"
+echo two >"$tmp/names/a_b/c.dorothy"
+compiler changes_one <<'END'
+echo start
+sed 's/one/1/' "$file"
+END
+compares 1 --stage ast "$same" "$tmp/changes_one" "$tmp/names"
+shows "DIFFERENT: ast $tmp/names/a b/c.dorothy"
+shows 'ast: 2 programs, 1 different'
+
 # The files that are kept, and the time and memory
 compares 0 --keep "$tmp/kept folder" --stage tokens --stage ast "$same" "$same" "$programs/good.dorothy" "$programs/sub folder"
 for stage in tokens ast; do
     for version in reference other; do
-        kept=$(find "$tmp/kept folder/$stage" -name "*programs_good.dorothy.$version.out")
+        kept=$(find "$tmp/kept folder/$stage/$version" -name '*programs_good.dorothy.out')
         if [ -n "$kept" ] && [ "$(sed -n 2p "$kept")" = one ]; then pass; else fail "--keep has no output of the $version for $stage"; fi
     done
 done
