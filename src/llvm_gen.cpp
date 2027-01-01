@@ -3772,7 +3772,9 @@ string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
             << ", i64 " << idx << "\n";
     string loaded = ctx.fresh();
     ctx.out << "  " << loaded << " = load " << tstr << ", ptr " << elem_ptr << "\n";
-    if (_has_pointee || is_float_type(elem_type)) return llvm_to_canonical(ctx, loaded, elem_type);
+    // An element of a fixed array is a `char` like a variable; a byte of a string is 0 to 255.
+    bool fixed_array = it != ctx.array_data_ptrs.end();
+    if (_has_pointee || fixed_array || is_float_type(elem_type)) return llvm_to_canonical(ctx, loaded, elem_type);
     if (elem_type == VarType::CHAR) {
         string reg = ctx.fresh("zext");
         ctx.out << "  " << reg << " = zext i8 " << loaded << " to i64\n";

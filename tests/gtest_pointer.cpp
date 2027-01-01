@@ -349,3 +349,30 @@ TEST(FixedArrayTest, AnElementIsAnArgumentAndAReturnValue) {
         "if (second() != @5) { return 2; } xs[0] = same(xs[2]); if (xs[0] != @7) { return 3; } "
         "if (xs[1] != @6) { return 4; } return 42; }");
 }
+
+// ===== #240: a negative `char` in a fixed array stays negative =====
+
+TEST(FixedArrayTest, NegativeCharElements) {
+    for (const string body : {
+             "var xs: char[2]; xs[0] = -4; if (xs[0] != -4) { return 1; } return 42;",
+             "var xs: char[2] = {-4, 1}; if (xs[0] != -4) { return 1; } return 42;",
+             "var xs: char[2]; xs[0] = -4; if (*&xs[0] != -4) { return 1; } return 42;",
+             "var x: char = -4; if (x != -4) { return 1; } return 42;",
+             "var xs: char[2]; xs[0] = -4; if (xs[0] != *&xs[0]) { return 1; } return 42;",
+             "var xs: char[2]; xs[0] = -128; xs[1] = 127; if (xs[0] != -128) { return 1; } if (xs[1] != 127) { return 2; } "
+             "if (xs[0] + xs[1] != -1) { return 3; } if (xs[0] > 0) { return 4; } return 42;",
+             "var xs: char[2]; xs[0] = -4; var x = xs[0]; xs[1] = xs[0]; if (x != -4) { return 1; } if (xs[1] != -4) { return 2; } return 42;"}) {
+        SCOPED_TRACE(body);
+        pointer_both("func main() -> int { " + body + " }", 42);
+    }
+}
+TEST(FixedArrayTest, NegativeElementsOfEveryType) {
+    pointer_each_type("func main() -> int { var xs: @T[2]; xs[1] = -@4; if (xs[1] != -@4) { return 1; } return 42; }");
+}
+// The bytes of a string are 0 to 255, also after a fixed array of the same name.
+TEST(FixedArrayTest, StringBytesStayUnsigned) {
+    EXPECT_EQ(pointer_native("func first(xs: string) -> int { return xs[0]; } "
+        "func main() -> int { if (1) { var xs: char[2] = {-4, 1}; if (xs[0] != -4) { return 1; } } "
+        "var s: string = \"\xE3\x81\x82\"; if (s[0] != 227) { return 2; } if (s[1] != 129) { return 3; } if (s[2] != 130) { return 4; } "
+        "if (s[3] != 0) { return 5; } var xs: string = s; if (xs[0] != 227) { return 6; } if (first(s) != 227) { return 7; } return 42; }"), 42);
+}

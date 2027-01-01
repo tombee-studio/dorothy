@@ -180,6 +180,9 @@ var pi = 3.14159;       // inferred as double
 | `string` | Pointer | `ptr` | Dynamically allocated null-terminated string |
 | `Array<T>` / `T[]` | Pointer | `ptr` | Dynamic heap-allocated array with element type `T` |
 
+A `char` is signed (-128 to 127) in a variable, in a fixed-size array (`char[n]`) and
+through a pointer. Indexing a `string` (`s[i]`) gives the byte as 0 to 255 instead.
+
 #### Raw pointers (`pointer`)
 
 `pointer` is a built-in primitive type, distinct from `long` and class references.
