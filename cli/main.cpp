@@ -169,6 +169,8 @@ static bool calls_opengl(const string &ir) {
         size_t at = line.find('@', is_definition ? 0 : call);
         if (at == string::npos) continue;
         string name = line.substr(at + 1, line.find('(', at) - at - 1);
+        // See add_opengl_lookup()
+        if (name == "wglGetProcAddress") return true;
         if (name.size() > 2 && name.compare(0, 2, "gl") == 0 && name[2] >= 'A' && name[2] <= 'Z')
             (is_definition ? defined : called).insert(name);
     }
@@ -177,16 +179,80 @@ static bool calls_opengl(const string &ir) {
     return false;
 }
 
-// The linker flags for OpenGL. Target::NONE is the machine that runs dorothy.
-static const char *opengl_libs(Target target) {
-    if (target == Target::NONE) {
+// Target::NONE is the machine that runs dorothy.
+static Target actual_target(Target target) {
+    if (target != Target::NONE) return target;
 #if defined(_WIN32)
-        target = Target::WIN;
+    return Target::WIN;
 #elif defined(__APPLE__)
-        target = Target::MACOS;
+    return Target::MACOS;
+#else
+    return Target::LINUX;
 #endif
+}
+
+// opengl32.dll has only the functions of OpenGL 1.1. The newer ones belong to the
+// driver, and a program has to ask for their addresses while it runs. So for
+// Windows, each OpenGL function imported by name (import glCreateShader;) becomes
+// a function that looks up the real one and passes the arguments on as they are.
+// It returns 0 if there is none. Linux and macOS link these functions directly.
+static string add_opengl_lookup(const string &ir, Target target) {
+    if (actual_target(target) != Target::WIN) return ir;
+    const string start = "declare i64 @gl", end = "(...)";
+    std::ostringstream out, functions;
+    std::istringstream lines(ir);
+    string line;
+    while (getline(lines, line)) {
+        bool imported = line.size() > start.size() + end.size() && line.rfind(start, 0) == 0 &&
+                        line.compare(line.size() - end.size(), end.size(), end) == 0 &&
+                        line[start.size()] >= 'A' && line[start.size()] <= 'Z';
+        if (!imported) {
+            out << line << "\n";
+            continue;
+        }
+        size_t at = line.find('@') + 1;
+        string name = line.substr(at, line.size() - end.size() - at);
+        functions << "@_dorothy_gl_name." << name << " = private constant [" << name.size() + 1
+                  << " x i8] c\"" << name << "\\00\"\n"
+                  << "define internal i64 @" << name << "(...) {\n"
+                  << "  %f = call ptr @_dorothy_gl_lookup(ptr @_dorothy_gl_name." << name << ")\n"
+                  << "  %missing = icmp eq ptr %f, null\n"
+                  << "  br i1 %missing, label %none, label %found\n"
+                  << "none:\n"
+                  << "  ret i64 0\n"
+                  << "found:\n"
+                  << "  %r = musttail call i64 (...) %f(...)\n"
+                  << "  ret i64 %r\n"
+                  << "}\n";
     }
-    switch (target) {
+    if (functions.str().empty()) return ir;
+    // The header of Windows may have declared them already
+    for (const char *declaration : {"declare ptr @wglGetProcAddress(ptr)", "declare ptr @GetModuleHandleA(ptr)",
+                                    "declare ptr @GetProcAddress(ptr, ptr)"})
+        if (ir.find(declaration) == string::npos) out << declaration << "\n";
+    // Some drivers say 1, 2, 3 or -1 instead of null. The functions of OpenGL 1.1
+    // are found only in opengl32.dll.
+    out << "@_dorothy_gl_library = private constant [13 x i8] c\"opengl32.dll\\00\"\n"
+        << "define internal ptr @_dorothy_gl_lookup(ptr %name) {\n"
+        << "  %f = call ptr @wglGetProcAddress(ptr %name)\n"
+        << "  %n = ptrtoint ptr %f to i64\n"
+        << "  %n1 = add i64 %n, 1\n"
+        << "  %found = icmp ugt i64 %n1, 4\n"
+        << "  br i1 %found, label %driver, label %library\n"
+        << "driver:\n"
+        << "  ret ptr %f\n"
+        << "library:\n"
+        << "  %dll = call ptr @GetModuleHandleA(ptr @_dorothy_gl_library)\n"
+        << "  %old = call ptr @GetProcAddress(ptr %dll, ptr %name)\n"
+        << "  ret ptr %old\n"
+        << "}\n"
+        << functions.str();
+    return out.str();
+}
+
+// The linker flags for OpenGL.
+static const char *opengl_libs(Target target) {
+    switch (actual_target(target)) {
         case Target::WIN:   return " -lopengl32";
         case Target::MACOS: return " -framework OpenGL";
         default:            return " -lGL";
@@ -479,7 +545,13 @@ int main(int argc, char **argv) {
 
     if (input_file == nullptr) return usage_error(check ? "check requires a file" : "no input file");
     if (check) {
-        options.build = [](const string &ir, const string &exe) { return compile_unix(ir, exe, Target::NONE) == 0; };
+        options.build = [](const string &ir_file, const string &exe) {
+            ifstream file(ir_file);
+            string ir((std::istreambuf_iterator<char>(file)), (std::istreambuf_iterator<char>()));
+            file.close();
+            ofstream(ir_file) << add_opengl_lookup(ir, Target::NONE);
+            return compile_unix(ir_file, exe, Target::NONE) == 0;
+        };
         return run_check(input_file, options, cout, cerr);
     }
 
@@ -505,7 +577,7 @@ int main(int argc, char **argv) {
         }
 
         BuildFolder folder;
-        if (!folder.write_ir(ir.str())) {
+        if (!folder.write_ir(add_opengl_lookup(ir.str(), target))) {
             cerr << "error: cannot write the intermediate file to the temporary folder '"
                  << folder.parent() << "'" << endl;
             return 1;
@@ -529,7 +601,7 @@ int main(int argc, char **argv) {
         } catch (const std::exception &e) {
             return compile_error(e);
         }
-        cout << ir.str();
+        cout << add_opengl_lookup(ir.str(), Target::NONE);
         return 0;
     }
 

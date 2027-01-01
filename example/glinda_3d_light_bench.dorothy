@@ -1,0 +1,154 @@
+// Compares the light of GlindaGpuLight with that of GlindaRaster: how much the
+// pixels differ, and the time of a frame. See docs/glinda-gpu.md for results.
+//
+// Run it in the top folder of the repository, where example/models/ is found.
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "SDL2/SDL.h";
+import "../frameworks/glinda/light.dorothy";
+import "../frameworks/glinda/raster.dorothy";
+import "glinda_3d_light_bench.spec.dorothy";
+
+class LightBench {
+    var gpu: GlindaGpu; var light: GlindaGpuLight; var raster: GlindaRaster;
+    var room: GlindaModel;
+    var width: int; var height: int;
+    var pixels: pointer;
+    // Pixels of the last comparison: how many differ at all, by more than 1 and by
+    // more than 8 of 255, the largest difference, and the sum of all of them.
+    var some: int; var over1: int; var over8: int; var most: int; var sum: double;
+
+    constructor(width: int, height: int) {
+        this.gpu = GlindaGpu(width, height);
+        this.light = GlindaGpuLight(this.gpu);
+        this.raster = GlindaRaster(width, height);
+        this.room = GlindaModel();
+        this.width = width; this.height = height;
+        this.pixels = calloc(width * height, 4);
+        this.some = 0; this.over1 = 0; this.over8 = 0; this.most = 0; this.sum = 0.0;
+    }
+}
+
+impl LightBench {
+    func open() -> int {
+        if (this.room.load("example/models/", "demo_room.obj") == 0) { return 0; }
+        // GlindaRaster shows no images, so neither does GlindaGpu here.
+        this.room.imageFaces.release();
+        this.gpu.setBackground(-15196120); this.raster.setBackground(-15196120);
+        if (this.gpu.open("Glinda 3D light benchmark") == 0) { return 0; }
+        this.gpu.setVsync(0);
+        return this.light.open();
+    }
+    func setAmbient(ambient: double, glow: double) {
+        this.light.setAmbient(ambient, glow); this.raster.setAmbient(ambient, glow);
+    }
+    func setSpotlight(size: double, grain: double) {
+        let x: double = this.width * 0.55; let y: double = this.height * 0.5;
+        this.light.setSpotlight(x, y, this.height * size, this.height * size, grain);
+        this.raster.setSpotlight(x, y, this.height * size, this.height * size, grain);
+    }
+    func setAir(haze: double, scatter: double) {
+        this.light.setHaze(haze, 0.8, 40.0, 46.0, 60.0); this.raster.setHaze(haze, 0.8, 40.0, 46.0, 60.0);
+        this.light.setScatter(scatter, 60.0); this.raster.setScatter(scatter, 60.0);
+    }
+    func setLamp() {
+        this.light.setLamp(6.0, 2.2, 1.0, 0.9, 0.7); this.raster.setLamp(6.0, 2.2, 1.0, 0.9, 0.7);
+    }
+    func setCamera(x: double, z: double, yaw: double) {
+        this.gpu.setCamera(x, 1.6, z, yaw, -0.08); this.raster.setCamera(x, 1.6, z, yaw, -0.08);
+    }
+
+    func close() { this.light.close(); this.gpu.close(); }
+
+    func drawGpu() { this.gpu.begin(); this.light.begin(); this.gpu.drawMesh(this.room); }
+    func drawRaster() { this.raster.begin(); this.raster.drawMesh(this.room); }
+
+    func count(a: int, b: int) {
+        var x: int = (a % 16777216) + 16777216; var y: int = (b % 16777216) + 16777216;
+        var i: int = 0; var d: int = 0; var worst: int = 0;
+        while (i < 3) {
+            d = abs((x % 256) - (y % 256));
+            this.sum = this.sum + d;
+            if (d > worst) { worst = d; }
+            x = x / 256; y = y / 256;
+            i = i + 1;
+        }
+        if (worst > 0) { this.some = this.some + 1; }
+        if (worst > 1) { this.over1 = this.over1 + 1; }
+        if (worst > 8) { this.over8 = this.over8 + 1; }
+        if (worst > this.most) { this.most = worst; }
+    }
+    func compare(label: string) {
+        let pixels: pointer = this.pixels;
+        var x: int = 0; var y: int = 0; var at: int = 0; var got: int = 0;
+        this.some = 0; this.over1 = 0; this.over8 = 0; this.most = 0; this.sum = 0.0;
+        if (pixels == null) { return 0; }
+        this.drawGpu();
+        this.drawRaster();
+        // 32993: GL_BGRA, 5121: GL_UNSIGNED_BYTE; the lowest row comes first
+        glReadPixels(0, 0, this.width, this.height, 32993, 5121, pixels);
+        this.gpu.present();
+        while (y < this.height) {
+            x = 0;
+            while (x < this.width) {
+                memcpy(&got, pixels + (at * 4), 4);
+                this.count(got, this.raster.pixel(x, (this.height - 1) - y));
+                at = at + 1;
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        printf("  %-26s %8d %8d %8d %6d %9.5f\n", label, this.some, this.over1, this.over8, this.most, this.sum / (at * 3.0));
+    }
+
+    // Milliseconds since `start`, a value of SDL_GetPerformanceCounter().
+    func printTime(label: string, start: long, frames: int) {
+        let ticks: double = SDL_GetPerformanceCounter() - start;
+        let rate: double = SDL_GetPerformanceFrequency();
+        printf("  %-26s %8.3f ms\n", label, ((ticks * 1000.0) / rate) / frames);
+    }
+    func measure() {
+        var start: long = SDL_GetPerformanceCounter(); var i: int = 0;
+        while (i < 10) { this.drawRaster(); i = i + 1; }
+        this.printTime("GlindaRaster", start, 10);
+        // glFinish() waits until the picture is really drawn.
+        i = 0;
+        while (i < 20) { this.drawGpu(); glFinish(); i = i + 1; }
+        start = SDL_GetPerformanceCounter(); i = 0;
+        while (i < 300) { this.drawGpu(); glFinish(); i = i + 1; }
+        this.printTime("GlindaGpu with the light", start, 300);
+        this.light.end();
+        start = SDL_GetPerformanceCounter(); i = 0;
+        while (i < 300) { this.gpu.begin(); this.gpu.drawMesh(this.room); glFinish(); i = i + 1; }
+        this.printTime("GlindaGpu without it", start, 300);
+    }
+}
+
+func runBench(width: int, height: int) -> int {
+    let b: LightBench = LightBench(width, height);
+    if (b.open() == 0) { return 0; }
+    b.setCamera(0.0, -1.0, 0.0);
+    printf("%d x %d, %s\n", width, height, glGetString(7937));
+    printf("  %-26s %8s %8s %8s %6s %9s\n", "pixels that differ", "at all", "> 1", "> 8", "most", "mean");
+    b.compare("first settings");
+    b.setLamp(); b.setAmbient(0.15, 1.4); b.setSpotlight(0.4, 0.0);
+    b.compare("+ spotlight, glow");
+    b.setAir(0.05, 0.0);
+    b.compare("+ haze");
+    b.setAir(0.05, 0.08);
+    b.compare("+ scattered light");
+    b.setSpotlight(0.4, 3.0);
+    b.compare("+ grain");
+    b.setCamera(2.0, 5.0, 0.7);
+    b.compare("another view");
+    b.measure();
+    b.close();
+    return 1;
+}
+
+func main(argc: int, argv: pointer) -> int {
+    if (runBench(640, 480) == 0) { return 1; }
+    runBench(1280, 720);
+    return 0;
+}

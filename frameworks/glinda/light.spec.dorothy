@@ -1,0 +1,59 @@
+// The design of the light for the OpenGL renderer.
+
+// Everything that needs a shader. It lights what GlindaGpu draws, and GlindaGpu
+// does not know it.
+spec class GlindaGpuLight {
+    var gpu: GlindaGpu;
+    var program: int;
+
+    uses only {
+        GlindaGpu
+        atoi
+        calloc
+        free
+        glAttachShader
+        glCompileShader
+        glCreateProgram
+        glCreateShader
+        glDeleteProgram
+        glDeleteShader
+        glGetProgramInfoLog
+        glGetProgramiv
+        glGetShaderInfoLog
+        glGetShaderiv
+        glGetString
+        glGetUniformLocation
+        glLinkProgram
+        glShaderSource
+        glUniform4fv
+        glUseProgram
+        memcpy
+        printf
+        SDL_GL_GetDrawableSize
+        strstr
+    }
+    exposes only {
+        setLamp
+        setAmbient
+        setHaze
+        setScatter
+        setSpotlight
+        setShaders
+        open
+        begin
+        end
+        close
+    }
+
+    constructor(gpu: GlindaGpu) { ensures this.program == 0; }
+    func setLamp(reach: double, gain: double, r: double, g: double, b: double);
+    func setAmbient(ambient: double, glow: double);
+    func setHaze(density: double, most: double, r: double, g: double, b: double);
+    func setScatter(density: double, gain: double);
+    func setSpotlight(cx: double, cy: double, rx: double, ry: double, grainGain: double);
+    func setShaders(vertex: string, fragment: string);
+    func open() -> int { ensures result == 0 || result == 1; }
+    func begin();
+    func end();
+    func close();
+}

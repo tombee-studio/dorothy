@@ -1,0 +1,275 @@
+// Glinda: the spotlight, glow, haze and scattered light of GlindaRaster for
+// GlindaGpu, with a shader.
+//
+//   let light: GlindaGpuLight = GlindaGpuLight(gpu);
+//   if (gpu.open("Title") == 0) { return 1; }
+//   light.open();
+//   light.setAmbient(0.2, 1.0);
+//   light.setSpotlight(320.0, 240.0, 200.0, 200.0, 0.0);
+//   gpu.begin();
+//   light.begin();
+//   gpu.drawMesh(model);
+//   gpu.present();
+//
+// The settings mean the same as in GlindaRaster, and so do their first values.
+// open() returns 0 where OpenGL has no shaders. The other methods then do
+// nothing, and models keep the plain colours that GlindaGpu gives them.
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "GL/gl.h";
+// Newer than OpenGL 1.1, so GL/gl.h has them only on macOS. They come after it,
+// as a second declaration is left out.
+import glAttachShader;
+import glCompileShader;
+import glCreateProgram;
+import glCreateShader;
+import glDeleteProgram;
+import glDeleteShader;
+import glGetProgramInfoLog;
+import glGetProgramiv;
+import glGetShaderInfoLog;
+import glGetShaderiv;
+import glGetUniformLocation;
+import glLinkProgram;
+import glShaderSource;
+import glUniform4fv;
+import glUseProgram;
+import "gpu.dorothy";
+import "light.spec.dorothy";
+
+class GlindaGpuLight {
+    var gpu: GlindaGpu;
+    // The program of OpenGL, or 0, and the place of `settings` in it.
+    var program: int; var place: int;
+    // gpu.opened when the program was made: it is lost with the window.
+    var opened: int;
+    // GLSL, or "" for the one of this file.
+    var vertex: string; var fragment: string;
+    // 24 floats, which become `settings` in the shader.
+    var values: pointer;
+    // See GlindaRaster.
+    var reach: double; var lampGain: double; var lampR: double; var lampG: double; var lampB: double;
+    var ambient: double; var glow: double;
+    var haze: double; var hazeMost: double; var hazeR: double; var hazeG: double; var hazeB: double;
+    var scatter: double; var scatterGain: double;
+    // Centre, radii and grain of the spotlight.
+    var spotX: double; var spotY: double; var radiusX: double; var radiusY: double; var grain: double;
+
+    constructor(gpu: GlindaGpu) {
+        this.gpu = gpu;
+        this.program = 0; this.place = -1; this.opened = 0;
+        this.vertex = ""; this.fragment = "";
+        this.values = calloc(24, 4);
+        this.reach = 10.0; this.lampGain = 1.65; this.lampR = 1.0; this.lampG = 1.0; this.lampB = 1.0;
+        this.ambient = 1.0; this.glow = 1.0;
+        this.haze = 0.0; this.hazeMost = 1.0; this.hazeR = 0.0; this.hazeG = 0.0; this.hazeB = 0.0;
+        this.scatter = 0.0; this.scatterGain = 0.0;
+        this.spotX = 0.0; this.spotY = 0.0; this.radiusX = 0.0; this.radiusY = 0.0; this.grain = 0.0;
+    }
+}
+
+impl GlindaGpuLight {
+    // --- Settings. They count from the next begin() ---
+
+    func setLamp(reach: double, gain: double, r: double, g: double, b: double) {
+        this.reach = reach; this.lampGain = gain; this.lampR = r; this.lampG = g; this.lampB = b;
+    }
+    func setAmbient(ambient: double, glow: double) { this.ambient = ambient; this.glow = glow; }
+    func setHaze(density: double, most: double, r: double, g: double, b: double) {
+        this.haze = density; this.hazeMost = most; this.hazeR = r; this.hazeG = g; this.hazeB = b;
+    }
+    func setScatter(density: double, gain: double) { this.scatter = density; this.scatterGain = gain; }
+    // In the coordinates of a picture of gpu.width * gpu.height, whatever the size
+    // of the window. It costs nothing to move the spotlight in every frame.
+    func setSpotlight(cx: double, cy: double, rx: double, ry: double, grainGain: double) {
+        this.spotX = cx; this.spotY = cy; this.radiusX = rx; this.radiusY = ry; this.grain = grainGain;
+    }
+    // Other programs in GLSL, for another look. "" stands for the one of this file,
+    // which shows what they get. Call it before open().
+    func setShaders(vertex: string, fragment: string) { this.vertex = vertex; this.fragment = fragment; }
+
+    // --- Drawing ---
+
+    // Prepares the shader. Call it after gpu.open(), each time. Returns 1, or
+    // prints the reason, with the message of the compiler, and returns 0.
+    func open() -> int {
+        if (this.ready()) { return 1; }
+        this.program = 0;
+        if (this.gpu.context == pointer.null) {
+            printf("Glinda: The light can be opened after the window\n");
+            return 0;
+        }
+        this.gpu.useContext();
+        if (this.hasShaders() == 0) { return 0; }
+        this.program = this.link(this.orElse(this.vertex, this.vertexSource()),
+                                 this.orElse(this.fragment, this.fragmentSource()));
+        if (this.program == 0) { return 0; }
+        this.place = glGetUniformLocation(this.program, "settings");
+        this.opened = this.gpu.opened;
+        return 1;
+    }
+    // Call it after gpu.begin(). The models drawn from here on are lit, also in
+    // the next frames, until end(). Call it again after a change of the settings
+    // or the size of the window.
+    func begin() {
+        if (this.ready() == 0) { return 0; }
+        this.gpu.useContext();
+        this.fillValues();
+        glUseProgram(this.program);
+        glUniform4fv(this.place, 6, this.values);
+    }
+    // The models drawn from here on have their plain colours.
+    func end() {
+        if (this.ready() == 0) { return 0; }
+        this.gpu.useContext();
+        glUseProgram(0);
+    }
+    // Frees the shader. gpu.close() does so as well.
+    func close() {
+        if (this.ready() == 0) { return 0; }
+        this.end();
+        glDeleteProgram(this.program);
+        this.program = 0;
+    }
+
+    // --- Inside ---
+
+    // 1 if there is a program for the window that is open now.
+    func ready() -> int {
+        if (this.program == 0) { return 0; }
+        if (this.gpu.context == pointer.null) { return 0; }
+        return this.opened == this.gpu.opened;
+    }
+    func hasShaders() -> int {
+        // 7938: GL_VERSION, which starts with the number
+        let version: pointer = glGetString(7938);
+        if (version == null) { return 0; }
+        if (atoi(version) >= 2) { return 1; }
+        printf("Glinda: OpenGL %s has no shaders; models are drawn without the light\n", version);
+        return 0;
+    }
+    func orElse(text: string, other: string) -> string { if (text == "") { return other; } return text; }
+    func link(vertex: string, fragment: string) -> int {
+        // 35633: GL_VERTEX_SHADER, 35632: GL_FRAGMENT_SHADER
+        let first: int = this.compile(35633, "vertex", vertex);
+        let second: int = this.compile(35632, "fragment", fragment);
+        var program: int = 0; var ok: int = 0;
+        if ((first != 0) && (second != 0)) {
+            program = glCreateProgram();
+            glAttachShader(program, first);
+            glAttachShader(program, second);
+            glLinkProgram(program);
+            // 35714: GL_LINK_STATUS
+            glGetProgramiv(program, 35714, &ok);
+        }
+        // They stay as long as the program needs them. 0 is ignored.
+        glDeleteShader(first);
+        glDeleteShader(second);
+        if (program == 0) { return 0; }
+        if (ok == 0) { this.printLog(program, "program"); glDeleteProgram(program); return 0; }
+        return program;
+    }
+    // Number of the shader, or 0.
+    func compile(kind: int, name: string, text: string) -> int {
+        let shader: int = glCreateShader(kind);
+        // The address of the first character
+        var source: pointer = strstr(text, "");
+        var ok: int = 0;
+        glShaderSource(shader, 1, &source, null);
+        glCompileShader(shader);
+        // 35713: GL_COMPILE_STATUS
+        glGetShaderiv(shader, 35713, &ok);
+        if (ok != 0) { return shader; }
+        this.printLog(shader, name);
+        glDeleteShader(shader);
+        return 0;
+    }
+    func printLog(number: int, name: string) {
+        let log: pointer = calloc(1, 4096);
+        if (log == null) { return 0; }
+        if (name == "program") { glGetProgramInfoLog(number, 4095, null, log); }
+        else { glGetShaderInfoLog(number, 4095, null, log); }
+        printf("Glinda: OpenGL refused the %s shader:\n%s\n", name, log);
+        free(log);
+    }
+
+    func fillValues() {
+        var w: int = 0; var h: int = 0; var on: double = 1.0;
+        SDL_GL_GetDrawableSize(this.gpu.window, &w, &h);
+        if ((w <= 0) || (h <= 0)) { return 0; }
+        if ((this.radiusX <= 0.0) || (this.radiusY <= 0.0)) { on = 0.0; }
+        this.setValues(0, this.lampR, this.lampG, this.lampB, this.lampGain);
+        this.setValues(1, this.reach * this.reach, this.ambient, this.glow, this.scatter);
+        this.setValues(2, this.hazeR, this.hazeG, this.hazeB, this.haze);
+        this.setValues(3, this.hazeMost, this.scatterGain, this.grain, on);
+        this.setValues(4, this.spotX, this.spotY, this.radiusX, this.radiusY);
+        // From pixels of the window to those of the picture
+        this.setValues(5, (this.gpu.width * 1.0) / w, (this.gpu.height * 1.0) / h, this.gpu.height, 0.0);
+    }
+    func setValues(at: int, a: double, b: double, c: double, d: double) {
+        this.setValue(at * 4, a); this.setValue((at * 4) + 1, b);
+        this.setValue((at * 4) + 2, c); this.setValue((at * 4) + 3, d);
+    }
+    func setValue(at: int, value: double) {
+        let values: pointer = this.values;
+        var v: float = value;
+        if (values == null) { return 0; }
+        memcpy(values + (at * 4), &v, 4);
+    }
+
+    // GlindaGpu sends the colour (0..255) as the normal, and the emission with the
+    // place in the image. Both programs are GLSL 1.10, which is OpenGL 2.0.
+    func vertexSource() -> string {
+        return "#version 110\n" +
+            "varying vec3 color; varying vec3 image; varying float ahead;\n" +
+            "void main() {\n" +
+            "    gl_Position = ftransform();\n" +
+            "    color = gl_Normal;\n" +
+            "    image = gl_MultiTexCoord0.xyz;\n" +
+            "    ahead = (gl_ModelViewMatrix * gl_Vertex).z;\n" +
+            "}\n";
+    }
+    // The same steps as GlindaRaster.setSpotlight() and fill().
+    func fragmentSource() -> string {
+        return "#version 110\n" +
+            "uniform vec4 settings[6]; uniform sampler2D picture;\n" +
+            "varying vec3 color; varying vec3 image; varying float ahead;\n" +
+            "void main() {\n" +
+            "    vec3 lampColor = settings[0].rgb; float gain = settings[0].a;\n" +
+            "    float reach = settings[1].x; float ambient = settings[1].y;\n" +
+            "    float glow = settings[1].z; float scatter = settings[1].w;\n" +
+            "    vec3 hazeColor = settings[2].rgb; float hazeRate = settings[2].a;\n" +
+            "    float hazeMost = settings[3].x; float scatterGain = settings[3].y;\n" +
+            "    float grain = settings[3].z;\n" +
+            // Pixel of the picture, counted from the top left
+            "    vec2 at = gl_FragCoord.xy * settings[5].xy;\n" +
+            "    at = vec2(at.x, settings[5].z - at.y) - 0.5;\n" +
+            "    float lamp = 0.0;\n" +
+            "    if (settings[3].w > 0.5) {\n" +
+            "        vec2 d = (at - settings[4].xy) / settings[4].zw;\n" +
+            "        lamp = clamp(1.0 - dot(d, d), 0.0, 1.0);\n" +
+            "        lamp = lamp * lamp * (3.0 - 2.0 * lamp);\n" +
+            "    }\n" +
+            // The low two bits of x*29 ^ y*73 ^ x*y*13, minus 1
+            "    vec2 p = mod(floor(at + 0.5), 4.0);\n" +
+            "    vec3 bits = vec3(p, mod(p.x * p.y, 4.0));\n" +
+            "    vec3 high = floor(bits * 0.5);\n" +
+            "    float noise = mod(bits.x + bits.y + bits.z, 2.0) + 2.0 * mod(high.x + high.y + high.z, 2.0);\n" +
+            "    noise = lamp * (noise - 1.0) * grain;\n" +
+            // A face without an image has -1 - emission
+            "    bool plain = image.z < -0.5;\n" +
+            "    float emission = plain ? -1.0 - image.z : image.z;\n" +
+            "    vec3 texel = texture2D(picture, image.xy).rgb;\n" +
+            "    vec3 base = plain ? color : color * texel;\n" +
+            "    float haze = min(hazeRate * ahead, hazeMost);\n" +
+            "    float back = lamp * min(scatter * ahead, 1.0) * scatterGain + noise;\n" +
+            "    float lit = gain * lamp * reach / (reach + ahead * ahead);\n" +
+            "    lit = (1.0 - haze) * (lit + glow * emission);\n" +
+            "    vec3 sum = base * (lit * lampColor + ambient) + hazeColor * haze + back;\n" +
+            // GlindaRaster drops the fraction. Single precision may end up just below
+            // a whole number.
+            "    gl_FragColor = vec4(floor(clamp(sum + 0.002, 0.0, 255.0)) / 255.0, 1.0);\n" +
+            "}\n";
+    }
+}

@@ -1,0 +1,13 @@
+// The design of the comparison of the two lights.
+
+spec class LightBench {
+    var width: int;
+    var height: int;
+
+    constructor(width: int, height: int) { requires width > 0 && height > 0; }
+    func open() -> int;
+    func compare(label: string);
+    func measure();
+    func close();
+}
+spec func runBench(width: int, height: int) -> int { requires width > 0 && height > 0; }

@@ -9,9 +9,9 @@
 //   gpu.present();
 //   gpu.close();
 //
-// Cameras, lenses and colours mean the same as in GlindaRaster, which has the
-// spotlight and the haze that are missing here. 2D drawing and text go over the
-// picture with the SDL_Renderer that overlay() returns:
+// Cameras, lenses and colours mean the same as in GlindaRaster. Its spotlight and
+// haze are in light.dorothy, as they need a newer OpenGL. 2D drawing and text go
+// over the picture with the SDL_Renderer that overlay() returns:
 //
 //   let ren: pointer = gpu.overlay();
 //   gpu.begin(); gpu.drawMesh(model);
@@ -56,6 +56,8 @@ class GlindaGpu {
     // Size of the window when it opens, and the unit of `focal`.
     var width: int; var height: int;
     var window: pointer; var context: pointer;
+    // Goes up with every open(), for code that keeps something in the context.
+    var opened: int;
     // The SDL_Renderer over the picture and its own OpenGL context, so that
     // neither side sees what the other one sets. Null until overlay() is called.
     var renderer: pointer; var rendererContext: pointer;
@@ -73,7 +75,7 @@ class GlindaGpu {
         var i: int = 0;
         this.math = GlindaMath();
         this.width = width; this.height = height;
-        this.window = pointer.null; this.context = pointer.null;
+        this.window = pointer.null; this.context = pointer.null; this.opened = 0;
         this.renderer = pointer.null; this.rendererContext = pointer.null;
         this.vsync = 1;
         this.meshes = [];
@@ -141,6 +143,7 @@ impl GlindaGpu {
             this.close();
             return 0;
         }
+        this.opened = this.opened + 1;
         this.setVsync(1);
         return 1;
     }
@@ -270,14 +273,16 @@ impl GlindaGpu {
         }
     }
 
-    // --- Inside ---
-
-    // Every call to OpenGL here follows this one. SDL_Renderer collects its
-    // drawing, so that is sent first; it changes back to its own context by itself.
+    // For code that calls OpenGL by itself: every call here follows this one.
+    // SDL_Renderer collects its drawing, so that is sent first; it changes back to
+    // its own context by itself.
     func useContext() {
         if (this.renderer != pointer.null) { SDL_RenderFlush(this.renderer); }
         SDL_GL_MakeCurrent(this.window, this.context);
     }
+
+    // --- Inside ---
+
     // Number of the SDL_Renderer that uses OpenGL, or -1.
     func rendererDriver() -> int {
         // SDL_RendererInfo is 88 bytes and starts with a pointer to the name.
@@ -377,14 +382,15 @@ impl GlindaGpu {
     }
     // The 13 doubles of a triangle become one colour and three corners. The
     // colour is the one GlindaRaster shows without a spotlight and haze. OpenGL
-    // multiplies it with the image.
+    // multiplies it with the image. A shader gets the colour without the glow as
+    // the normal, which has no effect otherwise.
     func sendFaces(mesh: GlindaGpuMesh) {
         let model: GlindaModel = mesh.model;
         let data: pointer = model.faces.data;
         let f: GlindaBuffer = model.faces;
         let end: int = model.count() * 13;
         var at: int = 0;
-        var light: double = 0.0;
+        var light: double = 0.0; var glow: double = 0.0;
         // The place in imageFaces, the texture in use and the one of this triangle
         var next: int = 0; var bound: int = 0; var texture: int = 0;
         if (data == null) { return 0; }
@@ -393,11 +399,13 @@ impl GlindaGpu {
         while (at < end) {
             texture = this.textureAt(mesh, next, at / 13);
             if (texture != bound) { this.changeTexture(texture); bound = texture; }
+            glow = this.glowOf(f.get(at + 12), texture);
             light = 1.0 + f.get(at + 12);
             glColor3d(this.channel(f.get(at + 9) * light), this.channel(f.get(at + 10) * light), this.channel(f.get(at + 11) * light));
-            this.sendCorner(model, next + 2, data + (at * 8));
-            this.sendCorner(model, next + 4, data + (at * 8) + 24);
-            this.sendCorner(model, next + 6, data + (at * 8) + 48);
+            glNormal3d(f.get(at + 9), f.get(at + 10), f.get(at + 11));
+            this.sendCorner(model, next + 2, glow, data + (at * 8));
+            this.sendCorner(model, next + 4, glow, data + (at * 8) + 24);
+            this.sendCorner(model, next + 6, glow, data + (at * 8) + 48);
             if (model.imageFaces.get(next) == (at / 13)) { next = next + 8; }
             at = at + 13;
         }
@@ -415,6 +423,11 @@ impl GlindaGpu {
         number = images.get(next + 1);
         return mesh.textures[number];
     }
+    // The emission in the form that a shader gets: see sendCorner().
+    func glowOf(emission: double, texture: int) -> double {
+        if (texture == 0) { return -1.0 - emission; }
+        return emission;
+    }
     // Between two triangles. 0 is no texture.
     func changeTexture(texture: int) {
         glEnd();
@@ -422,12 +435,13 @@ impl GlindaGpu {
         glBindTexture(3553, texture);
         glBegin(4);
     }
-    // `uv` is the place of the texture coordinates in imageFaces. They are missing
-    // in a model without images, and have no effect without a texture. SDL gives
-    // the top row of an image first, so v is counted from there.
-    func sendCorner(model: GlindaModel, uv: int, point: pointer) {
+    // `uv` is the place of the texture coordinates in imageFaces. They have no
+    // effect without a texture. SDL gives the top row of an image first, so v is
+    // counted from there. The third coordinate is for a shader: the emission, or
+    // -1 - emission without a texture.
+    func sendCorner(model: GlindaModel, uv: int, glow: double, point: pointer) {
         let images: GlindaBuffer = model.imageFaces;
-        if (uv < images.length) { glTexCoord2d(images.get(uv), 1.0 - images.get(uv + 1)); }
+        glTexCoord3d(images.get(uv), 1.0 - images.get(uv + 1), glow);
         glVertex3dv(point);
     }
     // 0..255 becomes 0..1. Brighter colours are cut off.

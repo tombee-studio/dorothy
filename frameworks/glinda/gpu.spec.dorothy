@@ -22,6 +22,7 @@ spec class GlindaGpu {
     var height: int;
     var window: pointer;
     var context: pointer;
+    var opened: int;
     var renderer: pointer;
     var meshes: Array<GlindaGpuMesh>;
     var focal: double;
@@ -52,7 +53,8 @@ spec class GlindaGpu {
         glMatrixMode
         glMultMatrixd
         glNewList
-        glTexCoord2d
+        glNormal3d
+        glTexCoord3d
         glTexImage2D
         glTexParameteri
         glVertex3dv
@@ -106,6 +108,7 @@ spec class GlindaGpu {
         drawMeshAt
         present
         release
+        useContext
     }
 
     invariant this.vsync == 0 || this.vsync == 1;
@@ -139,4 +142,5 @@ spec class GlindaGpu {
     func drawMeshAt(model: GlindaModel, x: double, y: double, z: double, yaw: double, scale: double);
     func present() { writes none; }
     func release(model: GlindaModel);
+    func useContext() { writes none; }
 }

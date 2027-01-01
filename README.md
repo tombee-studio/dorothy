@@ -115,6 +115,8 @@ It needs the linker, C headers and libraries of that target (for `win`, `llc` an
 
 OpenGL is linked when the program calls a function named like `glClear` that it does not define itself. Write `import "GL/gl.h";` for every target: for macOS, `dorothy` reads `OpenGL/gl.h` instead. With `--emit-llvm`, add the library to the `clang` command yourself.
 
+Functions newer than OpenGL 1.1 are not in `GL/gl.h` on every system. Import them by name after the header, as in `import glCreateShader;`. Linux and macOS link them; for Windows, `dorothy` adds code that asks the driver for them when they are called, and returns 0 if there is none. Pass only integers and pointers to them (`glUniform4fv`, not `glUniform1f`), and keep results in an `int`.
+
 ---
 
 ## Language Reference
@@ -915,6 +917,7 @@ usage example.
 | `glinda/region.dorothy` | `GlindaRegionMap`: named places drawn in a modelling tool, with "is this point inside" and "which is nearest" |
 | `glinda/raster.dorothy` | `GlindaRaster`: software 3D with a depth buffer, a spotlight and haze |
 | `glinda/gpu.dorothy` | `GlindaGpu`: 3D on the GPU with OpenGL. See [3D on the GPU](#3d-on-the-gpu) |
+| `glinda/light.dorothy` | `GlindaGpuLight`: the spotlight and haze of `GlindaRaster` on the GPU. See [Light](#light) |
 | `glinda/audio.dorothy` | `GlindaAudio`: WAV files and synthesized sounds, mixed in stereo |
 | `glinda/text.dorothy` | `GlindaText`: text drawing (needs SDL2_ttf) |
 | `munchkin/munchkin.dorothy` | The Munchkin scripting runtime: scenarios as coroutines, commands defined in `.mck` |
@@ -949,7 +952,8 @@ gpu.close();
 - The shading of a model is fixed when it is loaded, and turns with it.
 - `load()` may replace a model at any time. Call `gpu.release(model)` when a model is
   no longer needed; `close()` releases all of them.
-- It has no spotlight or haze; use `GlindaRaster` for these. Images are shown only here.
+- The spotlight and haze of `GlindaRaster` are in a module of their own: see [Light](#light).
+  Images are shown only here.
 - When the program also imports `glinda.dorothy`, import `GL/gl.h` or `gpu.dorothy` before it.
 
 #### Images on Models
@@ -976,6 +980,36 @@ if (gpu.loadImages(model) == 0) { return 1; }   // prints the names it cannot re
   name, so `loadImages` fails), transparent images (alpha is ignored) and other maps such as
   `map_Bump`.
 - `GlindaRaster` ignores images and shows the plain colour, as before.
+
+#### Light
+
+`GlindaGpuLight` lights the models with a shader: a spotlight, ambient light, glowing materials,
+haze and light scattered by the air. The settings have the names and meanings of `GlindaRaster`,
+and the picture is the same:
+
+```dorothy
+import "frameworks/glinda/light.dorothy";   // also imports gpu.dorothy
+
+let light: GlindaGpuLight = GlindaGpuLight(gpu);
+light.open();                               // after gpu.open()
+light.setLamp(6.0, 2.2, 1.0, 0.9, 0.7);     // reach, strength, red, green, blue
+light.setAmbient(0.15, 1.4);                // light everywhere, strength of Ke
+light.setSpotlight(400.0, 250.0, 200.0, 200.0, 0.0);
+// Every frame:
+gpu.begin();
+light.begin();                              // takes over the settings
+gpu.drawMesh(room);
+gpu.present();
+```
+
+- `open()` needs OpenGL 2.0. Without it, or if OpenGL refuses the shader, it prints why and returns
+  0. The program may go on: the models then have their plain colours, as without the light.
+- The light stays on, also in the next frames, until `light.end()`. 2D and text are not lit.
+- The spotlight is an ellipse in the picture of `gpu.width` x `gpu.height`, as in `GlindaRaster`.
+  Its first radius is 0, which is off.
+- After `gpu.close()` and another `gpu.open()`, call `light.open()` again.
+- `setShaders(vertex, fragment)` takes shaders of your own, in GLSL 1.10.
+- On Windows it needs a `dorothy` that is newer than 0.0.8.
 
 #### 2D and Text over 3D
 
@@ -1048,6 +1082,13 @@ Or walk through a room drawn on the GPU (on macOS, write `-framework OpenGL` for
 ```sh
 dorothy --emit-llvm example/glinda_3d_demo.dorothy | clang -x ir - -o glinda_3d_demo $(pkg-config --cflags --libs sdl2) -lGL
 ./glinda_3d_demo
+```
+
+Or take a flashlight to a dark room:
+
+```sh
+dorothy --emit-llvm example/glinda_3d_light_demo.dorothy | clang -x ir - -o glinda_3d_light_demo $(pkg-config --cflags --libs sdl2) -lGL
+./glinda_3d_light_demo
 ```
 
 Or see a health bar and a line of text over a 3D room. It needs SDL2_ttf and the path of a font:
