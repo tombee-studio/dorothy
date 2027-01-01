@@ -118,7 +118,17 @@ int run_graph(const string &file, const GraphOptions &options, std::ostream &out
     Graph graph;
     try {
         Parser parser;
-        graph = build_graph(parser.parse_specs(file));
+        auto &specs = parser.parse_specs(file);
+        if (!options.flow.empty()) {
+            for (auto &flow : parser.getFlows()) {
+                if (flow.name != options.flow) continue;
+                print_flow(flow, out);
+                return 0;
+            }
+            err << "error: '" << options.flow << "' is not a flow" << std::endl;
+            return 1;
+        }
+        graph = build_graph(specs);
     } catch (const std::exception &e) {
         err << "error: " << e.what() << std::endl;
         return 1;

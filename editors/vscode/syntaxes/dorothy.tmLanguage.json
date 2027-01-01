@@ -192,6 +192,27 @@
           }
         },
         {
+          "begin": "\\b(spec)\\s+(flow)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\{|$)",
+          "beginCaptures": {
+            "1": { "name": "keyword.other.spec.dorothy" },
+            "2": { "name": "keyword.other.spec.dorothy" },
+            "3": { "name": "entity.name.type.flow.dorothy" }
+          },
+          "end": "(?<=\\})",
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "name": "keyword.other.spec.dorothy",
+              "match": "\\b(initial|terminal)\\b(?=\\s+[A-Za-z_])"
+            },
+            {
+              "name": "variable.other.enummember.dorothy",
+              "match": "\\b[A-Za-z_][A-Za-z0-9_]*\\b"
+            },
+            { "include": "#operators" }
+          ]
+        },
+        {
           "match": "\\b(stereotype)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(for)\\s+(class|struct)\\b)?(?=\\s*(?:\\{|//|$))",
           "captures": {
             "1": { "name": "keyword.other.spec.dorothy" },

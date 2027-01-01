@@ -1,6 +1,6 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 // `dorothy graph`: draws what the specs allow each type and function to use and
-// to write, as a Mermaid flowchart.
+// to write, as a Mermaid flowchart, or one `spec flow` as a state diagram.
 #pragma once
 
 #include <iostream>
@@ -11,6 +11,7 @@ struct GraphOptions {
   // Only these types and functions, and what is directly connected to them.
   // Empty: everything.
   std::set<std::string> focus;
+  std::string flow; // draw this flow instead, when it is not empty
 };
 
 // Reads the specs without checking the code against them, so a design can be

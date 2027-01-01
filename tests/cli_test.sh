@@ -41,6 +41,8 @@ echo '{"lint": {"rules": {"naming": "error"}}}' >"$tmp/strict/.dorothy/settings.
 echo 'example "one" { expect 1; }' >"$tmp/example.dorothy"
 echo 'spec struct S { var n: int; } spec struct T { var n: int; }' >"$tmp/s.spec.dorothy"
 echo 'import "s.spec.dorothy"; func main() { return 0; }' >"$tmp/s.dorothy"
+echo 'spec flow F { initial A; A -> B; terminal B; }' >"$tmp/flow.spec.dorothy"
+echo 'import "flow.spec.dorothy"; func main() { return 0; }' >"$tmp/flow.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -49,7 +51,7 @@ s=$tmp/s.dorothy
 # Help
 for option in --help -h; do
     for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
-                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus'; do
+                'dorothy check' '--json' 'dorothy lint' 'dorothy graph' '--focus' '--flow'; do
         expect 0 "$text" '' $option
     done
     expect 0 'Usage:' '' "$a" $option
@@ -102,6 +104,10 @@ expect 1 '' '--target requires an argument' "$a" --target
 expect 1 '' '--target requires an argument' "$a" -t
 expect 1 '' "unknown target 'amiga'" --target amiga "$a"
 expect 1 '' '--focus requires the name' graph "$s" --focus
+expect 1 '' '--flow requires the name' graph "$s" --flow
+expect 1 '' '--flow can only be used once' graph --flow F --flow F "$tmp/flow.dorothy"
+expect 1 '' 'cannot be used together' graph --flow F --focus S "$s"
+expect 1 '' "'X' is not a flow" graph --flow X "$tmp/flow.dorothy"
 
 # Valid calls
 expect 7 '' '' "$a"
@@ -110,6 +116,8 @@ expect 0 'define' '' --emit-llvm "$a"
 expect 0 'define' '' "$a" --emit-llvm --no-contracts
 expect 0 'flowchart' '' graph "$s"
 expect 0 'flowchart' '' graph --focus S "$s" --focus T
+expect 0 'stateDiagram-v2' '' graph --flow F "$tmp/flow.dorothy"
+expect 0 'flow.unused' '0 errors' check "$tmp/flow.dorothy"
 
 expect 0 '' '0 errors, 0 warnings' lint "$a"
 expect 0 'style.dorothy:1:19: warning[lint.naming]:' '0 errors, 1 warning' lint "$style"

@@ -593,6 +593,25 @@ An `example "name" { ... expect condition; }` block is a test. `dorothy check <f
 
 `dorothy graph <file> [--focus <name>]` prints a [Mermaid](https://mermaid.js.org/) flowchart of the specs, which GitHub draws in a `mermaid` code block. A solid arrow is what `uses only` allows, a dotted arrow is the fields that `writes` allows, and a dashed border marks a type or function without `uses only`. `--focus` keeps one type or function and its direct neighbors; repeat it for more.
 
+`spec flow` describes a business process without naming a class: its states and the transitions between them. A property can have the flow as its type, and the compiler compares the contracts of all types with the flow, even before they are implemented.
+
+```dorothy
+// order.spec.dorothy
+spec flow OrderFlow {
+    initial Ordered;
+    Ordered -> Paid;
+    terminal Paid;
+}
+
+spec class Order {
+    var status: OrderFlow;
+    constructor() { ensures this.status == Ordered; }
+    func pay() { requires this.status == Ordered; ensures this.status == Paid; }
+}
+```
+
+It reports states that cannot be reached or cannot end (`flow.unreachable`, `flow.dead_end`), a contract that allows a transition outside the flow (`flow.transition`), and a transition that no operation takes (`flow.missing`). When a contract does not say enough, it gives a `flow.unproved` warning instead. Code outside contracts writes a state as `OrderFlow.Paid`. `dorothy graph <file> --flow OrderFlow` prints the flow as a Mermaid state diagram. See [example/spec_demo/order.spec.dorothy](example/spec_demo/order.spec.dorothy) and the [specification](docs/spec/spec-flow.md) (in Japanese).
+
 See [example/spec_demo](example/spec_demo/account.dorothy) and the [specification](docs/spec/spec-block.md) (in Japanese).
 
 ### Style Rules (`dorothy lint`)
