@@ -57,12 +57,43 @@ struct ElementAccess {
 };
 typedef vector<ElementAccess> Accesses;
 
+// For no numbers in the place of the atoms in `bound`, and of the others that only
+// belong to this fact, do all facts of one of the cases hold. This is how `forall`
+// is known: `forall i in l..h : a[i] > 0` is the case l <= i, i < h, a[i] <= 0. The
+// elements are those of one moment in the list of accesses; see Assumption.
+struct Universal {
+    struct Case {
+        vector<Lin> le, ne;
+        Accesses reads; // what the atoms for elements stand for
+    };
+    vector<int> bound; // the first one is the variable itself
+    vector<std::pair<Lin, Lin>> ranges; // for each of them, from the first number up to but not including the second
+    vector<Case> never;
+    int first = 0;       // atoms before this one do not belong to the fact
+    std::set<int> outer; // the others that it is about, including products of them
+    // Whether an atom belongs to the fact, so that it has another value for each number.
+    bool owns(const vector<Atom> &atoms, int id) const {
+        if (id < first) return false;
+        if (atoms[id].factors.empty()) return true;
+        for (int factor : atoms[id].factors) if (factor >= first) return true;
+        return false;
+    }
+};
+// A fact that is known, and when: before the access at `position`. Without `usable`,
+// it is only known that something holds unless the range of the variable is empty.
+struct Assumption {
+    std::shared_ptr<const Universal> fact;
+    size_t position = 0;
+    bool usable = true;
+};
+
 // Facts that hold together. The atoms are indices of Condition::atoms.
 struct Facts {
     vector<Lin> le, ne; // each <= 0, and each != 0
     // In the order of the program, for all arrays together. Null if there are
     // none. Shared, as states are copied much more often than this changes.
     std::shared_ptr<const Accesses> elements;
+    vector<Assumption> universals;
 };
 
 // Whether a number without a limit is from `low` to `high`.
@@ -91,6 +122,7 @@ struct Condition {
 
     // Why a counterexample may not be real. See conclude().
     bool wants_example = true; // whether VIOLATED is worth looking for
+    bool ignores_universals = false; // whether an answer without Facts::universals is enough; not for VIOLATED
     string vague;                             // why `known` is not exact, or ""
     string doubt;                             // why `known` may never happen, or ""
     const std::set<int> *replaced = nullptr;  // atoms that are written as others, whose tags do not matter

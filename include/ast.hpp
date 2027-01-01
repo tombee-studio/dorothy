@@ -773,6 +773,40 @@ public:
   }
 };
 
+// `forall i in low..high : body` and `exists ...`, only in contracts. `i` is every
+// number from `low` up to but not including `high`. The value is 0 or 1, and the
+// loop ends at the first number that decides it.
+class QuantifierExp : public Expression {
+  Expression *_low, *_high, *_body;
+
+public:
+  const bool all;    // `forall`
+  const string name; // of the variable, as in the source
+  const string id;   // what the code calls it; no other variable has this name
+
+  QuantifierExp(bool all, string name, string id, Expression *low, Expression *high, Expression *body)
+      : _low(low), _high(high), _body(body), all(all), name(name), id(id) {}
+  Expression *getLow() const { return _low; }
+  Expression *getHigh() const { return _high; }
+  Expression *getBody() const { return _body; }
+  // Whether a variable with this name belongs to a quantifier.
+  static bool binds(const string &variable) { return variable.find("$q") != string::npos; }
+  vector<Expression *> children() const override { return {_low, _high, _body}; }
+
+  void print(ostream &, int tab) override;
+  // Makes the variables of all quantifiers in an expression. The VM has no place
+  // for them in the middle of one.
+  static void declare(Expression *, vector<Code> &, map<string, int> &, map<string, int> &, int);
+  void compile(vector<Code> &, map<string, int> &, map<string, int> &, int) override;
+  void lcompile(vector<Code> &, map<string, int> &, map<string, int> &, int) override {
+    throw CompileError("a quantifier is not assignable");
+  }
+  string llvm_rval(LLVMGenCtx &) override;
+  void collect_strings(LLVMGenCtx &ctx) override {
+    for (auto child : children()) child->collect_strings(ctx);
+  }
+};
+
 class LTExp : public Expression {
   Expression *_left;
   Expression *_right;

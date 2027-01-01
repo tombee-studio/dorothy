@@ -330,3 +330,17 @@ TEST(LexerTest, ClosedLiteralsAtTheEndOfTheSource) {
     EXPECT_EQ(Lexer().lex("'a'")[0].int_val, 'a');
     EXPECT_EQ(Lexer().lex("\'\'\'")[0].int_val, '\'');
 }
+
+// `..` is one token, also right after a number, which is not a fraction then.
+TEST(LexerTest, Ranges) {
+    Lexer lexer;
+    auto tokens = lexer.lex("0..n 1.5 a.b");
+    vector<Token::Type> types;
+    for (auto &token : tokens) types.push_back(token.type);
+    ASSERT_GE(tokens.size(), 7u);
+    EXPECT_EQ(types[0], Token::TK_INT);
+    EXPECT_EQ(types[1], Token::TK_RANGE);
+    EXPECT_EQ(types[2], Token::TK_ID);
+    EXPECT_EQ(types[3], Token::TK_FLOAT);
+    EXPECT_EQ(types[5], (Token::Type)'.');
+}

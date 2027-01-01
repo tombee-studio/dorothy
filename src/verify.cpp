@@ -152,6 +152,9 @@ const char *const kUnclear = "it depends on a contract with several cases";
 const int kExactRounds = 3; // see follow_exactly()
 const size_t kMostAccesses = 24; // elements of arrays that a state remembers
 const size_t kMostCompared = 6;  // of those, how many one access is compared with by asking the prover
+const size_t kMostQuantified = 400; // questions of one method that may use what is known about all numbers of a range
+const long long kMostExpanded = 8; // numbers of a quantifier that are followed one by one
+const char *const kQuantified = "it depends on a 'forall' or 'exists'";
 const long long kNewObject = 1LL << 40; // ids of objects made by the code
 const long long kLiteral = 1LL << 50;   // ids of the contents of strings
 
@@ -205,6 +208,7 @@ class Verifier {
     struct Role { // what an atom is used for
         bool loop = false; // a number that a loop changes
         int site = 0;      // what it is the result of, if that may have wrapped around; see State::overflow
+        bool chosen = false; // it can be any number for which the facts about it hold, such as a quotient
     };
     // A calculation whose result may not fit in its type, where it wraps around.
     struct Site {
@@ -241,6 +245,7 @@ class Verifier {
     map<string, Written> written_by;
     size_t work = 0, most_work = kMostWork;
     size_t inference = 0; // the work spent on relations
+    mutable size_t quantified = 0; // questions with universal facts
     bool thorough = false; // whether to look for relations between loop variables
     bool strict = false;   // a number that may wrap around is not known
     bool exact = false;    // follow only what certainly can happen; see confirm()
@@ -253,6 +258,8 @@ class Verifier {
     bool loops = false;    // the unit has a loop
     std::set<string> following; // the methods being followed
     map<string, std::set<string>> mentions; // what assigned() finds in a unit
+    Universal *describing = nullptr; // see universal()
+    size_t approximated = 0;         // how often a loop or a contract was used instead of what really happens
     std::set<string> weak; // methods called on `this` while its invariants may not hold
     struct Outcome {
         vector<Diagnostic> errors, warnings;
@@ -385,12 +392,17 @@ class Verifier {
     // ----- Constraints -----
 
     Condition condition(const State &s) const { return Condition(atoms, s); }
+    // For questions that decide how the code is followed. There can be very many.
+    Verdict ask(Condition c) const {
+        if (!c.known.universals.empty() && ++quantified > kMostQuantified) c.ignores_universals = true;
+        return quick.prove(c);
+    }
     // Whether the state is possible, as far as the facts about the atoms of `about` tell.
     bool possible(const State &s, const Lin &about) const {
         auto c = condition(s);
         c.subject = atoms_in(about);
         c.wants_example = false;
-        return quick.prove(c).kind != Verdict::PROVED;
+        return ask(c).kind != Verdict::PROVED;
     }
     void substitute(State &s, int id, const Lin &value) const {
         auto change = [&](Value &v) { v.e = rewritten(v.e, id, value); };
@@ -476,7 +488,7 @@ class Verifier {
         auto c = condition(s); // only a question, which does not depend on State::overflow
         c.against.le.push_back(combine(number(1), l, -1));
         c.wants_example = false;
-        return quick.prove(c).kind == Verdict::PROVED;
+        return ask(c).kind == Verdict::PROVED;
     }
     bool always_zero(const State &s, const Lin &l) const { return always_le(s, l) && always_le(s, scaled(l, -1)); }
     // What is known to be 0 among the constraints on the atoms of `about`.
@@ -526,7 +538,7 @@ class Verifier {
     // calculation as an index of `sites` + 1.
     int may_wrap(State &s, const Lin &e, VarType type, const Expression *from) {
         auto c = fits(s, e, type);
-        auto verdict = (relating || simple || unaided ? quick : prover).prove(c);
+        auto verdict = relating || simple ? ask(c) : (unaided ? quick : prover).prove(c);
         if (verdict.kind == Verdict::PROVED) {
             helped = helped || verdict.second;
             return 0;
@@ -577,7 +589,7 @@ class Verifier {
             bool counted = thorough;
             for (auto &term : v.e.terms) counted = counted && roles[term.first].loop;
             if (v.e.terms.size() == 1 && v.e == atom(v.e.terms.begin()->first) && !tag.empty() && !counted) {
-                if (quick.prove(fits(s, v.e, t.base_type)).kind != Verdict::PROVED) return unknown(t, tag);
+                if (ask(fits(s, v.e, t.base_type)).kind != Verdict::PROVED) return unknown(t, tag);
             } else if (!v.overflow) { // otherwise this is not the first one
                 int site = may_wrap(s, v.e, t.base_type, from);
                 if (site && strict) return wrapped(site, t, tag);
@@ -731,15 +743,36 @@ class Verifier {
     static int width_of(const TypeInfo &element) {
         return element.base_type == VarType::CHAR ? 1 : element.base_type == VarType::INT ? 4 : 8;
     }
+    static bool has_reads(const Universal &fact) {
+        for (auto &one : fact.never) if (!one.reads.empty()) return true;
+        return false;
+    }
+    // Whether the fact never sees the same array with elements of another size.
+    static bool same_width(const Universal &fact, const ElementAccess &access) {
+        for (auto &one : fact.never) for (auto &read : one.reads) if (read.memory == access.memory && read.width != access.width) return false;
+        return true;
+    }
     static void remember(State &s, const ElementAccess &access) {
         auto elements = s.elements ? std::make_shared<Accesses>(*s.elements) : std::make_shared<Accesses>();
-        if (elements->size() >= kMostAccesses) elements->erase(elements->begin()); // nothing is known from before the first one
+        for (auto &known : s.universals)
+            if (access.kind != ElementAccess::LOSE && !same_width(*known.fact, access)) known.usable = false;
+        if (elements->size() >= kMostAccesses) { // nothing is known from before the first one
+            for (auto &known : s.universals) {
+                if (known.position > 0) known.position--;
+                else if (elements->front().kind != ElementAccess::READ && has_reads(*known.fact)) known.usable = false;
+            }
+            elements->erase(elements->begin());
+        }
         elements->push_back(access);
         s.elements = elements;
     }
     // Nothing is known about any element, for the reason in the tag.
     static void forget_elements(State &s, const string &tag) {
         s.elements = nullptr;
+        for (auto &known : s.universals) {
+            known.position = 0;
+            if (has_reads(*known.fact)) known.usable = false;
+        }
         s.lost[{"Array", "[]"}] = tag;
     }
     enum Place { SAME, DIFFERENT, UNCLEAR };
@@ -754,7 +787,7 @@ class Verifier {
             auto c = condition(s);
             c.against.le = {a, scaled(a, -1), i, scaled(i, -1)};
             // Another read only matters if it is certainly the same element.
-            if (access.kind != ElementAccess::READ && quick.prove(c).kind == Verdict::PROVED) return DIFFERENT;
+            if (access.kind != ElementAccess::READ && ask(c).kind == Verdict::PROVED) return DIFFERENT;
             return always_zero(s, a) && always_zero(s, i) ? SAME : UNCLEAR;
         } catch (const TooComplex &) { return UNCLEAR; }
     }
@@ -948,6 +981,7 @@ class Verifier {
     // ----- Conditions -----
 
     void branch(const Expression *e, const State &s, States &yes, States &no) {
+        if (auto quantifier = dynamic_cast<const QuantifierExp *>(e)) return quantify(quantifier, s, yes, no);
         if (auto logical = dynamic_cast<const LogicalExp *>(e)) {
             States left_yes, left_no;
             branch(logical->getLeft(), s, left_yes, left_no);
@@ -1015,6 +1049,190 @@ class Verifier {
     }
     void limit(size_t states) const { if (states > 256) throw TooComplex(); }
 
+    // ----- Quantifiers -----
+    //
+    // `forall` is false if the body is for one number, which is a new atom like
+    // any other value. That it is true is a fact about all numbers, which is kept
+    // in State::universals. `exists` is the same the other way around.
+
+    void quantify(const QuantifierExp *q, const State &s, States &yes, States &no) {
+        vector<Value> lows;
+        auto highs = eval_both(q->getLow(), q->getHigh(), s, lows);
+        for (size_t i = 0; i < highs.size(); ++i) {
+            State &state = highs[i].first;
+            rely(state, lows[i]); rely(state, highs[i].second);
+            // `all`: the body has the same result for all numbers. `some`: it does not for one of them.
+            States all, some;
+            if (!expanded(q, state, lows[i].e, highs[i].second.e, all, some)) general(q, state, lows[i].e, highs[i].second.e, all, some);
+            for (auto &end : all) { end.vars.erase(q->id); (q->all ? yes : no).push_back(end); }
+            for (auto &end : some) (q->all ? no : yes).push_back(end); // with the number, for the message
+        }
+        limit(yes.size() + no.size());
+    }
+    // Follows each number of a short range. Returns false if it is not, or if there are too many cases.
+    bool expanded(const QuantifierExp *q, const State &s, const Lin &low, const Lin &high, States &all, States &some) {
+        const Lin length = combine(high, low, -1);
+        if (!length.is_constant() || length.constant > kMostExpanded) return false;
+        States now{s}, decided;
+        now[0].vars[q->id] = integer(low);
+        try {
+            for (long long i = 0; i < length.constant; ++i) {
+                States next;
+                for (auto &state : now) branch(q->getBody(), state, q->all ? next : decided, q->all ? decided : next);
+                if (next.size() + decided.size() > 16) return false;
+                for (auto &state : next) {
+                    Value &number_ = state.vars.at(q->id);
+                    number_.e = combine(number_.e, number(1), 1);
+                }
+                now = next;
+            }
+        } catch (const TooComplex &) {
+            if (work > most_work) throw;
+            return false;
+        }
+        all = now; some = decided;
+        return true;
+    }
+    void general(const QuantifierExp *q, State s, const Lin &low, const Lin &high, States &all, States &some) {
+        read_outside(q, q->getBody(), s);
+        State one = s;
+        const int chosen = new_atom("", kNoLow, kNoHigh);
+        roles[chosen].chosen = true;
+        if (!assume_le(one, combine(low, atom(chosen), -1)) || !assume_le(one, combine(combine(atom(chosen), high, -1), number(1), 1))) {
+            all.push_back(s); // the range is empty
+            return;
+        }
+        if (describing) { describing->bound.push_back(chosen); describing->ranges.push_back({low, high}); }
+        one.vars[q->id] = integer(atom(chosen));
+        States same;
+        branch(q->getBody(), one, q->all ? same : some, q->all ? some : same);
+        for (auto list : {&same, &some}) for (auto &state : *list) if (!s.overflow) s.overflow = state.overflow;
+        if (some.empty()) { all.push_back(s); return; }
+        for (auto &state : some) if (state.doubt.empty()) state.doubt = kQuantified;
+        if (s.doubt.empty()) s.doubt = kQuantified;
+        Assumption known;
+        known.position = s.elements ? s.elements->size() : 0;
+        known.fact = universal(q, s, low, high);
+        known.usable = !known.fact->never.empty();
+        if (s.elements) for (auto &access : *s.elements)
+            if (access.kind != ElementAccess::LOSE && !same_width(*known.fact, access)) known.usable = false;
+        for (auto &other : s.universals) for (auto &one : other.fact->never) for (auto &read : one.reads)
+            if (!same_width(*known.fact, read)) known.usable = false;
+        s.universals.push_back(known);
+        all.push_back(s);
+    }
+    static bool uses_bound(const Expression *e) {
+        if (auto x = dynamic_cast<const Variable *>(e)) return QuantifierExp::binds(x->getVarName());
+        for (auto child : e->children()) if (child && uses_bound(child)) return true;
+        return false;
+    }
+    // Fields and lengths in the body that are the same for all numbers get their
+    // values here, so that the body only has to do with values that are there.
+    void read_outside(const QuantifierExp *q, const Expression *e, State &s) {
+        if (!e) return;
+        if (!dynamic_cast<const MemberAccess *>(e) || uses_bound(e)) {
+            for (auto child : e->children()) read_outside(q, child, s);
+            return;
+        }
+        Results r;
+        Evaluating nothing(checking, OTHER_CLAUSE);
+        quiet++;
+        try { r = eval(e, s); } catch (const TooComplex &) {}
+        quiet--;
+        // What else was assumed is only true if the body gets here.
+        if (r.size() != 1 || r[0].first.replaced_.size() != s.replaced_.size()) return;
+        for (auto &entry : r[0].first.heap) {
+            if (!s.heap.insert(entry).second || entry.first.owner != "Array") continue;
+            s.le.push_back(scaled(entry.second.e, -1));
+        }
+    }
+    // What is known if the body has the same result for all numbers. A case that
+    // cannot be written down without doubt is left out.
+    std::shared_ptr<const Universal> universal(const QuantifierExp *q, const State &s, const Lin &low, const Lin &high) {
+        auto fact = std::make_shared<Universal>();
+        fact->first = (int)atoms.size();
+        auto about = [&](const Lin &l) {
+            for (auto &term : l.terms) {
+                if (!fact->owns(atoms, term.first)) fact->outer.insert(term.first);
+                for (int factor : atoms[term.first].factors) if (factor < fact->first) fact->outer.insert(factor);
+            }
+        };
+        State inner = s;
+        inner.elements = nullptr;
+        inner.universals.clear();
+        inner.vague.clear();
+        const int variable = new_atom("", kNoLow, kNoHigh);
+        fact->bound = {variable};
+        fact->ranges = {{low, high}};
+        inner.vars[q->id] = integer(atom(variable));
+        Universal *const outer = describing;
+        const size_t before = approximated;
+        States same, other;
+        {
+            Evaluating nothing(checking, OTHER_CLAUSE);
+            quiet++;
+            describing = fact.get();
+            try {
+                if (assume_le(inner, combine(low, atom(variable), -1)) && assume_le(inner, combine(combine(atom(variable), high, -1), number(1), 1)))
+                    branch(q->getBody(), inner, q->all ? same : other, q->all ? other : same);
+            } catch (const TooComplex &) { other.clear(); }
+            describing = outer;
+            quiet--;
+        }
+        for (auto &range : fact->ranges) { about(range.first); about(range.second); }
+        if (before != approximated) return fact;
+        for (auto &state : other) {
+            Universal::Case one;
+            if (!written_down(s, state, *fact, one)) continue;
+            for (auto list : {&one.le, &one.ne}) for (auto &l : *list) about(l);
+            for (auto &read : one.reads) { about(read.array); about(read.index); }
+            fact->never.push_back(one);
+        }
+        return fact;
+    }
+    // The facts of `state` that `s` does not have. Returns false if they may hold
+    // although the body does not have the other result.
+    bool written_down(const State &s, const State &state, const Universal &fact, Universal::Case &out) const {
+        if (!state.vague.empty() || !state.universals.empty() || state.le.size() < s.le.size() || state.ne.size() < s.ne.size()) return false;
+        // substitute() keeps the order. The other facts are still true.
+        out.le.assign(state.le.begin() + s.le.size(), state.le.end());
+        out.ne.assign(state.ne.begin() + s.ne.size(), state.ne.end());
+        std::set<int> allowed, seen; // `seen`: in the places of the elements up to this one
+        for (int id = fact.first; id < (int)atoms.size(); ++id) if (roles[id].chosen) allowed.insert(id);
+        allowed.insert(fact.bound.begin(), fact.bound.end());
+        seen = allowed;
+        auto own = [&](const Lin &l, std::set<int> &ids) {
+            for (auto &term : l.terms) {
+                if (!fact.owns(atoms, term.first)) continue;
+                if (!is_product(term.first)) ids.insert(term.first);
+                for (int factor : atoms[term.first].factors) if (factor >= fact.first) ids.insert(factor);
+            }
+        };
+        if (state.elements) for (auto read : *state.elements) {
+            if (read.kind != ElementAccess::READ) return false;
+            own(read.array, seen); own(read.index, seen);
+            auto usable = [&](int id) { return id >= fact.first && !is_product(id) && !seen.count(id); };
+            int value = -1;
+            if (read.value.terms.size() == 1 && read.value == atom(read.value.terms.begin()->first) && usable(read.value.terms.begin()->first))
+                value = read.value.terms.begin()->first;
+            // The atom may be written as something else now. Then there is an equation for it.
+            for (int id : state.replaced_)
+                if (value < 0 && usable(id) && !s.replaced_.count(id)) {
+                    const Lin same = combine(atom(id), read.value, -1);
+                    if (std::count(out.le.begin(), out.le.end(), same) && std::count(out.le.begin(), out.le.end(), scaled(same, -1))) value = id;
+                }
+            if (value < 0) return false;
+            read.value = atom(value);
+            seen.insert(value);
+            allowed.insert(value);
+            out.reads.push_back(read);
+        }
+        std::set<int> used;
+        for (auto list : {&out.le, &out.ne}) for (auto &l : *list) own(l, used);
+        for (auto &read : out.reads) { own(read.array, used); own(read.index, used); }
+        return std::includes(allowed.begin(), allowed.end(), used.begin(), used.end());
+    }
+
     // The states after assuming something in `s`, which may have several cases.
     // If some of them may be impossible, a violation in one is not certain. But
     // all values that the cases are not about are certain, so follow_exactly()
@@ -1022,17 +1240,22 @@ class Verifier {
     States assumed(const State &s, States yes) const {
         bool certain = true;
         for (auto &y : yes) certain = certain && y.doubt == s.doubt;
+        auto add_universals = [&](const State &y, std::set<int> &ids) {
+            for (size_t i = s.universals.size(); i < y.universals.size(); ++i) ids.insert(y.universals[i].fact->outer.begin(), y.universals[i].fact->outer.end());
+        };
         if (yes.size() == 1) yes[0].doubt = s.doubt; // it is a fact, not a choice
         else if (exact && !certain) {
             State open = s;
             std::set<Lin> known(s.le.begin(), s.le.end());
             known.insert(s.ne.begin(), s.ne.end());
             for (auto &y : yes) for (auto list : {&y.le, &y.ne}) for (auto &l : *list) if (!known.count(l)) for (int id : atoms_in(l)) open.unclear.insert(id);
+            for (auto &y : yes) add_universals(y, open.unclear);
             yes = {open};
         }
         vector<Lin> rows, different;
         for (auto &y : yes) {
             if (y.unclear.empty()) continue;
+            add_universals(y, y.unclear);
             relevant(condition(y), y.unclear, rows, different);
             if (!relevant_accesses(condition(y), y.unclear).empty()) relevant(condition(y), y.unclear, rows, different);
         }
@@ -1246,7 +1469,7 @@ class Verifier {
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) return call_function(x, s);
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) return call_method(x, s);
         auto children = e->children();
-        bool condition = dynamic_cast<const LogicalExp *>(e) || dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e) ||
+        bool condition = dynamic_cast<const QuantifierExp *>(e) || dynamic_cast<const LogicalExp *>(e) || dynamic_cast<const EQExp *>(e) || dynamic_cast<const NEExp *>(e) ||
                          dynamic_cast<const LTExp *>(e) || dynamic_cast<const LEExp *>(e) || dynamic_cast<const GTExp *>(e) ||
                          dynamic_cast<const GEExp *>(e);
         if (condition) {
@@ -1347,6 +1570,7 @@ class Verifier {
                 State state = s;
                 if (!assume_le(state, sign > 0 ? scaled(a.e, -1) : combine(a.e, number(1), 1))) continue;
                 Lin q = atom(quotient_atom("", a.e, divisor.constant));
+                roles[q.terms.begin()->first].chosen = true;
                 Lin r = combine(a.e, q, -divisor.constant);
                 state.le.push_back(scaled(r, -sign));
                 state.le.push_back(combine(scaled(r, sign), number(divisor.constant - 1), -1));
@@ -1514,6 +1738,7 @@ class Verifier {
                     }
                 } catch (const TooComplex &) {}
             }
+            approximated++;
             Evaluating clause_mode(checking, OTHER_CLAUSE);
             enter(current, values);
             States saved = info.ensures.empty() ? States{current} : exec_olds(info.olds, current);
@@ -1714,6 +1939,7 @@ class Verifier {
         c.vague = s.vague;
         c.doubt = s.doubt; // the path itself may be impossible
         if (c.doubt.empty() && without_invariants()) c.doubt = "an invariant of " + unit_type + " may not hold when '" + unit + "' is called";
+        if (c.doubt.empty() && describing) c.doubt = kQuantified;
         c.replaced = &s.replaced_;
     }
     // Makes the condition depend on everything that is known on the path.
@@ -1721,6 +1947,7 @@ class Verifier {
         auto add = [&](const Lin &l) { for (auto &term : l.terms) c.subject.insert(term.first); };
         for (auto list : {&s.le, &s.ne}) for (auto &l : *list) add(l);
         if (s.elements) for (auto &access : *s.elements) for (auto l : {&access.array, &access.index, &access.value}) add(*l);
+        for (auto &known : s.universals) c.subject.insert(known.fact->outer.begin(), known.fact->outer.end());
     }
     // What the answer `v` means where the facts are those of `s`. A prover only
     // looks at the facts that have something to do with the question, so a
@@ -1800,6 +2027,8 @@ class Verifier {
             for (auto &l : *list) {
                 if (!known.count(l)) collect(l, c.subject);
             }
+        for (size_t i = before.universals.size(); i < failing.universals.size(); ++i)
+            c.subject.insert(failing.universals[i].fact->outer.begin(), failing.universals[i].fact->outer.end());
         describe(c, before);
         c.vague = failing.vague;
         // What the clause itself assumed about an unknown value is no knowledge, so `replaced` is of `before`.
@@ -2599,6 +2828,7 @@ class Verifier {
     // One iteration stands for all of them.
     States loop(Loop l, const States &states) {
         if (exact) return follow_exactly(l, states);
+        approximated++;
         assigned(l.cond, l.names); assigned(l.step, l.names); assigned(l.body, l.names);
         loops = true;
         auto &everywhere = mentioned(unit);
@@ -2660,7 +2890,7 @@ class Verifier {
         auto &body = bodies.at(name);
         unit = name; unit_type = type;
         ending = Ending();
-        work = inference = 0;
+        work = inference = quantified = 0;
         location.clear();
         auto contract = in.contracts.find(name);
         static const ContractInfo none;

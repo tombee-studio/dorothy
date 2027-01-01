@@ -209,7 +209,7 @@ class CaseChecker {
     // Two expressions with the same text have the same value in the same phase.
     string text_of(const Expression *e) const {
         auto inner = [&](const Expression *part) {
-            bool compound = dynamic_cast<const LogicalExp *>(part) || arithmetic_operator(part)[0] || comparison_operator(part)[0];
+            bool compound = dynamic_cast<const LogicalExp *>(part) || dynamic_cast<const QuantifierExp *>(part) || arithmetic_operator(part)[0] || comparison_operator(part)[0];
             return compound ? "(" + text_of(part) + ")" : text_of(part);
         };
         auto list = [&](const vector<Expression *> &args) {
@@ -232,6 +232,8 @@ class CaseChecker {
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) return x->getId() + list(x->getArgs());
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) return inner(x->getObject()) + "." + x->getMethodName() + list(x->getArgs());
         if (auto x = dynamic_cast<const AsExp *>(e)) return "(" + text_of(x->getValue()) + " as " + x->getClassName() + ")";
+        if (auto x = dynamic_cast<const QuantifierExp *>(e))
+            return (x->all ? "forall " : "exists ") + x->name + " in " + text_of(x->getLow()) + ".." + text_of(x->getHigh()) + " : " + text_of(x->getBody());
         auto parts = e->children();
         string op = string(arithmetic_operator(e)) + comparison_operator(e);
         if (auto x = dynamic_cast<const LogicalExp *>(e)) {
@@ -446,6 +448,7 @@ class CaseChecker {
         if (dynamic_cast<const AsExp *>(e)) return "it depends on the type of an object";
         if (dynamic_cast<const CallMethodExp *>(e) || dynamic_cast<const CallFuncExp *>(e))
             return "it depends on the result of '" + text_of(e) + "'";
+        if (dynamic_cast<const QuantifierExp *>(e)) return "it depends on '" + text_of(e) + "'";
         return "";
     }
 
@@ -587,7 +590,8 @@ class CaseChecker {
         }
         if (dynamic_cast<const ThisExpr *>(e)) return unknown("");
         if (dynamic_cast<const MemberAccess *>(e) || dynamic_cast<const ArrayIndex *>(e) || dynamic_cast<const AsExp *>(e) ||
-            dynamic_cast<const CallMethodExp *>(e) || dynamic_cast<const CallFuncExp *>(e)) return unknown(tag_of(e));
+            dynamic_cast<const CallMethodExp *>(e) || dynamic_cast<const CallFuncExp *>(e) ||
+            dynamic_cast<const QuantifierExp *>(e)) return unknown(tag_of(e));
         if (dynamic_cast<const LogicalExp *>(e) || comparison_operator(e)[0]) {
             Paths yes, no;
             branch(e, phase, path, yes, no);

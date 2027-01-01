@@ -597,6 +597,137 @@ TEST(ContractTest, Bytecode) {
           "error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1");
 }
 
+// ===== forall and exists =====
+
+namespace {
+// `clauses` are those of f, and `body` is its code.
+string quantified(const string &clauses) { return "spec func f(a: long[], n: long, k: long) -> long { " + clauses + " } "; }
+string quantified_code(const string &body) { return "func f(a: long[], n: long, k: long) -> long { " + body + " } "; }
+const string kPositive = "requires forall i in 0..a.length : a[i] > 0; ";
+const string kInside = "requires 0 <= k && k < a.length; ";
+} // namespace
+
+TEST(QuantifierTest, UsesWhatIsKnownAboutAllNumbers) {
+    proved(quantified(kInside + kPositive + "ensures result > 0;"), quantified_code("return a[k];"));
+    proved(quantified("requires a.length > 3; " + kPositive + "ensures result >= 1;"), quantified_code("if (a[0] < a[3]) { return a[0]; } return a[3];"));
+    proved(quantified(kInside + "requires forall i in 0..a.length : a[i] >= i; ensures result >= k;"), quantified_code("return a[k];"));
+    proved(quantified(kPositive + "ensures forall j in 0..a.length : a[j] >= 1;"), quantified_code("return 0;"));
+    proved(quantified(kInside + kPositive + "ensures exists i in 0..a.length : a[i] == result;"), quantified_code("return a[k];"));
+    // `exists` that does not hold says something about all numbers as well.
+    proved(quantified(kInside + "requires !(exists i in 0..a.length : a[i] == n); ensures result != n;"), quantified_code("return a[k];"));
+    // Nothing is known about other numbers.
+    left_to_run_time(quantified("requires 0 <= n && n < a.length; requires forall i in 0..n : a[i] > 0; ensures result > 0;"), quantified_code("return a[n];"),
+                     "the value of 'a[n]' is not known");
+}
+
+TEST(QuantifierTest, TwoQuantifiers) {
+    const string sorted = "requires forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j]; ";
+    proved(quantified(sorted + "requires 0 <= n && n < k && k < a.length; ensures a[n] <= a[k];"), quantified_code("return 0;"));
+    left_to_run_time(quantified(sorted + "requires 0 <= n && n < k && k < a.length; ensures a[n] < a[k];"), quantified_code("return 0;"), "'a[n] < a[k]' in f");
+    proved(quantified(sorted + "ensures forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j];"), quantified_code("return 0;"));
+}
+
+TEST(QuantifierTest, ChangedElements) {
+    const string still = kInside + kPositive + "ensures forall i in 0..a.length : a[i] > 0;";
+    proved(quantified(still), quantified_code("a[k] = 7; return 0;"));
+    left_to_run_time(quantified(still), quantified_code("a[k] = n; return 0;"), "in f will be checked when the program runs");
+    left_to_run_time(quantified(still), quantified_code("a.remove(n); return 0;"), "in f will be checked when the program runs");
+    proved(quantified(kPositive + "ensures forall i in 0..a.length : a[i] > 0;"), quantified_code("a.push(1); return 0;"));
+    // It is known from before the change.
+    proved(quantified(kInside + kPositive + "ensures result > 0;"), quantified_code("let x: long = a[k]; a[k] = 0 - 1; return x;"));
+    // A loop may change all of them.
+    left_to_run_time(quantified("ensures forall i in 0..a.length : a[i] == 0;"),
+                     quantified_code("var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; } return 0;"), "may change a value");
+}
+
+TEST(QuantifierTest, EmptyAndShortRanges) {
+    for (string range : {"3..3", "5..2", "n..n", "k + 1..k"}) {
+        proved(quantified("requires k < 9; ensures forall i in " + range + " : a[i] > i;"), quantified_code("return 0;"));
+        proved(quantified("requires k < 9; ensures !(exists i in " + range + " : 1 == 1);"), quantified_code("return 0;"));
+        found(quantified("requires k < 9; ensures exists i in " + range + " : 1 == 1;"), quantified_code("return 0;"), "error[contract.ensures]");
+    }
+    proved(quantified("ensures forall i in 0..8 : i * i <= 49;"), quantified_code("return 0;"));
+    proved(quantified("ensures exists i in 0..5 : i * i == 9;"), quantified_code("return 0;"));
+    found(quantified("ensures forall i in 0..5 : i < 4;"), quantified_code("return 0;"), "'forall i in 0..5 : i < 4' in f does not hold when i = 4");
+    found(quantified("ensures exists i in 0..5 : i > 4;"), quantified_code("return 0;"), "'exists i in 0..5 : i > 4' in f does not hold");
+}
+
+TEST(QuantifierTest, FindsViolations) {
+    found(quantified("ensures forall i in 0..n : i < 5;"), quantified_code("return 0;"), "'forall i in 0..n : i < 5' in f does not hold when n = 6, i = 5");
+    found("spec func f(n: long) -> int { requires forall i in 0..n : i < 5; } ",
+          "func f(n: long) -> int { return 0; } func main() { return f(7); }", "error[contract.requires]: 'forall i in 0..n : i < 5' of f does not hold");
+    // Such an array has to be empty, so the code never runs. It depends on the prover whether that is known.
+    for (string impossible : {"a[i] > a[0]", "exists j in i + 1..a.length : 1 == 1"}) {
+        const string result = verify(quantified(kInside + "requires forall i in 0..a.length : " + impossible + "; ensures result == 1;"), quantified_code("return 0;"));
+        EXPECT_FALSE(contains(result, "error[")) << result;
+    }
+}
+
+TEST(QuantifierTest, IsCheckedWhenTheProgramRuns) {
+    const string spec = "spec func f(n: long, k: long) -> long { requires forall i in 0..n : i + i != k; ensures exists i in 0..n : i * 3 == result; } "
+                        "spec func far(n: long) -> long { } spec func far2(n: long) -> long { } spec func far3(n: long) -> long { } "
+                        "spec func far4(n: long) -> long { } spec func far5(n: long) -> long { }";
+    const string code = "func f(n: long, k: long) -> long { return far(k); } func far(n: long) -> long { return far2(n); } func far2(n: long) -> long { return far3(n); } "
+                        "func far3(n: long) -> long { return far4(n); } func far4(n: long) -> long { return far5(n); } func far5(n: long) -> long { return n; } ";
+    auto call = [&](const string &n, const string &k) { return code + "func main() -> int { let r: long = f(far(" + n + "), far(" + k + ")); return 7; }"; };
+    left_to_run_time(spec, call("5", "9"), "in f will be checked");
+    for (auto start : {run_bytecode, +[](const string &spec, const string &code) { return run(spec, code); }}) {
+        EXPECT_EQ(start(spec, call("4", "9")), 7);
+        EXPECT_EQ(start(spec, call("3", "9")), 1); // 3 is not in the range
+        EXPECT_EQ(start(spec, call("4", "6")), 1); // 3 + 3
+        EXPECT_EQ(start(spec, call("0", "9")), 1); // no number at all
+        EXPECT_EQ(start(spec, call("0 - 5", "9")), 1);
+    }
+}
+
+TEST(QuantifierTest, ElementsAreCheckedWhenTheProgramRuns) {
+    const string spec = quantified("requires forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n;");
+    auto call = [&](const string &last) {
+        return "import \"stdlib.h\"; " + quantified_code("return 5;") + "func main() -> int { let a: long[] = []; a.push(atoi(\"1\")); a.push(atoi(\"3\")); a.push(atoi(\"" + last +
+               "\")); return f(a, 3, 0); }";
+    };
+    EXPECT_EQ(run(spec, call("2")), 5);
+    EXPECT_EQ(run(spec, call("4")), 1);
+    EXPECT_EQ(run(spec, call("4"), false), 5); // without checks
+}
+
+TEST(QuantifierTest, WordsAreStillNames) {
+    proved("spec func exists(forall: int, in: int) -> int { ensures result == forall && (forall > in ==> result > in); } "
+           "spec func forall(n: int) -> int { ensures result == n; } "
+           "spec func g(n: int) -> int { ensures result == forall(n) && exists(n, 1) == n; ensures forall forall_ in 0..n : forall(n) > forall_; }",
+           "func exists(forall: int, in: int) -> int { return forall; } func forall(n: int) -> int { return n; } "
+           "func g(n: int) -> int { var exists: int = n; return exists; }");
+}
+
+TEST(QuantifierTest, Mistakes) {
+    const string code = quantified_code("return 0;");
+    auto ensures = [&](const string &clause) { return quantified("ensures " + clause + ";"); };
+    found(ensures("forall i in 0 : i < 5"), code, "expected '..'; write 'forall i in low..high : condition'");
+    found(ensures("forall i in 0..5"), code, "expected ':'");
+    found(ensures("forall i in 0..5 : "), code, "expected a condition");
+    found(ensures("forall i in ..5 : i > 0"), code, "expected the first number");
+    found(ensures("forall n in 0..5 : n < 5"), code, "error[contract.name]: 'n' already has a meaning here");
+    found(ensures("forall i in 0..5 : exists i in 0..5 : i > 0"), code, "error[contract.name]: 'i' already has a meaning here");
+    found(ensures("(forall i in 0..5 : i < 5) && i > 0"), code, "i");
+    found(ensures("old(forall i in 0..5 : i < 5)"), code, "'forall' cannot be used in 'old'");
+    found(ensures("forall i in 0..5 : old(i) < 5"), code, "error[contract.name]");
+    found(ensures("forall i in 0..a : i < 5"), code, "error[contract.type]");
+    found("class C { var n: int; constructor() { this.n = 0; } } spec class C { var n: int; invariant forall i in 0..3 : this.n >= 0; constructor(); }",
+          "func main() { return 0; }", "error[invariant.expression]: an invariant cannot use 'forall'");
+}
+
+TEST(QuantifierTest, StaysFastWithManyArrays) {
+    string clauses, params;
+    for (int i = 0; i < 4; ++i) {
+        const string a = "a" + std::to_string(i);
+        params += (i ? ", " : "") + a + ": long[]";
+        clauses += "requires forall i in 0.." + a + ".length : forall j in i + 1.." + a + ".length : " + a + "[i] <= " + a + "[j]; ";
+    }
+    const string result = verify("spec func f(" + params + ") -> int { " + clauses + "ensures forall i in 0..a0.length : forall j in i..a0.length : a0[i] <= a0[j]; }",
+                                 "func f(" + params + ") -> int { a1.push(3); return 0; }");
+    EXPECT_FALSE(contains(result, "error[")) << result;
+}
+
 // ===== dorothy check =====
 
 TEST(CheckTest, RunsEachExample) {

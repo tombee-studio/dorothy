@@ -739,6 +739,18 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+`forall` and `exists` say something about every number of a range, or about one of them. The end of the range is not part of it. They can be used in `requires` and `ensures`:
+
+```dorothy
+spec func largest(a: long[]) -> long {
+    requires a.length > 0;
+    ensures forall i in 0..a.length : a[i] <= result;
+    ensures exists i in 0..a.length : a[i] == result;
+}
+```
+
+With an empty range, `forall` holds and `exists` does not. The compiler uses a `forall` in a `requires` wherever the code reads such an element. It does not find out by itself what a loop does to all elements, so those clauses are checked when the program runs, by a loop over the range.
+
 To accept only contracts that are proved, use Strict Contracts mode: `dorothy check --strict <file>`, or `{"verify": {"strict": true}}` in `.dorothy/settings.json`, which applies to builds too. Then `contract.unproved`, `flow.unproved`, `overflow.range` and `overflow.unproved` are errors, so the exit code is not 0. Files that follow other settings, such as those of a library, keep the warnings, which say why they are not errors.
 
 `dorothy check` ends with the share of the clauses that is proved. What may only fail because a number is too large counts apart, and the last part shows how much has no contract at all:
