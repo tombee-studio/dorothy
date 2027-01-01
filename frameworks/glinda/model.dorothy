@@ -54,7 +54,7 @@ class GlindaMaterial {
     var name: string;
     // 1 if the colour is used as it is, without shading.
     var flat: int;
-    // Colour 0..255 and how strongly it glows by itself (Ke relative to Kd).
+    // Colour, where 255 is a Kd of 1, and how strongly it glows by itself (Ke relative to Kd).
     var r: double; var g: double; var b: double; var emission: double;
     // Path of the image (map_Kd), or "". It is not opened here.
     var image: string;
@@ -75,7 +75,9 @@ class GlindaMaterial {
 // One GlindaModel holds one file: load() replaces the model read before it.
 class GlindaModel {
     var math: GlindaMath;
-    // 13 doubles per triangle: xyz of three corners, r, g, b (0..255), emission.
+    // 13 doubles per triangle: xyz of three corners, r, g, b, emission. The
+    // colour includes the shading and is a whole number from 0 to 255: what would
+    // be brighter is cut off, so it fits in a byte. The emission is not limited.
     var faces: GlindaBuffer;
     // Images of the materials in use, and the triangles that show one. These
     // have 8 doubles each, in the order of `faces`: number of the triangle,
@@ -352,11 +354,10 @@ impl GlindaModel {
         var tone: double = 1.0;
         if (m.flat == 0) { tone = this.shade(a, b, c); }
         this.addPoint(a); this.addPoint(b); this.addPoint(c);
-        this.faces.push(this.math.floor(m.r * tone));
-        this.faces.push(this.math.floor(m.g * tone));
-        this.faces.push(this.math.floor(m.b * tone));
+        this.addChannel(m.r * tone); this.addChannel(m.g * tone); this.addChannel(m.b * tone);
         this.faces.push(m.emission);
     }
+    func addChannel(value: double) { this.faces.push(this.math.floor(this.math.clamp(value, 0.0, 255.0))); }
     func addPoint(at: int) {
         this.faces.push(this.points.get(at));
         this.faces.push(this.points.get(at + 1));

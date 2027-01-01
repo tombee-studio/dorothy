@@ -142,6 +142,36 @@ func main() -> int {
             0);
 }
 
+// The tone of a face that points up is 1.13.
+TEST(GlindaLibraryTest, ModelColorsStayInRange) {
+  std::string dir = testing::TempDir();
+  std::ofstream(dir + "glinda_range.mtl")
+      << "newmtl white\nKd 1 1 1\nnewmtl orange\nKd 1 0.5 0\nnewmtl glow_flat\nKd 2 0.2 -1\nKe 4 4 4\n";
+  std::ofstream(dir + "glinda_range.obj")
+      << "mtllib glinda_range.mtl\nv 0 0 0\nv 0 0 1\nv 1 0 0\n"
+         "usemtl white\nf 1 2 3\nf 3 2 1\nusemtl orange\nf 1 2 3\nusemtl glow_flat\nf 1 2 3\n";
+  EXPECT_EQ(run_dorothy(R"(
+import "frameworks/glinda/model.dorothy";
+func wrong(m: GlindaModel, face: int, r: double, g: double, b: double) -> int {
+    let at: int = (face * 13) + 9;
+    return (m.faces.get(at) != r) + (m.faces.get(at + 1) != g) + (m.faces.get(at + 2) != b);
+}
+func main() -> int {
+    let m: GlindaModel = GlindaModel();
+    if (m.load(")" + dir + R"(", "glinda_range.obj") == 0) { return 1; }
+    if (m.count() != 4) { return 2; }
+    if (wrong(m, 0, 255.0, 255.0, 255.0)) { return 3; }
+    // From below the tone is 0.60
+    if (wrong(m, 1, 153.0, 153.0, 153.0)) { return 4; }
+    if (wrong(m, 2, 255.0, 144.0, 0.0)) { return 5; }
+    if (wrong(m, 3, 255.0, 51.0, 0.0)) { return 6; }
+    if (m.faces.get(51) != 2.0) { return 7; }
+    return 0;
+}
+)"),
+            0);
+}
+
 // Both files name their material "paint" and count their vertices from 1.
 TEST(GlindaLibraryTest, LoadReplacesTheModel) {
   write_file("glinda_first.mtl", "newmtl paint\nKd 1 0 0\n");
