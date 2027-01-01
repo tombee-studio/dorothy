@@ -482,7 +482,7 @@ TEST(ParserTest, MissingExpressionsAreErrors) {
 }
 
 TEST(ParserTest, Implication) {
-    for (string statement : {"a = a ==> 1;", "a = a==>b;", "a = a ==> b ==> c;", "if (a ==> b) { }"})
+    for (string statement : {"a = a ==> 1;", "a = a==>a;", "a = a ==> a ==> 1;", "if (a ==> a) { }"})
         EXPECT_EQ(statement_error(statement), "") << statement;
     EXPECT_EQ(statement_error("a = a ==> ;"), "2:7: expected an expression on both sides of '==>'");
     EXPECT_EQ(statement_error("a = ==> a;"), "2:5: expected an expression on both sides of '==>'");
