@@ -597,12 +597,18 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "}\n\n";
 
     // Removes the first element equal to %val and releases the array's
-    // reference to it.
+    // reference to it. Strings are compared by their contents; null is only
+    // equal to null.
     ctx.out << "define i64 @_dorothy_array_remove(ptr %arr, i64 %val) {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
             << "  %size = load i64, ptr %size_ptr\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  %kind = load i64, ptr %kind_ptr\n"
+            << "  %strings = icmp eq i64 %kind, " << kElemString << "\n"
+            << "  %given = icmp ne i64 %val, 0\n"
+            << "  %by_text = and i1 %strings, %given\n"
             << "  br label %loop_cond\n"
             << "loop_cond:\n"
             << "  %i = phi i64 [ 0, %entry ], [ %next_i, %loop_step ]\n"
@@ -614,7 +620,17 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  %slot = getelementptr i64, ptr %buf, i64 %i\n"
             << "  %cur_val = load i64, ptr %slot\n"
             << "  %match = icmp eq i64 %cur_val, %val\n"
-            << "  br i1 %match, label %found, label %loop_step\n"
+            << "  br i1 %match, label %found, label %differ\n"
+            << "differ:\n"
+            << "  %present = icmp ne i64 %cur_val, 0\n"
+            << "  %texts = and i1 %by_text, %present\n"
+            << "  br i1 %texts, label %compare, label %loop_step\n"
+            << "compare:\n"
+            << "  %cur_text = inttoptr i64 %cur_val to ptr\n"
+            << "  %val_text = inttoptr i64 %val to ptr\n"
+            << "  %diff = call i32 @_dorothy_str_cmp(ptr %cur_text, ptr %val_text)\n"
+            << "  %equal = icmp eq i32 %diff, 0\n"
+            << "  br i1 %equal, label %found, label %loop_step\n"
             << "loop_step:\n"
             << "  %next_i = add i64 %i, 1\n"
             << "  br label %loop_cond\n"
@@ -636,8 +652,6 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "done_shift:\n"
             << "  %new_size = sub i64 %size, 1\n"
             << "  store i64 %new_size, ptr %size_ptr\n"
-            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
-            << "  %kind = load i64, ptr %kind_ptr\n"
             << "  call void @_dorothy_array_release_elem(i64 %kind, i64 %cur_val)\n"
             << "  ret i64 1\n"
             << "not_found:\n"

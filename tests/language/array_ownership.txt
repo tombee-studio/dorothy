@@ -1416,3 +1416,26 @@ func main() -> int {
 --- @ var b: char[3] = "yz"; if (f("x") + b == f("x") + f("yz") && f("yz") == b && f("lo") == strstr("hello", "lo")) { return 7; }
 --- exit 7
 --- memory
+
+### #347: 'remove' compares strings as '==' does, but null is only equal to null.
+=== remove finds strings by their contents
+class K { var x: int; constructor(x: int) { this.x = x; } }
+func text(s: string) -> string { return s + ""; }
+func main() -> int {
+    var a: Array<string> = [text("x"), "y", text("x"), text("z")];
+    var b: Array<string?> = [text("p"), null, "", text("q")];
+    let empty: string? = text("");
+    let none: string? = null;
+    @
+    return 1;
+}
+--- @ if (a.remove("x") == 1 && a.length == 3 && a[0] == "y" && a[1] == "x" && a[2] == "z") { return 7; }
+--- @ if (a.remove(text("y")) == 1 && a.remove(text("y")) == 0 && a.length == 3 && a[1] == "x") { return 7; }
+--- @ let kept = a[0]; if (a.remove(a[2]) == 1 && a.remove(kept) == 1 && a.length == 2 && kept == "x") { return 7; }
+--- @ if (a.remove(text("a") + "b") == 0 && a.remove("") == 0 && a.length == 4) { return 7; }
+--- @ if (b.remove(none) == 1 && b.remove(null) == 0 && b.length == 3 && b[1] == "") { return 7; }
+--- @ if (b.remove(empty) == 1 && b.remove("") == 0 && b.length == 3 && b[1] == null && b.remove("q") == 1) { return 7; }
+--- @ let k = K(1); var ks = [K(1), k]; if (ks.remove(K(1)) == 0 && ks.remove(k) == 1 && ks.length == 1) { return 7; }
+--- @ var ds = [1.5, 2.5]; var ns = [[1], [2]]; if (ds.remove(2.5) == 1 && ns.remove([1]) == 0 && ns.remove(ns[1]) == 1) { return 7; }
+--- exit 7
+--- memory
