@@ -706,6 +706,8 @@ main.dorothy:3:12: warning[array.bounds]: 'a[i]' in get is out of bounds when i 
 
 `array.bounds` and `division.zero` come with values for which it goes wrong. `array.unproved` and `division.unproved` mean that the compiler cannot tell. An `if` or a `requires` that rules the values out is enough to end the warning. To make them errors, or turn them off, set `verify.rules` in `.dorothy/settings.json`, such as `{"verify": {"rules": {"array.bounds": "error"}}}`.
 
+An `ensures` only says what holds when a function returns, so the compiler also looks for a value that becomes less with every iteration or recursive call. `termination.unproved` means that a function with an `ensures` is not known to return, and `termination.never` that a loop or a recursion never ends. A loop that is endless on purpose, such as `while (1 == 1)`, gives no warning in a function without an `ensures`.
+
 `A ==> B` means `!A || B`. Use it to write a decision table. The compiler checks the table before there is an implementation: it warns about an input that no case covers (`contract.incomplete`) and rejects cases that ask for different results for the same input (`contract.conflict`), in both cases with the values of such an input. What it cannot decide is a `contract.undecided` warning.
 
 ```dorothy

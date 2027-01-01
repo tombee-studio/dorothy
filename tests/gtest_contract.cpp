@@ -396,7 +396,9 @@ TEST(ContractTest, LoopsForgetOnlyWhatTheyChange) {
                         "constructor() { this.first = null; this.size = 0; this.ok = 1; } }\n";
     const string append = "impl List { func add(e: Node) { if (this.first == null) { this.first = e; }\n"
                           "else { var n: Node = this.first; while (n.next != null) { n = n.next; } n.next = e; } } }";
-    proved(node + "spec class Node { var next: Node?; } spec class List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
+    // The contract is proved, but only for a list that is no ring.
+    string added = verify(node + "spec class Node { var next: Node?; } spec class List { writes Node.next; func add(e: Node) { ensures this.first != null; } }", append);
+    EXPECT_TRUE(contains(added, "'List.add' may not return") && !contains(added, "contract.")) << added;
     const string count = "impl List { func add(e: Node) { var i: int = 0;\n"
                          "while (i < 3) { this.size = this.size * i; i = i + 1; } } }";
     left_to_run_time(node + "spec class Node { var next: Node?; } spec class List { func add(e: Node) { ensures this.size != 7; } }", count, "main.dorothy:3:1 may change a value");
@@ -732,4 +734,109 @@ TEST(RiskTest, KeepsTheChecksOfTheProgram) {
     parser.parse_file(project.main());
     EXPECT_FALSE(g_contracts.active); // `a[i]` ends the program before `ensures` can fail
     EXPECT_NE(run(spec, code), 0);
+}
+
+// ===== Termination =====
+
+namespace {
+// The functions of `code`, each with a contract that only holds when it returns.
+string endings(const string &code, const string &spec) { return verify(spec, code + "\nfunc main() { return 0; }"); }
+void ends(const string &code, const string &spec) { EXPECT_EQ(endings(code, spec), "") << code; }
+void may_not_end(const string &code, const string &spec, const string &text) {
+    string result = endings(code, spec);
+    EXPECT_NE(result.find("warning[termination.unproved]: " + text), string::npos) << code << "\n  got: " << result;
+    EXPECT_EQ(result.find("termination.never"), string::npos) << result;
+}
+void never_ends(const string &code, const string &spec, const string &text) {
+    string result = endings(code, spec);
+    EXPECT_NE(result.find("warning[termination.never]: " + text), string::npos) << code << "\n  got: " << result;
+    EXPECT_EQ(result.find("termination.unproved"), string::npos) << result;
+}
+const string kCount = "spec func f(n: int) -> int { ensures result >= 0; }";
+const string kArray = "spec func f(a: int[], x: int) -> int { ensures result >= -1; }";
+const string kPair = "spec func f(a: int, b: int) -> int { requires a >= 0; requires b >= 0; ensures result == 0; }";
+} // namespace
+
+TEST(TerminationTest, LoopsThatEnd) {
+    ends("func f(n: int) -> int { var i: int = 0; while (i < n) { i = i + 1; } return i; }", kCount);
+    ends("func f(n: int) -> int { var i: int = 0; for (i = 9; i >= 0; i = i - 2) { } return 0; }", kCount);
+    ends("func f(n: int) -> int { var i: int = 0; while (i != 10) { i = i + 1; } return i; }", kCount);
+    ends("func f(a: int[], x: int) -> int { var i: int = 0; while (1 == 1) { if (i >= a.length) return -1; if (a[i] == x) return i; i = i + 1; } return 0; }", kArray);
+    ends("func f(a: int[], x: int) -> int { var lo: int = 0; var hi: int = a.length;\n"
+         "while (lo < hi) { let m: int = (lo + hi) / 2; if (a[m] < x) lo = m + 1; else hi = m; } return lo; }", kArray);
+    ends("func f(a: int, b: int) -> int { var i: int = 0; while (1 == 1) { if (i == a) return 0; i = i + 1; } return 0; }", kPair);
+    // Two counters, where one starts again.
+    ends("func f(n: int) -> int { var i: int = 0; var j: int = 0; while (i < n) { if (j < 5) { j = j + 1; } else { j = 0; i = i + 1; } } return 0; }", kCount);
+    ends("func f(n: int) -> int { var i: int = 0; while (i < n) { var j: int = 0; while (j < i) { j = j + 1; } i = i + 1; } return i; }", kCount);
+    ends("func f(a: int, b: int) -> int { while (b != 0) { let t: int = a % b; a = b; b = t; } return 0; }", kPair);
+}
+
+TEST(TerminationTest, RecursionThatEnds) {
+    ends("func f(n: int) -> int { if (n <= 0) return 0; f(n - 1); return 0; }", kCount);
+    ends("func f(a: int, b: int) -> int { if (a >= b) return 0; return f(a + 1, b); }", kPair);
+    ends("func f(a: int, b: int) -> int { if (b == 0) return 0; return f(b, a % b); }", kPair);
+    // Each call makes the first parameter less, or keeps it and makes the second one less.
+    ends("func f(a: int, b: int) -> int { if (a == 0) return 0; if (b == 0) return f(a - 1, 1); f(a, b - 1); return f(a - 1, 5); }", kPair);
+}
+
+TEST(TerminationTest, MutualRecursion) {
+    const string spec = "spec func even(n: int) -> int { ensures result == 0 || result == 1; } spec func odd(n: int) -> int { ensures result == 0 || result == 1; }";
+    ends("func odd(n: int) -> int { if (n <= 0) return 0; return even(n - 1); } func even(n: int) -> int { if (n <= 0) return 1; return odd(n); }", spec);
+    may_not_end("func odd(n: int) -> int { if (n <= 0) return 0; return even(n); } func even(n: int) -> int { if (n <= 0) return 1; return odd(n); }", spec,
+                "'even' may not return, because the recursion at ");
+    never_ends("func odd(n: int) -> int { if (n > 3) return even(n); return even(n + 1); } func even(n: int) -> int { return odd(n); }", spec,
+               "'even' never returns, because it always calls 'odd'");
+}
+
+TEST(TerminationTest, MethodsAndTraits) {
+    const string types = "trait T { func go(n: int) -> int; } class A { var n: int; constructor() { this.n = 0; } } class B { var n: int; constructor() { this.n = 0; } }\n";
+    const string spec = "spec trait T { func go(n: int) -> int { ensures result == 0; } } spec class A { var n: int; } spec class B { var n: int; }";
+    auto calling = [&](const string &argument) {
+        return types + "impl T for A { func go(n: int) -> int { if (n <= 0) return 0; let other: any T = B(); return other.go(" + argument + "); } }\n"
+                       "impl T for B { func go(n: int) -> int { if (n <= 0) return 0; let other: any T = A(); return other.go(n - 1); } }";
+    };
+    ends(calling("n - 1"), spec);
+    may_not_end(calling("n + 1"), spec, "'A.go' may not return, because the recursion at ");
+}
+
+TEST(TerminationTest, CodeThatNeverEnds) {
+    never_ends("func r(n: int) -> int { return r(n); }", "spec func r(n: int) -> int { ensures result == 7; }", "'r' never returns");
+    never_ends("func f(n: int) -> int { while (1 == 1) { n = n + 0; } return 1; }", "spec func f(n: int) -> int { ensures result == 2; }", "the loop in f never ends");
+    // Also without a contract.
+    never_ends("func f(n: int) -> int { var i: int = 0; while (i < n) { n = n + 0; } return i; }", "", "the loop in f never ends when i = 0, n = 1");
+    never_ends("func f(n: int) -> int { if (n > 0) { return f(n); } return 0; }", "", "'f' never returns when n = 1, because it calls itself with the same values");
+}
+
+TEST(TerminationTest, TellsWhatIsNotProved) {
+    may_not_end("func f(n: int) -> int { while (n != 1) { if (n % 2 == 0) n = n / 2; else n = 3 * n + 1; } return n; }", kCount,
+                "'f' may not return, because the loop at ");
+    may_not_end("func f(n: int) -> int { if (n == 0) return 0; f(n - 1); return 0; }", kCount, "'f' may not return, because the recursion at ");
+    // It ends once `n` wraps around, which is not known to happen.
+    may_not_end("func f(n: int) -> int { while (n > 0) { n = n + 1; } return 0; }", kCount, "'f' may not return, because the loop at ");
+    may_not_end("func f(n: int) -> int { let p: pointer = &n; while (n > 0) { n = n - 1; } return 0; }", kCount, "'f' may not return, because the loop at ");
+    // What it calls has no contract.
+    may_not_end("func g(n: int) -> int { while (1 == 1) { n = n + 1; } return 0; } func h() { return g(1); } func f(n: int) -> int { h(); return 0; }", kCount,
+                "'f' may not return, because it calls 'g', and the loop at ");
+}
+
+TEST(TerminationTest, LoopsOnPurpose) {
+    // Nothing is promised about what comes after these.
+    ends("func f(n: int) -> int { while (1 == 1) { n = n + 1; } return 0; }", "");
+    ends("func f(n: int) -> int { while (n != 1) { if (n % 2 == 0) n = n / 2; else n = 3 * n + 1; } return n; }", "");
+}
+
+TEST(TerminationTest, ClausesAndSettings) {
+    // A clause that uses a function which never returns would hold for nothing.
+    may_not_end("func g(n: int) -> int { while (1 == 1) { n = n + 1; } return 0; } func f(n: int) -> int { return 0; }",
+                "spec func f(n: int) -> int { ensures result == g(1); }", "'f' may not return, because it calls 'g', and the loop at ");
+    Project project("spec func f(n: int) -> int { ensures result == 2; }", "func f(n: int) -> int { while (1 == 1) { } return 1; } func main() { return 0; }");
+    std::filesystem::create_directories(project.dir / ".dorothy");
+    for (string severity : {"off", "error"}) {
+        std::ofstream(project.dir / ".dorothy" / "settings.json") << "{\"verify\": {\"rules\": {\"termination.never\": \"" + severity + "\"}}}";
+        SnippetParser parser;
+        string error;
+        try { parser.parse_file(project.main()); } catch (const std::exception &e) { error = e.what(); }
+        EXPECT_EQ(contains(error, "error[termination.never]: the loop in f never ends"), severity == "error") << error;
+        EXPECT_TRUE(parser.getWarnings().empty());
+    }
 }
