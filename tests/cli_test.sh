@@ -316,7 +316,9 @@ done
 if command -v clang >/dev/null 2>&1; then
     header="header.dorothy:1:47: error[undefined.function]: undefined function 'missing'"
     expect 1 "$header" '1 error' check "$tmp/header.dorothy"
-    for call in '' --emit-llvm '-t linux'; do expect 1 '' "$header" $call "$tmp/header.dorothy"; done
+    for call in '' --emit-llvm; do expect 1 '' "$header" $call "$tmp/header.dorothy"; done
+    # Other systems may not have the headers of Linux, and then nothing is known about them
+    [ "$(uname -s)" != Linux ] || expect 1 '' "$header" -t linux "$tmp/header.dorothy"
 else
     expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.dorothy"
 fi
