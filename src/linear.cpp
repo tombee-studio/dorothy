@@ -90,12 +90,12 @@ public:
     static const size_t kMostRows = 600;
     Table(size_t atoms, size_t rows) : _width(atoms), _places(64) { _cells.reserve((rows + 1) * _width); }
     size_t size() const { return _hashes.size(); }
-    const long long *row(size_t i) const { return &_cells[i * _width]; }
+    const long long *row(size_t i) const { return _cells.data() + i * _width; }
     Wide constant(size_t i) const { return _constants[i]; }
     // The factors of a row to fill in, followed by add().
     long long *next() {
         _cells.resize((size() + 1) * _width);
-        return &_cells[size() * _width];
+        return _cells.data() + size() * _width; // without atoms, there are no cells
     }
     // Adds the row from next(). Of two with the same factors, only the one that says
     // more is kept. Returns false if there are too many.
