@@ -45,6 +45,8 @@ struct Code {
         FLE,
         FGT,
         FGE,
+        ITOF, // convert the integer in register op1 to a real number
+        FTOI, // and back, without the fraction
         CONTRACT, // see Code::Contract
     } mnemonic;
     // The operations of CONTRACT, in op1. The index is in op2.

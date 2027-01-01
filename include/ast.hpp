@@ -1041,6 +1041,7 @@ public:
   string llvm_rval(LLVMGenCtx &) override;
   VarType llvm_declared_type(LLVMGenCtx &) const override;
   VarType llvm_etype(LLVMGenCtx &) const override;
+  VarType compile_type(map<string, int> &) const override;
   VarType
   static_type(const map<string, VarType> &,
               const map<string, VarType> &func_ret_types) const override {

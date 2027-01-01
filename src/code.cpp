@@ -86,6 +86,10 @@ std::string get_mnemonic(Code code) {
             return "FGT";
         case Code::FGE:
             return "FGE";
+        case Code::ITOF:
+            return "ITOF";
+        case Code::FTOI:
+            return "FTOI";
         case Code::CONTRACT:
             return "CONTRACT";
         default:
@@ -129,6 +133,8 @@ Code::Mnemonic Code::getCodeFromName(std::string name) {
     if (name == "FLE") return Code::FLE;
     if (name == "FGT") return Code::FGT;
     if (name == "FGE") return Code::FGE;
+    if (name == "ITOF") return Code::ITOF;
+    if (name == "FTOI") return Code::FTOI;
     if (name == "CONTRACT") return Code::CONTRACT;
     fprintf(stderr, "undefined mnemonic: %s\n", name.c_str());
     exit(-1);

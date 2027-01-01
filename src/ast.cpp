@@ -102,6 +102,21 @@ static VMStructReceiver vm_struct_receiver(Expression *expression) {
     throw CompileError("VM method receiver must be a struct variable, this, or a struct field");
 }
 
+// Convert the value in a register between integers and real numbers.
+static void convert(vector<Code>& ofs, int reg, VarType from, VarType to) {
+    if (is_float_type(from) != is_float_type(to))
+        ofs.push_back(Code::makeCode(is_float_type(to) ? Code::ITOF : Code::FTOI, reg, 0));
+}
+
+// The types of the functions compiled so far are kept in `functions`, and copied
+// to the variables of each function, where compile_type finds the results.
+static void reset_vars(map<string, int>& vars, const map<string, int>& functions, int slots) {
+    vars.clear();
+    vars["."] = slots;
+    for (auto it = functions.lower_bound("$ret:"); it != functions.end() && it->first.compare(0, 5, "$ret:") == 0; ++it)
+        vars.insert(*it);
+}
+
 void DeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                       map<string, int>& functions, int offset) {
     if (!vars[_id]) {
@@ -225,11 +240,12 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
                 ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
                 ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+                convert(ofs, 3, si->getArgs()[pi]->compile_type(vars), ctor->params[pi].second);
                 ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
             }
             compile_call_site(ofs, _struct_name, si->location);
             int param_end = vars["."];
-            vars.clear(); vars["."] = param_end; vars["$this"] = receiver_slot;
+            reset_vars(vars, functions, param_end); vars["$this"] = receiver_slot;
             g_var_struct_types.clear(); g_var_struct_types["$this"] = _struct_name;
             g_this_struct = _struct_name;
             for (int pi = 0; pi < (int)slots.size(); ++pi) {
@@ -247,6 +263,12 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
         return;
     }
 
+    VarType init_type = _init->compile_type(vars), type = _type;
+    if (type == VarType::INFERRED) {
+        type = init_type;
+        if (is_float_type(type)) vars["$t:" + _id] = (int)type;
+    }
+
     // Primitive: push address, compile init, store
     ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
     ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
@@ -255,6 +277,7 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
     _init->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    convert(ofs, 3, init_type, type);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
 }
@@ -330,6 +353,7 @@ void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
             ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
             _values[i]->compile(ofs, vars, functions, offset);
             ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+            convert(ofs, 3, _values[i]->compile_type(vars), _type);
             ofs.push_back(Code::makeCode(Code::POP, 2, 0));
             ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
         }
@@ -505,8 +529,13 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
     vector<DeclVar *> args = _args;
     DeclVar receiver("$thisptr");
     if (!_receiver_struct.empty()) args.insert(args.begin(), &receiver);
-    vars.clear();
-    vars["."] = 0;
+    // `forward` has the same signature.
+    for (const string& name : {_id, forward}) {
+        functions["$ret:" + name] = (int)_ret_type;
+        for (size_t i = 0; i < _args.size(); i++)
+            functions["$param:" + name + ":" + to_string(i)] = (int)_args[i]->getType();
+    }
+    reset_vars(vars, functions, 0);
     g_var_struct_types.clear();
     g_this_struct.clear();
     functions[_id] = ofs.size() - 1 + offset;
@@ -543,6 +572,8 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
         vars["$method-return-type"] = (int)_ret_type;
         g_this_struct = _receiver_struct;
         g_var_struct_types["$this"] = _receiver_struct;
+    } else if (_id != "main" || _has_explicit_ret_type) {
+        vars["$return-type"] = (int)_ret_type;
     }
     _body->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::PUSHI, 0, 0));
@@ -601,6 +632,9 @@ void ReturnSt::compile(vector<Code>& ofs, map<string, int>& vars,
         throw CompileError("VM struct methods require matching integer/floating return representations");
     _exp->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    // Without a declared type, `main` returns the value as it is.
+    auto return_type = vars.find("$return-type");
+    if (return_type != vars.end()) convert(ofs, 2, _exp->compile_type(vars), (VarType)return_type->second);
     ofs.push_back(Code::makeCode(Code::MOVE, 1, 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::MOVE, 0, 3));
@@ -634,6 +668,7 @@ void Assign::compile(vector<Code>& ofs, map<string, int>& vars,
     _leftside->lcompile(ofs, vars, functions, offset);
     _expr->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+    convert(ofs, 3, _expr->compile_type(vars), _leftside->compile_type(vars));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
     ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
@@ -650,11 +685,16 @@ static void compile_binary(vector<Code>& ofs, map<string, int>& vars,
                            map<string, int>& functions, int offset,
                            Expression* left, Expression* right,
                            Code::Mnemonic op, Code::Mnemonic real_op) {
-    bool real = promote_canonical(left->compile_type(vars), right->compile_type(vars)) == VarType::DOUBLE;
+    VarType left_type = left->compile_type(vars), right_type = right->compile_type(vars);
+    bool real = promote_canonical(left_type, right_type) == VarType::DOUBLE;
     left->compile(ofs, vars, functions, offset);
     right->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+    if (real) {
+        convert(ofs, 2, left_type, VarType::DOUBLE);
+        convert(ofs, 3, right_type, VarType::DOUBLE);
+    }
     ofs.push_back(Code::makeCode(real ? real_op : op, 0, 0));
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
 }
@@ -1133,12 +1173,22 @@ static int pending_call(map<string, int>& functions, const string& name) {
     return functions.at(key);
 }
 
+VarType CallFuncExp::compile_type(map<string, int>& vars) const {
+    auto it = vars.find("$ret:" + _id);
+    return it != vars.end() ? canonical_type((VarType)it->second) : VarType::LONG;
+}
+
 void CallFuncExp::compile(vector<Code>& ofs, map<string, int>& vars,
                           map<string, int>& functions, int offset) {
-    if (_args.size() > 0) {
-        for (auto arg : _args) {
-            arg->compile(ofs, vars, functions, offset);
-        }
+    for (size_t i = 0; i < _args.size(); i++) {
+        _args[i]->compile(ofs, vars, functions, offset);
+        auto param = functions.find("$param:" + _id + ":" + to_string(i));
+        if (param == functions.end()) continue;
+        VarType from = _args[i]->compile_type(vars), to = (VarType)param->second;
+        if (is_float_type(from) == is_float_type(to)) continue;
+        ofs.push_back(Code::makeCode(Code::POP, 3, 0));
+        convert(ofs, 3, from, to);
+        ofs.push_back(Code::makeCode(Code::PUSHR, 3, 0));
     }
     int address = functions[_id];
     if (!address && functions.count("$forward:" + _id)) address = pending_call(functions, _id);
@@ -1212,17 +1262,16 @@ VarType MemberAccess::compile_type(map<string, int>& vars) const {
     auto it = g_var_struct_types.find(varname);
     if (it == g_var_struct_types.end()) return VarType::LONG;
     try {
-        // Use get_flat_index to validate the path, then derive type via struct walk
-        VarType t = VarType::LONG;
-        const string& path = getFieldPath();
-        size_t dot = path.find('.');
-        string head = (dot == string::npos) ? path : path.substr(0, dot);
-        const auto& sdef = g_struct_defs[it->second];
-        int fidx = sdef.fieldIndex(head);
-        if (fidx < 0) return VarType::LONG;
-        if (dot == string::npos) return canonical_type(sdef.fields[fidx].type);
-        // Recurse into sub-struct - simplified: just return LONG for deep paths
-        return VarType::LONG;
+        string path = getFieldPath(), struct_name = it->second;
+        while (true) {
+            size_t dot = path.find('.');
+            const auto& sdef = g_struct_defs[struct_name];
+            int fidx = sdef.fieldIndex(path.substr(0, dot));
+            if (fidx < 0) return VarType::LONG;
+            if (dot == string::npos) return canonical_type(sdef.fields[fidx].type);
+            struct_name = sdef.fields[fidx].struct_name;
+            path = path.substr(dot + 1);
+        }
     } catch (...) {
         return VarType::LONG;
     }
