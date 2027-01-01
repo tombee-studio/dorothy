@@ -169,6 +169,27 @@ echo 'func main() -> int { let n = 4294967301; let x: int = n; return x; }' >"$t
 expect 0 '' '0 errors' check "$tmp/range.dorothy"
 expect 5 '' '' "$tmp/range.dorothy"
 
+# A function that returns a pointer to a function, declared without a typedef like signal() on macOS.
+# 15 is SIGTERM, and 1 is SIG_IGN.
+if command -v clang >/dev/null 2>&1; then
+    mkdir "$tmp/pointers"
+    echo 'void (*signal(int number, void (*handler)(int)))(int);' >"$tmp/pointers/own.h"
+    echo 'import "./own.h"; func main() -> int { signal(15, 1); let before: long = signal(15, 0); return before + 4; }' >"$tmp/pointers/a.dorothy"
+    echo 'import "./own.h"; func main() -> int { signal(15); return 0; }' >"$tmp/pointers/b.dorothy"
+    case $dorothy in /* | ?:*) ;; *) dorothy=$(pwd)/$dorothy ;; esac
+    back=$(pwd)
+    cd "$tmp/pointers" || exit 1
+    expect 0 '' '0 errors' check a.dorothy
+    expect 0 '@signal(i32' '' --emit-llvm a.dorothy
+    clang -Wno-override-module -x ir "$tmp/out" -o a.exe 2>"$tmp/err" && ./a.exe
+    code=$?
+    if [ $code -eq 5 ]; then passed=$((passed + 1)); else
+        failed=$((failed + 1)); echo "FAILED: calling signal() gives $code"; head -n 5 "$tmp/err"
+    fi
+    expect 1 "error[argument.count]: the C function 'signal' takes 2 arguments, not 1" '1 error' check b.dorothy
+    cd "$back" || exit 1
+fi
+
 # A string is added to and compared with text only
 while IFS='|' read -r code message; do
     printf 'import "stdlib.h";\nfunc main() -> int { let s: string = "abc"; var t: string = "a"; let n: int = 5;\n%s\nreturn 0; }\n' "$code" >"$tmp/operand.dorothy"

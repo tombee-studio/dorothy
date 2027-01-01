@@ -519,6 +519,29 @@ int _private(int a);
 double variadic_again(double a), count_real(big a);
 long size(unsigned long a);
 END
+    # Functions with pointers to functions as the result, as a parameter, or both
+    cat >pointers.h <<'END'
+typedef void (*handler)(int);
+typedef void function(int);
+typedef unsigned int number;
+struct pair;
+void (*set(int a, void (*b)(int)))(int);
+handler set_typedef(int a, handler b);
+function *set_function(int a, function b);
+void (* _Nullable set_nullable(int a, void (* _Nullable b)(int)))(int);
+void (* _Nonnull const set_const(const char * _Nonnull a, int (* const b)(const void *, const void *)))(int);
+void (*set_last(double a) __attribute__((noreturn)))(int);
+unsigned long long (*get_unsigned(void))(void);
+unsigned int (*get_old())(unsigned int);
+int (*get_variadic(const char *a, ...))(const char *, ...);
+int (*(*get_getter(char a, double b))(long long))(int, int);
+double (*get_row(short a))[4];
+const char *(*get_text(void (*(*a)(int))(int), float b))(void);
+struct pair *(*get_pair(struct pair *a))(void);
+void sort(void *a, number b, int (*c)(const void *, const void *));
+int each(int (*a)(int (*)(int), ...), void (*(*b)(int))(char), ...);
+number plain(const int a[], volatile short b);
+END
     prints 'the functions of a header' --emit-c-functions -t win ./own.h <<'END'
 address ptr i64 ptr
 callback void ptr i32
@@ -530,6 +553,29 @@ size i32 i32
 variadic i32 ptr ...
 variadic_again double double
 END
+    prints 'functions that return pointers to functions' --emit-c-functions ./pointers.h <<'END'
+each i32 ptr ptr ...
+get_getter ptr i8 double
+get_old ptr
+get_pair ptr ptr
+get_row ptr i16
+get_text ptr ptr float
+get_unsigned ptr
+get_variadic ptr ptr ...
+plain unsigned i32 ptr i16
+set ptr i32 ptr
+set_const ptr ptr ptr
+set_function ptr i32 ptr
+set_last ptr double
+set_nullable ptr i32 ptr
+set_typedef ptr i32 ptr
+sort void ptr i32 ptr
+END
+    # Blocks, which macOS has in its headers
+    echo 'void (^take(void (^a)(void), int b))(int); int each(int (^a)(int));' >blocks.h
+    "$dorothy" --emit-c-functions -t macos ./blocks.h >"$tmp/log"
+    shows 'take ptr ptr i32'
+    shows 'each i32 ptr'
     "$dorothy" --emit-c-functions -t macos ./own.h >"$tmp/log"
     shows 'size i64 i64'
     shows 'real double float double i1 i16 i8 i8'
@@ -632,9 +678,12 @@ END
         compares 0 --stage c-functions "$dorothy" "$tmp/c_headers.exe" selfhost frameworks/glinda
         cd "$tmp" || exit 1
         for target in linux win macos; do
-            "$dorothy" --emit-c-functions -t $target ./own.h >"$tmp/want"
-            "$tmp/c_headers.exe" --emit-c-functions -t $target ./own.h >"$tmp/log"
-            if [ -s "$tmp/want" ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail "the Dorothy version reads own.h for $target" "$tmp/log"; fi
+            for header in own pointers blocks; do
+                [ $header$target != blockslinux ] && [ $header$target != blockswin ] || continue
+                "$dorothy" --emit-c-functions -t $target ./$header.h >"$tmp/want"
+                "$tmp/c_headers.exe" --emit-c-functions -t $target ./$header.h >"$tmp/log"
+                if [ -s "$tmp/want" ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail "the Dorothy version reads $header.h for $target" "$tmp/log"; fi
+            done
         done
         cd "$root" || exit 1
     else

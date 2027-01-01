@@ -34,8 +34,8 @@ struct CTypeMap {
 // Convert a C type string (e.g. "const char *restrict") to an LLVM type.
 static string c_type_to_llvm(string t, const CTypeMap& target_types) {
     t = trim_str(t);
-    // Pointer: any type containing '*' or '[]'
-    if (t.find('*') != string::npos || t.find('[') != string::npos) return "ptr";
+    // Pointer: any type containing '*' or '[]', or '^' for a block of macOS
+    if (t.find_first_of("*[^") != string::npos) return "ptr";
     // Remove qualifiers
     for (const char* q : {"const ", "volatile ", "restrict ", "__restrict__ ",
                            "__restrict ", "unsigned ", "signed "}) {
@@ -89,15 +89,30 @@ static bool is_c_text(const string& t) {
     return text;
 }
 
+// Where the parameter list of a function type starts. A function that returns a pointer to a
+// function or to an array has it inside: "void (*(int, void (*)(int)))(int)" takes an int and a
+// pointer, and "int (*(*(char))(long))(int)" takes a char.
+static size_t c_parameters(const string& type, bool& returns_pointer) {
+    size_t open = type.find('(');
+    returns_pointer = false;
+    while (open != string::npos) {
+        size_t next = type.find_first_not_of(' ', open + 1);
+        if (next == string::npos || (type[next] != '*' && type[next] != '^')) break;
+        returns_pointer = true;
+        open = type.find('(', next);
+    }
+    return open;
+}
+
 // Parse "int (const char *, ...)" → {ret_llvm, [param_llvm_or_"..."]}, and the
 // parameters that are texts.
 static std::pair<string, vector<string>> parse_c_func_type(const string& type_str,
                                                         const CTypeMap& target_types,
                                                         std::set<size_t>& texts) {
-    size_t lp = type_str.find('(');
+    bool returns_pointer;
+    size_t lp = c_parameters(type_str, returns_pointer);
     if (lp == string::npos) return {"i64", {}};
-    string ret_c = trim_str(type_str.substr(0, lp));
-    string ret_llvm = c_type_to_llvm(ret_c, target_types);
+    string ret_llvm = returns_pointer ? "ptr" : c_type_to_llvm(type_str.substr(0, lp), target_types);
 
     // Find the ')' matching the parameter list's '(' (the type may be followed
     // by attributes such as "__attribute__((cdecl))" on Windows).
@@ -828,7 +843,7 @@ static CHeader parse_c_header(const string& header_path, const string& target_tr
         CImportedFunc info;
         auto parsed_sig = parse_c_func_type(type_str, target_types, info.texts);
         info.ret_type = parsed_sig.first;
-        info.ret_unsigned = is_unsigned_c_type(type_str.substr(0, type_str.find('(')), target_types);
+        info.ret_unsigned = info.ret_type != "ptr" && is_unsigned_c_type(type_str.substr(0, type_str.find('(')), target_types);
         info.is_variadic = false;
         for (const auto& p : parsed_sig.second) {
             if (p == "...") info.is_variadic = true;

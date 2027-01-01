@@ -23,7 +23,7 @@ impl Processes for PosixProcesses {
         let deadline: double = clockSeconds() + seconds;
         // Writing to a program that has ended must not end this one. In the C structure sigaction,
         // the handler comes first, and 1 is SIG_IGN. 13 is SIGPIPE. The structure is smaller than
-        // this, and signal() cannot be used because of #369.
+        // this.
         var ignore: pointer<long> = calloc(32, 8);
         let before: pointer = calloc(32, 8);
         if (ignore == null || before == null) { outOfMemory(); return result; }

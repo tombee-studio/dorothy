@@ -32,6 +32,7 @@ spec class CTypes {
     func isUnsigned(type: string) -> int { writes none; }
     func toFunction(type: string) -> CFunction;
 }
+spec func parametersIn(type: string) -> long;
 spec func fixedType(name: string) -> string { uses only none; }
 spec func longDoubleType(digits: int) -> string { uses only none; }
 spec func without(text: string, part: string) -> string;
@@ -75,6 +76,17 @@ example "a function has a result and parameters" {
     expect types.toFunction("unsigned char (void)").text() == "unsigned i8";
     expect types.toFunction("void (int (*)(int, int), double) __attribute__((cdecl))").text() == "void ptr double";
     expect types.toFunction("callback").text() == "i64";
+}
+example "a function can return a pointer to a function" {
+    let types: CTypes = CTypes();
+    expect types.toFunction("void (*(int, void (*)(int)))(int)").text() == "ptr i32 ptr";
+    expect types.toFunction("void (* _Nullable (int, void (* _Nullable)(int)))(int)").text() == "ptr i32 ptr";
+    expect types.toFunction("void (*const  _Nonnull (const char *, double))(int)").text() == "ptr ptr double";
+    expect types.toFunction("unsigned int (*(void))(char, char)").text() == "ptr";
+    expect types.toFunction("int (*(const char *, ...))(int)").text() == "ptr ptr ...";
+    expect types.toFunction("int (*(*(char, double))(long long))(int, int)").text() == "ptr i8 double";
+    expect types.toFunction("double (*(short))[4]").text() == "ptr i16";
+    expect types.toFunction("void (^(void (^)(void)))(int)").text() == "ptr ptr";
 }
 example "the lines of clang are read" {
     let reader: CHeaderReader = CHeaderReader();
