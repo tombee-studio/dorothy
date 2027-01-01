@@ -4,6 +4,7 @@
 spec class GlindaText {
     var words: Array<string>;
     var keys: Array<int>;
+    var surfaces: Array<pointer>;
     var textures: Array<pointer>;
 
     uses only {
@@ -34,6 +35,8 @@ spec class GlindaText {
         ensures result < this.fontNames.length;
     }
     func open() -> int { ensures result == 0 || result == 1; }
+    // `ren` may differ from call to call. Nothing that belongs to it is kept, so it
+    // can be destroyed at any time.
     func draw(ren: pointer, x: int, y: int, text: string, font: string, size: int, r: int, g: int, b: int, align: int);
     func drawIndexed(ren: pointer, x: int, y: int, text: string, index: int, size: int, r: int, g: int, b: int, align: int);
 

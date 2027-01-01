@@ -76,6 +76,14 @@ TEST(Names, AHeaderMayDeclareFunctionsButNotVariables) {
     EXPECT_EQ(errors_in("import \"stdio.h\";\n" + in_main("return EOF;")), "3:8 undefined.variable\n");
 }
 
+// #276
+TEST(Names, AFunctionImportedByNameCannotBeDefined) {
+    const string f = "func f() -> int { return 1; }\n", main = "func main() -> int { return f(); }\n";
+    EXPECT_EQ(errors_in("import f;\n" + f + main), "1:8 function.duplicate\n");
+    EXPECT_EQ(errors_in(f + "import f;\n" + main), "2:8 function.duplicate\n");
+    EXPECT_EQ(errors_in("import f;\nimport f;\n" + main), "");
+}
+
 TEST(Names, ReportsBreakAndContinue) {
     EXPECT_EQ(errors_in(in_main("while (1) { break; }")), "2:13 unsupported.statement\n");
     EXPECT_EQ(errors_in(in_main("while (1) continue;")), "2:11 unsupported.statement\n");

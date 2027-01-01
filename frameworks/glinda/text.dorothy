@@ -13,19 +13,21 @@ class GlindaText {
     var fontNames: Array<string>; var fontPaths: Array<string>;
     // fonts[font * 128 + size], opened when first used
     var fonts: Array<pointer>;
-    // Textures of the last strings drawn; the oldest one is replaced.
-    var words: Array<string>; var keys: Array<int>; var textures: Array<pointer>;
-    var widths: Array<int>; var heights: Array<int>; var next: int;
-    var ren: pointer;
+    // Surfaces of the last strings drawn; the oldest one is replaced. Textures are
+    // not kept: SDL frees them together with their SDL_Renderer, and the next
+    // SDL_Renderer may have the same address, so there is no way to notice that.
+    var words: Array<string>; var keys: Array<int>; var surfaces: Array<pointer>;
+    var next: int;
+    // Always null. Only here for games written when it held the textures.
+    var textures: Array<pointer>;
 
     constructor() {
         var i: int = 0;
         this.fontNames = []; this.fontPaths = []; this.fonts = [];
-        this.words = []; this.keys = []; this.textures = []; this.widths = []; this.heights = [];
-        this.next = 0; this.ren = pointer.null;
+        this.words = []; this.keys = []; this.surfaces = []; this.textures = [];
+        this.next = 0;
         while (i < 96) {
-            this.words.push(""); this.keys.push(-1); this.textures.push(pointer.null);
-            this.widths.push(0); this.heights.push(0);
+            this.words.push(""); this.keys.push(-1); this.surfaces.push(pointer.null); this.textures.push(pointer.null);
             i = i + 1;
         }
     }
@@ -62,11 +64,11 @@ impl GlindaText {
         if (this.fonts[key] == pointer.null) { this.fonts[key] = TTF_OpenFont(this.fontPaths[index], size); }
         return this.fonts[key];
     }
-    // Slot of the text's texture, or -1 if it cannot be drawn.
+    // Slot of the text's surface, or -1 if it cannot be drawn.
     func lookup(text: string, index: int, size: int) -> int {
         let key: int = (index * 128) + size;
         let font: pointer = this.font(index, size);
-        var i: int = 0; var w: int = 0; var h: int = 0;
+        var i: int = 0;
         var surface: pointer = pointer.null;
         if (font == null) { return -1; }
         while (i < 96) {
@@ -77,29 +79,30 @@ impl GlindaText {
         if (surface == null) { return -1; }
         i = this.next;
         this.next = (i + 1) % 96;
-        if (this.textures[i] != pointer.null) { SDL_DestroyTexture(this.textures[i]); }
-        this.textures[i] = SDL_CreateTextureFromSurface(this.ren, surface);
-        SDL_FreeSurface(surface);
-        SDL_QueryTexture(this.textures[i], null, null, &w, &h);
-        this.words[i] = text; this.keys[i] = key; this.widths[i] = w; this.heights[i] = h;
+        if (this.surfaces[i] != pointer.null) { SDL_FreeSurface(this.surfaces[i]); }
+        this.surfaces[i] = surface; this.words[i] = text; this.keys[i] = key;
         return i;
     }
-    // `size` is 1..127. align: 0 starts at x, 1 is centred on x, 2 ends at x.
+    // `ren` may be another SDL_Renderer each time. `size` is 1..127. align: 0 starts at x, 1 is centred on x, 2 ends at x.
     func draw(ren: pointer, x: int, y: int, text: string, font: string, size: int, r: int, g: int, b: int, align: int) {
         this.drawIndexed(ren, x, y, text, this.fontIndex(font), size, r, g, b, align);
     }
     func drawIndexed(ren: pointer, x: int, y: int, text: string, index: int, size: int, r: int, g: int, b: int, align: int) {
         var box: int[4];
-        var i: int = -1;
+        var i: int = -1; var w: int = 0; var h: int = 0;
+        var texture: pointer = pointer.null;
         if (text == "") { return 0; }
-        this.ren = ren;
         i = this.lookup(text, index, size);
         if (i < 0) { return 0; }
+        texture = SDL_CreateTextureFromSurface(ren, this.surfaces[i]);
+        if (texture == null) { return 0; }
+        SDL_QueryTexture(texture, null, null, &w, &h);
         box[0] = x;
-        if (align == 1) { box[0] = x - (this.widths[i] / 2); }
-        if (align == 2) { box[0] = x - this.widths[i]; }
-        box[1] = y; box[2] = this.widths[i]; box[3] = this.heights[i];
-        SDL_SetTextureColorMod(this.textures[i], r, g, b);
-        SDL_RenderCopy(ren, this.textures[i], null, box);
+        if (align == 1) { box[0] = x - (w / 2); }
+        if (align == 2) { box[0] = x - w; }
+        box[1] = y; box[2] = w; box[3] = h;
+        SDL_SetTextureColorMod(texture, r, g, b);
+        SDL_RenderCopy(ren, texture, null, box);
+        SDL_DestroyTexture(texture); // draws what waits for the texture first
     }
 }

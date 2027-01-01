@@ -329,6 +329,11 @@ assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `floa
 `long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
 or a real number for an address, is a compile error in the LLVM backend.
 
+A program can define a function with the name of a C function, such as its own `abs` together with
+`import "stdlib.h";`. The calls in the program then use that function, whatever the header declares.
+The C library and Dorothy's own runtime keep using the C function. After `import name;`, which names one
+C function, defining `name` is a compile error (`function.duplicate`).
+
 An unsigned result of up to 32 bits is never negative: an `unsigned int` function that returns
 `4294967295` gives that number, not `-1`. To compare an error value written as `-1` in C, store the
 result in an `int` first, which keeps the 32 bits. An `unsigned long` result of 64 bits does not fit
@@ -638,8 +643,16 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
   `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
   are a compile error (`array.element`), and so is using an array as one of
-  other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`). Without a declared type, `[1, 2]`
-  is an `Array<long>`, so write `let xs: int[] = [1, 2];` to pass it as an `int[]`.
+  other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`).
+- **Inferred Integers**: without a declared type, `[1, 2]` is an `int[]` if every element fits in an `int`, and a
+  `long[]` otherwise. Calculations with literals only, such as `60 * 60`, count by their value, and comparisons
+  fit. Other elements count by their type: an `int` or `char` variable, field, element or function result fits,
+  but a `long`, any other calculation (`i + 1` is made with 64 bits), a C function result and a variable such as
+  `let n = 3;`, which is a `long`, do not. `[]` is a `long[]`. All of this also holds inside nested arrays, so
+  `[[1], [x]]` is a `long[][]` if `x` is a `long`.
+  Where a type is expected, as in `let xs: long[] = [1, 2];` or a call `f([1, 2])`, the literal has that type.
+  Write the type when larger numbers are added later: as in any `int[]`, a number that does not fit in an `int`
+  loses its upper bits when it is stored.
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
@@ -651,6 +664,7 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     variable and write it back, or use a fixed-size array (`var xs: int[3];`), whose elements never move.
     The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
+  - Any other method, or a wrong number of arguments, is a compile error (`array.method`).
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
@@ -1103,8 +1117,9 @@ gpu.close();    // the app leaves the window open
 
 - What is drawn later covers what was drawn before, in 3D and in 2D. `begin()` empties the
   whole window, so call it before any 2D.
-- `close()` also frees the textures made with the renderer. Make a new `GlindaText` if you
-  open the window again.
+- `close()` also frees the textures made with the renderer, so load your own again after you
+  open the window again. A `GlindaText` can be kept: it works with every `SDL_Renderer`, also
+  with several at once.
 
 The design and a comparison of speed are in [docs/glinda-gpu.md](docs/glinda-gpu.md) (in Japanese).
 
