@@ -377,6 +377,10 @@
           "match": "->"
         },
         {
+          "name": "keyword.operator.logical.dorothy",
+          "match": "==>"
+        },
+        {
           "name": "keyword.operator.comparison.dorothy",
           "match": "(==|!=|<=|>=|<|>)"
         },

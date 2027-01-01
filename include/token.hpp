@@ -48,6 +48,7 @@ struct Token {
         KW_WEAK,
         TK_AND,
         TK_OR,
+        TK_IMPLIES, // ==>
         KW_TRAIT,
         KW_IMPL,
     } type;

@@ -600,6 +600,17 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
 
+`A ==> B` means `!A || B`. Use it to write a decision table. The compiler checks the table before there is an implementation: it warns about an input that no case covers (`contract.incomplete`) and rejects cases that ask for different results for the same input (`contract.conflict`), in both cases with the values of such an input. What it cannot decide is a `contract.undecided` warning.
+
+```dorothy
+spec func discount(total: int, member: int) -> int {
+    requires total >= 0;
+    ensures member != 0 && total >= 10000 ==> result == 20;
+    ensures member != 0 && total <  10000 ==> result == 10;
+    ensures member == 0                   ==> result == 0;
+}
+```
+
 Every class, struct and function except `main` needs a `spec`, in builds and in `dorothy check`; without one, the compiler reports `spec.required`. Traits and C functions do not need one. A `spec` may be empty, so read what it says when you review it.
 
 To require a stereotype too, put this in `.dorothy/settings.json` at the root of the project. Each source file follows the nearest settings in the directories above it, so imported libraries outside the project are not affected. See [the settings](docs/spec/settings.md) (in Japanese).

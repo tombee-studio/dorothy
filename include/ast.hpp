@@ -692,7 +692,7 @@ public:
 };
 
 // `a && b`, `a || b` and `!a`. The value is 0 or 1, and the right side is only
-// evaluated when the left one does not decide the result.
+// evaluated when the left one does not decide the result. `a ==> b` is `!a || b`.
 class LogicalExp : public Expression {
 public:
   enum Op { AND, OR, NOT };
@@ -703,6 +703,8 @@ private:
   Expression *_right; // null for NOT
 
 public:
+  bool implication = false; // written as `==>`
+
   LogicalExp(Op op, Expression *left, Expression *right = nullptr)
       : _op(op), _left(left), _right(right) {}
   Op getOp() const { return _op; }
@@ -842,6 +844,7 @@ class FloatExp : public Expression {
   double _float_val;
 
 public:
+  double getValue() const { return _float_val; }
   explicit FloatExp(double float_val) : _float_val(float_val) {}
 
   void print(ostream &, int tab) override;

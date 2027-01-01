@@ -13,7 +13,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - String & Character Literals with escape sequence formatting (`\n`, `\t`, `\r`, `\"`, `\\`, etc.)
   - Function Declarations, Constructors, Method Invocations
   - Type annotations (`: Type`, `-> Type`, `Type?`, `Type[N]`)
-  - Arithmetic, Logical, Comparison, Null-safe, and Arrow operators (`->`, `==`, `!=`, `<=`, `>=`, `?`, etc.)
+  - Arithmetic, Logical, Comparison, Null-safe, and Arrow operators (`->`, `==`, `!=`, `<=`, `>=`, `==>`, `?`, etc.)
   - C Library (`printf`, `puts`, `print_int`, etc.) and SDL2 / Glinda Framework built-in symbols
 - **Code Snippets & Autocompletion**:
   - **Imports**: `import`, `import-stdio`, `import-string`, `import-sdl2`, `import-glinda`, `import-dorothy`
@@ -21,7 +21,7 @@ Visual Studio Code extension providing syntax highlighting, bracket matching, in
   - **SDL2 Library**: `sdl-init`, `sdl-create-window-renderer`, `sdl-poll-event`, `sdl-keyboard-state`, `sdl-set-color`, `sdl-clear`, `sdl-present`, `sdl-delay`
   - **C Standard Library**: `printf`, `puts`, `strlen`, `strcmp`, `malloc`, `free`, `exit`
   - **Language Constructs**: `main`, `func`, `func-return`, `let`, `var`, `weak`, `class`, `struct`, `impl`, `trait`, `trait-default`, `impl-trait`, `as`, `if`, `ifelse`, `while`, `for`
-  - **Specs**: `spec-class`, `spec-struct`, `spec-trait`, `spec-impl`, `spec-func`, `spec-flow`, `spec-relation`, `unique`, `stereotype`, `stereotype-for`, `requires`, `ensures`, `invariant`, `uses`, `used`, `var-none`, `writes`, `exposes`, `example`, `expect`
+  - **Specs**: `spec-class`, `spec-struct`, `spec-trait`, `spec-impl`, `spec-func`, `spec-flow`, `spec-relation`, `unique`, `stereotype`, `stereotype-for`, `requires`, `ensures`, `ensures-cases`, `invariant`, `uses`, `used`, `var-none`, `writes`, `exposes`, `example`, `expect`
 - **Language Configurations**:
   - Comment toggling (`//` for line comment, `/* ... */` for block comment)
   - Auto-closing pairs and surrounding pairs for brackets `{}`, `[]`, `()`, and quotes `""`, `''`

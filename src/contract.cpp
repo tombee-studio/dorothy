@@ -112,6 +112,7 @@ static string token_text(const Token &t) {
         case Token::TK_GE: return ">=";
         case Token::TK_AND: return "&&";
         case Token::TK_OR: return "||";
+        case Token::TK_IMPLIES: return "==>";
         default: break;
     }
     if (!t.id.empty()) return t.id;

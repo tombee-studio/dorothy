@@ -163,6 +163,8 @@ private:
   vector<FlowOperation> spec_operations();
   // relation.cpp
   void parse_relation(const vector<Token> &);
+  // cases.cpp
+  vector<Diagnostic> check_case_specs();
   // contract.cpp
   SpecClause take_clause(vector<Token> &, const ClauseScope &);
   Expression *parse_clause(const SpecClause &, ClauseScope &);
@@ -197,6 +199,7 @@ private:
 
   Expression *parse_expression(vector<Token> &);
   Expression *parse_assign(vector<Token> &);
+  Expression *parse_implies(vector<Token> &);
   Expression *parse_or(vector<Token> &);
   Expression *parse_and(vector<Token> &);
   Expression *parse_eq(vector<Token> &);
