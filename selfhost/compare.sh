@@ -19,6 +19,9 @@ Options:
                       ast      the syntax tree
                       errors   the errors and warnings of a build, without the LLVM IR
                       ir       the same with the LLVM IR
+                      c-functions
+                               the functions of each C header that the programs import, for
+                               this computer and for each target of -t; needs clang
   --keep <folder>   Keep all output in this folder, and the time and peak memory of each
                     program in times.txt
   --help            Show this help
@@ -38,8 +41,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | ir) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors or ir" ;;
+                tokens | ast | errors | ir | c-functions) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, ir or c-functions" ;;
             esac
             shift 2 ;;
         --keep)
@@ -70,10 +73,22 @@ else
     trap 'exit 2' HUP INT TERM
 fi
 
-# One program on each line: its path, and a name for the files with its output.
+# Adds a name for the files with the output to each line, after a tab.
+named() { sed 'h; s/[^A-Za-z0-9_.-]/_/g; x; G; s/\n/	/'; }
+
+# One program on each line: its path, and the name.
 for path in "$@"; do
     if [ -d "$path" ]; then find "$path" -type f -name '*.dorothy' | sort; else echo "$path"; fi
-done | sed 'h; s/[^A-Za-z0-9_.-]/_/g; x; G; s/\n/	/' >"$work/programs.txt"
+done | named >"$work/programs.txt"
+# The same for c-functions, where a "program" is a header and the option for the target.
+case " $stages " in
+    *' c-functions '*)
+        while IFS='	' read -r path name; do cat "$path"; echo; done <"$work/programs.txt" |
+            grep -o '^[^/]*import *"[^"]*[.]h"' | sed 's/.*import *"//; s/"$//' | sort -u |
+            while read -r header; do
+                for target in '' ' -t linux' ' -t win' ' -t macos'; do echo "$header$target"; done
+            done | named >"$work/headers.txt" ;;
+esac
 
 # How to measure the time and the peak memory: the `time` of GNU and of macOS can do both, and
 # the one in bash, which is the shell of Git Bash, only the time.
@@ -95,6 +110,11 @@ run() {
     case $stage in
         tokens) set -- --emit-tokens "$program" ;;
         ast) set -- --emit-ast "$program" ;;
+        c-functions)
+            case $program in
+                *' -t '*) set -- --emit-c-functions -t "${program##* }" "${program% -t *}" ;;
+                *) set -- --emit-c-functions "$program" ;;
+            esac ;;
         # Without the verifier, and without the checks that depend on what it proves.
         *) set -- --no-verify --no-contracts --emit-llvm "$program" ;;
     esac
@@ -158,10 +178,11 @@ differs() {
 }
 
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
-program=$work/probe.dorothy
-echo 'func main() -> int { return 0; }' >"$program"
+echo 'func main() -> int { return 0; }' >"$work/probe.dorothy"
 [ -n "$stages" ] || stages='tokens ast ir'
 for stage in $stages; do
+    program=$work/probe.dorothy
+    [ "$stage" != c-functions ] || program=stdio.h
     for compiler in "$reference" "$other"; do
         run "$compiler" "$work/probe"
         if [ "$code" -ne 0 ] || { [ "$stage" != errors ] && [ ! -s "$work/probe.out" ]; }; then
@@ -180,6 +201,9 @@ for stage in $stages; do
     mkdir -p "$work/$stage" || exit 2
     count=0
     different=0
+    skipped=0
+    list=$work/programs.txt what=program
+    [ "$stage" != c-functions ] || list=$work/headers.txt what=header
     while IFS=$tab read -r program name; do
         case $stage:$program in
             tokens:*) ;;
@@ -208,12 +232,17 @@ for stage in $stages; do
             differs 'standard output:'
             first_difference "$a.out" "$b.out"
         fi
-        [ "$equal" = yes ] || different=$((different + 1))
-    done <"$work/programs.txt"
-    [ "$count" -gt 0 ] || fail "no programs for the stage '$stage'"
+        if [ "$equal" = no ]; then
+            different=$((different + 1))
+        elif [ "$stage" = c-functions ] && [ ! -s "$a.out" ]; then
+            skipped=$((skipped + 1))
+            echo "SKIPPED: $stage $program: clang found no functions, so the header may be missing"
+        fi
+    done <"$list"
+    [ "$count" -gt 0 ] || fail "no ${what}s for the stage '$stage'"
     [ "$different" -eq 0 ] || result=1
 
-    awk -F '\t' -v stage="$stage" -v count="$count" -v different="$different" '
+    awk -F '\t' -v stage="$stage" -v count="$count" -v different="$different" -v skipped="$skipped" -v what="$what" '
         $1 == stage {
             for (i = 3; i <= 6; i++) if ($i == "-") missing[i] = 1
             time_a += $3; time_b += $5
@@ -225,10 +254,11 @@ for stage in $stages; do
                    (no_peak ? "memory not measured" : sprintf("%.1f MB", peak / 1024))
         }
         END {
-            printf "%s: %d program%s, %d different\n", stage, count, (count == 1 ? "" : "s"), different
+            printf "%s: %d %s%s, %d different%s\n", stage, count, what, (count == 1 ? "" : "s"), different, \
+                   (skipped ? ", " skipped " skipped" : "")
             print "  reference: " usage(time_a, peak_a, missing[3], missing[4])
             print "  other:     " usage(time_b, peak_b, missing[5], missing[6])
         }' "$work/times.txt"
 done
-rm -f "$work/time" "$work/programs.txt"
+rm -f "$work/time" "$work/programs.txt" "$work/headers.txt"
 exit $result

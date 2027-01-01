@@ -46,7 +46,7 @@ ast: 1 program, 1 different
 
 ## 2. 工程
 
-Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens` と `--emit-ast` は開発用で、`--help` には載せない。
+Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-c-functions` は開発用で、`--help` には載せない。
 
 | `--stage` | 渡すオプション | 比べるもの | 主に使う issue |
 |---|---|---|---|
@@ -54,8 +54,10 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 | `ast` | `--emit-ast` | 構文木と型の表、構文のエラー | #310、#311 |
 | `errors` | `--no-verify --no-contracts --emit-llvm` | 標準エラーと終了コードだけ | #312、#313、#319 |
 | `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
+| `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
 
 - 指定しなければ、`tokens`、`ast`、`ir` を比べる。`errors` で比べるものは、`ir` に含まれる。
+- `c-functions` は、プログラムではなく、指定したプログラムが `import` する C ヘッダーを 1 つずつ比べる。それぞれ、`-t` なしと、`-t linux`、`-t win`、`-t macos` の 4 回である。関数が 1 つも見つからなければ、そのヘッダーがないとみなして `SKIPPED` と表示し、失敗にはしない。`clang` が要る。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
 - `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
@@ -194,8 +196,33 @@ class example/trait_demo.dorothy:5:7 Square
 | `call-method 位置 名前` | オブジェクト、引数。位置はメソッドの名前 |
 | `new-class 位置 名前`、`new-struct 位置 名前` | 引数。`Point(x=1)` の `x=1` は `assign -` |
 
-## 6. 変えるとき
+## 6. C ヘッダーの関数
 
-- 出力の形を変えるときは、`src/syntax_dump.cpp`、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
+`--emit-c-functions [-t <対象>] <ヘッダー>` は、プログラムの代わりに `stdio.h` や `./own.h` のような、`import` に書く名前を受け取る。1 行は `名前 [unsigned] 戻り値の型 引数の型... [...]` で、名前のバイト順に並ぶ。
+
+```
+abs i32 i32
+fabsl x86_fp80 x86_fp80
+printf i32 ptr ...
+strlen unsigned i64 ptr
+```
+
+- 型は LLVM の型である。`long` と `long double` は、対象によって変わる。
+- `unsigned` は、戻り値が符号なしの整数であることを表す。引数の符号は持たない。
+- 最後の `...` は、可変長引数である。
+- `_` で始まる名前は出力しない。
+- ヘッダーが読めなくても終了コードは 0 で、読めた分だけを出力する。`-t` を付けたときは、標準エラーに警告も書く。
+
+Dorothy 版の `selfhost/c_headers.dorothy` は、コンパイラ全体がそろうまでは（#318）、`selfhost/c_headers_main.dorothy` をビルドして比べる。
+
+```sh
+dist/dorothy --no-verify --emit-llvm selfhost/c_headers_main.dorothy > c_headers.ll
+clang -O2 -Wno-override-module -o dist/c_headers c_headers.ll
+sh selfhost/compare.sh --stage c-functions dist/dorothy dist/c_headers
+```
+
+## 7. 変えるとき
+
+- 出力の形を変えるときは、`src/syntax_dump.cpp`（C ヘッダーの関数は `src/llvm_gen.cpp` の `print_c_functions`）、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
 - 工程を加えるときは、`selfhost/compare.sh` の `run` にオプションを書く。たとえば #320 では、`--no-contracts` を外した `--no-verify --emit-llvm` が使える。`--no-verify` ではすべての契約を実行時に検査するので、検証器を移す前でも比べられる。
 - 道具と出力の形のテストは `sh tests/compare_test.sh dist/dorothy` で、CI でも動く。コンパイラを指定しなければ、道具だけを短い時間で調べる。

@@ -35,6 +35,10 @@ bool c_function_returns_real(const std::string &header_path, const std::string &
 enum class CResult { UNKNOWN, REAL, ADDRESS, OTHER };
 CResult c_function_result(const std::vector<std::string> &header_paths, const std::string &name);
 
+// Writes the functions of a header, one on each line, for `--emit-c-functions`.
+// See docs/spec/selfhost-compare.md. The triple is empty for the host.
+void print_c_functions(const std::string &header_path, const std::string &target_triple, std::ostream &out);
+
 struct LLVMGenCtx {
     std::ostream& out;
     // Output target, whose ABI C headers are read for. Empty: the default

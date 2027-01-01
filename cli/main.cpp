@@ -533,6 +533,7 @@ int main(int argc, char **argv) {
     // For the development of the compiler, and so not in the help: `--emit-tokens` and
     // `--emit-ast`. See syntax_dump.hpp.
     void (*emit_syntax)(const string &, std::ostream &) = nullptr;
+    bool emit_c_functions = false; // the same; the input is a C header, such as stdio.h
     Target target = Target::NONE;
     const char *input_file = nullptr;
     bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true, verify = true;
@@ -564,6 +565,8 @@ int main(int argc, char **argv) {
             emit_syntax = print_tokens;
         } else if (arg == "--emit-ast") {
             emit_syntax = print_syntax_tree;
+        } else if (arg == "--emit-c-functions") {
+            emit_c_functions = true;
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) return usage_error("--target requires an argument (win|linux|macos)");
             target = parse_target(argv[++i]);
@@ -586,6 +589,11 @@ int main(int argc, char **argv) {
             return compile_unix(ir_file, exe, Target::NONE) == 0;
         };
         return run_check(input_file, options, cout, cerr);
+    }
+
+    if (emit_c_functions) {
+        print_c_functions(input_file, target == Target::NONE ? "" : get_triple(target), cout);
+        return 0;
     }
 
     if (emit_syntax) {

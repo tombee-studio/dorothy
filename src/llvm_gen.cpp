@@ -831,6 +831,15 @@ CResult c_function_result(const vector<string>& header_paths, const string& name
     return CResult::UNKNOWN;
 }
 
+void print_c_functions(const string& header_path, const string& target_triple, std::ostream& out) {
+    for (auto& entry : c_header_funcs(header_path, target_triple)) {
+        const CImportedFunc& func = entry.second;
+        out << entry.first << (func.ret_unsigned ? " unsigned " : " ") << func.ret_type;
+        for (auto& type : func.param_types) out << " " << type;
+        out << (func.is_variadic ? " ...\n" : "\n");
+    }
+}
+
 static void hold_argument(LLVMGenCtx&, const vector<Expression*>&, size_t, const string&);
 static string llvm_promote_to_double(LLVMGenCtx&, const string&, VarType);
 static string indexed_variable(const Expression*);
