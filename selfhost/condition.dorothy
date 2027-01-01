@@ -430,13 +430,16 @@ class Verdict {
     var reason: string;
     // Unless it is proved: the atoms that the answer depends on.
     var involved: IdSet;
+    // Whether Z3 gave the answer, see ProverPair in z3_prover.dorothy.
+    var isSecond: int;
 
-    constructor(kind: int, reason: string) { this.kind = kind; this.example = IdMap(); this.reason = reason; this.involved = IdSet(); }
+    constructor(kind: int, reason: string) { this.kind = kind; this.example = IdMap(); this.reason = reason; this.involved = IdSet(); this.isSecond = 0; }
 }
 
 impl Verdict {
     func involve(ids: IdSet) { this.involved = ids; }
     func setExample(example: IdMap) { this.example = example; }
+    func setSecond() { this.isSecond = 1; }
 }
 
 // What the answer means for the program: a counterexample that depends on something unknown may

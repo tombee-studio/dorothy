@@ -107,6 +107,12 @@ printf 'rows\n' >"$tmp/rows.txt"
 compares 0 --stage conditions --stage proofs "$tmp/asks" "$tmp/asks" "$programs/good.dorothy"
 shows 'conditions: 1 program, 0 different'
 shows 'proofs: 1 program, 0 different'
+compares 0 --stage smt --stage z3 "$tmp/asks" "$tmp/asks" "$programs/good.dorothy"
+shows 'smt: 1 program, 0 different'
+shows 'z3: 1 program, 0 different'
+for option in --emit-smt --ask-z3; do
+    if grep -q -e "^$option " "$tmp/asks.calls"; then pass; else fail "$option is not used" "$tmp/asks.calls"; fi
+done
 compares 1 --stage proofs "$tmp/asks" "$tmp/answers" "$programs" "$tmp/rows.txt"
 shows "DIFFERENT: proofs $tmp/rows.txt"
 shows '    other:     unsure'
@@ -597,7 +603,7 @@ END
     cd "$root" || exit 1
 
     "$dorothy" --help >"$tmp/log"
-    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-c-functions' -e '-conditions' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
+    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-c-functions' -e '-conditions' -e '-smt' -e '-z3' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
 
     # Each program of the repository has tokens and a tree
     find example frameworks selfhost/*.dorothy -type f -name '*.dorothy' >"$tmp/files"
@@ -636,16 +642,17 @@ END
     fi
 
     # The Dorothy version of the prover
-    case $(uname) in MINGW* | MSYS* | CYGWIN*) math= ;; *) math=-lm ;; esac
-    if "$dorothy" --no-verify --emit-llvm selfhost/prover_main.dorothy >"$tmp/prover.ll" 2>"$tmp/log" &&
+    case $(uname) in MINGW* | MSYS* | CYGWIN*) main=prover_main_windows math= ;; *) main=prover_main math=-lm ;; esac
+    if "$dorothy" --no-verify --emit-llvm selfhost/$main.dorothy >"$tmp/prover.ll" 2>"$tmp/log" &&
         clang -O2 -Wno-override-module -o "$tmp/prover.exe" "$tmp/prover.ll" $math 2>"$tmp/log"; then
-        compares 0 --stage proofs "$dorothy" "$tmp/prover.exe" frameworks/glinda example/spec_demo selfhost/string_map.dorothy "$tmp/conditions.txt"
+        # tests/z3_process_test.sh compares the answers of Z3.
+        compares 0 --stage proofs --stage smt "$dorothy" "$tmp/prover.exe" frameworks/glinda example/spec_demo selfhost/string_map.dorothy "$tmp/conditions.txt"
         "$tmp/prover.exe" --prove-conditions "$tmp/wrong.txt" >"$tmp/log" 2>&1
         tr -d '\r' <"$tmp/log" >"$tmp/out"
         mv "$tmp/out" "$tmp/log"
         shows 'error: not a line of a condition: le 1,0'
     else
-        fail 'building selfhost/prover_main.dorothy' "$tmp/log"
+        fail "building selfhost/$main.dorothy" "$tmp/log"
     fi
 fi
 

@@ -536,7 +536,8 @@ int main(int argc, char **argv) {
     void (*emit_syntax)(const string &, std::ostream &) = nullptr;
     bool emit_c_functions = false; // the input is a C header, such as stdio.h
     bool emit_conditions = false;  // what the verifier asks the prover
-    bool prove = false;            // the input is what `--emit-conditions` prints
+    enum { NOTHING, PROVE, WRITE_SMT, ASK_Z3 } conditions = NOTHING; // the input is what `--emit-conditions` prints
+    double z3_seconds = 60;        // `--z3-seconds` is for the tests of ASK_Z3
     bool require_spec = true;      // `--no-spec` is for the short programs of tests/language
     Target target = Target::NONE;
     const char *input_file = nullptr;
@@ -576,7 +577,13 @@ int main(int argc, char **argv) {
         } else if (arg == "--emit-conditions") {
             emit_conditions = true;
         } else if (arg == "--prove-conditions") {
-            prove = true;
+            conditions = PROVE;
+        } else if (arg == "--emit-smt") {
+            conditions = WRITE_SMT;
+        } else if (arg == "--ask-z3") {
+            conditions = ASK_Z3;
+        } else if (arg == "--z3-seconds" && i + 1 < argc) {
+            z3_seconds = atof(argv[++i]);
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) return usage_error("--target requires an argument (win|linux|macos)");
             target = parse_target(argv[++i]);
@@ -617,11 +624,13 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    if (prove) {
-        ifstream conditions(input_file);
-        if (!conditions) return compile_error(std::runtime_error("file not found: " + string(input_file)));
+    if (conditions) {
+        ifstream file(input_file);
+        if (!file) return compile_error(std::runtime_error("file not found: " + string(input_file)));
         try {
-            proof::prove_conditions(conditions, cout);
+            if (conditions == PROVE) proof::prove_conditions(file, cout);
+            else if (conditions == WRITE_SMT) proof::write_smt(file, cout);
+            else proof::ask_z3(file, cout, z3_seconds);
         } catch (const std::exception &e) {
             return compile_error(e);
         }

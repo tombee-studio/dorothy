@@ -206,8 +206,9 @@ Verdict Z3Prover::prove(const Condition &c) const {
                 for (size_t i = 0; i < ids.size() && !real; ++i) names.push_back("a" + std::to_string(i));
                 bool products = false;
                 for (int id : ids) products = products || !c.atoms[id].factors.empty();
-                if (products) reply = z3::ask(_usage.z3(), to_smt(c, ids, false), {});
                 z3::Limits limits;
+                limits.seconds = _usage.seconds;
+                if (products) reply = z3::ask(_usage.z3(), to_smt(c, ids, false), {}, limits);
                 if (real) limits.work = kRealWork;
                 if (reply.answer != z3::UNSAT) reply = z3::ask(_usage.z3(), script, names, limits);
                 const bool example = reply.answer == z3::SAT, certain = !about_universals && !real;

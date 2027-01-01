@@ -1,0 +1,105 @@
+// The design of the calls of Z3. See #325.
+
+spec func satisfiable() -> int { uses only none; }
+spec func unsatisfiable() -> int { uses only none; }
+spec func unknownAnswer() -> int { uses only none; }
+spec func solverWork() -> int { uses only none; }
+spec class Reply {
+    var answer: int;
+    var values: Array<string>;
+    var reason: string;
+    var gaveUp: int;
+
+    func giveUp();
+    func add(value: string);
+}
+spec func ready() -> int { uses only none; }
+spec func turnedOff() -> int { uses only none; }
+spec func missing() -> int { uses only none; }
+spec func unusable() -> int { uses only none; }
+spec class Solver {
+    var state: int;
+    var path: string;
+    var version: string;
+    var problem: string;
+
+    func isReady() -> int { writes none; }
+    func setSeconds(seconds: double);
+    func text() -> string { writes none; }
+    func ask(script: string, names: Array<string>, work: int) -> Reply;
+    func fail(problem: string);
+    func findVersion();
+}
+spec func findSolver(processes: any Processes) -> Solver;
+spec func findInPath(processes: any Processes) -> string;
+spec func isKnownVersion(major: int, minor: int, patch: int) -> int;
+spec func isSimpleName(name: string) -> int;
+
+spec func endMark() -> string { uses only none; }
+spec class Expression {
+    var text: string;
+    var items: Array<Expression>;
+    var isList: int;
+
+    func setText(text: string);
+    func beList();
+    func add(item: Expression);
+    func isError() -> int { writes none; }
+}
+spec class ExpressionReader {
+    exposes only {
+        isAtEnd
+        skipSpace
+        read
+    }
+}
+spec func isSpace(byte: int) -> int { uses only none; }
+spec func isInWord(byte: int) -> int;
+spec func understand(run: Run, names: Array<string>) -> Reply;
+spec func notUnderstood() -> Reply;
+spec func answerIn(status: int, parts: Array<Expression>, names: Array<string>) -> Reply;
+spec func withoutEnds(text: string) -> string;
+spec func smtToLong(value: string) -> LongResult;
+
+// What Z3 may write, and how it ended.
+spec func replyTo(output: string, status: int, names: Array<string>) -> Reply;
+
+example "the answer and its values are read" {
+    let reply: Reply = replyTo("sat\r\n(:reason-unknown \"\")\n((a (- 4))\n (b\n  (/ 1   2)))\ndorothy-end\n", 0, ["a", "b"]);
+    expect reply.answer == satisfiable();
+    expect reply.values[0] == "(- 4)";
+    expect reply.values[1] == "(/ 1 2)";
+    expect replyTo("unsat\n(:reason-unknown \"\")\ndorothy-end\n", 0, []).answer == unsatisfiable();
+    expect replyTo("unsat\n(:reason-unknown \"\")\n(error \"no model\")\ndorothy-end\n", 1, ["a"]).answer == unsatisfiable();
+    let unknown: Reply = replyTo("unknown\n(:reason-unknown \"canceled\")\ndorothy-end\n", 0, []);
+    expect unknown.gaveUp && unknown.reason == "it gave up: canceled";
+}
+example "everything else is unknown" {
+    expect replyTo("", 0, []).answer == unknownAnswer();
+    expect replyTo("unsat\n(:reason-unknown \"\")\n", 0, []).answer == unknownAnswer();
+    expect replyTo("unsat\n(:reason-unknown \"\")\ndorothy-end\n", 1, []).answer == unknownAnswer();
+    expect replyTo("unsat\n(:reason-unknown \"\")\ndorothy-end\n)", 0, []).answer == unknownAnswer();
+    expect replyTo("sat\n(:reason-unknown \"\")\n((a 1))\ndorothy-end\n", 0, ["b"]).answer == unknownAnswer();
+    let wrong: Reply = replyTo("(error \"line 1\")\nunsat\n(:reason-unknown \"\")\ndorothy-end\n", 1, []);
+    expect wrong.gaveUp == 0 && wrong.reason == "it reported \"line 1\"";
+}
+example "integers are read" {
+    let positive: LongResult = smtToLong("5");
+    let lowest: LongResult = smtToLong("(- 9223372036854775808)");
+    let large: LongResult = smtToLong("9223372036854775808");
+    expect positive.value == 5;
+    expect lowest.error == 0 && lowest.value < -9223372036854775807;
+    expect large.error == outOfRange();
+    let others: Array<string> = ["", "-5", "(- x)", "(/ 1 2)", "(- 5", "(- -5)", "(- )", "1.0", "#x10"];
+    var i: int = 0;
+    while (i < others.length) {
+        let other: LongResult = smtToLong(others[i]);
+        expect other.error == notNumber();
+        i = i + 1;
+    }
+}
+example "only some versions are known" {
+    expect isKnownVersion(4, 8, 12) && isKnownVersion(4, 16, 0) && isKnownVersion(5, 5, 0);
+    expect isKnownVersion(4, 8, 11) == 0 && isKnownVersion(3, 9, 99) == 0 && isKnownVersion(6, 0, 0) == 0;
+    expect isSimpleName("a_1") && isSimpleName("1a") == 0 && isSimpleName("a b") == 0 && isSimpleName("") == 0;
+}

@@ -23,4 +23,9 @@ void write_rows(std::ostream &, const vector<Lin> &rows, const vector<Lin> &diff
 // Throws CompileError if the text is wrong.
 void prove_conditions(std::istream &, std::ostream &);
 
+// Like prove_conditions(), for what is asked about them: writes them in SMT-LIB, or
+// also asks Z3 what LinearProver leaves open. Z3 has so many seconds for each.
+void write_smt(std::istream &, std::ostream &);
+void ask_z3(std::istream &, std::ostream &, double seconds);
+
 } // namespace proof

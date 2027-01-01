@@ -72,6 +72,7 @@ test: | obj dist
 		sh tests/language_test.sh dist/dorothy
 		sh tests/compare_test.sh dist/dorothy
 		sh tests/selfhost_test.sh dist/dorothy
+		sh tests/z3_process_test.sh dist/dorothy
 
 # Only the part that runs Z3. Unlike the other tests, these also run on Windows.
 test-z3: | dist

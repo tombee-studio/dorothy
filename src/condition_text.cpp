@@ -12,6 +12,7 @@
 #include "../include/ast.hpp"
 #include "../include/linear_prover.hpp"
 #include "../include/syntax_dump.hpp"
+#include "../include/z3_prover.hpp"
 
 namespace proof {
 
@@ -327,8 +328,12 @@ struct Question {
         for (auto &entry : example) out << " " << entry.first << ":" << entry.second;
         out << "\n";
     }
+    void finish() { // after the last line
+        if (!elements.empty()) known.elements = std::make_shared<Accesses>(elements);
+        if (!replaced.empty()) c.replaced = &replaced;
+    }
     // `number` is the place of the question in the file, from 1.
-    void answer(ostream &out, int number) {
+    void answer(ostream &out, int number, const Prover &prover) {
         const size_t before = linear::numbers_used();
         if (only_rows) {
             static const char *const answers[] = {"impossible", "possible", "unsure"};
@@ -340,10 +345,9 @@ struct Question {
             return;
         }
         static const char *const kinds[] = {"proved", "violated", "unproved"};
-        if (!elements.empty()) known.elements = std::make_shared<Accesses>(elements);
-        if (!replaced.empty()) c.replaced = &replaced;
-        const Verdict v = LinearProver().prove(c), final = conclude(c, v);
+        const Verdict v = prover.prove(c), final = conclude(c, v);
         out << number << " " << kinds[v.kind] << " " << linear::numbers_used() - before << "\n";
+        if (v.second) out << "  by Z3\n";
         write(out, v.example);
         if (!v.involved.empty()) {
             out << "  involved";
@@ -353,19 +357,35 @@ struct Question {
         if (!v.reason.empty()) out << "  reason " << quoted(v.reason) << "\n";
         if (final.kind != v.kind || final.reason != v.reason) out << "  concluded " << kinds[final.kind] << " " << quoted(final.reason) << "\n";
     }
+    void write_smt(ostream &out, int number) const {
+        if (only_rows) return;
+        std::set<int> ids;
+        const string script = to_smt(c, ids);
+        bool products = false;
+        out << number << " atoms";
+        for (int id : ids) {
+            out << " " << id;
+            products = products || !c.atoms[id].factors.empty();
+        }
+        out << "\n" << script;
+        if (products) out << "without limits\n" << to_smt(c, ids, false);
+    }
 };
-} // namespace
 
-void prove_conditions(istream &in, ostream &out) {
+void read_questions(istream &in, const std::function<void(Question &, int)> &use) {
     std::unique_ptr<Question> question;
     int count = 0;
+    auto done = [&](Question &question) {
+        question.finish();
+        use(question, ++count);
+    };
     string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty()) continue;
         const bool only_rows = line == "rows";
         if (only_rows || line == "condition" || line.compare(0, 10, "condition ") == 0) {
-            if (question) question->answer(out, ++count);
+            if (question) done(*question);
             question = std::make_unique<Question>(only_rows);
         } else if (question) {
             question->add(line);
@@ -373,7 +393,27 @@ void prove_conditions(istream &in, ostream &out) {
             wrong(line);
         }
     }
-    if (question) question->answer(out, ++count);
+    if (question) done(*question);
+}
+} // namespace
+
+void prove_conditions(istream &in, ostream &out) {
+    const LinearProver prover;
+    read_questions(in, [&](Question &question, int number) { question.answer(out, number, prover); });
+}
+
+void write_smt(istream &in, ostream &out) {
+    read_questions(in, [&](Question &question, int number) { question.write_smt(out, number); });
+}
+
+void ask_z3(istream &in, ostream &out, double seconds) {
+    Z3Usage usage;
+    usage.seconds = seconds;
+    const LinearProver linear;
+    const Z3Prover z3(usage);
+    const ProverPair prover(linear, z3);
+    read_questions(in, [&](Question &question, int number) { question.answer(out, number, prover); });
+    out << usage.text() << "\n" << usage.json() << "\n";
 }
 
 } // namespace proof

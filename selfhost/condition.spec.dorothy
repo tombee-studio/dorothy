@@ -151,9 +151,11 @@ spec class Verdict {
     var example: IdMap;
     var reason: string;
     var involved: IdSet;
+    var isSecond: int;
 
     func involve(ids: IdSet);
     func setExample(example: IdMap);
+    func setSecond();
 }
 spec func conclude(question: Condition, answer: Verdict) -> Verdict;
 spec func firstTag(question: Condition, among: IdSet) -> string;

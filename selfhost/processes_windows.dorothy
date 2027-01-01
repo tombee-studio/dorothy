@@ -1,0 +1,259 @@
+// Other programs on Windows. See processes.dorothy.
+//
+// The C++ version uses pipes and two threads. Dorothy has no threads, so here the input and the
+// output are temporary files. Windows removes them when the last program that has them open ends,
+// even if that is a crash.
+//
+// The functions of Windows are imported by name, because windows.h is large. Handles are numbers,
+// and C structures are written as the 8-byte numbers that they consist of.
+import "stdlib.h";
+import "string.h";
+import "ctype.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "paths_windows.dorothy";
+import "processes.dorothy";
+import "processes_windows.spec.dorothy";
+import AssignProcessToJobObject;
+import CloseHandle;
+import CreateFileW;
+import CreateJobObjectW;
+import CreateProcessW;
+import GetCurrentProcessId;
+import GetEnvironmentVariableW;
+import GetExitCodeProcess;
+import GetFileAttributesW;
+import GetFileSizeEx;
+import GetFullPathNameW;
+import GetTempPathW;
+import GetTickCount64;
+import ReadFile;
+import ResumeThread;
+import SetErrorMode;
+import SetFilePointerEx;
+import SetInformationJobObject;
+import TerminateJobObject;
+import TerminateProcess;
+import WaitForSingleObject;
+import WriteFile;
+
+class WindowsProcesses {}
+
+impl Processes for WindowsProcesses {
+    func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run {
+        let result: Run = Run();
+        let child: Child = Child(result);
+        // None of the arguments needs quotes, and a path cannot contain any.
+        var command: string = "\"" + program + "\"";
+        var i: int = 0;
+        while (i < arguments.length) { command = command + " " + arguments[i]; i = i + 1; }
+        result.fail(notStarted());
+        if (child.openFiles(input) && child.start(program, command)) {
+            result.fail("");
+            child.wait(seconds);
+            child.readOutput();
+        }
+        child.close();
+        return result;
+    }
+    func variable(name: string) -> string {
+        let wide: pointer = toWide(name, 65001);
+        let size: int = GetEnvironmentVariableW(wide, null, 0);
+        let value: pointer = calloc(size + 1, 2);
+        if (value == null) { outOfMemory(); return ""; }
+        if (size > 0) { GetEnvironmentVariableW(wide, value, size); }
+        let text: string = fromWide(value);
+        free(value);
+        free(wide);
+        return text;
+    }
+    // Windows runs .bat and .cmd files with a shell.
+    func isProgram(path: string) -> int {
+        let end: long = strlen(path) - 4;
+        if (end < 0) { return 0; }
+        if (path[end] != '.' || tolower(path[end + 1]) != 'e' || tolower(path[end + 2]) != 'x' || tolower(path[end + 3]) != 'e') { return 0; }
+        let wide: pointer = toWide(path, 65001);
+        let attributes: int = GetFileAttributesW(wide);
+        free(wide);
+        // -1 if there is nothing. 16 is FILE_ATTRIBUTE_DIRECTORY.
+        return attributes != -1 && (attributes / 16) % 2 == 0;
+    }
+    // "C:\z3.exe" or "\\server\folder\z3.exe".
+    func isAbsolute(path: string) -> int {
+        if (path[0] == 0) { return 0; }
+        if (isSeparator(path[0])) { return isSeparator(path[1]); }
+        return path[1] == ':' && isSeparator(path[2]);
+    }
+    func absolute(path: string) -> string {
+        let wide: pointer = toWide(path, 65001);
+        let size: int = GetFullPathNameW(wide, 0, null, null);
+        let full: pointer = calloc(size + 1, 2);
+        if (full == null) { outOfMemory(); return ""; }
+        GetFullPathNameW(wide, size, full, null);
+        let text: string = fromWide(full);
+        free(full);
+        free(wide);
+        return text;
+    }
+    func pathIn(folder: string, name: string) -> string {
+        if (isSeparator(folder[strlen(folder) - 1])) { return folder + name; }
+        return folder + "\\" + name;
+    }
+    func separatorInPath() -> int { return ';'; }
+    func extension() -> string { return ".exe"; }
+}
+
+// A program that runs, and the handles that belong to it. They are 0 when there is none.
+class Child {
+    var result: Run;
+    var input: long;
+    var output: long;
+    var errors: long;
+    var job: long;
+    var process: long;
+
+    constructor(result: Run) {
+        this.result = result; this.input = 0; this.output = 0; this.errors = 0; this.job = 0; this.process = 0;
+    }
+}
+
+impl Child {
+    // 1 if everything is there.
+    func openFiles(input: Buffer) -> int {
+        let bytes: pointer<char> = input.bytes;
+        var count: int[1] = {0};
+        var written: long = 0;
+        var isDone: int = 0;
+        this.input = temporaryFile("in");
+        this.output = temporaryFile("out");
+        this.errors = openedFile("NUL", 1073741824, 3, 0);
+        if (this.input == 0 || this.output == 0 || bytes == null) { return 0; }
+        while (written < input.length) {
+            var size: long = input.length - written;
+            if (size > 1048576) { size = 1048576; }
+            isDone = WriteFile(this.input, bytes + written, size, count, null);
+            if (isDone == 0 || count[0] <= 0) { return 0; }
+            written = written + count[0];
+        }
+        // The program starts to read where the handle is.
+        isDone = SetFilePointerEx(this.input, 0, null, 0);
+        return isDone;
+    }
+    func start(program: string, command: string) -> int {
+        var limits: pointer<long> = calloc(18, 8);
+        var startup: pointer<long> = calloc(13, 8);
+        let started: pointer<long> = calloc(3, 8);
+        let path: pointer = toWide(program, 65001);
+        let line: pointer = toWide(command, 65001);
+        var isDone: int = 0;
+        if (limits == null || startup == null || started == null) { outOfMemory(); return 0; }
+        // Ends the program together with Dorothy, and with everything it started. In
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (9), this is JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+        this.job = CreateJobObjectW(null, null);
+        limits[2] = 8192;
+        SetInformationJobObject(this.job, 9, limits, 144);
+        // STARTUPINFOW: its size, STARTF_USESTDHANDLES in the upper half, and the handles.
+        startup[0] = 104;
+        startup[7] = 256 * 4294967296;
+        startup[10] = this.input; startup[11] = this.output; startup[12] = this.errors;
+        // The program inherits this, so that a crash does not open a window.
+        let mode: int = SetErrorMode(32771);
+        // CREATE_SUSPENDED and CREATE_NO_WINDOW.
+        isDone = CreateProcessW(path, line, null, null, 1, 134217732, null, null, startup, started);
+        SetErrorMode(mode);
+        if (isDone) {
+            this.process = started[0];
+            isDone = AssignProcessToJobObject(this.job, this.process);
+            if (isDone) { ResumeThread(started[1]); } else { TerminateProcess(this.process, 1); }
+            CloseHandle(started[1]);
+        }
+        free(line); free(path); free(started); free(startup); free(limits);
+        return isDone;
+    }
+    func wait(seconds: double) {
+        let start: long = GetTickCount64();
+        let most: long = seconds * 1000.0;
+        var code: int[1] = {0};
+        var isRunning: int = 1;
+        while (isRunning && this.result.problem == "") {
+            let now: long = GetTickCount64();
+            var left: long = start + most - now;
+            if (left > 20) { left = 20; }
+            if (left <= 0) { this.result.fail(notInTime()); }
+            // 0 once it has ended.
+            else { isRunning = WaitForSingleObject(this.process, left); }
+            if (this.outputSize() > mostOutput()) { this.result.fail(outputTooLong()); }
+        }
+        // Also what it may have started. -1 is without a limit.
+        TerminateJobObject(this.job, 1);
+        WaitForSingleObject(this.process, -1);
+        GetExitCodeProcess(this.process, code);
+        this.result.end(code[0]);
+        // An exception. As a number without a sign, it is large.
+        if (this.result.problem == "" && (code[0] < 0 || code[0] > 255)) { this.result.fail(crashed()); }
+    }
+    func outputSize() -> long {
+        var size: long[1] = {0};
+        GetFileSizeEx(this.output, size);
+        return size[0];
+    }
+    func readOutput() {
+        let part: pointer<char> = malloc(65536);
+        var count: int[1] = {1};
+        if (part == null) { outOfMemory(); return 0; }
+        SetFilePointerEx(this.output, 0, null, 0);
+        while (count[0] > 0 && this.result.problem == "") {
+            count[0] = 0;
+            ReadFile(this.output, part, 65536, count, null);
+            this.result.output.addBytes(part, count[0]);
+        }
+        free(part);
+    }
+    // This also removes the files.
+    func close() {
+        closeHandle(this.process);
+        closeHandle(this.job);
+        closeHandle(this.input);
+        closeHandle(this.output);
+        closeHandle(this.errors);
+    }
+}
+
+func isSeparator(byte: int) -> int { return byte == '\' || byte == '/'; }
+func closeHandle(handle: long) { if (handle != 0) { CloseHandle(handle); } }
+
+// A new file in the temporary folder, for reading and writing, or 0. It is gone when nobody has it
+// open any more. The name has the number of the process and the time, because several compilers
+// can run at the same time.
+func temporaryFile(name: string) -> long {
+    let folder: pointer = calloc(32768, 2);
+    if (folder == null) { outOfMemory(); return 0; }
+    GetTempPathW(32767, folder);
+    let process: int = GetCurrentProcessId();
+    let time: long = GetTickCount64();
+    let start: string = fromWide(folder) + "dorothy_" + fromLong(process) + "_" + fromLong(time) + "_";
+    var i: int = 0;
+    free(folder);
+    while (i < 100) {
+        // GENERIC_READ and GENERIC_WRITE; CREATE_NEW, which refuses a file that is there already;
+        // FILE_FLAG_DELETE_ON_CLOSE and FILE_ATTRIBUTE_TEMPORARY.
+        let file: long = openedFile(start + fromLong(i) + "." + name, 3221225472, 1, 67109120);
+        if (file != 0) { return file; }
+        i = i + 1;
+    }
+    return 0;
+}
+// CreateFileW() with a handle that other programs get. 0 if it fails.
+func openedFile(path: string, access: long, how: int, flags: long) -> long {
+    var security: pointer<long> = calloc(3, 8);
+    let wide: pointer = toWide(path, 65001);
+    if (security == null) { outOfMemory(); return 0; }
+    // SECURITY_ATTRIBUTES: its size, and bInheritHandle. 3 is FILE_SHARE_READ and FILE_SHARE_WRITE.
+    security[0] = 24;
+    security[2] = 1;
+    let file: long = CreateFileW(wide, access, 3, security, how, flags, 0);
+    free(wide);
+    free(security);
+    if (file == -1) { return 0; }
+    return file;
+}

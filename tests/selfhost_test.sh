@@ -10,10 +10,10 @@ tmp=$(mktemp -d dist/selfhost.XXXXXX) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 failed=0
 
-# The files that only one system can use. See selfhost/paths.dorothy.
+# The files that only one system can use. See selfhost/paths.dorothy and processes.dorothy.
 case $(uname -s) in
-    MINGW* | MSYS* | CYGWIN*) entry=main_windows other_paths=paths_posix ;;
-    *) entry=main other_paths=paths_windows ;;
+    MINGW* | MSYS* | CYGWIN*) entry=main_windows others='[a-z]*_posix|prover_main' ;;
+    *) entry=main others='[a-z_]*_windows' ;;
 esac
 
 # The parts of this test that take long run at the same time, but never more than two of them.
@@ -24,7 +24,7 @@ esac
 # imports. The main files only join the modules, so they would only check everything again.
 checks() {
     result=0
-    modules=$(ls selfhost/*.dorothy | grep -v -e '/main[.]dorothy$' -e '/main_windows[.]dorothy$' -e "/$other_paths[.]")
+    modules=$(ls selfhost/*.dorothy | grep -v -E "/(main|main_windows|$others)[.](spec[.])?dorothy\$")
     for module in $modules; do
         case $module in *.spec.dorothy) continue ;; esac
         if grep -q "^import \"${module#selfhost/}\"" $modules; then continue; fi

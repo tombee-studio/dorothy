@@ -86,12 +86,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtest-dev z3
+          sudo apt-get install -y build-essential clang pkg-config libgtest-dev z3
 
       - name: Run the tests
         env:
           DOROTHY_TEST_Z3: ${{ matrix.oldest || env.Z3_VERSION }}
         run: make test-z3
+
+      # The same part of the compiler written in Dorothy, which starts processes in its own way.
+      - name: Test how the Dorothy version runs Z3
+        env:
+          DOROTHY_TEST_Z3: ${{ matrix.oldest || env.Z3_VERSION }}
+        run: |
+          mkdir -p dist
+          g++ -w -O1 --std=c++17 cli/main.cpp src/*.cpp -o dist/dorothy
+          sh tests/z3_process_test.sh dist/dorothy
 
       # Without a compiler: this takes seconds, and is the only run of the script on macOS.
       - name: Test the script that compares two compilers (macOS)
@@ -169,6 +178,11 @@ jobs:
 
       - name: Test the compiler written in Dorothy
         run: sh tests/selfhost_test.sh dist/dorothy.exe
+
+      - name: Test how the Dorothy version runs Z3
+        env:
+          DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
+        run: sh tests/z3_process_test.sh dist/dorothy.exe
 
       # The exit code is what main() returns: 0 when all checks of the sample pass.
       - name: Run a sample on the VM

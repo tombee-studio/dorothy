@@ -1,5 +1,5 @@
 // What the prover knows about floating-point numbers, for the compiler written in Dorothy. See
-// chapter 3.5 of docs/spec/verification-conditions.md. Writing them for Z3 is a part of #325.
+// chapter 3.5 of docs/spec/verification-conditions.md. smt.dorothy writes them for Z3.
 //
 //     let reals: Array<RealFact> = relevantFacts(work, question, ids, rows, different);
 //     areImpossible(atoms, reals, rows, different);  // 1 if they never hold together

@@ -1,0 +1,44 @@
+// The design of what starts other programs on Windows. See #325.
+
+spec class WindowsProcesses {}
+spec class Child {
+    exposes only {
+        openFiles
+        start
+        wait
+        readOutput
+        close
+    }
+}
+spec func isSeparator(byte: int) -> int { uses only none; }
+spec func closeHandle(handle: long);
+spec func temporaryFile(name: string) -> long;
+spec func openedFile(path: string, access: long, how: int, flags: long) -> long;
+
+example "a program gets the input and gives its output" {
+    let processes: WindowsProcesses = WindowsProcesses();
+    let input: Buffer = Buffer();
+    input.add("b\r\na\r\n");
+    let run: Run = processes.run(processes.variable("SystemRoot") + "\\System32\\sort.exe", [], input, 30.0);
+    expect run.problem == "";
+    expect run.status == 0;
+    expect run.output.text() == "a\r\nb\r\n";
+}
+example "every end that is not normal has a reason" {
+    let processes: WindowsProcesses = WindowsProcesses();
+    let shell: string = processes.variable("ComSpec");
+    let input: Buffer = Buffer();
+    expect processes.run(shell, ["/c", "exit", "3"], input, 30.0).status == 3;
+    expect processes.run(shell, ["/c", "exit", "-5"], input, 30.0).problem == crashed();
+    expect processes.run("C:\\no folder\\z3.exe", [], input, 30.0).problem == notStarted();
+    expect processes.run(shell, ["/c", "ping", "-n", "30", "127.0.0.1"], input, 0.2).problem == notInTime();
+}
+example "only a file that can be started is a program" {
+    let processes: WindowsProcesses = WindowsProcesses();
+    expect processes.isProgram(processes.variable("ComSpec"));
+    expect processes.isProgram("C:\\Windows") == 0;
+    expect processes.isProgram("C:\\no folder\\z3.exe") == 0;
+    expect processes.isAbsolute(processes.absolute("z3.exe"));
+    expect processes.isAbsolute("C:z3.exe") == 0;
+    expect processes.pathIn("C:\\z3", "z3.exe") == "C:\\z3\\z3.exe";
+}

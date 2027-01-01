@@ -715,3 +715,35 @@ func main() -> int {
   // The conditions are not all of the same kind.
   for (const char *answer : {"prov", "viol", "unpr", "impo", "poss"}) EXPECT_GT(answers[answer], 50) << answer;
 }
+
+// What Z3 is asked about them. Here Z3 does not run; tests/z3_process_test.sh compares its answers.
+TEST(SelfhostTest, SmtMatchesTheOneInCpp) {
+  RandomConditions random(322);
+  std::stringstream conditions;
+  for (int i = 0; i < 6000; ++i) random.write(conditions);
+  TemporaryFile file(conditions.str());
+  std::stringstream want;
+  proof::write_smt(conditions, want);
+  const std::string got = output_of(R"(
+import "stdio.h";
+import "selfhost/condition_text.dorothy";
+func main() -> int {
+    let file: pointer = fopen(")" + file.path() + R"(", "r");
+    if (file == null) { return 1; }
+    writeSmt(file);
+    return 0;
+}
+)");
+  std::istringstream got_lines(got);
+  std::string got_line, want_line, question;
+  while (std::getline(want, want_line)) {
+    if (want_line.find(" atoms") != std::string::npos) question = want_line;
+    ASSERT_TRUE(std::getline(got_lines, got_line));
+    ASSERT_EQ(got_line, want_line) << "question " << question;
+  }
+  EXPECT_FALSE(std::getline(got_lines, got_line)) << got_line;
+  // All kinds of atoms and facts were there.
+  for (const char *part : {"without limits", "forall", "fp.div", "to_fp", "(* a", "(not (= "}) {
+    EXPECT_NE(want.str().find(part), std::string::npos) << part;
+  }
+}

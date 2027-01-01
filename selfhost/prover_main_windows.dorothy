@@ -1,0 +1,5 @@
+// The program that answers verification conditions, for Windows. See prover.dorothy.
+import "processes_windows.dorothy";
+import "prover.dorothy";
+
+func main(argc: int, argv: pointer<string>) -> int { return runProver(argc, argv, WindowsProcesses()); }
