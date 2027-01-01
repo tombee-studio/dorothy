@@ -272,6 +272,9 @@ fields of a C struct. The memory of the VM has no bytes, so the VM reports arith
 `pointer` as a compile error rather than giving another result. Other arithmetic, such as
 `p * 2`, `p + 1.5` or the sum of two pointers, is a compile error (`pointer.arithmetic`).
 
+Pointers can be compared with each other, with `null` and with integers, but not with a real number
+(`operand.type`).
+
 The value of a dynamic array, a `string` or an object is not an address for the program:
 `*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
 an array or an object (`operand.type`) and storing an array in a number (`array.type`).
@@ -704,6 +707,11 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     The address of a field of an element (`&arr[index].x`) is allowed.
   - `arr.length` / `arr.size()`: Returns the current number of elements in the array (`long`).
   - Any other method, or a wrong number of arguments, is a compile error (`array.method`).
+- **Comparison**: `==` and `!=` tell whether both sides are the same array, not whether the elements are
+  equal. The same holds for instances of a class. Both can also be compared with `null`, a plain
+  `pointer` and an address that a C function returned, and an instance with a `long`, which can hold its
+  address. Any other comparison is a compile error (`operand.type`): `a < b`, `a == 1`, or two arrays or
+  classes of different types. Compare `a.length`, an element or a field instead.
   - **Structs**: an array stores its own copy of each struct. `var p: P = arr[i];`, `f(arr[i])`,
     `return arr[i];`, `arr[j] = arr[i]` and `arr.push(arr[i])` copy the element, so changing the copy
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
