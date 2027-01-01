@@ -1053,8 +1053,11 @@ func main() -> int {
 
 Primitive struct methods work in both the VM and LLVM targets; managed class,
 string, and array features retain their existing target limitations. Struct
-method parameters can be primitive or reference types; struct values as method
-parameters or return values are currently rejected explicitly. Floating results
+method parameters can be primitive or reference types; struct values as parameters
+or return values of struct methods are currently rejected explicitly. Methods and
+constructors of a class take struct values, and its methods return them, as
+functions do: `let q: P = k.move(p);` passes and returns a copy. To use the fields
+or methods of a returned struct, store it in a variable first. Floating results
 use the VM's existing single-precision representation and a canonical `double`
 ABI in LLVM. The VM rejects implicit integer/floating representation changes at
 struct method argument and return boundaries; use floating expressions for a

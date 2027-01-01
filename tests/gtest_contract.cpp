@@ -570,3 +570,15 @@ TEST(StructValueTest, FieldArgumentsNeedAConstructorForAnInvariant) {
     proved(spec, type + "func main() -> int { let p = P(); return p.x; }");
     found(spec, type + "func main() -> int { let p = P(x=0-1); return p.x; }", "main.dorothy:3:22: error[struct.field]");
 }
+
+TEST(StructValueTest, MethodsOfClasses) {
+    const string spec = "spec struct P { var x: int; constructor(x: int) { ensures this.x == x; } }\n"
+                        "spec class K { constructor() { } func up(p: P, n: int) -> P { requires n > 0; ensures result.x == p.x + n; } }\n";
+    const string code = "struct P { var x: int; constructor(x: int) { this.x = x; } } class K { constructor() {} }\n";
+    const string good = "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n); return q; } }\n";
+    left_to_run_time(spec, code + "impl K { func up(p: P, n: int) -> P { let q = P(p.x + n * n); return q; } }", "result.x == p.x + n");
+    proved(spec, code + good + "func main() -> int { let k = K(); let q = k.up(P(4), 1); return q.x; }");
+    const string use = "import \"stdlib.h\"; func main() -> int { let k = K(); let p = P(4); let q = k.up(p, atoi(\"";
+    EXPECT_EQ(run(spec, code + good + use + "3\")); return q.x * 10 + p.x; }"), 74);
+    EXPECT_NE(run(spec, code + good + use + "0\")); return 0; }"), 0);
+}

@@ -49,6 +49,7 @@ struct LLVMGenCtx {
     std::set<std::string> func_return_class;               // func -> returns class
     std::vector<std::string> sret_field_ptrs;  // ptr regs for sret params
     std::string current_ret_struct;            // struct name if current func returns struct
+    std::vector<std::string> struct_result;    // where the next method call writes the struct it returns
     VarType current_method_ret_type = VarType::LONG; // canonical class method return ABI
     std::set<std::string> func_return_pointer;
     std::set<std::string> func_return_float;   // free functions returning float/double

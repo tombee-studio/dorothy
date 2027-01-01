@@ -130,6 +130,7 @@ CastExpr     = PostfixExpr [ "as" ID ] ;
 - ARC と `weak` の規則。`weak` フィールドの型は、null を許す `class` 型に限る。
 - null 安全性の規則。
 - `struct` のコンストラクタとメソッドは、`struct` を引数に取れない。`struct` のメソッドは、`struct` を返せない。
+- `class` のコンストラクタとメソッドは、関数と同じように `struct` を引数に取れる。`class` のメソッドは `struct` を返せる。どちらも値をコピーする。返した値のフィールドやメソッドを使うには、先に変数へ入れる。変数へ入れずに `k.g().x` のように書くと、エラーになる（`struct.type`）。
 
 ## 5. impl
 
@@ -252,6 +253,7 @@ if (square != null) {
 | `any.struct` | `struct` を `any` に変換した |
 | `any.weak` | `weak var` の型に `any` を使った |
 | `any.c_argument` | `any` の値を C 関数に渡した |
+| `struct.type` | `struct` の値を、別の型の値や演算の対象として使った |
 | `struct.field` | コンストラクタのない `struct` の初期化で、名前のない値、存在しないフィールド、重複したフィールド、`invariant` のある型への値を書いた |
 | `as.source` | `as` の左辺が `any` ではない |
 | `as.target` | `as` の右辺が、その trait を実装した `class` ではない |
