@@ -25,7 +25,7 @@ func makeBall(model: GlindaModel, rings: int) {
                 model.faces.push(math.cos(up));
                 model.faces.push((math.sin(up) * math.sin(around)) + 3.0);
                 if ((k % 3) == 2) {
-                    model.faces.push((i * 200) / rings); model.faces.push((j * 100) / rings); model.faces.push(120.0);
+                    model.faces.push(math.floor((i * 200.0) / rings)); model.faces.push(math.floor((j * 100.0) / rings)); model.faces.push(120.0);
                     model.faces.push(0.0);
                 }
                 k = k + 1;

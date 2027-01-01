@@ -120,7 +120,7 @@ static string token_text(const Token &t) {
 }
 
 // The source text of the tokens, with any white space as one space.
-static string tokens_text(const vector<Token> &tokens, int from, int to) {
+string tokens_text(const vector<Token> &tokens, int from, int to) {
     string text;
     int end = 0;
     for (int i = from; i < to; ++i) {

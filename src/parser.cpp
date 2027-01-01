@@ -239,7 +239,7 @@ void Parser::resolve_specs() {
 void Parser::check_program() {
     // Report a mistake in the settings even when no type depends on them.
     for (auto &file : _loaded_files)
-        if (auto settings = _settings.find(file)) stereotype_rule(*settings);
+        if (auto settings = _settings.find(file)) { stereotype_rule(*settings); verify_rules(*settings); }
     resolve_specs();
     std::set<string> names;
     for (auto &tokens : _example_tokens) {
@@ -266,10 +266,11 @@ void Parser::check_program() {
     checked = _functions;
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     CodeRecord record;
-    check_null_safety(checked, _specs.empty() ? nullptr : &record);
+    check_null_safety(checked, &record);
     checker.check_code(record, _invariant_fields);
     verify_contracts({checked, _contracts, record,
-                      [&](const string &type, const string &name) { return checker.effects_of(type, name); }, _warnings});
+                      [&](const string &type, const string &name) { return checker.effects_of(type, name); },
+                      _settings, _warnings});
     bool needed = false;
     for (auto &contract : _contracts)
         for (auto clauses : {&contract.second.requires_, &contract.second.ensures, &contract.second.entry, &contract.second.exit})
@@ -1558,15 +1559,23 @@ Expression *Parser::parse_add(vector<Token> &tokens) {
 }
 
 Expression *Parser::parse_mul(vector<Token> &tokens) {
+    const int start = _pos;
     Expression *exp = parse_unary(tokens);
+    auto located = [&](auto division, const Token &op, int right) {
+        division->location = op.location();
+        division->text = tokens_text(tokens, start, _pos);
+        division->right_text = tokens_text(tokens, right, _pos);
+        return division;
+    };
     while (tokens[_pos].type == (Token::Type)'*' || tokens[_pos].type == (Token::Type)'/' ||
            tokens[_pos].type == (Token::Type)'%') {
         const Token op = tokens[_pos++];
+        const int right_start = _pos;
         Expression *right = parse_unary(tokens);
         require_operands(exp, right, string(1, (char)op.type), op);
         if (op.type == (Token::Type)'*') exp = new MulExp(exp, right);
-        else if (op.type == (Token::Type)'/') exp = new DivExp(exp, right);
-        else exp = new ModExp(exp, right);
+        else if (op.type == (Token::Type)'/') exp = located(new DivExp(exp, right), op, right_start);
+        else exp = located(new ModExp(exp, right), op, right_start);
     }
     return exp;
 }
@@ -1589,14 +1598,21 @@ Expression *Parser::parse_unary(vector<Token> &tokens) {
 }
 
 Expression *Parser::parse_array_index(vector<Token> &tokens) {
+    const int start = _pos;
     Expression *base = parse_term(tokens);
     while (true) {
         const Token op = tokens[_pos];
         if (consume(tokens, (Token::Type)'[').type != Token::NONE) {
+            const int bracket = _pos - 1;
             Expression *index = parse_expression(tokens);
             if (!index) throw ParseError("expected an index in '[ ]'", op);
             if (consume(tokens, (Token::Type)']').type != Token::NONE) {
-                base = new ArrayIndex(base, index);
+                auto element = new ArrayIndex(base, index);
+                element->location = op.location();
+                element->text = tokens_text(tokens, start, _pos);
+                element->pointer_text = tokens_text(tokens, start, bracket);
+                element->index_text = tokens_text(tokens, bracket + 1, _pos - 1);
+                base = element;
             } else {
                 throw ParseError(format("expected ']'"), tokens[_pos]);
             }

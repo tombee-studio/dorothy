@@ -1,0 +1,8 @@
+{
+  "verify": {
+    "rules": {
+      "array.unproved": "off",
+      "division.unproved": "off"
+    }
+  }
+}

@@ -164,6 +164,7 @@ impl MunchkinScreen {
         this.styles.push(style);
     }
     func readProperty(node: MunchkinUINodeDef, target: MunchkinStyle, at: int) {
+        if (at < 0 || at >= node.propNames.length) { return 0; }
         var style: MunchkinStyle = target;
         let key: string = node.propNames[at];
         let value: MunchkinValue = this.runtime.evalExpr(this.runtime.findInstance(this.name), node.propExprStarts[at]);
@@ -271,6 +272,7 @@ impl MunchkinScreen {
         }
     }
     func evaluate(node: MunchkinUINodeDef, prop: int) {
+        if (prop < 0 || prop >= node.propNames.length) { return 0; }
         this.runtime.setUINodeProp(node, node.propNames[prop],
             this.runtime.evalExpr(this.runtime.findInstance(this.name), node.propExprStarts[prop]));
     }

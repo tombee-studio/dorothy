@@ -152,7 +152,7 @@ TEST(ContractTest, StructsInArrays) {
     left_to_run_time(spec, code, "the elements of arrays are not followed");
     EXPECT_EQ(run(spec, code), 2);
     // A copy is followed like any other variable.
-    proved("spec func f(a: P[]) -> int { ensures result >= 0; }", type +
+    proved("spec func f(a: P[]) -> int { requires a.length > 0; ensures result >= 0; }", type +
            "func f(a: P[]) -> int { let p: P = a[0]; if (p.x < 0) { return 0; } return p.x; }" + main);
 }
 
@@ -596,4 +596,140 @@ TEST(StructValueTest, AssignmentCopiesTheFields) {
     // Only the type itself may replace a struct that its invariant uses.
     found("spec struct P { var x: int; } spec class K { var p: P; invariant this.p.x >= 0; }",
           types + "func main() -> int { var k = K(); k.p = P(x=0-1); return 0; }", "error[invariant.write]");
+}
+
+// ===== Array indices and divisors =====
+
+// What is reported about code in a function without a contract. The folder of
+// the files is left out.
+string risks(const string &body, const string &requires_ = "") {
+    string text = verify("spec func f(a: int[], b: int[], i: int, n: int) -> int { " + requires_ + " } spec func other(a: int[], i: int) -> int { }",
+                  "func other(a: int[], i: int) -> int { a.push(i); return i; }\n"
+                  "func f(a: int[], b: int[], i: int, n: int) -> int {\n" + body + "\nreturn 0; }");
+    string folder = (std::filesystem::temp_directory_path() / "dorothy_contract_").string() +
+                    ::testing::UnitTest::GetInstance()->current_test_info()->name() + "/";
+    for (size_t at; (at = text.find(folder)) != string::npos;) text.erase(at, folder.size());
+    return text;
+}
+void safe(const string &body, const string &requires_ = "") { EXPECT_EQ(risks(body, requires_), "") << body; }
+// Exactly one line, which ends with `text`.
+void risky(const string &body, const string &text, const string &requires_ = "") {
+    string result = risks(body, requires_);
+    EXPECT_EQ(std::count(result.begin(), result.end(), '\n'), 1) << body << "\n  got: " << result;
+    EXPECT_NE(result.find(text + "\n"), string::npos) << text << "\n  got: " << result;
+}
+
+TEST(RiskTest, FindsIndicesAndDivisorsWithValues) {
+    risky("n = a[i];", "main.dorothy:4:6: warning[array.bounds]: 'a[i]' in f is out of bounds when i = -1, a.length = 0");
+    risky("a[i] = 1;", "main.dorothy:4:2: warning[array.bounds]: 'a[i]' in f is out of bounds when i = -1, a.length = 0");
+    risky("if (i > 2) n = a[i - 3];", "'a[i - 3]' in f is out of bounds when i - 3 = 0, a.length = 0, i = 3");
+    risky("let c: int[] = [1, 2]; n = c[1] + c[2];", "'c[2]' in f is out of bounds when c.length = 2");
+    risky("n = i / n;", "main.dorothy:4:7: warning[division.zero]: 'i / n' in f divides by zero when n = 0");
+    risky("n = i % (n - 2);", "warning[division.zero]: 'i % (n - 2)' in f divides by zero when (n - 2) = 0, n = 2");
+    risky("n = i / 0;", "warning[division.zero]: 'i / 0' in f divides by zero");
+}
+
+TEST(RiskTest, AcceptsWhatIsChecked) {
+    safe("if (i >= 0 && i < a.length) { a[i] = a[i] + 1; }");
+    safe("if (i < 0 || i >= a.length) return 0; n = a[i];");
+    safe("if (n != 0) { n = i / n + i % n; } n = i / 7 + i % -3;");
+    safe("n = a[i] / n;", "requires i >= 0; requires i < a.length; requires n > 0;");
+    safe("if (a.length > 0 && i >= 0) { n = a[i % a.length]; }");
+    // The program has ended if the first one is wrong.
+    risky("n = a[i]; n = a[i];", "main.dorothy:4:6: warning[array.bounds]: 'a[i]' in f is out of bounds when i = -1, a.length = 0");
+    risky("i = 5 / n; i = 6 / n;", "main.dorothy:4:7: warning[division.zero]: '5 / n' in f divides by zero when n = 0");
+    // A fraction does not stop the program.
+    safe("let d: double = 1.0; let e: double = d / n; let g: double = i / d;");
+}
+
+TEST(RiskTest, Loops) {
+    safe("for (i = 0; i < a.length; i = i + 1) { n = n + a[i]; }");
+    safe("for (i = 0; i < a.length; i = i + 1) { a[i] = 0; }");
+    safe("i = 0; while (i < a.length) { a[i] = i; i = i + 1; }");
+    safe("for (i = a.length - 1; i >= 0; i = i - 1) { a[i] = 0; }");
+    safe("var j: int = 0; for (i = 0; i < a.length; i = i + 1) { a[j] = i; j = j + 1; }");
+    safe("for (i = 0; i < a.length; i = i + 1) { b[i] = a[i]; }", "requires a.length == b.length;");
+    safe("while (a.length > 0) { a.remove(a[0]); }");
+    risky("for (i = 0; i <= a.length; i = i + 1) { a[i] = 0; }",
+          "warning[array.unproved]: 'a[i]' in f may be out of bounds, because the loop at main.dorothy:4:1 changes 'i'");
+    risky("for (i = 0; i < a.length; i = i + 1) { a[i] = b[i]; }", "'b[i]' in f may be out of bounds, because the loop at main.dorothy:4:1 changes 'i'");
+    // The value after the loop is known.
+    risky("for (i = 0; i < 5; i = i + 1) { } n = a[i];", "warning[array.bounds]: 'a[i]' in f is out of bounds when i = 5, a.length = 0");
+}
+
+TEST(RiskTest, TellsWhatIsNotKnown) {
+    risky("if (a.length > 0) { i = a[0]; n = a[i]; }", "warning[array.unproved]: 'a[i]' in f may be out of bounds, because the elements of arrays are not followed");
+    risky("if (a.length > 0) { n = 1 / a[0]; }", "warning[division.unproved]: '1 / a[0]' in f may divide by zero, because the elements of arrays are not followed");
+    // There is an example, but the code may never run.
+    risky("if (a.length > 0) { if (a[0] == 1) { n = 1 / n; } }",
+          "warning[division.unproved]: '1 / n' in f may divide by zero, because the elements of arrays are not followed");
+    // Another function may have changed the length, or not.
+    string changed = risks("if (i >= 0 && i < a.length) { other(a, i); n = a[i]; }");
+    EXPECT_NE(changed.find("warning[array.unproved]: 'a[i]' in f"), string::npos) << changed;
+    safe("if (i >= 0 && i < a.length) { a[i] = 3; n = a[i]; a.push(n); n = a[i]; }");
+    risky("if (i >= 0 && i < a.length) { a.remove(3); n = a[i]; }", "'a[i]' in f may be out of bounds, because the elements of arrays are not followed");
+}
+
+TEST(RiskTest, LocalArraysAndPointers) {
+    safe("var c: int[10]; for (i = 0; i < 10; i = i + 1) { c[i] = i; }");
+    risky("var c: int[10]; c[10] = 1;", "warning[array.bounds]: 'c[10]' in f is out of bounds when the size of c = 10");
+    risky("var c: int[2] = {1 / n, 2}; n = c[1];", "'1 / n' in f divides by zero when n = 0");
+    safe("var c: int[10]; let p: pointer = &c; c[9] = 1;");
+    string written = risks("let p: pointer = &i; i = 0; *p = 9; if (a.length > 0) { n = a[i]; }");
+    EXPECT_NE(written.find("warning[array.unproved]: 'a[i]' in f"), string::npos) << written;
+    // Their size is not known.
+    safe("let s: string = \"abc\"; n = s[i]; let p: pointer = &n; n = p[i];");
+}
+
+TEST(RiskTest, AllCodeIsChecked) {
+    const string spec = "class A { var n: int; constructor(n: int) { this.n = 1 / n; } } spec class A { func get(a: int[]) -> int { } }";
+    string result = verify(spec, "impl A { func get(a: int[]) -> int { return a[this.n]; } } func main() { return 1 / 0; }");
+    for (string text : {"'1 / n' in A.constructor divides by zero when n = 0", "'a[this.n]' in A.get is out of bounds when this.n = ", "'1 / 0' in main"})
+        EXPECT_NE(result.find(text), string::npos) << text << "\n  got: " << result;
+    // Without any spec.
+    found("", "func main() { let a: int[] = []; return a[0]; }", "warning[array.bounds]: 'a[0]' in main is out of bounds when a.length = 0");
+    found("", "func main() { return 0; } example \"x\" { let a: int[] = []; expect a[0] == 1; }", "'a[0]' in example \"x\"");
+}
+
+// A clause is checked where it is written, and proves nothing about its parts.
+TEST(RiskTest, Clauses) {
+    found("spec func g(a: int, b: int) -> int { ensures result == 0 || a / b == 1; }", "func g(a: int, b: int) -> int { return 1; }",
+          "s.spec.dorothy:1:63: warning[division.zero]: 'a / b' in g divides by zero when b = 0");
+    proved("spec func g(a: int, b: int) -> int { requires b > 0; ensures result < 1 || a / b == a / b + 0 * b; }",
+           "func g(a: int, b: int) -> int { return 0; } func main() { return g(1, 2); }");
+    string caller = verify("spec func g(a: int[]) -> int { requires a[0] > 0; } spec func h(a: int[]) -> int { }",
+                           "func g(a: int[]) -> int { return 1; } func h(a: int[]) -> int { g(a); return a[0]; }");
+    EXPECT_NE(caller.find("'a[0]' in g is out of bounds"), string::npos) << caller;
+    EXPECT_NE(caller.find("'a[0]' in h is out of bounds"), string::npos) << caller;
+}
+
+TEST(RiskTest, Severity) {
+    auto with = [](const string &settings) {
+        Project project("spec func f(a: int[], n: int) -> int { }", "func f(a: int[], n: int) -> int { return a[n] / n; }");
+        std::filesystem::create_directories(project.dir / ".dorothy");
+        std::ofstream(project.dir / ".dorothy" / "settings.json") << settings;
+        SnippetParser parser;
+        string text;
+        try { parser.parse_file(project.main()); } catch (const std::exception &e) { text = string("thrown ") + e.what() + "\n"; }
+        for (auto &warning : parser.getWarnings()) text += warning + "\n";
+        return text;
+    };
+    string normal = with("{}");
+    EXPECT_TRUE(contains(normal, "warning[array.bounds]") && contains(normal, "warning[division.zero]")) << normal;
+    string error = with(R"({"verify": {"rules": {"array.bounds": "error"}}})");
+    EXPECT_TRUE(contains(error, "thrown ") && contains(error, "error[array.bounds]") && contains(error, "warning[division.zero]")) << error;
+    EXPECT_EQ(with(R"({"verify": {"rules": {"array.bounds": "off", "division.zero": "off"}}})"), "");
+    EXPECT_TRUE(contains(with(R"({"verify": {"rules": {"array.bounds": "no"}}})"), "the severity of 'verify.rules.array.bounds' must be"));
+    EXPECT_TRUE(contains(with(R"({"verify": {"rules": {"bounds": "off"}}})"), "error[settings.value]: 'verify.rules' has no key 'bounds'"));
+}
+
+// Knowing that an index was in range does not remove a check that is needed.
+TEST(RiskTest, KeepsTheChecksOfTheProgram) {
+    const string spec = "spec func f(a: int[], i: int) -> int { ensures result >= 0; }";
+    const string code = "func f(a: int[], i: int) -> int { a[i] = 1; return i; } func main() { let a: int[] = [1]; f(a, 3); return 0; }";
+    Project project(spec, code);
+    SnippetParser parser;
+    parser.parse_file(project.main());
+    EXPECT_FALSE(g_contracts.active); // `a[i]` ends the program before `ensures` can fail
+    EXPECT_NE(run(spec, code), 0);
 }

@@ -216,12 +216,14 @@ impl GlindaModel {
         this.materials.push(material);
     }
     func setColor(r: double, g: double, b: double) {
+        if (this.materials.length == 0) { return 0; }
         var m: GlindaMaterial = this.materials[this.materials.length - 1];
         m.r = this.math.floor((r * 255.0) + 0.5);
         m.g = this.math.floor((g * 255.0) + 0.5);
         m.b = this.math.floor((b * 255.0) + 0.5);
     }
     func setGlow(r: double, g: double, b: double) {
+        if (this.materials.length == 0) { return 0; }
         var m: GlindaMaterial = this.materials[this.materials.length - 1];
         let base: double = this.math.max(m.r, this.math.max(m.g, m.b));
         m.emission = 0.0;
@@ -258,6 +260,7 @@ impl GlindaModel {
         return n >= 3;
     }
     func addFace(a: int, b: int, c: int) {
+        if (this.current < 0 || this.current >= this.materials.length) { return 0; }
         let m: GlindaMaterial = this.materials[this.current];
         var tone: double = 1.0;
         if (m.flat == 0) { tone = this.shade(a, b, c); }
