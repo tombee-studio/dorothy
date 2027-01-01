@@ -1228,12 +1228,10 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
     if (tokens[_pos].type == (Token::Type)'=') {
         _pos++;  // consume '='
 
-        // String literal → String type (VarType::STRING)
-        if (tokens[_pos].type == Token::TK_RAWSTRING) {
+        // Only a string literal → String type (VarType::STRING)
+        if (tokens[_pos].type == Token::TK_RAWSTRING && tokens[_pos + 1].type == (Token::Type)';') {
             string s = tokens[_pos].id;
-            _pos++;
-            if (consume(tokens, (Token::Type)';').type == Token::NONE)
-                throw ParseError("expected ';'", tokens[_pos]);
+            _pos += 2;
             return new DeclVarSt(
                 new InitializedDeclVar(id_token.id, VarType::STRING, is_const, new StringExp(s)));
         }
@@ -1293,7 +1291,7 @@ Statement *Parser::parse_declvarst(vector<Token> &tokens) {
             if (consume(tokens, (Token::Type)';').type == Token::NONE)
                 throw ParseError("expected ';'", tokens[_pos]);
             return new DeclVarSt(
-                new InitializedDeclArrayVar(id_token.id, num_token.int_val, vals, vtype));
+                new InitializedDeclArrayVar(id_token.id, num_token.int_val, vals, vtype, is_const));
         }
         if (is_const)
             throw ParseError("'let' array requires an initializer", tokens[_pos]);

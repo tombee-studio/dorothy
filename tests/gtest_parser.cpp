@@ -489,6 +489,15 @@ TEST(ParserTest, Implication) {
     EXPECT_EQ(statement_error("a = a == > b;"), "2:10: expected an expression on both sides of '>'");
 }
 
+// #338
+TEST(ParserTest, AnInferredValueCanStartWithAString) {
+    for (string value : {"\"a\"", "\"a\" + \"b\"", "\"a\" == \"b\"", "\"a\"[0]", "\"a\" != \"b\" && 1"})
+        for (string keyword : {"let", "var"}) EXPECT_EQ(statement_error(keyword + " t = " + value + ";"), "") << value;
+    EXPECT_EQ(statement_error("let t = \"a\" \"b\";"), "2:13: expected ';'");
+    EXPECT_EQ(statement_error("let t = \"a\""), "3:1: expected ';'");
+    EXPECT_EQ(statement_error("let t = \"a\" + ;"), "2:13: expected an expression on both sides of '+'");
+}
+
 // #343
 TEST(ParserTest, SymbolsNeedNoSpaces) {
     for (string op : {"==", "!=", "<=", ">=", "&&", "||"})
