@@ -7,5 +7,6 @@
 *.jpeg binary
 *.gif  binary
 *.ico  binary
+*.bmp  binary
 *.ttf  binary
 *.pdf  binary

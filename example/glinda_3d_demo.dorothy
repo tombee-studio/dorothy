@@ -1,6 +1,7 @@
 // Glinda Framework - 3D models on the GPU
 //
 // Run it in the top folder of the repository, where example/models/ is found.
+// The floor and the door show images, and the other faces plain colours.
 // Arrow keys: walk and turn, C: culling on and off, Esc: quit.
 import "stdio.h";
 import "SDL2/SDL.h";
@@ -35,7 +36,9 @@ impl RobotDemo {
         if (this.door.load("example/models/", "demo_door.obj") == 0) { return 0; }
         if (this.robot.load("example/models/", "demo_robot.obj") == 0) { return 0; }
         this.gpu.setBackground(-15196120);
-        return this.gpu.open("Glinda 3D: arrow keys to walk, C for culling");
+        if (this.gpu.open("Glinda 3D: arrow keys to walk, C for culling") == 0) { return 0; }
+        if (this.gpu.loadImages(this.room) == 0) { return 0; }
+        return this.gpu.loadImages(this.door);
     }
 
     func readEvents() {

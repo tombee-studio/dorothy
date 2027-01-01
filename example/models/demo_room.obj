@@ -7,7 +7,12 @@ v -6 0 2
 v 6 0 2
 v 6 0 -14
 v -6 0 -14
-f 1 2 3 4
+# One image covers 2 x 2.
+vt 0 0
+vt 6 0
+vt 6 8
+vt 0 8
+f 1/1 2/2 3/3 4/4
 o walls
 usemtl wall
 v -6 0 2

@@ -5,6 +5,8 @@ spec class GlindaGpuMesh {
     var version: int;
     var list: int;
     var front: int;
+    var textures: Array<int>;
+    var complete: int;
 
     uses only GlindaModel;
     exposes only none;
@@ -12,8 +14,8 @@ spec class GlindaGpuMesh {
     constructor(model: GlindaModel) { ensures this.list == 0; }
 }
 
-// The only part that talks to OpenGL. Draws models it is given; it never reads
-// files.
+// The only part that talks to OpenGL. Draws models it is given; the only files
+// it reads are their images.
 spec class GlindaGpu {
     var math: GlindaMath;
     var width: int;
@@ -31,29 +33,38 @@ spec class GlindaGpu {
         GlindaMath
         GlindaModel
         glBegin
+        glBindTexture
         glCallList
         glClear
         glClearColor
         glColor3d
         glDeleteLists
+        glDeleteTextures
         glDisable
         glEnable
         glEnd
         glEndList
         glFrontFace
         glGenLists
+        glGenTextures
+        glGetTexLevelParameteriv
         glLoadMatrixd
         glMatrixMode
         glMultMatrixd
         glNewList
+        glTexCoord2d
+        glTexImage2D
+        glTexParameteri
         glVertex3dv
         glViewport
         memcpy
         printf
+        SDL_ConvertSurfaceFormat
         SDL_CreateRenderer
         SDL_CreateWindow
         SDL_DestroyRenderer
         SDL_DestroyWindow
+        SDL_FreeSurface
         SDL_GetError
         SDL_GetNumRenderDrivers
         SDL_GetRenderDriverInfo
@@ -66,14 +77,18 @@ spec class GlindaGpu {
         SDL_GL_SetSwapInterval
         SDL_GL_SwapWindow
         SDL_InitSubSystem
+        SDL_LoadBMP_RW
         SDL_QuitSubSystem
         SDL_RenderFlush
         SDL_RenderPresent
+        SDL_RWFromFile
         strcmp
     }
     writes {
+        GlindaGpuMesh.complete
         GlindaGpuMesh.front
         GlindaGpuMesh.list
+        GlindaGpuMesh.textures
         GlindaGpuMesh.version
     }
     exposes only {
@@ -86,6 +101,7 @@ spec class GlindaGpu {
         close
         setCamera
         begin
+        loadImages
         drawMesh
         drawMeshAt
         present
@@ -118,6 +134,7 @@ spec class GlindaGpu {
     func close();
     func setCamera(x: double, y: double, z: double, yaw: double, pitch: double);
     func begin() { writes none; }
+    func loadImages(model: GlindaModel) -> int { ensures result == 0 || result == 1; }
     func drawMesh(model: GlindaModel);
     func drawMeshAt(model: GlindaModel, x: double, y: double, z: double, yaw: double, scale: double);
     func present() { writes none; }

@@ -10,8 +10,13 @@ v 0 0 -0.05
 v 2 0 -0.05
 v 2 2.2 -0.05
 v 0 2.2 -0.05
-f 1 2 3 4
-f 6 5 8 7
+# The image is on both sides. The edges show only the colour.
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+f 1/1 2/2 3/3 4/4
+f 6/1 5/2 8/3 7/4
 f 2 6 7 3
 f 5 1 4 8
 f 4 3 7 8
