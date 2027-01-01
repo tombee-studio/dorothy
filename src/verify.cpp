@@ -104,6 +104,7 @@ struct Value {
     string prefix;                 // STRUCT: the path inside object `e`, such as "pos."
     string holder;                 // STRUCT: the class of object `e`, or ""
     TypeInfo info;                 // ARRAY: the element type
+    bool shared = false;           // a variable that a pointer may refer to
 };
 
 struct Slot { // a field
@@ -199,6 +200,14 @@ class Verifier {
         return t;
     }
     static Value integer(const Lin &e) { Value v; v.e = e; return v; }
+    // What the variable `name` of the unit holds. Writes through pointers are
+    // not followed, so one whose address is taken anywhere in the unit has
+    // another unknown value each time it is read.
+    Value local(const string &name, Value v) {
+        auto &names = mentioned(unit);
+        v.shared = names.count("&" + name) || (v.base == VarType::STRUCT && names.count("&" + name + "."));
+        return v;
+    }
 
     // ----- Constraints -----
 
@@ -437,6 +446,15 @@ class Verifier {
     }
     void copy_fields(State &s, const Value &from, const Value &to) {
         for (auto &f : *fields_of(from.type)) write_field(s, to, f.name, read_field(s, from, f.name));
+    }
+    // Nothing is known about the fields of a struct value, for the reason in the tag.
+    void forget_fields(State &s, const Value &object, const string &tag) {
+        auto fields = fields_of(object.type);
+        if (!fields) throw TooComplex();
+        for (auto &f : *fields) {
+            if (f.type == VarType::STRUCT) forget_fields(s, read_field(s, object, f.name), tag);
+            else s.heap[slot_of(object, f.name)] = unknown(field_type(f), tag);
+        }
     }
     Value copied(State &s, const Value &v) {
         Value copy = v;
@@ -741,18 +759,22 @@ class Verifier {
         if (dynamic_cast<const ThisExpr *>(e)) return {{s, s.vars.at("this")}};
         if (auto x = dynamic_cast<const Variable *>(e)) {
             auto it = s.vars.find(x->getVarName());
-            if (it != s.vars.end()) return {{s, it->second}};
+            if (it != s.vars.end()) {
+                Value v = it->second;
+                if (v.shared) {
+                    string why = "'" + x->getVarName() + "' is changed through a pointer";
+                    blur(s, why);
+                    v = unknown(v.base, v.type, true, why, v.info);
+                }
+                return {{s, v}};
+            }
             keep_function(x->getVarName());
             return {{s, unknown(VarType::LONG, "", true, "'" + x->getVarName() + "' is not known")}};
         }
         if (auto x = dynamic_cast<const Address *>(e)) {
             auto target = x->children()[0];
             if (auto v = dynamic_cast<const Variable *>(target)) {
-                auto it = s.vars.find(v->getVarName());
-                if (it != s.vars.end())
-                    it->second = unknown(it->second.base, it->second.type, true, "'" + v->getVarName() + "' is changed through a pointer",
-                                         it->second.info);
-                else keep_function(v->getVarName());
+                if (!s.vars.count(v->getVarName())) keep_function(v->getVarName()); // see local() for variables
             } else blur(s, "it depends on a pointer");
             return {{s, unknown(VarType::POINTER, "", true, "it depends on a pointer")}};
         }
@@ -790,7 +812,9 @@ class Verifier {
                 TypeInfo t;
                 if (arrays[i].base == VarType::ARRAY) t = arrays[i].info.get_element_type();
                 else if (x->getPointee()) t = *x->getPointee();
-                out[i].second = unknown(t, "the elements of arrays are not followed");
+                const string tag = "the elements of arrays are not followed";
+                out[i].second = unknown(t, tag);
+                if (t.base_type == VarType::STRUCT) forget_fields(out[i].first, out[i].second, tag);
             }
             return out;
         }
@@ -894,7 +918,7 @@ class Verifier {
                     TypeInfo t = it->second.info;
                     t.base_type = it->second.base; t.type_name = it->second.type;
                     v = converted(r.first, v, t);
-                    r.first.vars[variable->getVarName()] = v;
+                    r.first.vars[variable->getVarName()] = local(variable->getVarName(), v);
                 }
                 out.push_back({r.first, v});
             }
@@ -949,6 +973,7 @@ class Verifier {
         enter(inner, scope);
         string saved_unit = unit, saved_type = unit_type, saved_location = location;
         unit = name; unit_type = name.find('.') == string::npos ? "" : name.substr(0, name.find('.'));
+        for (auto &v : scope) inner.vars[v.first] = local(v.first, v.second);
         quiet++; depth++;
         following.insert(name);
         Results out;
@@ -1297,7 +1322,7 @@ class Verifier {
                 if (dynamic_cast<const DeclArrayVar *>(d)) v = unknown(VarType::POINTER, "", false, "the elements of arrays are not followed");
                 else if (t.base_type == VarType::FLOAT || t.base_type == VarType::DOUBLE) v = unknown(t, "");
                 v.base = dynamic_cast<const DeclArrayVar *>(d) ? VarType::POINTER : t.base_type;
-                s.vars[d->getId()] = v;
+                s.vars[d->getId()] = local(d->getId(), v);
                 return {s};
             }
             States out;
@@ -1305,7 +1330,7 @@ class Verifier {
                 Value v = r.second;
                 if (t.base_type != VarType::INFERRED) v = converted(r.first, v, t);
                 else if (v.base == VarType::STRUCT) v = copied(r.first, v);
-                r.first.vars[d->getId()] = v;
+                r.first.vars[d->getId()] = local(d->getId(), v);
                 out.push_back(r.first);
             }
             return out;
@@ -1343,8 +1368,8 @@ class Verifier {
         throw TooComplex();
     }
     // Collects the assigned variables, and also ".field" for assigned fields,
-    // "()name" for calls, "[]" for what may change an array and "&name" for a
-    // variable that a pointer may refer to.
+    // "()name" for calls, "[]" for what may change an array, "&name" for a
+    // variable that a pointer may refer to and "&name." for one of its fields.
     static void changed_members(const Expression *e, std::set<string> &names) {
         for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
             names.insert("." + m->getMember());
@@ -1359,7 +1384,12 @@ class Verifier {
         }
         if (auto x = dynamic_cast<const Address *>(e))
             if (auto v = dynamic_cast<const Variable *>(x->children()[0])) { names.insert(v->getVarName()); names.insert("&" + v->getVarName()); }
-        if (auto x = dynamic_cast<const Address *>(e)) changed_members(x->children()[0], names);
+        if (auto x = dynamic_cast<const Address *>(e)) {
+            const Expression *root = x->children()[0];
+            changed_members(root, names);
+            while (auto m = dynamic_cast<const MemberAccess *>(root)) root = m->getObject();
+            if (auto v = dynamic_cast<const Variable *>(root)) names.insert("&" + v->getVarName() + ".");
+        }
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
             names.insert("()" + x->getMethodName()); names.insert("[]");
             changed_members(x->getObject(), names);
@@ -1481,6 +1511,7 @@ class Verifier {
             if (it == s.vars.end()) continue;
             auto &v = it->second;
             v = unknown(v.base, v.type, true, l.text() + " changes '" + name + "'", v.info);
+            v = local(name, v);
         }
         for (auto &name : l.numbers) atoms[s.vars.at(name).e.terms.begin()->first].loop = true;
         forget(s, written_in_loop(l.names), nullptr, l.text() + " may change a value", true);
@@ -1657,6 +1688,7 @@ class Verifier {
                 for (auto &before : exec_olds(info.olds, state)) {
                     State begin = before;
                     for (auto &v : before.vars) begin.entry[v.first] = v.second;
+                    for (auto p : body.second) begin.vars[p->getId()] = local(p->getId(), before.vars.at(p->getId()));
                     ready.push_back(begin);
                 }
             for (auto &end : exec(body.first, ready)) {

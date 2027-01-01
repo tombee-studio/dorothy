@@ -4,6 +4,7 @@
 // free. main() returns the value to check.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -477,4 +478,206 @@ TEST(InstanceOwnershipTest, LiteralArgumentsAreNotFreedWhenOptimized) {
         "func main() -> int { var r: Names = Names();\n" + calls + "return r.total; }\n", "-O2");
     EXPECT_EQ(result.value, 16) << result.log;
     EXPECT_EQ(result.live, 0) << result.log;
+}
+
+// ===== Structs in arrays (#216) =====
+
+namespace {
+
+const string kStructs = kItem +
+    "struct P { var x: int; var d: double; var c: char; constructor(x: int) { this.x = x; this.d = 0.5; this.c = 7; } }\n"
+    "impl P { func add(n: int) -> int { this.x = this.x + n; return this.x; } }\n"
+    "struct Ref { var name: string; var item: Item; var tags: Array<string>; var p: P;\n"
+    "  constructor(name: string, id: int) { this.name = name + \"!\"; this.item = Item(id); this.tags = [name + \"?\"]; this.p.x = id; } }\n"
+    "impl Ref { func rename(name: string) -> int { this.name = name + \".\"; return this.item.id; } }\n"
+    "func x_of(p: P) -> int { p.x = p.x + 1; return p.x; }\n"
+    "func id_of(r: Ref, n: int) -> int { r.name = \"\"; return r.item.id + n; }\n"
+    "func make(id: int) -> Ref { let r: Ref = Ref(\"made\", id); return r; }\n"
+    "func pick(list: Array<Ref>, i: int) -> Ref { return list[i]; }\n"
+    "func refs() -> Array<Ref> { return [Ref(\"a\", 1), Ref(\"b\", 2)]; }\n";
+
+// What the parser, which runs the checks, reports.
+string check_error(const string &source) {
+    try {
+        emit_ir(source);
+    } catch (const std::exception &e) {
+        return e.what();
+    }
+    return "";
+}
+
+void expect_rejected(const string &statement, const string &code) {
+    string message = check_error(kStructs + "func main() -> int { var ps: P[] = [P(1)]; var n: int = 0;\n" +
+                                 statement + "\nreturn n; }\n");
+    // The line of the statement, and the code of the error.
+    string line = std::to_string(std::count(kStructs.begin(), kStructs.end(), '\n') + 2) + ":";
+    EXPECT_EQ(message.compare(0, line.size(), line), 0) << statement << "\n" << message;
+    EXPECT_NE(message.find("error[" + code + "]"), string::npos) << statement << "\n" << message;
+}
+
+}  // namespace
+
+TEST(StructArrayTest, IssueReproduction) {
+    expect_clean(kStructs + R"(
+        func main() -> int { var arr: P[] = [P(7), P(9)]; let p: P = arr[1]; return p.x; }
+    )", 9);
+    expect_clean(kStructs + R"(
+        func main() -> int { var arr: P[] = [P(7)]; arr.push(P(9)); return arr[1].x * 10 + arr.length; }
+    )", 92);
+    expect_clean(kStructs + R"(
+        func main() -> int { var arr = [P(7)]; arr.push(P(9)); let p = arr[1]; return p.x + arr[0].x; }
+    )", 16);
+}
+
+TEST(StructArrayTest, EveryFieldTypeIsKept) {
+    expect_clean(kStructs + R"(
+        func main() -> int {
+            var arr: P[] = [P(-3), P(40)];
+            arr[1].d = 2.5;
+            let p = arr[1];
+            var total: double = p.d * 2.0 + arr[0].d * 2.0;
+            var n: int = total;
+            return n * 10 + p.c + arr[0].x;
+        }
+    )", 64);
+}
+
+TEST(StructArrayTest, ReadingCopiesTheElement) {
+    expect_clean(kStructs + R"(
+        func main() -> int {
+            var arr: P[] = [P(1), P(2)];
+            var p: P = arr[0]; p.x = 50; p.add(1);
+            var q: P = P(3); arr.push(q); q.x = 60;
+            arr[1] = arr[0]; arr[1].x = 4;
+            x_of(arr[0]);
+            return arr[0].x * 100 + arr[1].x * 10 + arr[2].x;
+        }
+    )", 143);
+}
+
+TEST(StructArrayTest, FieldsAndMethodsUseTheElementItself) {
+    expect_clean(kStructs + R"(
+        func main() -> int {
+            var arr: P[] = [P(1), P(2)];
+            arr[0].x = 5; arr[1].add(3); arr[1].add(arr[0].x);
+            var i: int = 0; var total: int = 0;
+            for (i = 0; i < arr.length; i = i + 1) { let p: P = arr[i]; total = total + p.x + arr[i].add(1); }
+            return total;
+        }
+    )", 32);
+}
+
+TEST(StructArrayTest, ArgumentsAndReturnValues) {
+    expect_clean(kStructs + R"(
+        func first(arr: P[]) -> P { return arr[0]; }
+        func main() -> int {
+            var arr: P[] = [P(4), P(6)];
+            let p: P = first(arr);
+            arr.push(first(arr));
+            return p.x * 10 + x_of(arr[1]) + arr[2].x;
+        }
+    )", 51);
+}
+
+TEST(StructArrayTest, ReferencesInElementsAreReleasedOnce) {
+    expect_clean(kStructs + R"(
+        func main() -> int {
+            var list: Array<Ref> = [Ref("a", 1), make(2)];
+            var i: int = 0;
+            while (i < 20) {
+                var r: Ref = list[i]; r.name = r.name + "x"; r.item = Item(i); r.tags.push("t");
+                list.push(r); list.push(list[0]); list[0] = Ref("z", i); list[1] = pick(list, 2);
+                list[0].name = list[1].name + "y"; list[0].item = Item(3); list[0].tags = ["u" + "v"];
+                list[1].rename("n" + "m"); list[2] = list[2];
+                i = i + 1;
+            }
+            return list.length + list[0].item.id + id_of(list[0], list[0].rename("q")) + list[0].p.x;
+        }
+    )", 70);
+}
+
+TEST(StructArrayTest, CopiesOutliveTheArray) {
+    expect_clean(kStructs + R"(
+        func last() -> Ref { var list: Array<Ref> = refs(); return list[1]; }
+        func main() -> int {
+            let a: Ref = last();
+            let b: Ref = refs()[0];
+            let c: P = refs()[1].p;
+            return a.item.id * 10 + b.item.id + refs()[1].item.id + refs()[0].rename("r") + c.x + a.tags.length;
+        }
+    )", 27);
+}
+
+// The element stays alive while an argument or a right side replaces it.
+TEST(StructArrayTest, ElementsSurviveTheirReplacement) {
+    expect_clean(kStructs + R"(
+        func drop(list: Array<Ref>) -> int { list[0] = Ref("new", 9); list.push(Ref("more", 8)); return 5; }
+        func drop_name(list: Array<Ref>) -> string { list[0] = Ref("new", 9); return "k" + "l"; }
+        func main() -> int {
+            var list: Array<Ref> = [Ref("old", 1), Ref("b", 2), Ref("c", 3), Ref("d", 4)];
+            var n: int = id_of(list[0], drop(list));
+            n = n * 10 + list[0].rename(drop_name(list));
+            list[0].name = drop_name(list);
+            return n + list[0].item.id;
+        }
+    )", 78);
+}
+
+TEST(StructArrayTest, NestedStructsArraysAndClassFields) {
+    expect_clean(kStructs + R"(
+        struct Group { var main: P; var all: P[]; constructor() { this.main.x = 3; this.all = [P(1), P(2)]; } }
+        class World { var groups: Group[]; var pos: P; constructor() { this.groups = [Group()]; this.pos.x = 8; } }
+        impl World { func total() -> int { let g: Group = this.groups[0]; return g.main.x + this.groups[0].all[1].x; } }
+        func main() -> int {
+            var w: World = World();
+            w.groups[0].main.x = 5; w.groups[0].main.add(1); w.groups[0].all[1].add(10);
+            w.groups.push(w.groups[0]); w.groups[1].main.x = 0;
+            var grid: P[][] = [[P(1)], [P(2), P(3)]];
+            grid[1].push(w.groups[0].main); grid[1].push(w.pos);
+            let p: P = grid[1][2];
+            return w.total() * 2 + p.x + grid[1][3].x + grid[1][1].x;
+        }
+    )", 53);
+}
+
+TEST(StructArrayTest, OutOfBoundsStopsTheProgram) {
+    auto result = run(kStructs + "func main() -> int { var arr: P[] = [P(1)]; return arr[1].x; }");
+    EXPECT_EQ(result.value, 1);
+    EXPECT_NE(result.log.find("IndexOutOfBoundsException: index 1"), string::npos) << result.log;
+}
+
+TEST(StructArrayTest, CheckAcceptsWhatCompiles) {
+    EXPECT_EQ(check_error(kStructs + R"(
+        func first(arr: P[]) -> P { return arr[0]; }
+        func main() -> int {
+            var arr: P[] = [P(1)]; var list: Array<Ref> = refs();
+            let a: P = arr[0]; let b = list[0].p; arr.push(a); arr.push(first(arr)); arr.push(list[1].p); arr[0] = b;
+            arr[0].x = 2; list[0].p.x = 3; list[0].rename("a");
+            return x_of(arr[0]) + x_of(list[0].p) + arr[0].x + b.x + arr[0].add(1);
+        }
+    )"), "");
+}
+
+TEST(StructArrayTest, CheckRejectsWhatDoesNotCompile) {
+    const string element = "struct.element", type = "struct.type";
+    for (const char *statement : {
+             "var p: P = P(2); p = ps[0];", "var rs: Ref[] = refs(); rs[0].p = ps[0];",
+             "var p: P = (ps[0] = P(2));", "n = x_of(ps[0] = P(2));", "ps.push(ps[0] = P(2));",
+             "ps.remove(P(1));", "ps.remove(ps[0]);", "ps[0];", "if (ps[0]) { n = 1; }", "while (ps[0]) { n = 1; }",
+             "n = ps[0] + 1;", "if (ps[0] == ps[0]) { n = 1; }", "n = [1, 2][ps[0]];", "let at = &ps[0];"})
+        expect_rejected(statement, element);
+    for (const char *statement : {
+             "n = ps[0];", "let r: Ref = ps[0];", "ps.push(Ref(\"a\", 1));", "ps[0] = Ref(\"a\", 1);", "ps[0] = 1;",
+             "ps.push(1);", "var ns: int[] = [1]; ns.push(ps[0]);", "var qs: P[] = [P(1), 2];",
+             "var qs: P[] = [Ref(\"a\", 1)];", "n = id_of(ps[0], 1);"})
+        expect_rejected(statement, type);
+}
+
+TEST(StructArrayTest, CheckRejectsElementsInClassMethods) {
+    const string types = kStructs + "class K { constructor() {} }\n";
+    const string end = "\nfunc main() -> int { var ps: P[] = [P(1)]; let k = K(); return k.f(ps[0]); }";
+    EXPECT_NE(check_error(types + "impl K { func f(p: P) -> int { return p.x; } }" + end).find("error[struct.element]"),
+              string::npos);
+    EXPECT_NE(check_error(types + "impl K { func f(ps: P[]) -> P { return ps[0]; } }" + end).find("error[struct.element]"),
+              string::npos);
 }

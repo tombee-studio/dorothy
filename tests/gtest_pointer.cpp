@@ -165,7 +165,7 @@ TEST(PointerTest, PointerDemoRunsOnTheVm) {
 
 // Runs `source` once for each primitive type, with @T replaced by the type and
 // @3, @5, ... by a literal of that type.
-static void pointer_each_type(const string &source) {
+static void pointer_each_type(const string &source, void (*run)(const string &, int) = pointer_both) {
     for (const string type : {"char", "int", "long", "float", "double"}) {
         SCOPED_TRACE(type);
         bool real = type == "float" || type == "double";
@@ -175,7 +175,7 @@ static void pointer_each_type(const string &source) {
             char c = source[++i];
             text += c == 'T' ? type : string(1, c) + (real ? ".0" : "");
         }
-        pointer_both(text, 42);
+        run(text, 42);
     }
 }
 
@@ -272,4 +272,43 @@ TEST(PointerDerefTest, StructsCannotBeDereferenced) {
 TEST(PointerDerefTest, ValuesAreCheckedAgainstThePointee) {
     EXPECT_THROW(pointer_parse("func main() -> int { var a: int; var p: pointer<int> = &a; *p = null; return 0; }"), CompileError);
     EXPECT_THROW(pointer_parse("func main() -> int { var s: string = \"a\"; var p: pointer<string> = &s; *p = 1; return 0; }"), CompileError);
+}
+
+// ===== #220: the elements of a fixed array have the width and the kind of its element type =====
+
+// For programs that use a real element in a way the VM does not support yet.
+static void native_only(const string &source, int expected) { EXPECT_EQ(pointer_native(source), expected); }
+
+TEST(FixedArrayTest, InitialValues) {
+    pointer_each_type("func main() -> int { var xs: @T[3] = {@1, @2, @3}; var b: @T = @8; "
+        "if (xs[0] != @1) { return 1; } if (xs[1] != @2) { return 2; } if (xs[2] != @3) { return 3; } "
+        "if (b != @8) { return 4; } return 42; }");
+}
+TEST(FixedArrayTest, InitialValuesAreExpressions) {
+    pointer_each_type("func twice(x: @T) -> @T { return x * @2; } "
+        "func main() -> int { var xs: @T[3] = {@3, @3 + @1, twice(@3)}; "
+        "if (xs[0] != @3) { return 1; } if (xs[1] != @4) { return 2; } if (xs[2] != @6) { return 3; } return 42; }");
+}
+TEST(FixedArrayTest, IntegerInitialValuesOfRealElements) {
+    for (const string type : {"float", "double"}) {
+        SCOPED_TRACE(type);
+        native_only("func main() -> int { var n: int = 2; var xs: " + type + "[3] = {1, n, 2.5}; "
+            "if (xs[0] != 1.0) { return 1; } if (xs[1] != 2.0) { return 2; } if (xs[2] != 2.5) { return 3; } "
+            "if (xs[0] / 2.0 != 0.5) { return 4; } if (xs[1] / 4.0 != 0.5) { return 5; } return 42; }", 42);
+    }
+}
+TEST(FixedArrayTest, AnElementIsAnOperandOfEveryOperator) {
+    pointer_each_type("func main() -> int { var xs: @T[3]; xs[1] = @8; xs[2] = @2; "
+        "if (xs[1] + xs[2] != @8 + @2) { return 1; } if (xs[1] - xs[2] != @6) { return 2; } "
+        "if (xs[1] * xs[2] != @8 * @2) { return 3; } if (xs[1] / xs[2] != @4) { return 4; } if (-xs[1] != -@8) { return 5; } "
+        "if (xs[1] < xs[2]) { return 6; } if (xs[1] <= xs[2]) { return 7; } if (xs[2] > xs[1]) { return 8; } "
+        "if (xs[2] >= xs[1]) { return 9; } if (xs[1] == xs[2]) { return 10; } if (xs[1] != @8 || xs[2] != 2) { return 11; } "
+        "xs[0] = xs[1] + xs[2]; if (xs[0] != @8 + @2) { return 12; } var x = xs[1]; if (x != @8) { return 13; } "
+        "var y: @T = xs[2]; if (y != @2) { return 14; } return 42; }", native_only);
+}
+TEST(FixedArrayTest, AnElementIsAnArgumentAndAReturnValue) {
+    pointer_each_type("func same(x: @T) -> @T { return x; } func second() -> @T { var xs: @T[2] = {@3, @5}; return xs[1]; } "
+        "func main() -> int { var xs: @T[3] = {@1, @6, @7}; if (same(xs[1]) != @6) { return 1; } "
+        "if (second() != @5) { return 2; } xs[0] = same(xs[2]); if (xs[0] != @7) { return 3; } "
+        "if (xs[1] != @6) { return 4; } return 42; }");
 }

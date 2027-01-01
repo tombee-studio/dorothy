@@ -185,9 +185,45 @@ cat >"$gl/llvm/bin/clang" <<EOF
 echo "\$*" >"$gl/link"
 for arg; do case \$arg in *.ll) cp "\$arg" "$gl/ir" ;; esac; done
 EOF
-printf '#!/bin/sh\nexit 0\n' >"$gl/llvm/bin/llc"
+printf '#!/bin/sh\necho object >"$4"\n' >"$gl/llvm/bin/llc" # llc <triple> <type> -o <object file> <IR file>
 cp "$gl/llvm/bin/clang" "$gl/path/x86_64-w64-mingw32-gcc"
 chmod +x "$gl/llvm/bin/"* "$gl/path/"*
+
+# Windows runs no shell scripts: there, a program beside each stand-in runs it with sh.
+case $(uname) in MINGW* | MSYS*) windows=1 ;; *) windows= ;; esac
+if [ -n "$windows" ] && command -v clang >/dev/null 2>&1; then
+    cat >"$tmp/run.c" <<'EOF'
+#include <process.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    const char **args = calloc(argc + 2, sizeof *args);
+    char script[1024];
+    _get_pgmptr(&argv[0]);
+    snprintf(script, sizeof script, "%s", argv[0]);
+    script[strlen(script) - strlen(".exe")] = 0;
+    args[0] = "sh";
+    for (int i = 0; i < argc; i++) {
+        const char *arg = i ? argv[i] : script;
+        char *quoted = malloc(strlen(arg) + 3);
+        sprintf(quoted, "\"%s\"", arg);
+        args[i + 1] = quoted;
+    }
+    return (int)_spawnvp(_P_WAIT, "sh", args);
+}
+EOF
+    clang -w "$tmp/run.c" -o "$tmp/run.exe"
+    for tool in "$gl/llvm/bin/clang" "$gl/llvm/bin/llc" "$gl/path/x86_64-w64-mingw32-gcc"; do
+        cp "$tmp/run.exe" "$tool.exe"
+    done
+fi
+
+# dorothy prefers an installed MinGW to the stand-in on PATH
+mingw=
+for tool in /usr/bin /usr/local/bin /opt/homebrew/bin; do
+    [ ! -x $tool/x86_64-w64-mingw32-gcc ] || mingw=1
+done
 
 # links <target> <text in the linker arguments, or !text that must be absent> <source> [<specs>]
 links() {
@@ -211,9 +247,7 @@ links() {
 
 if command -v clang >/dev/null 2>&1; then
     targets='linux macos'
-    # dorothy prefers an installed MinGW to the stand-in on PATH
-    if [ -x /usr/bin/x86_64-w64-mingw32-gcc ] || [ -x /usr/local/bin/x86_64-w64-mingw32-gcc ] ||
-       [ -x /opt/homebrew/bin/x86_64-w64-mingw32-gcc ]; then
+    if [ -n "$mingw" ]; then
         echo 'MinGW-w64 found: skipped the linker arguments for win'
     else
         targets="$targets win"
@@ -265,6 +299,77 @@ if command -v clang >/dev/null 2>&1; then
     fi
 else
     echo 'clang not found: skipped the libraries that -t links'
+fi
+
+# The intermediate files of -t: in the temporary folder of the OS, under a name that no
+# other build uses, and deleted after a success and after a failure
+spool="$tmp/spool dir"
+mkdir "$spool" "$tmp/broken" "$tmp/broken/bin" "$tmp/work"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/broken/bin/clang"
+cp "$tmp/broken/bin/clang" "$tmp/broken/bin/llc"
+chmod +x "$tmp/broken/bin/"*
+if [ -f "$tmp/run.exe" ]; then
+    cp "$tmp/run.exe" "$tmp/broken/bin/clang.exe"
+    cp "$tmp/run.exe" "$tmp/broken/bin/llc.exe"
+fi
+
+# builds <exit code> <text in the output> <temporary folder> <LLVM_PREFIX> <target>
+builds() {
+    folder=$3
+    [ -z "$windows" ] || folder=$(cygpath -m "$3")
+    : >"$gl/link"
+    (cd "$tmp/work" && TMPDIR=$folder TEMP=$folder TMP=$folder LLVM_PREFIX=$4 PATH=$gl/path:$PATH \
+        "$dorothy_path" -t "$5" "$a") >"$tmp/out" 2>&1
+    code=$?
+    left=$(ls -A "$spool")
+    if [ "$code" -eq "$1" ] && has "$tmp/out" "$2" && [ -z "$left" ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo "FAILED: dorothy -t $5 with the temporary folder '$3' (exit code $code, expected $1), files left: '$left'"
+        echo "  output (expected: '$2'):" && head -n 5 "$tmp/out"
+    fi
+}
+
+if [ -n "$windows" ] && [ ! -f "$tmp/run.exe" ]; then
+    echo 'clang not found: skipped the intermediate files of -t'
+else
+    for target in linux win; do
+        # An installed MinGW cannot link the output of the stand-in for llc
+        if [ $target = linux ] || [ -z "$mingw" ]; then
+            builds 0 'output: ' "$spool" "$gl/llvm" $target
+            cp "$gl/link" "$tmp/first"
+            builds 0 'output: ' "$spool" "$gl/llvm" $target
+            if grep -qF 'spool dir/dorothy_' "$gl/link" && ! cmp -s "$tmp/first" "$gl/link"; then
+                passed=$((passed + 1))
+            else
+                failed=$((failed + 1))
+                echo "FAILED: dorothy -t $target did not use a new name in the temporary folder"
+                cat "$tmp/first" "$gl/link"
+            fi
+        fi
+        builds 1 '' "$spool" "$tmp/broken" $target
+        builds 1 'error: cannot write the intermediate file' "$tmp/missing" "$gl/llvm" $target
+    done
+fi
+
+# With the real linker on Windows. Without llc, clang takes its place.
+if [ -n "$windows" ] && [ -f "$tmp/run.exe" ] && command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+    mkdir "$tmp/llc"
+    if ! command -v llc >/dev/null 2>&1; then
+        echo 'llc not found: clang takes its place'
+        printf '#!/bin/sh\nexec clang --target=x86_64-w64-mingw32 -Wno-override-module -c -o "$4" "$5"\n' >"$tmp/llc/llc"
+        cp "$tmp/run.exe" "$tmp/llc/llc.exe"
+    fi
+    cp "$a" "$tmp/work/real.dorothy"
+    (cd "$tmp/work" && PATH=$tmp/llc:$PATH && TEMP=$(cygpath -m "$spool") "$dorothy_path" -t win real.dorothy &&
+        ./real.exe) >"$tmp/out" 2>&1
+    if [ $? -eq 7 ] && [ -z "$(ls -A "$spool")" ]; then
+        passed=$((passed + 1))
+    else
+        failed=$((failed + 1))
+        echo 'FAILED: build and run a program with -t win' && head -n 5 "$tmp/out"
+    fi
 fi
 
 echo "$passed passed, $failed failed"

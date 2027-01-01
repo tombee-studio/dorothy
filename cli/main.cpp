@@ -1,4 +1,6 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -8,6 +10,9 @@
 #include <string>
 #include <unistd.h>
 #include <vector>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 
 #include "../include/check.hpp"
 #include "../include/cpu.hpp"
@@ -188,19 +193,64 @@ static const char *opengl_libs(Target target) {
     }
 }
 
-static int compile_windows(const string &ir_file, const string &out_file) {
-    string obj_file = ir_file + ".obj";
+// A new folder in the temporary folder of the OS for the intermediate files of one
+// build. Its name is unique, so several builds can run at the same time. The
+// destructor deletes it.
+class BuildFolder {
+    string _parent, _path;
 
+ public:
+    BuildFolder() {
+#ifdef _WIN32
+        // The narrow functions, because system() passes these paths to the tools.
+        const char *parent = getenv("TEMP");
+        if (!parent || !*parent) parent = getenv("TMP");
+        _parent = parent && *parent ? parent : ".";
+        string prefix = _parent + "/dorothy_" + std::to_string(getpid()) + "_";
+        for (int i = 0; _path.empty(); i++) {
+            string path = prefix + std::to_string(i);
+            if (_mkdir(path.c_str()) == 0) _path = path;
+            else if (errno != EEXIST) break;
+        }
+#else
+        const char *parent = getenv("TMPDIR");
+        _parent = parent && *parent ? parent : "/tmp";
+        string path = _parent + "/dorothy_XXXXXX";
+        if (mkdtemp(&path[0])) _path = path;
+#endif
+    }
+    BuildFolder(const BuildFolder &) = delete;
+    BuildFolder &operator=(const BuildFolder &) = delete;
+    ~BuildFolder() {
+        if (_path.empty()) return;
+        remove(ir_file().c_str());
+        remove(obj_file().c_str());
+        rmdir(_path.c_str());
+    }
+
+    const string &parent() const { return _parent; }
+    string ir_file() const { return _path + "/program.ll"; }
+    string obj_file() const { return _path + "/program.obj"; }
+
+    // Returns false if the folder or the file could not be written.
+    bool write_ir(const string &ir) const {
+        if (_path.empty()) return false;
+        ofstream file(ir_file());
+        file << ir;
+        file.close();
+        return !file.fail();
+    }
+};
+
+static int compile_windows(const string &ir_file, const string &obj_file,
+                           const string &out_file) {
     // Step 1: IR -> COFF object via llc
     string llc_cmd = find_llc() +
                      " --mtriple=x86_64-w64-mingw32" +
                      " -filetype=obj" +
-                     " -o " + obj_file +
-                     " " + ir_file;
-    if (system(llc_cmd.c_str()) != 0) {
-        remove(obj_file.c_str());
-        return 1;
-    }
+                     " -o \"" + obj_file +
+                     "\" \"" + ir_file + "\"";
+    if (system(llc_cmd.c_str()) != 0) return 1;
 
     string extra_libs = "";
     ifstream ifs(ir_file);
@@ -214,12 +264,10 @@ static int compile_windows(const string &ir_file, const string &out_file) {
 
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
     string gcc_cmd = find_mingw_gcc() +
-                     " -o " + out_file +
-                     " " + obj_file +
+                     " -o \"" + out_file +
+                     "\" \"" + obj_file + "\"" +
                      extra_libs;
-    int ret = system(gcc_cmd.c_str());
-    remove(obj_file.c_str());
-    return ret == 0 ? 0 : 1;
+    return system(gcc_cmd.c_str()) == 0 ? 0 : 1;
 }
 
 static int compile_unix(const string &ir_file, const string &out_file,
@@ -441,22 +489,27 @@ int main(int argc, char **argv) {
     }
 
     if (target != Target::NONE) {
-        string tmp_file = string("/tmp/dorothy_") + file_stem(input_file) + ".ll";
+        // Generated before the folder is made, so an error here leaves no files.
+        std::ostringstream ir;
         try {
-            ofstream tmp(tmp_file);
-            tmp << "target triple = \"" << get_triple(target) << "\"\n\n";
-            LLVMGenCtx ctx(tmp, get_triple(target));
+            ir << "target triple = \"" << get_triple(target) << "\"\n\n";
+            LLVMGenCtx ctx(ir, get_triple(target));
             emit_program(ctx, program);
         } catch (const std::exception &e) {
-            remove(tmp_file.c_str());
             return compile_error(e);
+        }
+
+        BuildFolder folder;
+        if (!folder.write_ir(ir.str())) {
+            cerr << "error: cannot write the intermediate file to the temporary folder '"
+                 << folder.parent() << "'" << endl;
+            return 1;
         }
 
         string out_file = file_stem(input_file) + get_exe_ext(target);
         int ret = (target == Target::WIN)
-                  ? compile_windows(tmp_file, out_file)
-                  : compile_unix(tmp_file, out_file, target);
-        remove(tmp_file.c_str());
+                  ? compile_windows(folder.ir_file(), folder.obj_file(), out_file)
+                  : compile_unix(folder.ir_file(), out_file, target);
         if (ret == 0) {
             cout << "output: " << out_file << endl;
         }

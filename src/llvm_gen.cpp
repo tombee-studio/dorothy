@@ -1235,6 +1235,8 @@ static TypeInfo resolve_expr_type(LLVMGenCtx &ctx, const Expression *expr) {
     if (auto call = dynamic_cast<const CallFuncExp *>(expr)) {
         auto it = ctx.func_return_array.find(call->getId());
         if (it != ctx.func_return_array.end()) return it->second;
+        auto structure = ctx.func_return_struct.find(call->getId());
+        if (structure != ctx.func_return_struct.end()) return make_type(VarType::STRUCT, structure->second);
     }
     if (auto init = dynamic_cast<const ClassInit *>(expr)) return make_type(VarType::CLASS, init->getClassName());
     if (auto cast = dynamic_cast<const AsExp *>(expr)) {
@@ -1268,6 +1270,8 @@ static void register_struct_subfields(LLVMGenCtx &ctx, const string &root,
 static void pin_class_owner(LLVMGenCtx &, Expression *, const string &, vector<string> &);
 static void release_class_owners(LLVMGenCtx &, const vector<string> &);
 static void own_class_temporary(LLVMGenCtx &, Expression *, const string &);
+static void hold_across(LLVMGenCtx &, Expression *, const string &, const Expression *);
+static string struct_box_type(const string &);
 
 static map<string, string> struct_receiver_fields(LLVMGenCtx &ctx, Expression *expr,
                                                  vector<string> *owners = nullptr) {
@@ -1325,7 +1329,28 @@ static map<string, string> struct_receiver_fields(LLVMGenCtx &ctx, Expression *e
             return result;
         }
     }
-    throw CompileError("struct method receiver must be a variable, this, or a struct field");
+    if (auto index = dynamic_cast<ArrayIndex *>(expr)) {
+        // The fields of the element itself, inside its box.
+        string array = index->getPointer()->llvm_rval(ctx);
+        hold_across(ctx, index->getPointer(), array, index->getIndex());
+        string pointer = ctx.fresh("elem.array");
+        ctx.out << "  " << pointer << " = inttoptr i64 " << array << " to ptr\n";
+        string position = index->getIndex()->llvm_rval(ctx);
+        string value = ctx.fresh("elem.value");
+        ctx.out << "  " << value << " = call i64 @_dorothy_array_get(ptr " << pointer << ", i64 " << position << ")\n";
+        string box = ctx.fresh("elem.box");
+        ctx.out << "  " << box << " = inttoptr i64 " << value << " to ptr\n";
+        if (owners) pin_class_owner(ctx, expr, box, *owners);
+        string layout = struct_box_type(receiver.type_name);
+        for (size_t i = 0; i < leaves.size(); ++i) {
+            string field = ctx.fresh("elem.field");
+            ctx.out << "  " << field << " = getelementptr " << layout << ", ptr " << box
+                    << ", i32 0, i32 " << (i + kClassFieldBase) << "\n";
+            result[leaves[i].path] = field;
+        }
+        return result;
+    }
+    throw CompileError("struct method receiver must be a variable, this, a struct field, or an array element");
 }
 
 static bool is_class_expr(LLVMGenCtx& ctx, Expression* expr) {
@@ -1377,7 +1402,9 @@ static void release_class_owners(LLVMGenCtx &ctx, const vector<string> &owners) 
 //    own a reference: a store retains the new value and releases the old
 //    one, and the owner releases its value when it goes away (end of scope,
 //    destructor). Copying a struct retains each reference leaf.
-//  - An array owns the references among its elements (by element kind).
+//  - An array owns the references among its elements (by element kind). A
+//    struct element lives in a box of its own (see box_struct), which the
+//    array owns like a class instance.
 //  - A concatenation, an array literal, or a call to a Dorothy
 //    function/method returning `string` or `Array` yields a new reference
 //    that belongs to the current statement. It is registered with
@@ -1603,6 +1630,96 @@ static void copy_struct_leaf(LLVMGenCtx &ctx, VarType type, const string &src, c
     ctx.out << "  " << val << " = load " << tstr << ", ptr " << src << "\n";
     emit_ref_retain(ctx, type, val);
     ctx.out << "  store " << tstr << " " << val << ", ptr " << dst << "\n";
+}
+
+// ===== Struct elements of arrays =====
+//
+// An array has 8 bytes for each element, so it holds a struct in a box: a heap
+// block with the header of a class instance, followed by the leaves of the
+// struct. The array then retains and releases the box as it does an instance,
+// and the destructor of the box releases the leaves. Every store makes a new
+// box, so two elements never share one.
+
+static string struct_box_type(const string &name) {
+    string result = "{ ptr, i64, i64";
+    for (auto &leaf : get_leaf_fields(name)) result += ", " + llvm_type_str(leaf.type);
+    return result + " }";
+}
+
+// The vtable and the destructor of each box used so far. Called between functions.
+static void emit_struct_boxes(LLVMGenCtx &ctx) {
+    for (auto &entry : ctx.struct_boxes) {
+        if (entry.second) continue;
+        entry.second = true;
+        const string &name = entry.first;
+        string layout = struct_box_type(name);
+        ctx.out << "@box.vtable." << name << " = private constant [1 x ptr] [ptr @box.destructor." << name << "]\n";
+        ctx.out << "define private void @box.destructor." << name << "(ptr %this) {\nentry:\n";
+        auto leaves = get_leaf_fields(name);
+        for (size_t i = 0; i < leaves.size(); ++i) {
+            if (!is_owned_ref_type(leaves[i].type)) continue;
+            string field = ctx.fresh("box.field"), child = ctx.fresh("box.child");
+            ctx.out << "  " << field << " = getelementptr " << layout << ", ptr %this, i32 0, i32 "
+                    << (i + kClassFieldBase) << "\n";
+            ctx.out << "  " << child << " = load ptr, ptr " << field << "\n";
+            emit_ref_release(ctx, leaves[i].type, child);
+        }
+        ctx.out << "  ret void\n}\n\n";
+    }
+}
+
+// True for an array element, and for a field inside one.
+static bool in_array_element(const Expression *expr) {
+    if (dynamic_cast<const ArrayIndex *>(expr)) return true;
+    auto member = dynamic_cast<const MemberAccess *>(expr);
+    return member && in_array_element(member->getObject());
+}
+
+// Whether the expression reads a struct out of an array.
+static bool is_struct_element(LLVMGenCtx &ctx, const Expression *expr) {
+    return in_array_element(expr) && resolve_expr_type(ctx, expr).base_type == VarType::STRUCT;
+}
+
+// The leaves of an existing struct value, which must be a `name`.
+static map<string, string> struct_source_fields(LLVMGenCtx &ctx, Expression *expr, const string &name) {
+    auto type = resolve_expr_type(ctx, expr);
+    if (type.base_type != VarType::STRUCT || type.type_name != name)
+        throw CompileError(("expected a value of struct '" + name + "'").c_str());
+    return struct_receiver_fields(ctx, expr);
+}
+
+// Copy a struct value into a new box. The caller owns the result.
+static string box_struct(LLVMGenCtx &ctx, Expression *expr, const string &name) {
+    ctx.struct_boxes.insert({name, false});
+    ctx.push_scope();
+    map<string, string> fields;
+    if (dynamic_cast<StructInit *>(expr) || dynamic_cast<CallFuncExp *>(expr)) {
+        if (resolve_expr_type(ctx, expr).type_name != name)
+            throw CompileError(("expected a value of struct '" + name + "'").c_str());
+        string id = "$elem." + to_string(ctx.counter++);
+        InitializedDeclVar(id, VarType::STRUCT, false, expr, name).llvm_emit(ctx);
+        fields = ctx.struct_field_ptrs[id];
+        forget_binding(ctx, id);
+    } else {
+        fields = struct_source_fields(ctx, expr, name);
+    }
+    string layout = struct_box_type(name);
+    string end = ctx.fresh("box.end"), size = ctx.fresh("box.size"), box = ctx.fresh("box");
+    ctx.out << "  " << end << " = getelementptr " << layout << ", ptr null, i32 1\n";
+    ctx.out << "  " << size << " = ptrtoint ptr " << end << " to i64\n";
+    ctx.out << "  " << box << " = call ptr @malloc(i64 " << size << ")\n";
+    ctx.out << "  store { ptr, i64, i64 } { ptr @box.vtable." << name << ", i64 1, i64 1 }, ptr " << box << "\n";
+    auto leaves = get_leaf_fields(name);
+    for (size_t i = 0; i < leaves.size(); ++i) {
+        string field = ctx.fresh("box.field");
+        ctx.out << "  " << field << " = getelementptr " << layout << ", ptr " << box
+                << ", i32 0, i32 " << (i + kClassFieldBase) << "\n";
+        copy_struct_leaf(ctx, leaves[i].type, fields.at(leaves[i].path), field);
+    }
+    ctx.pop_scope();
+    string value = ctx.fresh("box.i64");
+    ctx.out << "  " << value << " = ptrtoint ptr " << box << " to i64\n";
+    return value;
 }
 
 // ===== Class emission helpers =====
@@ -2117,6 +2234,7 @@ static void emit_all_classes(LLVMGenCtx& ctx) {
             }
         }
     }
+    emit_struct_boxes(ctx);
 }
 
 // ===== Expression base =====
@@ -2225,6 +2343,9 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             } else {
                 _type = _init->llvm_etype(ctx);
             }
+        } else if (is_struct_element(ctx, _init)) {
+            _type = VarType::STRUCT;
+            _struct_name = resolve_expr_type(ctx, _init).type_name;
         } else {
             _type = _init->llvm_etype(ctx);
         }
@@ -2262,7 +2383,8 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             for (auto element : literal->getElements()) {
                 if (dynamic_cast<NullExp *>(element)) continue;
                 auto type = resolve_expr_type(ctx, element);
-                if (type.base_type == VarType::CLASS || type.base_type == VarType::ARRAY) info.generic_args = {type};
+                if (type.base_type == VarType::CLASS || type.base_type == VarType::ARRAY ||
+                    type.base_type == VarType::STRUCT) info.generic_args = {type};
                 break;
             }
         }
@@ -2293,6 +2415,14 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
                 ctx.out << all_args[i].first << " " << all_args[i].second;
             }
             ctx.out << ")\n";
+            return;
+        }
+
+        // copy of an array element, or of a struct inside it: var p: P = arr[i];
+        if (is_struct_element(ctx, _init)) {
+            auto fields = struct_source_fields(ctx, _init, _struct_name);
+            for (auto& leaf : get_leaf_fields(_struct_name))
+                copy_struct_leaf(ctx, leaf.type, fields.at(leaf.path), ctx.struct_field_ptrs[_id][leaf.path]);
             return;
         }
 
@@ -2449,7 +2579,7 @@ void InitializedDeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
         string elem = ctx.fresh("elem");
         ctx.out << "  " << elem << " = getelementptr " << tstr << ", ptr " << arr_ptr
                 << ", i64 " << i << "\n";
-        string store_val = llvm_coerce(ctx, val, VarType::LONG, _type);
+        string store_val = llvm_coerce(ctx, val, _values[i]->llvm_etype(ctx), _type);
         ctx.out << "  store " << tstr << " " << store_val << ", ptr " << elem << "\n";
     }
 }
@@ -2639,18 +2769,24 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
     RefTempScope temps(ctx);
     // Struct return: copy each field to the caller's sret pointers
     if (!ctx.current_ret_struct.empty()) {
-        const string& varname = _exp->getVarName();
-        if (varname.empty() || !ctx.struct_var_types.count(varname))
-            throw CompileError("return value must be a struct variable");
-        const string& var_struct = ctx.struct_var_types[varname];
-        if (var_struct != ctx.current_ret_struct)
-            throw CompileError(("cannot return struct '" + var_struct +
-                                "' from function expecting '" + ctx.current_ret_struct + "'").c_str());
+        map<string, string> source;
+        if (is_struct_element(ctx, _exp)) {
+            source = struct_source_fields(ctx, _exp, ctx.current_ret_struct);
+        } else {
+            const string& varname = _exp->getVarName();
+            if (varname.empty() || !ctx.struct_var_types.count(varname))
+                throw CompileError("return value must be a struct variable or an array element");
+            const string& var_struct = ctx.struct_var_types[varname];
+            if (var_struct != ctx.current_ret_struct)
+                throw CompileError(("cannot return struct '" + var_struct +
+                                    "' from function expecting '" + ctx.current_ret_struct + "'").c_str());
+            source = ctx.struct_field_ptrs[varname];
+        }
         auto leaves = get_leaf_fields(ctx.current_ret_struct);
         // The caller's struct gets its own reference to each leaf; the local
         // struct is destroyed with the other locals below.
         for (int fi = 0; fi < (int)leaves.size(); fi++)
-            copy_struct_leaf(ctx, leaves[fi].type, ctx.struct_field_ptrs[varname][leaves[fi].path],
+            copy_struct_leaf(ctx, leaves[fi].type, source[leaves[fi].path],
                              ctx.sret_field_ptrs[fi]);
         ctx.emit_release_all_scopes();
         release_pending_ref_temps(ctx);
@@ -2730,12 +2866,18 @@ prepareCallArgs(LLVMGenCtx& ctx, const std::string& id,
                                 pit->second[i].type == VarType::STRUCT);
         if (param_is_struct) {
             const string& struct_name = pit->second[i].struct_name;
-            const string& varname = args[i]->getVarName();
-            if (varname.empty() || !ctx.struct_var_types.count(varname))
-                throw CompileError("expected struct variable for struct parameter");
+            map<string, string> source;
+            if (is_struct_element(ctx, args[i])) {
+                source = struct_source_fields(ctx, args[i], struct_name);
+            } else {
+                const string& varname = args[i]->getVarName();
+                if (varname.empty() || !ctx.struct_var_types.count(varname))
+                    throw CompileError("expected a struct variable or an array element for struct parameter");
+                source = ctx.struct_field_ptrs[varname];
+            }
             for (auto& leaf : get_leaf_fields(struct_name)) {
                 string tstr = llvm_type_str(leaf.type);
-                string ptr = ctx.struct_field_ptrs[varname][leaf.path];
+                string ptr = source[leaf.path];
                 string val = ctx.fresh("arg.field");
                 ctx.out << "  " << val << " = load " << tstr << ", ptr " << ptr << "\n";
                 if (is_owned_ref_type(leaf.type) && later_args_may_release(ctx, args, i))
@@ -2977,6 +3119,7 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     }
     body_buffer.finish();
     ctx.out << "}\n\n";
+    emit_struct_boxes(ctx);
 }
 
 // The functions that the parts of the runtime declare.
@@ -3018,6 +3161,20 @@ void ImportFunction::llvm_emit(LLVMGenCtx& ctx) {
 }
 
 // ===== Assign =====
+
+// Store a copy of a struct into an array of `element` through `call`, as in
+// emit_array_store. Returns false when neither the array nor the value is a struct.
+static bool emit_struct_store(LLVMGenCtx &ctx, const TypeInfo &element, Expression *expr, const string &call) {
+    if (element.base_type != VarType::STRUCT) {
+        if (resolve_expr_type(ctx, expr).base_type == VarType::STRUCT)
+            throw CompileError("cannot store a struct in an array of another type");
+        return false;
+    }
+    string box = box_struct(ctx, expr, element.type_name);
+    ctx.out << "  " << call << "i64 " << box << ", i64 " << kElemClass << ")\n";
+    emit_ref_release_i64(ctx, VarType::CLASS, box);
+    return true;
+}
 
 // Store `expr` (already evaluated to `val`) into an array element through
 // `call` (push or set, whose argument list is completed here). The runtime
@@ -3063,9 +3220,10 @@ string Assign::llvm_rval(LLVMGenCtx& ctx) {
             if (may_release(ctx, ai->getIndex()) || may_release(ctx, _expr))
                 hold_ref(ctx, arr_ptr, VarType::ARRAY);
             string idx = ai->getIndex()->llvm_rval(ctx);
+            string call = "call void @_dorothy_array_set(ptr " + arr_ptr + ", i64 " + idx + ", ";
+            if (emit_struct_store(ctx, resolve_expr_type(ctx, ai), _expr, call)) return "0";
             string val = _expr->llvm_rval(ctx);
-            emit_array_store(ctx, ai->getPointer(), _expr, val,
-                             "call void @_dorothy_array_set(ptr " + arr_ptr + ", i64 " + idx + ", ");
+            emit_array_store(ctx, ai->getPointer(), _expr, val, call);
             return val;
         }
     }
@@ -3561,6 +3719,8 @@ VarType ArrayIndex::llvm_etype(LLVMGenCtx& ctx) const {
 }
 
 string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
+    if (llvm_declared_type(ctx) == VarType::STRUCT)
+        throw CompileError("a struct in an array cannot be used as a primitive value");
     const string varname = indexed_variable(_pointer);
     if (ctx.var_types.count(varname) && ctx.var_types[varname] == VarType::ARRAY) {
         string loaded_arr = ctx.fresh("arr.load");
@@ -3612,13 +3772,7 @@ string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
             << ", i64 " << idx << "\n";
     string loaded = ctx.fresh();
     ctx.out << "  " << loaded << " = load " << tstr << ", ptr " << elem_ptr << "\n";
-    if (_has_pointee) return llvm_to_canonical(ctx, loaded, elem_type);
-    if (is_float_type(elem_type)) {
-        if (elem_type == VarType::FLOAT) {
-            return llvm_promote_to_double(ctx, loaded, VarType::FLOAT);
-        }
-        return loaded;
-    }
+    if (_has_pointee || is_float_type(elem_type)) return llvm_to_canonical(ctx, loaded, elem_type);
     if (elem_type == VarType::CHAR) {
         string reg = ctx.fresh("zext");
         ctx.out << "  " << reg << " = zext i8 " << loaded << " to i64\n";
@@ -3634,6 +3788,7 @@ string ArrayIndex::llvm_rval(LLVMGenCtx& ctx) {
 
 string ArrayIndex::llvm_lval(LLVMGenCtx& ctx) {
     VarType elem_type = llvm_declared_type(ctx);
+    if (elem_type == VarType::STRUCT) throw CompileError("cannot take the address of a struct in an array");
     string tstr = llvm_type_str(elem_type);
     const string varname = indexed_variable(_pointer);
     string arr_ptr;
@@ -3834,7 +3989,15 @@ string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
     }
     string arr_reg = ctx.fresh("arr.inst");
     ctx.out << "  " << arr_reg << " = call ptr @_dorothy_array_new(i64 " << cap << ", i64 " << kind << ")\n";
+    // All elements of a literal that has a struct are that struct.
+    TypeInfo element_type;
+    for (auto element : _elements) {
+        auto type = resolve_expr_type(ctx, element);
+        if (type.base_type == VarType::STRUCT) { element_type = type; break; }
+    }
     for (int i = 0; i < count; i++) {
+        if (emit_struct_store(ctx, element_type, _elements[i], "call void @_dorothy_array_push(ptr " + arr_reg + ", "))
+            continue;
         string elem_rval = _elements[i]->llvm_rval(ctx);
         int value_kind = value_ref_kind(ctx, _elements[i]);
         bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, _elements[i]);
@@ -3948,14 +4111,17 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
 
         if (_method_name == "push") {
             if (_args.empty()) throw CompileError("arr.push() requires an argument");
+            string call = "call void @_dorothy_array_push(ptr " + obj_ptr + ", ";
+            if (emit_struct_store(ctx, resolve_expr_type(ctx, _object).get_element_type(), _args[0], call)) return "0";
             string val = _args[0]->llvm_rval(ctx);
-            emit_array_store(ctx, _object, _args[0], val,
-                             "call void @_dorothy_array_push(ptr " + obj_ptr + ", ");
+            emit_array_store(ctx, _object, _args[0], val, call);
             return "0";
         }
         if (_method_name == "remove") {
             // The runtime releases the array's reference to the removed element.
             if (_args.empty()) throw CompileError("arr.remove() requires an argument");
+            if (resolve_expr_type(ctx, _object).get_element_type().base_type == VarType::STRUCT)
+                throw CompileError("arr.remove() cannot compare structs");
             string val = _args[0]->llvm_rval(ctx);
             own_class_temporary(ctx, _args[0], val);
             VarType et = _args[0]->llvm_etype(ctx);

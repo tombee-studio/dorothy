@@ -288,6 +288,11 @@ TEST(LintTest, IgnoreComments) {
     EXPECT_EQ(lint("naming", "// lint:ignore-file naming\nfunc a_b() { }\nfunc c_d() { }\n"), "");
 }
 
+TEST(LintTest, IgnoreCommentsWithCRLF) {
+    EXPECT_EQ(lint("naming", "func main() {\r\n    // lint:ignore naming\r\n    let a_b = 1;\r\n    let c_d = 1;\r\n    return 0;\r\n}\r\n"), "4:9");
+    EXPECT_EQ(lint("", "// lint:ignore-file naming\r\nfunc a_b() { return 0; }\r\n"), "");
+}
+
 TEST(LintTest, InvalidIgnoreComments) {
     EXPECT_EQ(lint("", "// lint:ignore nameing\n// lint:ignore\n  // lint:disable naming\n// lint: a comment\nfunc main() { return 0; }\n"),
               "1:1 invalid_ignore\n2:1 invalid_ignore\n3:3 invalid_ignore");

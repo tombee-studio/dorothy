@@ -143,6 +143,19 @@ TEST(ContractTest, Functions) {
            "func main() { return g(two(1)); }");
 }
 
+// What is read from an array element is unknown, and not a counterexample.
+TEST(ContractTest, StructsInArrays) {
+    const string type = "struct P { var x: int; constructor(x: int) { this.x = x; } }\n";
+    const string main = "\nfunc main() -> int { var ps: P[] = [P(5)]; return f(ps); }";
+    const string spec = "spec func f(a: P[]) -> int { writes P.x; ensures result == 2; } spec func main() -> int { writes P.x; }";
+    const string code = type + "func f(a: P[]) -> int { a[0].x = 1; var p: P = a[0]; p.x = 2; return p.x + a[0].x - 1; }" + main;
+    left_to_run_time(spec, code, "the elements of arrays are not followed");
+    EXPECT_EQ(run(spec, code), 2);
+    // A copy is followed like any other variable.
+    proved("spec func f(a: P[]) -> int { ensures result >= 0; }", type +
+           "func f(a: P[]) -> int { let p: P = a[0]; if (p.x < 0) { return 0; } return p.x; }" + main);
+}
+
 TEST(ContractTest, MissingOperandsAreErrors) {
     found("spec func z(a: int) -> int { ensures a > 0 ==> ; }", "func z(a: int) -> int { return 0; }",
           "s.spec.dorothy:1:44: expected an expression on both sides of '==>'");
@@ -197,7 +210,7 @@ TEST(ContractTest, LoopsWithoutARelation) {
     left_to_run_time(kTwice, counting("i = i + 1;", "while (i > 0) { s = s + i; i = i - 1; } return s;"), "main.dorothy:4:1 changes 's'");
     // Something else may change the variable.
     left_to_run_time(kTwice, "func f(n: int) -> int { var s: int = 0; var i: int = 0; let p: pointer = &s;\n"
-                             "while (i < n) { i = i + 1; s = s + 2; *p = 7; } return s; }", "main.dorothy:3:1 changes 's'");
+                             "while (i < n) { i = i + 1; s = s + 2; *p = 7; } return s; }", "'s' is changed through a pointer");
 }
 
 TEST(ContractTest, LoopsWithReturn) {
@@ -289,6 +302,58 @@ TEST(ContractTest, LeavesTheUnknownToRunTime) {
                      "multiplies two values");
 }
 
+// A variable whose address is taken has no known value, whatever is assigned to it.
+TEST(ContractTest, VariablesBehindPointers) {
+    const string one = "spec func f(n: int) -> int { ensures result == 1; }", why = "a pointer"; // the write or the variable
+    auto unknown = [&](const string &body) { left_to_run_time(one, "func f(n: int) -> int { " + body + " }", why); };
+    unknown("var x: int = 0; let p: pointer = &x; x = 1; *p = 5; return x;");
+    // Also between a test and the use, and through a copy of the pointer.
+    unknown("var x: int = 1; let p: pointer = &x; if (x == 1) { *p = 5; return x; } return 1;");
+    unknown("var x: int = 0; let p: pointer = &x; let q: pointer = p; x = 1; *q = 5; return x;");
+    // In a branch, in a loop and after the use in the text.
+    unknown("var x: int = 0; var y: int = 0; var p: pointer = &y; if (n > 0) p = &x; x = 1; if (n > 0) *p = 5; return x;");
+    unknown("var x: int = 1; var y: int = 0; var p: pointer = &y; var i: int = 0;\n"
+            "while (i < 2) { if (i == 1) { x = 1; *p = 5; return x; } p = &x; i = i + 1; } return 1;");
+    unknown("var x: int = 1; var i: int = 0; for (i = 0; i < n; i = i + 1) { x = 1; let p: pointer = &x; *p = 5; } return x;");
+    // No counterexample, as the other path may be impossible.
+    unknown("var x: int = 0; let p: pointer = &x; x = 1; if (x == 1) return 1; return 0;");
+    // Written by the function that gets the pointer.
+    left_to_run_time(one, "func set(p: pointer) { if (p != null) *p = 5; return 0; }\n"
+                          "func f(n: int) -> int { var x: int = 0; let p: pointer = &x; x = 1; set(p); return x; }", why);
+
+    // A parameter; its name in a clause still is what the caller passed.
+    left_to_run_time("spec func f(x: int) -> int { ensures result == 1; }",
+                     "func f(x: int) -> int { let p: pointer = &x; x = 1; *p = 5; return x; }", why);
+    left_to_run_time("spec func f(x: int) -> int { requires x == 1; ensures result == 1; }",
+                     "func f(x: int) -> int { let p: pointer = &x; *p = 5; return x; }", why);
+    proved("spec func f(x: int) -> int { requires x == 1; ensures result == x; }",
+           "func f(x: int) -> int { let p: pointer = &x; *p = 5; return 1; }");
+
+    // A struct, one of its fields, and a reference.
+    const string types = "struct P { var n: int; constructor(n: int) { this.n = n; } } class B { var n: int; constructor(n: int) { this.n = n; } }";
+    const string writes = "spec func f(n: int) -> int { ensures result == 1; writes P.n; }";
+    left_to_run_time(types + writes, "func f(n: int) -> int { var x: P = P(0); let p: pointer = &x; x.n = 1; *p = 5; return x.n; }", why);
+    left_to_run_time(types + writes, "func f(n: int) -> int { var x: P = P(0); let p: pointer = &x.n; x.n = 1; *p = 5; return x.n; }", why);
+    left_to_run_time(types + writes, "func f(n: int) -> int { var x: B = B(0); let p: pointer = &x; x = B(1); return x.n; }", why);
+
+    // A constructor is followed, with its own variables.
+    left_to_run_time("class C { var n: int; constructor() { var x: int = 0; let p: pointer = &x; x = 1; *p = 5; this.n = x; } }" + one,
+                     "func f(n: int) -> int { let c: C = C(); return c.n; }", why);
+}
+
+TEST(ContractTest, PointersLeaveOtherVariablesKnown) {
+    const string one = "spec func f() -> int { ensures result == 1; }";
+    proved(one, "func f() -> int { var x: int = 0; var y: int = 1; let p: pointer = &x; *p = 5; return y; }");
+    // The value that was read stays the same.
+    proved("spec func f() -> int { ensures result == 0; }",
+           "func f() -> int { var x: int = 0; let p: pointer = &x; let y: int = x; *p = 5; return y - y; }");
+    // It is known again once the code has tested a copy.
+    proved(one, "func f() -> int { var x: int = 0; let p: pointer = &x; *p = 5; let y: int = x; if (y == 1) return y; return 1; }");
+    // Another function with a variable of the same name.
+    proved(one, "func g() -> int { var x: int = 0; let p: pointer = &x; *p = 5; return x; } func f() -> int { var x: int = 0; x = 1; return x; }");
+    found(one, "func f() -> int { var x: int = 0; var y: int = 2; let p: pointer = &x; return y; }", "error[contract.ensures]");
+}
+
 TEST(ContractTest, OverflowKeepsTheCheck) {
     // Proved for numbers without a limit, so the check stays in the program.
     Project project("spec func next(n: int) -> int { requires n > 0; ensures result > n; }", "func next(n: int) -> int { let m: int = n + 1; return m; }");
@@ -372,6 +437,13 @@ TEST(ContractTest, ChecksAtRunTime) {
     const string add = "spec func add(a: float, b: float) -> float { requires b > 0.0; ensures result > a; }";
     EXPECT_EQ(run(add, "func add(a: float, b: float) -> float { return a + b; } func main() { if (add(1.0, 2.0) > 2.5) return 7; return 8; }"), 7);
     EXPECT_EQ(run(add, "func add(a: float, b: float) -> float { return a - b; } func main() { add(1.0, 2.0); return 7; }"), 1);
+}
+
+TEST(ContractTest, ChecksWritesThroughPointersAtRunTime) {
+    const string spec = "spec func f(n: int) -> int { ensures result == 1; }";
+    const string code = "func f(n: int) -> int { var x: int = 0; let p: pointer = &x; x = 1; *p = n; return x; }";
+    EXPECT_EQ(run(spec, code + "func main() { return f(1); }"), 1);
+    EXPECT_NE(run(spec, code + "func main() { return f(5); }"), 5);
 }
 
 TEST(ContractTest, RunTimeChecksKeepObjectsAlive) {

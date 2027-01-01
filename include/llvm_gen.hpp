@@ -78,6 +78,7 @@ struct LLVMGenCtx {
     // Dynamic Array support
     std::map<std::string, TypeInfo> array_var_typeinfo;
     bool array_runtime_emitted = false;
+    std::map<std::string, bool> struct_boxes;  // structs stored in arrays -> box code emitted
     bool null_check_emitted = false;
 
     std::map<std::string, TypeInfo> func_return_array;  // Dorothy functions returning Array (+1)
