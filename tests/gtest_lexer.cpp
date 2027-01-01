@@ -263,3 +263,45 @@ TEST(LexerTest, IntegerNotLexedAsFloat) {
     ASSERT_EQ(tokens.size(), 2u);
     EXPECT_EQ(tokens[0].type, Token::TK_INT);
 }
+
+// --- CRLF の改行 ---
+
+TEST(LexerTest, CRLFReadsTheSameAsLF) {
+    const string lf =
+        "import \"a.dorothy\";\n"
+        "// comment\n"
+        "\n"
+        "func main() -> int { // comment\n"
+        "\tlet s: string = \"first\n"
+        "second \\\n"
+        "third\";\n"
+        "    if\n"
+        "    (1.5 > 'a') { return 12\n"
+        "; }\n"
+        "    return\n"
+        "count\n"
+        "}\n"
+        "// the end\n";
+    string crlf;
+    for (char c : lf) crlf += c == '\n' ? string("\r\n") : string(1, c);
+
+    Lexer lf_lexer, crlf_lexer;
+    auto expected = lf_lexer.lex(lf), actual = crlf_lexer.lex(crlf);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); i++) {
+        SCOPED_TRACE(expected[i].location());
+        EXPECT_EQ(actual[i].type, expected[i].type);
+        EXPECT_EQ(actual[i].id, expected[i].id);
+        // Only the tokens of these types set the values.
+        if (expected[i].type == Token::TK_INT) EXPECT_EQ(actual[i].int_val, expected[i].int_val);
+        if (expected[i].type == Token::TK_FLOAT) EXPECT_EQ(actual[i].float_val, expected[i].float_val);
+        EXPECT_EQ(actual[i].location(), expected[i].location());
+    }
+}
+
+TEST(LexerTest, CarriageReturnInAStringIsKeptWithoutANewline) {
+    Lexer lexer;
+    auto tokens = lexer.lex("\"a\\r\\nb\rc\"");
+    ASSERT_EQ(tokens.size(), 2u);
+    EXPECT_EQ(tokens[0].id, "a\r\nb\rc");
+}

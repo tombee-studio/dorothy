@@ -149,6 +149,8 @@ bool Lexer::tokenize_str(const string &p, int* ppos) {
     if (p[*ppos] != '\"') return false;
     (*ppos)++;
     string s;
+    // A line break in the source is '\n', also in a file with CRLF.
+    auto add = [&] { if (p.compare(*ppos, 2, "\r\n") != 0) s += p[*ppos]; };
     while (p[*ppos] != '\"') {
         if (p[*ppos] == '\\') {
             (*ppos)++;
@@ -159,10 +161,10 @@ bool Lexer::tokenize_str(const string &p, int* ppos) {
                 case '\\': s += '\\'; break;
                 case '"':  s += '"';  break;
                 case '0':  s += '\0'; break;
-                default:   s += p[*ppos]; break;
+                default:   add(); break;
             }
         } else {
-            s += p[*ppos];
+            add();
         }
         (*ppos)++;
     }
