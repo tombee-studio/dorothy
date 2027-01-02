@@ -461,9 +461,10 @@ class NullChecker {
         return t.base_type == VarType::ARRAY || t.base_type == VarType::STRING || t.base_type == VarType::CLASS;
     }
     // `[ ]` needs an array, a string or an address.
-    void indexed(const Expression *e, const Value &v, const Flow &f) const {
+    void indexed(const Expression *e, Value &v, const Flow &f) const {
         auto variable = binding(e, f);
         if (variable && variable->fixed_array) return;
+        settle(v);
         if (v.type.base_type == VarType::CLASS || is_float(v.type.base_type))
             type_error("array.receiver", description(v.type) + " has no elements to use with '[ ]'");
     }
@@ -471,8 +472,7 @@ class NullChecker {
     // because that runs clang.
     void settle(Value &v) const {
         for (auto &name : v.c_calls)
-            for (auto &header : c_headers)
-                if (c_function_returns_real(header, name)) v.type = type(VarType::DOUBLE);
+            if (c_function_result(c_headers, name) == CResult::REAL) v.type = type(VarType::DOUBLE);
         v.c_calls.clear();
     }
     // A string or an object is not a number. Its address would be stored instead.
@@ -578,8 +578,9 @@ class NullChecker {
     }
     // What the address `v` points to. An address that does
     // not say so (`pointer`, a C result, a number) is used as one of a `long`.
-    TypeInfo pointee(const Value &v) const {
+    TypeInfo pointee(Value v) const {
         auto result = type(VarType::LONG);
+        settle(v);
         if (v.type.base_type == VarType::POINTER) result = v.type.get_element_type();
         if (managed(v.type) || is_float(v.type.base_type))
             type_error("pointer.dereference", description(v.type) + " cannot be dereferenced with '*'" +
@@ -837,9 +838,12 @@ class NullChecker {
                 if (callee && i < callee->param_types.size()) c_argument(c, *callee, i, v);
             }
             invalidate(f);
-            if (expected && expected->base_type == VarType::POINTER)
-                return {type(VarType::POINTER), false}; // foreign return may be a null address
-            return {type(VarType::LONG), true, false, {c->getId()}, "", {c->getId()}};
+            Value result{type(VarType::LONG), true, false, {c->getId()}, "", {c->getId()}};
+            if (expected && expected->base_type == VarType::POINTER) {
+                settle(result);
+                if (!is_float(result.type.base_type)) return {type(VarType::POINTER), false}; // it may be a null address
+            }
+            return result;
         }
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);

@@ -36,10 +36,7 @@ void set_c_target(const std::string &target_triple);
 const CImportedFunc *c_function(const std::vector<std::string> &header_paths, const std::string &name);
 // Whether clang could read all of the headers, so that they have no other functions.
 bool c_headers_are_known(const std::vector<std::string> &header_paths);
-// Whether a C function that the header declares returns a real number. Reads the
-// header with clang, once; false when clang or the header is missing.
-bool c_function_returns_real(const std::string &header_path, const std::string &name);
-// The same for all headers of a program, in the order of the imports. UNKNOWN if
+// What a C function returns, from the headers of a program in the order of the imports. UNKNOWN if
 // none of them, nor the runtime, declares the function as far as clang can tell.
 enum class CResult { UNKNOWN, REAL, ADDRESS, OTHER };
 CResult c_function_result(const std::vector<std::string> &header_paths, const std::string &name);

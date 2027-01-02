@@ -950,12 +950,6 @@ bool c_headers_are_known(const vector<string>& header_paths) {
     return true;
 }
 
-bool c_function_returns_real(const string& header_path, const string& name) {
-    const auto& funcs = c_header_funcs(header_path, g_c_target);
-    auto it = funcs.find(name);
-    return it != funcs.end() && is_real_llvm_type(it->second.ret_type);
-}
-
 CResult c_function_result(const vector<string>& header_paths, const string& name) {
     static const std::set<string> addresses = {"malloc", "realloc", "strcpy", "strcat"};
     if (is_runtime_c_function(name)) return addresses.count(name) ? CResult::ADDRESS : CResult::OTHER;

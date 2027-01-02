@@ -1389,3 +1389,44 @@ func main() -> int {
 --- @ var x = plain - p;
 --- error
 7:5: error[pointer.arithmetic]: pointers to different types cannot be subtracted (in main)
+
+### #381: whether a C function returns a real number was only known after the check.
+=== a real number from C is not an address
+import "math.h";
+func read(p: pointer) -> int { return p == null; }
+func main() -> int {
+    var p: pointer<int> = pointer.null;
+    @
+    return 0;
+}
+--- @ let a = sqrt(2.0)[0];
+--- @ sqrt(2.0)[0] = 1;
+--- error
+5:5: error[array.receiver]: a real number has no elements to use with '[ ]' (in main)
+--- @ let a = *sqrt(2.0);
+--- @ *(sqrt(2.0) + 1) = 1;
+--- error
+5:5: error[pointer.dereference]: a real number cannot be dereferenced with '*' (in main)
+--- @ let q: pointer = sqrt(2.0);
+--- error
+5:5: null safety in main: non-reference value cannot be used as variable 'q'; use null for nullable references
+--- @ p = sqrt(2.0);
+--- error
+5:5: null safety in main: non-reference value cannot be used as assignment target; use null for nullable references
+--- @ read(sqrt(2.0));
+--- error
+5:5: null safety in main: non-reference value cannot be used as argument 'p' to read; use null for nullable references
+
+=== an address from C can be used directly
+import "math.h";
+import "stdlib.h";
+func make() -> pointer { return calloc(1, 8); }
+func main() -> int {
+    let p: pointer = calloc(1, 8);
+    let q: pointer<int> = malloc(8);
+    let m = make();
+    if (p == null || q == null || m == null) { return 1; }
+    *q = 2;
+    return calloc(1, 8)[0] + *calloc(1, 8) + *q + *m + sqrt(4.0);
+}
+--- exit 4
