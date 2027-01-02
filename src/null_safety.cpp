@@ -544,13 +544,17 @@ class NullChecker {
                 type_error("operand.type", "a pointer cannot be compared with a real number");
             return;
         }
-        auto &object = first ? left : right, &other = first ? right : left;
-        const bool array = object.type.base_type == VarType::ARRAY;
+        auto &object = first ? left : right;
         if (order)
             type_error("operand.type", description(object.type) + " has no order; only '==' and '!=' can compare it. Compare " +
-                       (array ? "its length or its elements" : is_any(object.type) ? "the results of its methods" : "its fields") + " instead");
-        if (same_kind(left.type, right.type) || is_address(other)) return;
-        auto source = e->children()[first];
+                       (object.type.base_type == VarType::ARRAY ? "its length or its elements" :
+                        is_any(object.type) ? "the results of its methods" : "its fields") + " instead");
+        same_object(object, first ? right : left, e->children()[first]);
+    }
+    // `source` is the expression of the other value.
+    void same_object(const Value &object, Value other, const Expression *source) const {
+        const bool array = object.type.base_type == VarType::ARRAY;
+        if (same_kind(object.type, other.type) || is_address(other)) return;
         // Any `long` can keep the address of an object, but not the one of an array.
         if (!array && other.type.base_type == VarType::LONG && other.c_values.empty() &&
             (has_place(source) || dynamic_cast<const CallFuncExp *>(source) || dynamic_cast<const CallMethodExp *>(source))) return;
@@ -880,6 +884,11 @@ class NullChecker {
                             auto wanted = element;
                             wanted.is_nullable = true;
                             compatible(v, wanted, "argument to " + c->getMethodName());
+                        } else if (is_object({element}) && !v.null_literal) {
+                            // It is compared with the elements, as by `==`.
+                            if (is_any(v.type)) check_any({element}, v.type, "comparison");
+                            else if (is_any(element)) check_any(v, element, "comparison");
+                            same_object({element}, v, arg);
                         }
                         in_range(arg, element, "argument to " + c->getMethodName(), obj.untyped);
                     }

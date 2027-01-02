@@ -652,6 +652,122 @@ func main() -> int {
 --- error
 14:5: error[operand.type]: two arrays with different types of elements cannot be compared; they are never the same array (in main)
 
+### #425: `remove` compares its argument with the elements, and accepted one that is never equal
+=== remove takes a value that can be compared with an element
+import "stdlib.h";
+trait T { }
+trait U { }
+class K { var x: int; }
+class L { var x: int; }
+impl T for K { }
+func main() -> int {
+    var n: int = 2;
+    let p = &n;
+    var h: long = 1;
+    let k = K();
+    let u: any U? = null;
+    let ks = [k]; let ls = [L()]; let t = [1];
+    let ts: Array<any T> = [k];
+    let ns: Array<K?> = [null, k];
+    let as = [t];
+    @
+    return 0;
+}
+--- @ ks.remove(0);
+--- @ ks.remove(n + 1);
+--- @ ks.remove('a');
+--- @ ks.remove(k.x);
+--- @ ks.remove(ks.length + 1);
+--- @ ks.remove(abs(1));
+--- @ ns.remove(1);
+--- @ n = ks.remove(0);
+--- error
+17:5: error[operand.type]: an instance of class 'K' cannot be compared with an integer (in main)
+--- @ ks.remove(1.5);
+--- @ ns.remove(atof("1"));
+--- error
+17:5: error[operand.type]: an instance of class 'K' cannot be compared with a real number (in main)
+--- @ ks.remove(p);
+--- @ ks.remove(&n);
+--- error
+17:5: error[operand.type]: an instance of class 'K' cannot be compared with a pointer to something else (in main)
+--- @ ks.remove(L());
+--- @ ks.remove(ls[0]);
+--- error
+17:5: error[operand.type]: an instance of class 'K' cannot be compared with an instance of class 'L' (in main)
+--- @ ks.remove(ks);
+--- @ ns.remove([k]);
+--- error
+17:5: error[operand.type]: an instance of class 'K' cannot be compared with a dynamic array (in main)
+--- @ ts.remove(0);
+--- error
+17:5: error[operand.type]: 'any T' cannot be compared with an integer (in main)
+--- @ ts.remove(L());
+--- error
+17:5: error[any.not_implemented]: 'L' cannot be converted to 'any T' in comparison; write 'impl T for ...' for the class (in main)
+--- @ ks.remove(u);
+--- error
+17:5: error[any.not_implemented]: 'K' cannot be converted to 'any U' in comparison; write 'impl U for ...' for the class (in main)
+--- @ as.remove(0);
+--- error
+17:5: error[operand.type]: a dynamic array cannot be compared with an integer (in main)
+--- @ as.remove(h);
+--- error
+17:5: error[operand.type]: a dynamic array cannot be compared with an integer; use its length or an element. If it is an address from C, declare it as 'pointer' (in main)
+--- @ as.remove(1.5);
+--- error
+17:5: error[operand.type]: a dynamic array cannot be compared with a real number (in main)
+--- @ as.remove(k);
+--- error
+17:5: error[operand.type]: a dynamic array cannot be compared with an instance of class 'K' (in main)
+--- @ as.remove(["a"]);
+--- @ as.remove(ks);
+--- error
+17:5: error[operand.type]: two arrays with different types of elements cannot be compared; they are never the same array (in main)
+--- @ ks.remove("a");
+--- error
+17:5: null safety in main: reference types differ in argument to remove
+
+=== remove finds the same object
+import "stdlib.h";
+trait T { }
+class K { var x: int; }
+impl T for K { }
+func main() -> int {
+    let k = K(); let t: any T = k; let z: K? = k; let none: K? = null; let a = [1];
+    var h: long = 0;
+    h = k;
+    let address: pointer = malloc(4);
+    let ks = [K(), k]; let ts: Array<any T> = [K(), k]; let ns: Array<K?> = [K(), null, k]; let as = [[1], a];
+    let found: int = @;
+    free(address);
+    return (found * 100) + (ks.length * 10) + ts.length + ns.length + as.length;
+}
+--- @ ks.remove(k)
+--- @ ks.remove(t)
+--- @ ks.remove(z)
+--- @ ks.remove(h)
+--- exit 117
+--- @ ts.remove(k)
+--- @ ts.remove(t)
+--- @ ts.remove(z)
+--- @ ns.remove(k)
+--- @ ns.remove(null)
+--- @ ns.remove(none)
+--- @ as.remove(a)
+--- exit 126
+--- @ ks.remove(K())
+--- @ ks.remove(null)
+--- @ ks.remove(none)
+--- @ ks.remove(address)
+--- @ ks.remove(malloc(0))
+--- @ ts.remove(null)
+--- @ ns.remove(K())
+--- @ as.remove([1])
+--- @ as.remove(null)
+--- @ as.remove(address)
+--- exit 27
+
 === values of the same kind are compared
 import "stdlib.h";
 trait T { }
