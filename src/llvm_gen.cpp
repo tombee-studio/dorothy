@@ -2230,7 +2230,9 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
     FunctionBodyBuffer body_buffer(ctx);
 
     bind_params(ctx, cdef.constructor->param_decls);
+    ctx.in_class_constructor = true;
     cdef.constructor->body->llvm_emit(ctx);
+    ctx.in_class_constructor = false;
 
     if (!ctx.terminated) {
         ctx.pop_scope();
@@ -3143,6 +3145,14 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
     }
 
     string val = _exp->llvm_rval(ctx);
+    if (ctx.in_class_constructor) { // nobody gets the value
+        own_class_temporary(ctx, _exp, val);
+        ctx.emit_release_all_scopes();
+        release_pending_ref_temps(ctx);
+        ctx.out << "  ret void\n";
+        ctx.terminated = true;
+        return;
+    }
     VarType etype = _exp->llvm_etype(ctx);
 
     // A string-returning function hands the caller a reference of its own,

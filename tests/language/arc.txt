@@ -408,3 +408,49 @@ func main() -> int {
 --- @ var i: int = 0; while (make(log).n > i) { i = i + 1; }
 --- @ let ks = [make(log)]; if (ks[0].value() != 3) return 10;
 --- exit 0
+
+### A `return` in the constructor of a class (#411). It ends the constructor, and releases the
+### variables and the value, which nobody gets.
+=== return in a constructor
+import "log.dorothy";
+class C {
+    var n: int;
+    var text: string?;
+    constructor(log: Log, n: int) {
+        this.n = n;
+        let s = make(log).text + "!";
+        @
+        this.text = s;
+    }
+}
+func main() -> int {
+    let log = Log();
+    {
+        let c = C(log, 1);
+        if (c.n != 1 || c.text != null) return 10;
+        let d = C(log, 0);
+        let text = d.text;
+        if (text == null) return 11;
+        if (strcmp(text, "k3!") != 0) return 12;
+    }
+    return rest(log);
+}
+--- @ if (n > 0) { return 0; }
+--- @ if (n > 0) { let k = make(log); return k.n; } else { let u = s + s; }
+--- @ while (n > 0) { let t = s + "?"; return t; }
+--- @ if (n > 0) return s;
+--- @ if (n > 0) return [s, s + "?"];
+--- @ if (n > 0) return make(log);
+--- @ if (n > 0) return K(5);
+--- exit 0
+--- memory
+
+=== return at the end of a constructor
+class C { var n: int; constructor(n: int) { this.n = n; @ } }
+func main() -> int { return C(4).n; }
+--- @ return 0;
+--- @ return 2.5;
+--- @ if (n > 9) { return 1; } else { return 2; }
+--- @ return 0; this.n = 5;
+--- exit 4
+--- memory
