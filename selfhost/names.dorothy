@@ -13,6 +13,7 @@ import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
 import "designs.dorothy";
+import "checks.dorothy";
 import "c_functions.dorothy";
 import "names.spec.dorothy";
 
@@ -21,7 +22,8 @@ class Names {
     var functions: CFunctions;
     var errors: Diagnostics;
     var imported: StringMap; // the names in `import puts;`
-    var isInType: int; // whether the function is a constructor or a method
+    var target: string; // the function that is checked
+    var isInType: int; // whether it is a constructor or a method
     // The variables of the function so far.
     var visible: StringMap; // the name -> its number in variables, or -1 after its block
     var variables: Array<Variable>;
@@ -30,7 +32,7 @@ class Names {
 
     constructor(program: Program, functions: CFunctions, errors: Diagnostics) {
         this.program = program; this.functions = functions; this.errors = errors;
-        this.isInType = 0;
+        this.target = ""; this.isInType = 0;
         this.imported = StringMap(); this.visible = StringMap(); this.variables = []; this.reported = StringMap();
     }
 }
@@ -89,6 +91,7 @@ impl Names {
     }
     func checkImport(at: Token) {
         this.imported.set(at.text, 1);
+        this.target = at.text;
         if (this.program.functions.has(at.text)) {
             this.report(at, "function.duplicate", "'import " + at.text + ";' declares a C function, but the program defines a function '" +
                         at.text + "'");
@@ -106,6 +109,7 @@ impl Names {
         let body: any Statement? = function.body;
         var i: int = 0;
         if (body == null) { return 0; }
+        this.target = function.target();
         this.isInType = function.owner != "";
         this.visible = StringMap();
         this.variables = [];
@@ -267,7 +271,9 @@ impl Names {
         let key: string = at.location() + " " + message;
         if (this.reported.has(key)) { return 0; }
         this.reported.set(key, 1);
-        this.errors.add("error", at.location(), code, message);
+        let found: Diagnostic = Diagnostic("error", at.location(), code, message);
+        found.setTarget(this.target);
+        this.errors.addFound(found);
     }
 }
 

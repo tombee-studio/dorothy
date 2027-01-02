@@ -75,8 +75,15 @@ impl Item for Function {
 impl Function {
     func setBody(body: any Statement?) { this.body = body; }
     func setTrait(name: string) { this.fromTrait = name; }
+    func setName(name: string) { this.name = name; }
     func setVariables(count: int) { this.variables = count; }
     func setGenerated(isGenerated: int) { this.isGenerated = isGenerated; }
+    // What a diagnostic is about: "Account.withdraw", or "two items" for `example "two items"`.
+    func target() -> string {
+        if (this.owner != "") { return this.owner + "." + this.name; }
+        if (this.name[strlen(this.name) - 1] == '"') { return substr(this.name, 9, strlen(this.name) - 10); }
+        return this.name;
+    }
     // For messages, such as "func add(a: int, b: pointer) -> long".
     func signature() -> string {
         return "func " + this.name + this.parametersText() + " -> " + this.resultText();
@@ -291,7 +298,7 @@ class Program {
     var implementations: Array<Implementation>;
     // The files in the order in which they were read, with the specs.
     var files: Array<SourceFile>;
-    var loaded: StringMap; // the full path of each of them
+    var loaded: StringMap; // the full path of each of them -> its number in files
     // The tokens of every `spec` and `stereotype`, and of every `example`.
     var specs: Array<Slice>;
     var examples: Array<Slice>;
@@ -305,6 +312,8 @@ class Program {
     // Whether the functions check their contracts, and the functions, methods and types whose calls
     // have to say where they are because of a `requires`. See weave.dorothy.
     var isChecked: int;
+    // Whether a check that fails writes a record for `dorothy check` instead of a text.
+    var isRecorded: int;
     var required: StringMap;
 
     constructor() {
@@ -314,7 +323,7 @@ class Program {
         this.implementations = [];
         this.files = []; this.loaded = StringMap(); this.specs = []; this.examples = [];
         this.designs = []; this.designFields = DesignFields(); this.tests = [];
-        this.oldCount = 0; this.quantifierCount = 0; this.isChecked = 0; this.required = StringMap();
+        this.oldCount = 0; this.quantifierCount = 0; this.isChecked = 0; this.isRecorded = 0; this.required = StringMap();
     }
 }
 impl Program {
@@ -339,11 +348,12 @@ impl Program {
         }
     }
     func setChecked(isChecked: int) { this.isChecked = isChecked; }
+    func setRecorded(isRecorded: int) { this.isRecorded = isRecorded; }
     func require(name: string) { this.required.set(name, 1); }
     func nextOld() -> int { this.oldCount = this.oldCount + 1; return this.oldCount - 1; }
     func nextQuantifier() -> int { this.quantifierCount = this.quantifierCount + 1; return this.quantifierCount - 1; }
     func addFile(file: SourceFile, full: string) {
-        this.loaded.set(full, 1);
+        this.loaded.set(full, this.files.length);
         this.files.push(file);
     }
     func addImplementation(implementation: Implementation) { this.implementations.push(implementation); }

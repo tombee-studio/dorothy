@@ -1,0 +1,33 @@
+// `dorothy check`, for the compiler written in Dorothy: shows the errors and the warnings on stdout, and then
+// runs each example. See example_runs.dorothy.
+//
+// On stderr are how much of the contracts is proved and how many examples passed. With --json, the first of these is
+// an object on stdout, and the second only comes after an error.
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "paths.dorothy";
+import "processes.dorothy";
+import "command_line.dorothy";
+import "program.dorothy";
+import "reports.dorothy";
+import "check_result.dorothy";
+import "compilation.dorothy";
+import "example_runs.dorothy";
+import "check.spec.dorothy";
+
+// What main() returns: 0 when there is no error, and every example passes.
+func runCheck(options: Options, paths: any Paths, processes: any Processes) -> int {
+    let report: Report = Report(options.given.has("--json"));
+    let errors: Diagnostics = Diagnostics();
+    let warnings: Diagnostics = Diagnostics();
+    let result: CheckResult = CheckResult(report, warnings, options.given.has("--stats"));
+    errors.setEnd(result);
+    let compilation: Compilation = compile(options, paths, processes, Buffer(), errors, warnings);
+    result.setProofs(compilation.proofs);
+    errors.failIfAny();
+    result.showWarnings();
+    result.setExamples(compilation.program.tests.length);
+    if (compilation.program.tests.length > 0) { runExamples(compilation, result, processes, errors); }
+    result.finish();
+    return report.errors > 0;
+}

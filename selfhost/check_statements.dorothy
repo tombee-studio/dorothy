@@ -31,7 +31,7 @@ impl Checker {
         let loop: While? = node as While;
         if (loop != null) { this.loop(loop.condition, loop.body, null, loop.at); return 0; }
         let expect: Expect? = node as Expect;
-        if (expect != null) { this.expected(expect.value); return 0; }
+        if (expect != null) { this.expected(expect); return 0; }
         let check: Check? = node as Check;
         if (check != null) { this.check(check); return 0; }
         let checks: Checks? = node as Checks;
@@ -107,9 +107,13 @@ impl Checker {
         }
     }
     // The program ends if it does not hold, so the rest can rely on it.
-    func expected(node: any Expression) {
-        this.demandCondition(node);
-        this.refine(node, 1);
+    func expected(node: Expect) {
+        let values: Array<ShownValue> = [];
+        let before: Facts = this.facts.copy();
+        this.demandCondition(node.value);
+        addClauseValues(values, node.value, before);
+        node.setValues(values);
+        this.refine(node.value, 1);
     }
     func demandCondition(node: any Expression) {
         let value: Value = this.value(node, null);
@@ -120,6 +124,8 @@ impl Checker {
     func returned(node: any Expression) {
         let value: Value = this.value(node, this.result);
         if (this.isMaker) {
+            // Nothing uses the value, so it can have any type but a struct, which needs a place.
+            if (value.type.kind == kwStruct()) { this.convert(value, simpleType(kwLong()), "return value", ""); }
             this.demandFields();
             this.atReturns = this.atReturns.joined(this.facts.copy());
         } else {

@@ -6,6 +6,7 @@
 //
 // The functions of Windows are imported by name, because windows.h is large. Handles are numbers,
 // and C structures are written as the 8-byte numbers that they consist of.
+import "stdio.h";
 import "stdlib.h";
 import "string.h";
 import "ctype.h";
@@ -16,9 +17,11 @@ import "processes.dorothy";
 import "processes_windows.spec.dorothy";
 import AssignProcessToJobObject;
 import CloseHandle;
+import CreateDirectoryW;
 import CreateFileW;
 import CreateJobObjectW;
 import CreateProcessW;
+import DeleteFileW;
 import GetCurrentProcessId;
 import GetEnvironmentVariableW;
 import GetExitCodeProcess;
@@ -28,10 +31,13 @@ import GetFullPathNameW;
 import GetTempPathW;
 import GetTickCount64;
 import ReadFile;
+import RemoveDirectoryW;
 import ResumeThread;
+import SetConsoleCtrlHandler;
 import SetErrorMode;
 import SetFilePointerEx;
 import SetInformationJobObject;
+import Sleep;
 import TerminateJobObject;
 import TerminateProcess;
 import WaitForSingleObject;
@@ -43,16 +49,22 @@ impl Processes for WindowsProcesses {
     func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run {
         let result: Run = Run();
         let child: Child = Child(result);
-        // None of the arguments needs quotes, and a path cannot contain any.
-        var command: string = "\"" + program + "\"";
-        var i: int = 0;
-        while (i < arguments.length) { command = command + " " + arguments[i]; i = i + 1; }
         result.fail(notStarted());
-        if (child.openFiles(input) && child.start(program, command)) {
+        if (child.openFiles(input) && child.start(program, commandLine(program, arguments))) {
             result.fail("");
             child.wait(seconds);
-            child.readOutput();
+            child.readOutput(child.output, result.output);
+            child.readOutput(child.errors, result.errors);
         }
+        child.close();
+        return result;
+    }
+    func runHere(program: string, arguments: Array<string>) -> Run {
+        let result: Run = Run();
+        let child: Child = Child(result);
+        result.fail(notStarted());
+        fflush(null); // before the other program writes
+        if (child.startHere(program, commandLine(program, arguments))) { result.fail(""); child.waitHere(); }
         child.close();
         return result;
     }
@@ -101,6 +113,41 @@ impl Processes for WindowsProcesses {
     }
     func separatorInPath() -> int { return ';'; }
     func extension() -> string { return ".exe"; }
+    func system() -> string { return "win"; }
+    // The folder for temporary files belongs to the user.
+    func newFolder(parent: string) -> string {
+        let process: int = GetCurrentProcessId();
+        let time: long = GetTickCount64();
+        let start: string = parent + "/dorothy_" + fromLong(process) + "_" + fromLong(time) + "_";
+        var i: int = 0;
+        while (i < 100) {
+            let wide: pointer = toWide(start + fromLong(i), 65001);
+            let isNew: int = CreateDirectoryW(wide, null);
+            free(wide);
+            if (isNew) { return start + fromLong(i); }
+            i = i + 1;
+        }
+        return "";
+    }
+    func removeFolder(path: string) {
+        let wide: pointer = toWide(path, 65001);
+        RemoveDirectoryW(wide);
+        free(wide);
+    }
+    // A program that has just ended can still be open for a moment, such as for a virus scanner.
+    func removeFile(path: string) {
+        let wide: pointer = toWide(path, 65001);
+        var isThere: int = 1;
+        var i: int = 0;
+        while (isThere && i < 50) {
+            let isDone: int = DeleteFileW(wide);
+            let attributes: int = GetFileAttributesW(wide);
+            isThere = isDone == 0 && attributes != -1;
+            if (isThere) { Sleep(20); }
+            i = i + 1;
+        }
+        free(wide);
+    }
 }
 
 // A program that runs, and the handles that belong to it. They are 0 when there is none.
@@ -121,13 +168,13 @@ impl Child {
     // 1 if everything is there.
     func openFiles(input: Buffer) -> int {
         let bytes: pointer<char> = input.bytes;
-        var count: int[1] = {0};
+        let count: int[1] = {0};
         var written: long = 0;
         var isDone: int = 0;
         this.input = temporaryFile("in");
         this.output = temporaryFile("out");
-        this.errors = openedFile("NUL", 1073741824, 3, 0);
-        if (this.input == 0 || this.output == 0 || bytes == null) { return 0; }
+        this.errors = temporaryFile("err");
+        if (this.input == 0 || this.output == 0 || this.errors == 0 || bytes == null) { return 0; }
         while (written < input.length) {
             var size: long = input.length - written;
             if (size > 1048576) { size = 1048576; }
@@ -173,7 +220,7 @@ impl Child {
     func wait(seconds: double) {
         let start: long = GetTickCount64();
         let most: long = seconds * 1000.0;
-        var code: int[1] = {0};
+        let code: int[1] = {0};
         var isRunning: int = 1;
         while (isRunning && this.result.problem == "") {
             let now: long = GetTickCount64();
@@ -182,7 +229,7 @@ impl Child {
             if (left <= 0) { this.result.fail(notInTime()); }
             // 0 once it has ended.
             else { isRunning = WaitForSingleObject(this.process, left); }
-            if (this.outputSize() > mostOutput()) { this.result.fail(outputTooLong()); }
+            if (fileSize(this.output) + fileSize(this.errors) > mostOutput()) { this.result.fail(outputTooLong()); }
         }
         // Also what it may have started. -1 is without a limit.
         TerminateJobObject(this.job, 1);
@@ -192,23 +239,48 @@ impl Child {
         // An exception. As a number without a sign, it is large.
         if (this.result.problem == "" && (code[0] < 0 || code[0] > 255)) { this.result.fail(crashed()); }
     }
-    func outputSize() -> long {
-        var size: long[1] = {0};
-        GetFileSizeEx(this.output, size);
-        return size[0];
-    }
-    func readOutput() {
+    // From the start of the file, also when there was a problem.
+    func readOutput(file: long, into: Buffer) {
         let part: pointer<char> = malloc(65536);
         var count: int[1] = {1};
         if (part == null) { outOfMemory(); return 0; }
-        SetFilePointerEx(this.output, 0, null, 0);
-        while (count[0] > 0 && this.result.problem == "") {
+        SetFilePointerEx(file, 0, null, 0);
+        while (count[0] > 0 && into.length < mostOutput()) {
             count[0] = 0;
-            ReadFile(this.output, part, 65536, count, null);
-            this.result.output.addBytes(part, count[0]);
+            ReadFile(file, part, 65536, count, null);
+            into.addBytes(part, count[0]);
         }
         free(part);
     }
+
+    // For runHere(): with the handles of this program.
+    func startHere(program: string, command: string) -> int {
+        var startup: pointer<long> = calloc(13, 8);
+        let started: pointer<long> = calloc(3, 8);
+        let path: pointer = toWide(program, 65001);
+        let line: pointer = toWide(command, 65001);
+        if (startup == null || started == null) { outOfMemory(); return 0; }
+        startup[0] = 104;
+        let mode: int = SetErrorMode(32771);
+        let isDone: int = CreateProcessW(path, line, null, null, 1, 0, null, null, startup, started);
+        SetErrorMode(mode);
+        if (isDone) { this.process = started[0]; CloseHandle(started[1]); }
+        free(line); free(path); free(started); free(startup);
+        return isDone;
+    }
+    func waitHere() {
+        let code: int[1] = {0};
+        // The other program would inherit this, so it comes after its start.
+        SetConsoleCtrlHandler(null, 1);
+        WaitForSingleObject(this.process, -1);
+        SetConsoleCtrlHandler(null, 0);
+        GetExitCodeProcess(this.process, code);
+        this.result.end(code[0]);
+        // 0xC0000000 to 0xDFFFFFFF are exceptions, and 0xC000013A is Ctrl+C.
+        if (code[0] == -1073741510) { this.result.fail(interrupted()); }
+        else if (code[0] >= -1073741824 && code[0] < -536870912) { this.result.fail(crashed()); }
+    }
+
     // This also removes the files.
     func close() {
         closeHandle(this.process);
@@ -221,6 +293,38 @@ impl Child {
 
 func isSeparator(byte: int) -> int { return byte == '\' || byte == '/'; }
 func closeHandle(handle: long) { if (handle != 0) { CloseHandle(handle); } }
+func fileSize(file: long) -> long {
+    let size: long[1] = {0};
+    GetFileSizeEx(file, size);
+    return size[0];
+}
+
+// The program and its arguments as one text, from which a program in C makes the same arguments.
+func commandLine(program: string, arguments: Array<string>) -> string {
+    var line: string = "\"" + program + "\"";
+    var i: int = 0;
+    while (i < arguments.length) { line = line + " " + quotedArgument(arguments[i]); i = i + 1; }
+    return line;
+}
+// A '\' is only special before a '"', where there have to be twice as many.
+func quotedArgument(argument: string) -> string {
+    let out: Buffer = Buffer();
+    var slashes: int = 0;
+    var i: long = 0;
+    if (argument != "" && strpbrk(argument, " \t\n\"") == null) { return argument; }
+    out.addByte('"');
+    while (argument[i] != 0) {
+        if (argument[i] == '"') { while (slashes >= 0) { out.addByte('\'); slashes = slashes - 1; } }
+        if (argument[i] == '\') { slashes = slashes + 1; } else { slashes = 0; }
+        out.addByte(argument[i]);
+        i = i + 1;
+    }
+    while (slashes > 0) { out.addByte('\'); slashes = slashes - 1; }
+    out.addByte('"');
+    let text: string = out.text();
+    out.release();
+    return text;
+}
 
 // A new file in the temporary folder, for reading and writing, or 0. It is gone when nobody has it
 // open any more. The name has the number of the process and the time, because several compilers

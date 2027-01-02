@@ -174,6 +174,47 @@ func main() { return getP(); }
 --- error
 3:15: error[struct.type]: struct Point cannot be used as return value (in main)
 
+### #424: a constructor gives nothing back, and accepted a struct as if it were a number
+=== a struct is not a return value of a constructor
+struct P { var n: int; }
+struct M { var n: int; constructor(n: int) { this.n = n; } }
+func make() -> P { return P(n=2); }
+@T C {
+    var n: int;
+    constructor(n: int) {
+        var p = make(); var ps: P[] = [p];
+        this.n = n;
+        @
+    }
+}
+func main() -> int { var c = C(4); return c.n; }
+--- @T class struct
+--- @ return make();
+--- @ return P(n=1);
+--- @ return p;
+--- @ return (p = make());
+--- @ return ps[0];
+--- error
+9:9: error[struct.type]: struct P cannot be used as return value (in C.constructor)
+--- @ return M(1);
+--- error
+9:9: error[struct.type]: struct M cannot be used as return value (in C.constructor)
+--- @ if (n > 9) { return p; }
+--- error
+9:22: error[struct.type]: struct P cannot be used as return value (in C.constructor)
+--- @ return p.n;
+--- @ return ps[0].n + p.n;
+--- @ return ps;
+--- @ return &p.n;
+--- @ return null;
+--- exit 4
+
+=== a struct does not return itself from its constructor
+struct C { var n: int; constructor(n: int) { this.n = n; return this; } }
+func main() -> int { var c = C(4); return c.n; }
+--- error
+1:58: error[struct.type]: struct C cannot be used as return value (in C.constructor)
+
 ### 構造体戻り値の関数を文として使うとエラー
 === struct return func as statement throws
 struct Point { var x: int; }

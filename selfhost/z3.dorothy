@@ -70,33 +70,13 @@ class Solver {
 func findSolver(processes: any Processes) -> Solver {
     var path: string = processes.variable("DOROTHY_Z3");
     if (path == "off") { return Solver(processes, turnedOff(), ""); }
-    if (path == "") { path = findInPath(processes); }
+    if (path == "") { path = findProgram("z3", processes); }
     if (path == "") { return Solver(processes, missing(), ""); }
     if (processes.isAbsolute(path) == 0) { path = processes.absolute(path); }
     let solver: Solver = Solver(processes, unusable(), path);
     if (processes.isProgram(path) == 0) { solver.fail("it is not a program"); } else { solver.findVersion(); }
     return solver;
 }
-func findInPath(processes: any Processes) -> string {
-    let all: string = processes.variable("PATH");
-    let name: string = "z3" + processes.extension();
-    var start: long = 0;
-    while (start <= strlen(all)) {
-        var end: long = find(all, fromByte(processes.separatorInPath()), start);
-        if (end < 0) { end = strlen(all); }
-        var folder: string = substr(all, start, end - start);
-        let size: long = strlen(folder);
-        if (size > 1 && folder[0] == '"' && folder[size - 1] == '"') { folder = substr(folder, 1, size - 2); }
-        // A relative one would depend on the current folder, where a file that only looks like Z3
-        // may be.
-        if (processes.isAbsolute(folder)) {
-            if (processes.isProgram(processes.pathIn(folder, name))) { return processes.pathIn(folder, name); }
-        }
-        start = end + 1;
-    }
-    return "";
-}
-
 impl Solver {
     func isReady() -> int { return this.state == ready(); }
     func setSeconds(seconds: double) { this.seconds = seconds; }
@@ -174,18 +154,18 @@ func isSimpleName(name: string) -> int {
 func endMark() -> string { return "dorothy-end"; }
 
 // An SMT-LIB expression: a word, or a list. The text has single spaces.
-class Expression {
+class SmtReply {
     var text: string;
-    var items: Array<Expression>;
+    var items: Array<SmtReply>;
     var isList: int;
 
     constructor() { this.text = ""; this.items = []; this.isList = 0; }
 }
 
-impl Expression {
+impl SmtReply {
     func setText(text: string) { this.text = text; }
     func beList() { this.isList = 1; }
-    func add(item: Expression) { this.items.push(item); }
+    func add(item: SmtReply) { this.items.push(item); }
     func isError() -> int {
         if (this.isList == 0 || this.items.length != 2) { return 0; }
         return this.items[0].text == "error";
@@ -203,8 +183,8 @@ impl ExpressionReader {
     func isAtEnd() -> int { return this.at >= this.output.length; }
     func skipSpace() { while (this.isAtEnd() == 0 && isSpace(this.byte())) { this.at = this.at + 1; } }
     // Null if there is no complete one.
-    func read(depth: int) -> Expression? {
-        let result: Expression = Expression();
+    func read(depth: int) -> SmtReply? {
+        let result: SmtReply = SmtReply();
         this.skipSpace();
         if (this.isAtEnd() || this.byte() == ')' || depth > 1000) { return null; }
         if (this.byte() == '(') {
@@ -224,7 +204,7 @@ impl ExpressionReader {
     // --- Internal ---
 
     func byte() -> int { return this.output.at(this.at); }
-    func readList(result: Expression, depth: int) -> int {
+    func readList(result: SmtReply, depth: int) -> int {
         let text: Buffer = Buffer();
         var isDone: int = 0;
         result.beList();
@@ -232,7 +212,7 @@ impl ExpressionReader {
         this.at = this.at + 1;
         this.skipSpace();
         while (isDone == 0 && this.byte() != ')') {
-            let item: Expression? = this.read(depth + 1);
+            let item: SmtReply? = this.read(depth + 1);
             if (item == null) { isDone = 1; }
             else {
                 if (result.items.length > 0) { text.add(" "); }
@@ -269,12 +249,12 @@ func isInWord(byte: int) -> int { return isSpace(byte) == 0 && byte != '(' && by
 // Only accepts exactly what ask() expects. Z3 goes on after an error, without the assertion that
 // it did not understand, so the answer after one is wrong.
 func understand(run: Run, names: Array<string>) -> Reply {
-    let parts: Array<Expression> = [];
+    let parts: Array<SmtReply> = [];
     let reader: ExpressionReader = ExpressionReader(run.output);
     var isMore: int = 1;
     if (run.problem != "") { return Reply(unknownAnswer(), run.problem); }
     while (isMore) {
-        let part: Expression? = reader.read(0);
+        let part: SmtReply? = reader.read(0);
         if (part == null) { isMore = 0; } else { parts.push(part); }
     }
     reader.skipSpace();
@@ -285,7 +265,7 @@ func understand(run: Run, names: Array<string>) -> Reply {
     return answerIn(run.status, parts, names);
 }
 func notUnderstood() -> Reply { return Reply(unknownAnswer(), "its output was not understood"); }
-func answerIn(status: int, parts: Array<Expression>, names: Array<string>) -> Reply {
+func answerIn(status: int, parts: Array<SmtReply>, names: Array<string>) -> Reply {
     let answer: string = parts[0].text;
     var isFailed: int = 0;
     var reply: Reply = Reply(unknownAnswer(), "");
@@ -308,7 +288,7 @@ func answerIn(status: int, parts: Array<Expression>, names: Array<string>) -> Re
     if (names.length == 0) { return reply; }
     if (isFailed || parts[2].items.length != names.length) { return notUnderstood(); }
     while (i < names.length) {
-        let pair: Array<Expression> = parts[2].items[i].items;
+        let pair: Array<SmtReply> = parts[2].items[i].items;
         if (pair.length != 2) { return notUnderstood(); }
         if (pair[0].text != names[i]) { return notUnderstood(); }
         reply.add(pair[1].text);

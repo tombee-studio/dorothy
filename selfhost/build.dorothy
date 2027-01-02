@@ -1,0 +1,199 @@
+// Makes an executable from LLVM IR, and runs it, for the compiler written in Dorothy.
+//
+//     let folder: BuildFolder = BuildFolder(processes);
+//     if (folder.write(ir) && buildProgram(folder, folder.program(), "", processes)) { ... }
+//     folder.remove();
+//
+// For Windows from `-t win`, llc makes an object file, and the gcc of MinGW-w64 links it. Otherwise clang does
+// both. Nothing here ends the program, because the folder has to be removed.
+import "text.dorothy";
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "files.dorothy";
+import "processes.dorothy";
+import "tools.dorothy";
+import "build.spec.dorothy";
+
+// A new folder in the temporary folder of the system for the files of one build. Its name is unique, so several
+// builds can run at the same time.
+class BuildFolder {
+    var processes: any Processes;
+    var parent: string;
+    var path: string; // "" if it could not be made
+
+    constructor(processes: any Processes) {
+        this.processes = processes; this.parent = folderForBuilds(processes); this.path = processes.newFolder(this.parent);
+    }
+}
+impl BuildFolder {
+    func code() -> string { return this.path + "/program.ll"; }
+    func object() -> string { return this.path + "/program.obj"; }
+    func program() -> string { return this.path + "/program" + this.processes.extension(); }
+    // 0 after an error, which it reports.
+    func write(ir: Buffer) -> int {
+        if (this.path != "" && writeFile(this.code(), ir)) { return 1; }
+        printError("error: cannot write the intermediate file to the temporary folder '" + this.parent + "'\n");
+        return 0;
+    }
+    func remove() {
+        if (this.path == "") { return 0; }
+        this.processes.removeFile(this.code());
+        this.processes.removeFile(this.object());
+        this.processes.removeFile(this.program());
+        this.processes.removeFolder(this.path);
+    }
+}
+
+func folderForBuilds(processes: any Processes) -> string {
+    var names: Array<string> = ["TMPDIR"];
+    var otherwise: string = "/tmp";
+    var i: int = 0;
+    if (processes.system() == "win") { names = ["TEMP", "TMP"]; otherwise = "."; }
+    while (i < names.length) {
+        let folder: string = processes.variable(names[i]);
+        if (folder != "") { return folder; }
+        i = i + 1;
+    }
+    return otherwise;
+}
+
+// Makes `output` from the code in the folder. The target is the name that clang has for a system, or "" for this
+// computer. 0 after an error, which the tools report.
+func buildProgram(folder: BuildFolder, output: string, target: string, processes: any Processes) -> int {
+    let source: Buffer = Buffer();
+    if (readFile(folder.code(), source) < 0) { return 0; }
+    let libraries: Array<string> = librariesOf(source.text(), target, processes);
+    source.release();
+    if (target == windowsTarget()) {
+        return runTool("llc", ["--mtriple=" + target, "-filetype=obj", "-o", folder.object(), folder.code()], processes) &&
+               runTool(mingwName(), inOrder(["-o", output, folder.object()], libraries), processes);
+    }
+    let options: Array<string> = ["-Wno-override-module", "-o", output, folder.code()];
+    if (target == "") { return runTool("clang", inOrder(options, libraries), processes); }
+    return runTool("clang", inOrder(inOrder(["--target=" + target], options), libraries), processes);
+}
+func windowsTarget() -> string { return "x86_64-w64-mingw32"; }
+// 1 if it ends without an error.
+func runTool(name: string, arguments: Array<string>, processes: any Processes) -> int {
+    let path: string = findTool(name, processes);
+    if (path == "") { printError("error: '" + name + "' was not found, which builds the program\n"); return 0; }
+    let run: Run = processes.runHere(path, arguments);
+    if (run.problem != "") { printError("error: '" + path + "' did not build the program: " + run.problem + "\n"); }
+    return run.problem == "" && run.status == 0;
+}
+func inOrder(first: Array<string>, second: Array<string>) -> Array<string> {
+    let all: Array<string> = [];
+    var i: int = 0;
+    while (i < first.length) { all.push(first[i]); i = i + 1; }
+    i = 0;
+    while (i < second.length) { all.push(second[i]); i = i + 1; }
+    return all;
+}
+
+// Builds the program and runs it in the current folder. What main() returns.
+func runCode(ir: Buffer, processes: any Processes) -> int {
+    let folder: BuildFolder = BuildFolder(processes);
+    var status: int = 1; // also if the program does not start, which has the status -1
+    if (folder.write(ir) && buildProgram(folder, folder.program(), "", processes)) {
+        let run: Run = processes.runHere(folder.program(), []);
+        if (run.problem == crashed()) { printError("error: the program crashed\n"); }
+        if (run.status != -1) { status = run.status; }
+    }
+    folder.remove();
+    return status;
+}
+
+// --- Libraries ---
+
+// The options of the linker for what the code calls.
+func librariesOf(ir: string, target: string, processes: any Processes) -> Array<string> {
+    let options: Array<string> = [];
+    var system: string = processes.system();
+    if (target == windowsTarget()) { system = "win"; }
+    else if (target != "") { system = "linux"; if (find(target, "macos", 0) >= 0) { system = "macos"; } }
+    if (find(ir, "@SDL_", 0) >= 0) { addSdl(options, target, processes); }
+    if (find(ir, "@TTF_", 0) >= 0) { options.push("-lSDL2_ttf"); }
+    if (callsOpenGL(ir)) {
+        if (system == "win") { options.push("-lopengl32"); }
+        else if (system == "macos") { options.push("-framework"); options.push("OpenGL"); }
+        else { options.push("-lGL"); }
+    }
+    // `%` of real numbers becomes a call of fmod. Windows has it in the C library.
+    if (system != "win") { options.push("-lm"); }
+    return options;
+}
+func addSdl(options: Array<string>, target: string, processes: any Processes) {
+    let count: int = options.length;
+    if (target == windowsTarget()) { options.push("-lmingw32"); options.push("-lSDL2main"); options.push("-lSDL2"); return 0; }
+    let path: string = findProgram("sdl2-config", processes);
+    if (path != "") {
+        let none: Buffer = Buffer();
+        let run: Run = processes.run(path, ["--libs"], none, 10.0);
+        if (run.problem == "") { addWords(options, run.output.text()); }
+        run.release();
+        none.release();
+    }
+    if (options.length == count) { options.push("-lSDL2"); }
+}
+// The words of the first line.
+func addWords(words: Array<string>, text: string) {
+    var start: long = 0;
+    var i: long = 0;
+    while (text[i] != 0 && text[i] != 10 && text[i] != 13) {
+        if (text[i] == ' ') { if (i > start) { words.push(substr(text, start, i - start)); } start = i + 1; }
+        i = i + 1;
+    }
+    if (i > start) { words.push(substr(text, start, i - start)); }
+}
+
+// Whether the program calls OpenGL: a function named like glClear that the program itself does not define. The name
+// alone is not enough, because a header declares every function it has, and Dorothy functions such as
+// glinda_key_down or the user's own glSetup have the same prefix.
+func callsOpenGL(ir: string) -> int {
+    let own: StringMap = StringMap();
+    let called: StringMap = StringMap();
+    var at: long = find(ir, "@gl", 0);
+    var i: int = 0;
+    // What addOpenGLLookup() writes calls it.
+    if (find(ir, " call ptr @wglGetProcAddress(", 0) >= 0) { return 1; }
+    while (at >= 0) {
+        if (ir[at + 3] >= 'A' && ir[at + 3] <= 'Z') {
+            let name: string = substr(ir, at + 1, find(ir, "(", at) - at - 1);
+            let before: string = lineBefore(ir, at);
+            if (startsWith(before, "define ") && find(before, "@", 0) < 0) { own.set(name, 1); }
+            else if (isCallee(before)) { called.set(name, 1); }
+        }
+        at = find(ir, "@gl", at + 3);
+    }
+    let names: Array<string> = called.sorted();
+    while (i < names.length) { if (!own.has(names[i])) { return 1; } i = i + 1; }
+    return 0;
+}
+// The line of a position, up to that.
+func lineBefore(text: string, at: long) -> string {
+    var start: long = at;
+    while (start > 0 && text[start - 1] != 10) { start = start - 1; }
+    return substr(text, start, at - start);
+}
+// Whether the name after this part of a line is that of the function that the line calls. The names after it are
+// arguments.
+func isCallee(before: string) -> int {
+    let call: long = find(before, " call ", 0);
+    return startsWith(before, "  ") && call >= 0 && find(before, "@", call) < 0;
+}
+
+// The name of a file without its folder and extension: "main" for "a/main.dorothy". Elsewhere than on Windows, '\'
+// can be part of a name.
+func stemOf(path: string, separator: int) -> string {
+    var start: long = 0;
+    var end: long = -1;
+    var i: long = 0;
+    while (path[i] != 0) {
+        if (path[i] == '/' || path[i] == separator || (separator == '\' && path[i] == ':')) { start = i + 1; }
+        if (path[i] == '.') { end = i; }
+        i = i + 1;
+    }
+    if (end <= start) { return rest(path, start); }
+    return substr(path, start, end - start);
+}

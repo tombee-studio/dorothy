@@ -1,0 +1,85 @@
+// `dorothy lint`, for the compiler written in Dorothy. See linter.dorothy.
+import "buffer.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "files.dorothy";
+import "paths.dorothy";
+import "program.dorothy";
+import "load.dorothy";
+import "parser.dorothy";
+import "settings.dorothy";
+import "comments.dorothy";
+import "lint_rules.dorothy";
+import "lint_names.dorothy";
+import "linter.dorothy";
+import "reports.dorothy";
+import "lint.spec.dorothy";
+
+// What to print when a mistake ends the program.
+class LintEnd {
+    var report: Report;
+
+    constructor(report: Report) { this.report = report; }
+}
+impl ProgramEnd for LintEnd {
+    func end(found: Array<Diagnostic>) { this.report.showAll(found); printCounts(this.report); }
+}
+
+// What main() returns: 0 when there is no error. Warnings are not errors.
+func runLint(path: string, isJson: int, paths: any Paths) -> int {
+    let report: Report = Report(isJson);
+    let errors: Diagnostics = Diagnostics();
+    errors.setEnd(LintEnd(report));
+    report.showAll(lintFile(path, paths, errors));
+    printCounts(report);
+    return report.errors > 0;
+}
+func printCounts(report: Report) {
+    if (report.isJson && report.errors == 0) { return 0; }
+    printError(counted(report.errors, "error") + ", " + counted(report.warnings, "warning") + "\n");
+}
+
+// What is found in one file and the specs that it imports, without the other files that it imports.
+func lintFile(path: string, paths: any Paths, errors: Diagnostics) -> Array<Diagnostic> {
+    let program: Program = Program();
+    let settings: SettingsFinder = SettingsFinder(paths, errors);
+    let names: FileNames = FileNames(program, paths);
+    // This reports mistakes in the syntax.
+    loadProgram(path, paths, program, errors);
+    let parser: Parser = Parser(program.files[0], paths, program, errors);
+    parser.addMethods();
+    parser.parseDesigns();
+    let main: Linter = linterFor(0, names, settings, errors);
+    let found: Array<Diagnostic> = main.found;
+    // A name that is wrong in the code is the same in the spec: report it once.
+    let named: StringMap = StringMap();
+    var i: int = 0;
+    while (i < found.length) {
+        if (found[i].code == "lint.naming") { named.set(found[i].target, 1); }
+        i = i + 1;
+    }
+    let specs: Array<int> = main.specs();
+    i = 0;
+    while (i < specs.length) {
+        addOthers(linterFor(specs[i], names, settings, errors).found, named, found);
+        i = i + 1;
+    }
+    return found;
+}
+// After it has read the file with this number.
+func linterFor(number: int, names: FileNames, settings: SettingsFinder, errors: Diagnostics) -> Linter {
+    let path: string = names.pathOf(number);
+    let source: Buffer = Buffer();
+    if (readFile(path, source) < 0) { errors.fail("", "", "cannot open file: " + path); }
+    let linter: Linter = Linter(number, findComments(source), lintRulesFor(path, settings, errors), names);
+    source.release();
+    linter.run();
+    return linter;
+}
+func addOthers(from: Array<Diagnostic>, named: StringMap, to: Array<Diagnostic>) {
+    var i: int = 0;
+    while (i < from.length) {
+        if (from[i].code != "lint.naming" || !named.has(from[i].target)) { to.push(from[i]); }
+        i = i + 1;
+    }
+}

@@ -1,0 +1,40 @@
+// What `dorothy check` and `dorothy lint` print about what they find, for the compiler written in Dorothy.
+//
+//     let report: Report = Report(isJson);
+//     report.show(diagnostic);  // on stdout, as a text or as one JSON object
+//     report.errors;            // how many of them were errors
+import "stdio.h";
+import "text.dorothy";
+import "diagnostics.dorothy";
+import "reports.spec.dorothy";
+
+class Report {
+    var isJson: int;
+    var errors: int;
+    var warnings: int;
+
+    constructor(isJson: int) { this.isJson = isJson; this.errors = 0; this.warnings = 0; }
+}
+impl Report {
+    func show(found: Diagnostic) {
+        var i: int = 0;
+        found.nameKind();
+        if (found.severity == "warning") { this.warnings = this.warnings + 1; } else { this.errors = this.errors + 1; }
+        if (this.isJson) { printf("%s\n", found.json()); return 0; }
+        printf("%s\n", found.text());
+        if (found.related.length > 0 && found.blame == "caller") { printf("  required at: %s\n", found.related[0]); }
+        else if (found.related.length > 0 && found.blame != "") { printf("  implemented at: %s\n", found.related[0]); }
+        // Otherwise the values are in the message.
+        while (found.example != "" && i < found.names.length) { printf("  %s = %s\n", found.names[i], found.values[i]); i = i + 1; }
+    }
+    func showAll(found: Array<Diagnostic>) {
+        var i: int = 0;
+        while (i < found.length) { this.show(found[i]); i = i + 1; }
+    }
+}
+
+// Such as "1 error" and "2 errors".
+func counted(count: int, what: string) -> string {
+    if (count == 1) { return "1 " + what; }
+    return fromLong(count) + " " + what + "s";
+}

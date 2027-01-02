@@ -13,10 +13,11 @@ import "paths.dorothy";
 import "command_line.spec.dorothy";
 
 class Options {
-    var command: string; // "graph", or "" for a program to compile
-    var option: string; // what to write, such as "--emit-llvm", or "--help"
+    var command: string; // "check", "lint", "graph", or "" for a program to compile
+    var option: string; // what to write, such as "--emit-llvm" or "--help", or "" to run the program
     var path: string;   // the file, or the name of a C header
-    var target: string; // the system of a C header as clang names it, or "" for this computer
+    var hasPath: int;
+    var target: string; // the system of the executable or the C header as clang names it, or "" for this computer
     var given: StringMap; // has the other options, such as "--no-spec"
     // Only of `graph`.
     var focus: StringMap; // has the names of the types and functions to draw, if there are some
@@ -24,7 +25,7 @@ class Options {
     var relation: string;
 
     constructor(command: string) {
-        this.command = command; this.option = ""; this.path = ""; this.target = ""; this.given = StringMap();
+        this.command = command; this.option = ""; this.path = ""; this.hasPath = 0; this.target = ""; this.given = StringMap();
         this.focus = StringMap(); this.flow = ""; this.relation = "";
     }
 }
@@ -40,89 +41,134 @@ impl Options {
         this.relation = name;
     }
     func addPath(path: string) {
-        if (this.path != "") { failUsage("more than one input file: '" + this.path + "' and '" + path + "'"); }
+        if (this.hasPath) { failUsage("more than one input file: '" + this.path + "' and '" + path + "'"); }
         this.path = path;
+        this.hasPath = 1;
     }
 }
 
 // The arguments are those of main().
 func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options {
-    if (argv != null && argc > 1 && (argv[1] == "check" || argv[1] == "lint")) {
-        Diagnostics().fail("", "", "'" + argv[1] + "' is not supported yet");
-    }
-    if (argv != null && argc > 1 && argv[1] == "graph") { return readGraphOptions(argc, argv, paths); }
-    let options: Options = Options("");
+    var command: string = "";
     var i: int = 1;
-    while (argv != null && i < argc) {
+    if (argv == null) { failUsage("no input file"); return Options(""); }
+    if (argc > 1 && (argv[1] == "check" || argv[1] == "lint" || argv[1] == "graph")) { command = argv[1]; i = 2; }
+    let options: Options = Options(command);
+    while (i < argc) {
         let word: string = argv[i];
+        var next: string? = null;
+        if (i + 1 < argc) { next = argv[i + 1]; }
         if (word == "--help" || word == "-h") { options.setOption("--help"); return options; }
-        if (startsWith(word, "--emit-")) {
-            options.setOption(word);
-        } else if (word == "--no-spec" || word == "--no-verify" || word == "--no-contracts") {
-            options.given.set(word, 1);
-        } else if (word == "--target" || word == "-t") {
-            i = i + 1;
-            if (i >= argc) { failUsage("--target requires an argument (win|linux|macos)"); }
-            options.setTarget(targetTriple(argv[i]));
-        } else if (startsWith(word, "-")) {
-            failUsage("unknown option '" + word + "'");
-        } else {
-            options.addPath(paths.argument(word));
-        }
-        i = i + 1;
+        if (word == "--version" || word == "-v") { options.setOption("--version"); return options; }
+        var used: int = 0;
+        if (command == "") { used = readBuildOption(word, next, options); }
+        else if (command == "graph") { used = readGraphOption(word, next, options); }
+        else { used = readCheckOption(word, options); }
+        if (used == 0) { takeFile(word, options, paths); used = 1; }
+        i = i + used;
     }
-    if (options.path == "") { failUsage("no input file"); }
+    if (!options.hasPath && command == "") { failUsage("no input file"); }
+    if (!options.hasPath) { failUsage(command + " requires a file"); }
+    if (command == "graph") { checkGraphOptions(options); }
     return options;
 }
+// An argument that is not an option: the file, or a mistake.
+func takeFile(word: string, options: Options, paths: any Paths) {
+    if (startsWith(word, "-") && options.command == "") { failUsage("unknown option '" + word + "'"); }
+    if (startsWith(word, "-")) { failUsage("unknown option '" + word + "' for " + options.command); }
+    options.addPath(paths.argument(word));
+}
 
-// Those after `graph`.
-func readGraphOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options {
-    let options: Options = Options("graph");
-    var i: int = 2;
-    while (argv != null && i < argc) {
-        let word: string = argv[i];
-        let next: int = i + 1;
-        if (word == "--help" || word == "-h") { options.setOption("--help"); return options; }
-        if (word == "--focus") {
-            if (next >= argc) { failUsage("--focus requires the name of a type or function"); }
-            options.focus.set(argv[next], 1);
-            i = next;
-        } else if (word == "--flow") {
-            if (next >= argc) { failUsage("--flow requires the name of a flow"); }
-            options.setFlow(argv[next]);
-            i = next;
-        } else if (word == "--relation") {
-            if (next >= argc) { failUsage("--relation requires the name of a relation"); }
-            options.setRelation(argv[next]);
-            i = next;
-        } else if (startsWith(word, "-")) {
-            failUsage("unknown option '" + word + "' for graph");
-        } else {
-            options.addPath(paths.argument(word));
-        }
-        i = i + 1;
+// Each of these returns how many arguments the option uses, or 0 if it is none.
+func readBuildOption(word: string, next: string?, options: Options) -> int {
+    if (word == "--no-spec" || word == "--no-verify" || word == "--no-contracts") { options.given.set(word, 1); return 1; }
+    if (isOutput(word)) { options.setOption(word); return 1; }
+    if (word == "--z3-seconds" && next != null) { return 2; } // as above
+    if (word != "--target" && word != "-t") { return 0; }
+    if (next == null) { failUsage("--target requires an argument (win|linux|macos)"); return 0; }
+    options.setTarget(targetTriple(next));
+    return 2;
+}
+// What the compiler writes instead of running the program. All but the first are for the development of the
+// compiler, and not in the help: see docs/spec/selfhost-compare.md.
+func isOutput(word: string) -> int {
+    return word == "--emit-llvm" || word == "--emit-tokens" || word == "--emit-ast" || word == "--emit-c-functions" ||
+           word == "--emit-code-facts" || word == "--emit-conditions" || isAboutConditions(word);
+}
+// The file has conditions, and is not a program.
+func isAboutConditions(option: string) -> int {
+    return option == "--prove-conditions" || option == "--emit-smt" || option == "--ask-z3";
+}
+// Those of `check`, and of `lint`, which only has the first.
+func readCheckOption(word: string, options: Options) -> int {
+    let isCheck: int = options.command == "check";
+    if (word != "--json" && !(isCheck && (word == "--stats" || word == "--strict"))) { return 0; }
+    options.given.set(word, 1);
+    return 1;
+}
+func readGraphOption(word: string, next: string?, options: Options) -> int {
+    if (word == "--focus") {
+        if (next == null) { failUsage("--focus requires the name of a type or function"); return 0; }
+        options.focus.set(next, 1);
+        return 2;
     }
-    if (options.path == "") { failUsage("graph requires a file"); }
+    if (word == "--flow") {
+        if (next == null) { failUsage("--flow requires the name of a flow"); return 0; }
+        options.setFlow(next);
+        return 2;
+    }
+    if (word != "--relation") { return 0; }
+    if (next == null) { failUsage("--relation requires the name of a relation"); return 0; }
+    options.setRelation(next);
+    return 2;
+}
+func checkGraphOptions(options: Options) {
     if (options.flow != "" && options.focus.size() > 0) { failUsage("--flow and --focus cannot be used together"); }
     if (options.relation != "" && (options.flow != "" || options.focus.size() > 0)) {
         failUsage("--relation cannot be used together with --flow or --focus");
     }
-    return options;
 }
 
 func helpText() -> string {
     return "Usage:\n" +
-        "  dorothy --no-verify [--no-contracts] --emit-llvm <file>\n" +
+        "  dorothy [options] <file>                  Build <file>, and run it\n" +
+        "  dorothy check [options] <file>            Report problems and run each example\n" +
+        "  dorothy lint [--json] <file>              Report code that breaks the style rules\n" +
         "  dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart\n" +
         "  dorothy graph --flow <name> <file>        Print a flow as a Mermaid state diagram\n" +
-        "  dorothy graph --relation <name> <file>    Print a relation as a Mermaid ER diagram\n\n" +
+        "  dorothy graph --relation <name> <file>    Print a relation as a Mermaid ER diagram\n" +
+        "\n" +
         "Options:\n" +
-        "  -h, --help      Show this help\n" +
-        "  --emit-llvm     Print LLVM IR\n" +
-        "  --no-contracts  Leave out the contract checks made at run time\n" +
-        "  --no-verify     Prove nothing at compile time\n\n" +
-        "This version, which is written in Dorothy, cannot do the rest yet, so it needs\n" +
-        "--emit-llvm and --no-verify.\n";
+        "  -h, --help             Show this help\n" +
+        "  -v, --version          Show the version\n" +
+        "  --emit-llvm            Print LLVM IR instead of running the program\n" +
+        "  -t, --target <target>  Build an executable for win, linux or macos\n" +
+        "  --no-contracts         Leave out the contract checks made at run time\n" +
+        "  --no-verify            Prove nothing at compile time, for a faster build: every\n" +
+        "                         contract is checked at run time, and array indices,\n" +
+        "                         division, termination and overflow are not reported\n" +
+        "\n" +
+        helpOfCommands();
+}
+func helpOfCommands() -> string {
+    return "Options for check and lint:\n" +
+        "  --json                 Print one JSON object per line\n" +
+        "\n" +
+        "Options for check:\n" +
+        "  --stats                Show how many clauses of the contracts of each type and\n" +
+        "                         function are proved; --json always includes this\n" +
+        "  --strict               Treat a contract that is not proved at compile time as an\n" +
+        "                         error; 'verify.strict' in the settings does the same\n" +
+        "\n" +
+        "Options for graph:\n" +
+        "  --focus <name>         Show only this type or function and its direct\n" +
+        "                         neighbors; repeat it for more\n" +
+        "  --flow <name>          Draw this 'spec flow' instead of the types and functions\n" +
+        "  --relation <name>      Draw this 'spec relation' instead\n" +
+        "\n" +
+        "Environment:\n" +
+        "  DOROTHY_Z3             The Z3 that helps to prove contracts: the path of the\n" +
+        "                         program, or 'off'; by default, the z3 in PATH if any\n";
 }
 func failUsage(message: string) {
     Diagnostics().fail("", "", message + "\nRun 'dorothy --help' for usage.");

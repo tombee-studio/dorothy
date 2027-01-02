@@ -1,0 +1,8 @@
+// The design of `dorothy lint`. See #326.
+
+spec class LintEnd { var report: Report; }
+spec func runLint(path: string, isJson: int, paths: any Paths) -> int;
+spec func printCounts(report: Report);
+spec func lintFile(path: string, paths: any Paths, errors: Diagnostics) -> Array<Diagnostic>;
+spec func linterFor(number: int, names: FileNames, settings: SettingsFinder, errors: Diagnostics) -> Linter;
+spec func addOthers(from: Array<Diagnostic>, named: StringMap, to: Array<Diagnostic>);

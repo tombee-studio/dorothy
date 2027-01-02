@@ -865,7 +865,10 @@ END
             code=$?
             if [ $code -eq 1 ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail "the Dorothy version called with '$call' (exit code $code)" "$tmp/log"; fi
         done
-        if "$tmp/main.exe" --help | grep -q '^  dorothy .*--emit-llvm <file>'; then pass; else fail 'the help of the Dorothy version'; fi
+        # The help is the same, except that the Dorothy version has no VM.
+        "$dorothy" --help | tr -d '\r' | sed 's/Run <file> on the built-in VM/Build <file>, and run it/' >"$tmp/want"
+        "$tmp/main.exe" --help 2>&1 | tr -d '\r' >"$tmp/log"
+        if [ -s "$tmp/want" ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail 'the help of the Dorothy version' "$tmp/log"; fi
     else
         fail "building selfhost/$main.dorothy" "$tmp/log"
     fi

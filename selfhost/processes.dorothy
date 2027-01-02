@@ -6,16 +6,23 @@
 //     if (run.problem == "") { ... }  // run.status is the exit code, and run.output what it wrote
 //     run.release();
 //
+//     let clang: string = findProgram("clang", processes);  // in PATH
+//     processes.runHere(clang, ["-o", "a b", "main.ll"]).status;  // its output is that of this program
+//
 // No shell is started, so nothing in the input or the arguments is a command. All paths are UTF-8,
 // also on Windows.
+import "string.h";
+import "text.dorothy";
 import "buffer.dorothy";
 import "processes.spec.dorothy";
 
 trait Processes {
     // Starts the program, which has to be an absolute path, and waits for its end. It is stopped
     // after this time, or when it writes more than mostOutput(), and never outlives this call.
-    // None of the arguments may need quotes.
     func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run;
+    // The same without a limit, and with the input and the output of this program. Ctrl+C ends only
+    // the other program.
+    func runHere(program: string, arguments: Array<string>) -> Run;
     // The value of an environment variable, or "".
     func variable(name: string) -> string;
     // Whether this is a file that run() can start.
@@ -28,6 +35,14 @@ trait Processes {
     func separatorInPath() -> int;
     // What the system adds to the name of a program.
     func extension() -> string;
+    // "win", "linux" or "macos", as for `-t`.
+    func system() -> string;
+    // Makes a folder that only this user can read, with a name that nothing else in `parent` has or had
+    // a moment ago. Its path, or "" if that is not possible.
+    func newFolder(parent: string) -> string;
+    // Removes an empty folder, or a file.
+    func removeFolder(path: string);
+    func removeFile(path: string);
 }
 
 // How a program ended.
@@ -37,14 +52,15 @@ class Run {
     // The exit code.
     var status: int;
     var output: Buffer;
+    var errors: Buffer; // what it wrote to stderr
 
-    constructor() { this.problem = ""; this.status = -1; this.output = Buffer(); }
+    constructor() { this.problem = ""; this.status = -1; this.output = Buffer(); this.errors = Buffer(); }
 }
 
 impl Run {
     func fail(problem: string) { this.problem = problem; }
     func end(status: int) { this.status = status; }
-    func release() { this.output.release(); }
+    func release() { this.output.release(); this.errors.release(); }
 }
 
 func mostOutput() -> long { return 16777216; }
@@ -52,3 +68,23 @@ func notStarted() -> string { return "it could not be started"; }
 func notInTime() -> string { return "it did not answer in time"; }
 func outputTooLong() -> string { return "its output is too long"; }
 func crashed() -> string { return "it crashed"; }
+func interrupted() -> string { return "it was interrupted"; } // by Ctrl+C
+
+// The path of a program in the folders of PATH, or "". The name is without extension(). Never looks in
+// the current folder.
+func findProgram(name: string, processes: any Processes) -> string {
+    let all: string = processes.variable("PATH");
+    let file: string = name + processes.extension();
+    var start: long = 0;
+    while (start <= strlen(all)) {
+        var end: long = find(all, fromByte(processes.separatorInPath()), start);
+        if (end < 0) { end = strlen(all); }
+        var folder: string = substr(all, start, end - start);
+        let size: long = strlen(folder);
+        if (size > 1 && folder[0] == '"' && folder[size - 1] == '"') { folder = substr(folder, 1, size - 2); }
+        // A relative one would depend on the current folder, where a file with the same name may be.
+        if (processes.isAbsolute(folder) && processes.isProgram(processes.pathIn(folder, file))) { return processes.pathIn(folder, file); }
+        start = end + 1;
+    }
+    return "";
+}

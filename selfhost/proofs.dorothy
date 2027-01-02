@@ -1,0 +1,215 @@
+// What is known about the contracts of a program before it runs, for the compiler written in Dorothy.
+//
+//     let proofs: Proofs = prove(program, record, processes, errors);
+//     proofs.text();  // such as "none; 2 of 2 functions without a contract"
+//
+// This is the only place that will need the verifier (#323 and #324). Until then, a program passes only if the
+// verifier would surely have nothing to say about it: it has no contract, loop, recursion, array index or
+// arithmetic.
+import "string.h";
+import "text.dorothy";
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "code_facts.dorothy";
+import "weave.dorothy";
+import "processes.dorothy";
+import "z3.dorothy";
+import "proofs.spec.dorothy";
+
+class Proofs {
+    // The functions, and the types with functions -> how many functions, methods and constructors each has. None
+    // of them has a contract yet.
+    var units: StringMap;
+    var solver: Solver; // that nothing was asked
+
+    constructor(units: StringMap, solver: Solver) { this.units = units; this.solver = solver; }
+}
+impl Proofs {
+    func text() -> string { return countText(this.functions()); }
+    // For `--stats`: one for each type and function.
+    func lines() -> Array<string> {
+        let names: Array<string> = this.units.sorted();
+        let lines: Array<string> = [];
+        var i: int = 0;
+        while (i < names.length) { lines.push(names[i] + ": " + countText(this.units.get(names[i], 0))); i = i + 1; }
+        return lines;
+    }
+    func json() -> string {
+        let names: Array<string> = this.units.sorted();
+        let out: Buffer = Buffer();
+        var i: int = 0;
+        out.addFilled("{\"code\":\"contract.summary\",\"severity\":\"info\",\"message\":\"contracts: $\",\"contracts\":{$,\"units\":[",
+                      [this.text(), countJson(this.functions())]);
+        while (i < names.length) {
+            if (i > 0) { out.add(","); }
+            out.addFilled("{\"name\":$,$}", [jsonText(names[i]), countJson(this.units.get(names[i], 0))]);
+            i = i + 1;
+        }
+        out.add("]}}");
+        let text: string = out.text();
+        out.release();
+        return text;
+    }
+
+    // What Z3 did. Z3Usage in z3_prover.dorothy says the same when there was no question.
+    func solverText() -> string {
+        if (this.solver.isReady()) { return this.solver.text() + " was not needed"; }
+        return this.solver.text();
+    }
+    func solverJson() -> string {
+        let states: Array<string> = ["ready", "off", "missing", "unusable"];
+        var version: string = "";
+        if (this.solver.version != "") { version = ",\"version\":" + jsonText(this.solver.version); }
+        return "{\"code\":\"contract.z3\",\"severity\":\"info\",\"message\":" + jsonText(this.solverText()) + ",\"z3\":{\"state\":\"" +
+               states[this.solver.state] + "\"" + version + ",\"open\":0,\"proved\":0,\"violated\":0,\"unknown\":0,\"skipped\":0}}";
+    }
+
+    // --- Internal ---
+
+    func functions() -> long {
+        let names: Array<string> = this.units.sorted();
+        var count: long = 0;
+        var i: int = 0;
+        while (i < names.length) { count = count + this.units.get(names[i], 0); i = i + 1; }
+        return count;
+    }
+}
+func countText(functions: long) -> string {
+    if (functions == 0) { return "none"; }
+    if (functions == 1) { return "none; 1 of 1 function without a contract"; }
+    return "none; " + fromLong(functions) + " of " + fromLong(functions) + " functions without a contract";
+}
+func countJson(functions: long) -> string {
+    return "\"proved\":0,\"unproved\":0,\"overflow\":0,\"violated\":0,\"functions\":" + fromLong(functions) +
+           ",\"withoutContract\":" + fromLong(functions);
+}
+
+// The program has no other mistakes.
+func prove(program: Program, record: CodeRecord, processes: any Processes, errors: Diagnostics) -> Proofs {
+    if (needsVerifier(program, record)) { errors.fail("", "", "proving contracts is not supported yet"); }
+    return Proofs(unitsOf(program), findSolver(processes));
+}
+
+func unitsOf(program: Program) -> StringMap {
+    let units: StringMap = StringMap();
+    var i: int = 0;
+    while (i < program.items.length) {
+        let function: Function? = program.items[i] as Function;
+        if (function != null && function.owner == "" && function.name != "main") { units.set(function.name, 1); }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < program.definitions.length) {
+        let type: Definition = program.definitions[i];
+        let count: int = countFunctions(type);
+        if (type.kind != kwTrait() && count > 0) { units.set(type.name(), count); }
+        i = i + 1;
+    }
+    return units;
+}
+func countFunctions(type: Definition) -> int {
+    let maker: Function? = type.maker;
+    var count: int = 0;
+    var i: int = 0;
+    if (maker != null && !maker.isGenerated) { count = 1; }
+    while (i < type.methods.length) {
+        if (type.methods[i].owner == type.name() && type.methods[i].body != null) { count = count + 1; }
+        i = i + 1;
+    }
+    return count;
+}
+
+// --- Programs without anything to prove ---
+
+func needsVerifier(program: Program, record: CodeRecord) -> int {
+    var i: int = 0;
+    while (i < program.designs.length) { if (countClauses(program.designs[i]) > 0) { return 1; } i = i + 1; }
+    i = 0;
+    while (i < program.files.length) { if (hasOperator(program.files[i].tokens)) { return 1; } i = i + 1; }
+    return isRecursive(record);
+}
+// Whether there is an operator, an index or a loop that the verifier may look at.
+func hasOperator(tokens: Array<Token>) -> int {
+    var i: int = 0;
+    while (i < tokens.length) {
+        let kind: int = tokens[i].kind;
+        if (kind == kwWhile() || kind == kwFor() || kind == '[' || kind == '*' || kind == '/' || kind == '%') { return 1; }
+        // Texts are added with '+' too, and a '-' can belong to a number.
+        if (kind == '+' && !isTextAt(tokens, i - 1) && !isTextAt(tokens, i + 1)) { return 1; }
+        if (kind == '-' && (isValueEnd(tokens, i - 1) || kindAt(tokens, i + 1) != tkInt())) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func kindAt(tokens: Array<Token>, i: int) -> int {
+    if (i < 0 || i >= tokens.length) { return tkEof(); }
+    return tokens[i].kind;
+}
+func isTextAt(tokens: Array<Token>, i: int) -> int { return kindAt(tokens, i) == tkString(); }
+// Whether the token can be the end of an expression, so that a '-' after it subtracts.
+func isValueEnd(tokens: Array<Token>, i: int) -> int {
+    let kind: int = kindAt(tokens, i);
+    return kind == tkId() || kind == tkInt() || kind == tkFloat() || kind == ')' || kind == kwThis();
+}
+
+// Whether a function may call itself, also through others. Methods with the same name count as one, because a call
+// through a trait can reach each of them. So do a type and its constructor.
+func isRecursive(record: CodeRecord) -> int {
+    let calls: Calls = Calls();
+    var i: int = 0;
+    while (i < record.facts.length) {
+        let fact: CodeFact = record.facts[i];
+        if (fact.kind == usesType()) { calls.add(nodeOf(fact.unit), fact.type); }
+        else if (fact.kind == usesFunction() || fact.kind == callsMethod()) { calls.add(nodeOf(fact.unit), fact.name); }
+        i = i + 1;
+    }
+    return calls.hasCircle();
+}
+func nodeOf(unit: string) -> string {
+    if (endsWith(unit, ".constructor")) { return substr(unit, 0, strlen(unit) - 12); }
+    return rest(unit, findLast(unit, ".") + 1);
+}
+// Who calls whom.
+class Calls {
+    var numbers: StringMap; // the name -> its number in callees
+    var callees: Array<StringMap>;
+    var states: Array<int>; // 0 before the function was visited, 1 during that, and 2 after it
+
+    constructor() { this.numbers = StringMap(); this.callees = []; this.states = []; }
+}
+impl Calls {
+    func add(caller: string, callee: string) {
+        if (!this.numbers.has(caller)) {
+            this.numbers.set(caller, this.callees.length);
+            this.callees.push(StringMap());
+            this.states.push(0);
+        }
+        this.callees[this.numbers.get(caller, 0)].set(callee, 1);
+    }
+    func hasCircle() -> int {
+        let names: Array<string> = this.numbers.sorted();
+        var i: int = 0;
+        while (i < names.length) { if (this.leadsBack(names[i])) { return 1; } i = i + 1; }
+        return 0;
+    }
+
+    // --- Internal ---
+
+    func leadsBack(name: string) -> int {
+        let number: long = this.numbers.get(name, -1);
+        // It calls nothing.
+        if (number < 0) { return 0; }
+        if (this.states[number] > 0) { return this.states[number] == 1; }
+        let names: Array<string> = this.callees[number].sorted();
+        var i: int = 0;
+        this.states[number] = 1;
+        while (i < names.length) { if (this.leadsBack(names[i])) { return 1; } i = i + 1; }
+        this.states[number] = 2;
+        return 0;
+    }
+}

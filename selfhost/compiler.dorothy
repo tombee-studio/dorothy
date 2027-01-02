@@ -1,103 +1,81 @@
-// The command line of the compiler written in Dorothy:
+// The command line of the compiler written in Dorothy. See command_line.dorothy for the options:
 //
-//     dorothy-selfhost --emit-tokens main.dorothy  // the tokens of a file
-//     dorothy-selfhost --emit-ast main.dorothy     // the syntax tree of a program
-//     dorothy-selfhost --emit-code-facts main.dorothy  // what the code of a program does
-//     dorothy-selfhost --emit-c-functions stdio.h  // the functions of a C header
-//     dorothy-selfhost --no-verify --emit-llvm main.dorothy
-//     dorothy-selfhost graph main.dorothy  // a diagram of the designs
+//     dorothy-selfhost main.dorothy          // builds the program, and runs it
+//     dorothy-selfhost -t linux main.dorothy // builds an executable
+//     dorothy-selfhost check main.dorothy    // and lint, and graph
+//     dorothy-selfhost --emit-llvm main.dorothy
 //
-// --emit-llvm writes LLVM IR, or says what is not supported yet.
+// A program with contracts, loops or arithmetic needs --no-verify, until it can be proved. See proofs.dorothy.
 import "stdio.h";
-import "string.h";
 import "text.dorothy";
-import "string_map.dorothy";
+import "version.dorothy";
 import "command_line.dorothy";
 import "buffer.dorothy";
 import "diagnostics.dorothy";
 import "paths.dorothy";
+import "processes.dorothy";
 import "program.dorothy";
 import "load.dorothy";
 import "parser.dorothy";
-import "settings.dorothy";
 import "syntax_dump.dorothy";
 import "c_headers.dorothy";
-import "c_functions.dorothy";
-import "names.dorothy";
-import "checker.dorothy";
-import "code_facts.dorothy";
-import "check_designs.dorothy";
-import "check_invariants.dorothy";
-import "check_flows.dorothy";
-import "check_relations.dorothy";
-import "strict.dorothy";
-import "cases.dorothy";
-import "weave.dorothy";
 import "graph.dorothy";
-import "generator.dorothy";
+import "lint.dorothy";
+import "compilation.dorothy";
+import "check.dorothy";
+import "build.dorothy";
 import "compiler.spec.dorothy";
 
 // What main() returns. The arguments are those of main().
-func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
+func run(argc: int, argv: pointer<string>, paths: any Paths, processes: any Processes) -> int {
     let options: Options = readOptions(argc, argv, paths);
     let errors: Diagnostics = Diagnostics();
     let out: Buffer = Buffer();
-    if (options.option == "--help") {
-        out.add(helpText());
-    } else if (options.command == "graph") {
-        draw(options, paths, out, errors);
-    } else if (options.option == "--emit-c-functions") {
-        addFunctions(CHeaders().open(options.path, options.target), out);
-    } else {
-        if (options.target != "") { errors.fail("", "", "building a program for another system is not supported yet"); }
-        emit(options.option, options.path, paths, options.given, out, errors);
-    }
+    if (options.option == "--help") { printf("%s", helpText()); return 0; }
+    if (options.option == "--version") { printf("dorothy %s\n", version()); return 0; }
+    if (options.command == "check") { return runCheck(options, paths, processes); }
+    if (options.command == "lint") { return runLint(options.path, options.given.has("--json"), paths); }
+    if (options.command == "graph") { draw(options, paths, out, errors); }
+    else if (options.option == "--emit-c-functions") { addFunctions(CHeaders().open(options.path, options.target), out); }
+    else if (options.option == "--emit-tokens") { printTokens(options.path, paths, out, errors); }
+    else if (options.option == "--emit-ast") { printTree(options.path, paths, out, errors); }
+    else { return build(options, paths, processes, out, errors); }
     printf("%s", out.bytes);
     return 0;
 }
 
-// `given` has the other options.
-func emit(option: string, path: string, paths: any Paths, given: StringMap, out: Buffer, errors: Diagnostics) {
-    let program: Program = Program();
-    if (option == "--emit-tokens") { printTokens(path, paths, out, errors); return 0; }
-    if (option == "") { errors.fail("", "", "running a program is not supported yet"); }
-    if (option != "--emit-ast" && option != "--emit-code-facts" && option != "--emit-llvm") { errors.fail("", "", "unknown option '" + option + "'"); }
-    loadProgram(path, paths, program, errors);
-    let parser: Parser = Parser(program.files[0], paths, program, errors);
-    if (option == "--emit-ast") { parser.addMethods(); addTree(program, out); return 0; }
-    let settings: SettingsFinder = SettingsFinder(paths, errors);
-    checkSettings(program, settings, errors);
-    parser.addMethods();
-    parser.parseDesigns();
-    parser.parseExamples();
-    let functions: CFunctions = CFunctions(headersOf(program), "");
+// What a program without a command does: writes the code, makes an executable, or runs it.
+func build(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics) -> int {
     let warnings: Diagnostics = Diagnostics();
-    let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
-    // A design can be compared with its flows and relations before it is implemented.
-    checkFlows(program, parser, errors, warnings);
-    StrictContracts(settings, path, 0, errors).judgeFlows(warnings);
-    checkRelations(program, parser, errors, warnings);
-    checkCases(program, parser, errors, warnings);
-    designs.checkDeclarations(given.has("--no-spec") == 0);
+    // tests/language_test.sh looks for the end of this message. selfhost/prover.dorothy has the prover.
+    if (options.option == "--emit-conditions" || isAboutConditions(options.option)) { errors.fail("", "", "proving contracts is not supported yet"); }
+    let compilation: Compilation = compile(options, paths, processes, out, errors, warnings);
     errors.failIfAny();
-    checkNames(program, functions, errors);
-    let invariants: StringMap = invariantFields(program, parser, errors);
-    let weaver: Weaver = Weaver(program, parser);
-    weaver.weave();
-    checkTypes(program, functions, errors);
-    let record: CodeRecord = codeRecord(program);
-    if (option == "--emit-code-facts") { record.write(out); }
-    designs.checkCode(record, invariants);
-    if (option == "--emit-code-facts") {
-        // The errors are about the record, so it comes first.
-        if (errors.found.length > 0) { printf("%s", out.bytes); errors.failIfAny(); }
-        return 0;
-    }
-    errors.failIfAny();
+    if (options.option == "--emit-code-facts") { printf("%s", out.bytes); return 0; }
     if (warnings.found.length > 0) { printError(warnings.text() + "\n"); }
-    demandSupported(given, errors);
-    if (given.has("--no-contracts")) { weaver.undo(); } else { weaver.finish(record, invariants); }
-    generate(program, functions, out, errors);
+    compilation.finish(!options.given.has("--no-contracts"));
+    if (options.target != "") { out.addFilled("target triple = \"$\"\n\n", [options.target]); }
+    compilation.generate(out, errors);
+    if (options.target != "") { return buildFor(options, paths, processes, out); }
+    if (options.option == "") { return runCode(out, processes); }
+    printf("%s", out.bytes);
+    return 0;
+}
+// The executable is in the current folder.
+func buildFor(options: Options, paths: any Paths, processes: any Processes, code: Buffer) -> int {
+    let folder: BuildFolder = BuildFolder(processes);
+    var output: string = stemOf(options.path, paths.separator());
+    if (options.target == windowsTarget()) { output = output + ".exe"; }
+    let isDone: int = folder.write(code) && buildProgram(folder, output, options.target, processes);
+    folder.remove();
+    if (isDone) { printf("output: %s\n", output); }
+    return !isDone;
+}
+func printTree(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let program: Program = Program();
+    loadProgram(path, paths, program, errors);
+    Parser(program.files[0], paths, program, errors).addMethods();
+    addTree(program, out);
 }
 // `dorothy graph`. It only reads the designs, and does not check the program or the settings.
 func draw(options: Options, paths: any Paths, out: Buffer, errors: Diagnostics) {
@@ -127,10 +105,6 @@ func draw(options: Options, paths: any Paths, out: Buffer, errors: Diagnostics) 
     }
     if (focus.length > 0) { graph.keepAround(options.focus); }
     graph.write(out);
-}
-// The part that proves contracts. tests/language_test.sh looks for the end of this message.
-func demandSupported(given: StringMap, errors: Diagnostics) {
-    if (given.has("--no-verify") == 0) { errors.fail("", "", "proving contracts is not supported yet"); }
 }
 func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let full: string = paths.full(path);

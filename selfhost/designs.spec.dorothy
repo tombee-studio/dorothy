@@ -126,11 +126,6 @@ spec class Quantifier {
     var high: any Expression;
     var body: any Expression;
 }
-spec class Expect {
-    var at: Token;
-    var value: any Expression;
-    var text: string;
-}
 spec class DesignFields {
     exposes only {
         set

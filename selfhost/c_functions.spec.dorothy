@@ -5,11 +5,13 @@ spec class CFunctions {
 
     exposes only {
         find
+        isForWindows
         header
         areAllKnown
     }
 
     func find(name: string) -> CFunction?;
+    func isForWindows() -> int;
     func header(path: string) -> CHeader;
     func areAllKnown() -> int { ensures result == 0 || result == 1; }
 

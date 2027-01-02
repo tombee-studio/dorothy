@@ -1,0 +1,19 @@
+// The design of the stages of the compiler. See #326.
+
+spec class Compilation {
+    var program: Program;
+    var functions: CFunctions;
+    var record: CodeRecord;
+    var proofs: Proofs?;
+
+    exposes only {
+        setProofs
+        finish
+        generate
+    }
+
+    func setProofs(proofs: Proofs);
+    func finish(isChecked: int);
+    func generate(out: Buffer, errors: Diagnostics);
+}
+spec func compile(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics, warnings: Diagnostics) -> Compilation;
