@@ -1,0 +1,6 @@
+# The release that builds selfhost/, and the SHA-256 of its programs, for first_compiler.sh.
+# selfhost/ may only use what this version has.
+v0.0.11
+c25d2da1b9ebf80be033bf5d4bdb63240520a59a5674df3ee89953f29270d5a1 dorothy-linux
+c45b0d4f24909a05b73887885bff1223c87bc9c3d6f4a84bba4ad9ef39fe4a4c dorothy-macos
+802dbd2e6025aff659a5e420fa7ad610c447382eaf74c78c695e1706bf83ff80 dorothy-windows.exe

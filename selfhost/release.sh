@@ -10,9 +10,10 @@ usage() {
 Usage: sh selfhost/release.sh [options] <dorothy>
 
 Builds selfhost/ for the system of this computer, and writes dorothy-linux, dorothy-macos or
-dorothy-windows.exe. <dorothy> is a compiler that can build selfhost/: the version in C++, or an
-earlier release. It builds the first generation, which builds the second one. That is the one to
-release, if it writes the LLVM IR that it was made from when it compiles the compiler again.
+dorothy-windows.exe. <dorothy> is a compiler that can build selfhost/: the version in C++, or a
+release from v0.0.11 on. It builds the first generation, which builds the second one. That is
+the one to release, if it writes the LLVM IR that it was made from when it compiles the compiler
+again.
 
 Needs clang. On Windows, run it in the UCRT64 shell of MSYS2: msvcrt.dll, which other toolchains
 use, lacks what the compiler needs to read C headers and paths with every character.
@@ -84,8 +85,7 @@ sed "s/return \"dev\";/return \"$version\";/" selfhost/version.dorothy >version 
 
 # ir <compiler> <file>: the code of the compiler.
 ir() {
-    # shellcheck disable=SC2086 # $options is a list
-    "$1" $options --no-contracts --emit-llvm $main >"$2" 2>log </dev/null && return
+    "$1" --no-verify --no-contracts --emit-llvm $main >"$2" 2>log </dev/null && return
     echo "FAILED: $1 does not compile $main"
     cat log
     exit 1
@@ -98,10 +98,7 @@ link() {
     cat log
     exit 1
 }
-# v0.0.10 and earlier versions prove everything, which takes minutes.
-if "$first" --help 2>/dev/null | grep -q '^  --no-verify '; then options=--no-verify; else options=; fi
 ir "$first" generation1.ll
-options=--no-verify
 # With another level than the second one. Otherwise, when <dorothy> writes the same IR as the
 # first generation, both would be the same program, and their comparison would show nothing.
 case $level in 0) other=2 ;; *) other=0 ;; esac

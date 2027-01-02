@@ -18,6 +18,7 @@ import "parser.dorothy";
 import "value.dorothy";
 import "operations.dorothy";
 import "relation_contracts.dorothy";
+import "check_flows.dorothy";
 import "check_relations.spec.dorothy";
 
 func checkRelations(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics) {
