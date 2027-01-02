@@ -1,5 +1,6 @@
 // The design of the command line. See #311.
 
 spec func run(argc: int, argv: pointer<string>, paths: any Paths) -> int;
-spec func emit(option: string, path: string, paths: any Paths, out: Buffer, errors: Diagnostics);
+spec func emit(option: string, path: string, paths: any Paths, given: StringMap, out: Buffer, errors: Diagnostics);
+spec func demandSupported(program: Program, given: StringMap, errors: Diagnostics);
 spec func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics);

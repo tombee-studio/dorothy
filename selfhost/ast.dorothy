@@ -21,6 +21,12 @@ trait Expression {
     func setType(type: Type);
 }
 
+// The checker finds the type of each expression that can run.
+func typeOf(node: any Expression) -> Type {
+    let type: Type? = node.type();
+    if (type == null) { return simpleType(kwLong()); }
+    return type;
+}
 // Also a character, such as 'a'.
 class IntLiteral {
     var value: long;

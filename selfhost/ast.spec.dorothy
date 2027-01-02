@@ -5,6 +5,7 @@ spec trait Expression {
     func type() -> Type? { }
     func setType(type: Type) { }
 }
+spec func typeOf(node: any Expression) -> Type;
 spec class IntLiteral {
     var value: long;
 }

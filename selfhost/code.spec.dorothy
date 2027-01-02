@@ -1,0 +1,70 @@
+// The design of writing LLVM IR. See #315.
+
+spec class Code {
+    var module: Buffer;
+    var isOpen: int;
+
+    uses only {
+        Buffer
+        fromLong
+    }
+    exposes only {
+        register
+        block
+        line
+        value
+        set
+        variable
+        reserve
+        start
+        end
+        jump
+        branch
+        startFunction
+        endFunction
+    }
+
+    func register(name: string) -> string;
+    func block(name: string) -> string;
+    func line(template: string, values: Array<string>);
+    func value(name: string, template: string, values: Array<string>) -> string;
+    func set(register: string, template: string, values: Array<string>);
+    func variable(name: string, type: string) -> string;
+    func reserve(register: string, type: string);
+    func start(block: string) { ensures this.isOpen == 1; }
+    func end(template: string, values: Array<string>) { ensures this.isOpen == 0; }
+    func jump(block: string);
+    func branch(condition: string, yes: string, no: string);
+    func startFunction(signature: string) { ensures this.isOpen == 1; }
+    func endFunction();
+
+    example "the variables of a function come first" {
+        let code: Code = Code(Buffer());
+        code.startFunction("i64 @f()");
+        code.line("call void @g()", []);
+        let place: string = code.variable("n", "i64");
+        let value: string = code.value("t", "load i64, ptr $", [place]);
+        code.end("ret i64 $", [value]);
+        code.endFunction();
+        expect place == "%n.addr.0";
+        expect value == "%t.1";
+        expect code.isOpen == 0;
+        expect code.module.text() == "define i64 @f() {\nentry:\n  %n.addr.0 = alloca i64\n" +
+                                     "  call void @g()\n  %t.1 = load i64, ptr %n.addr.0\n  ret i64 %t.1\n}\n\n";
+    }
+    example "blocks" {
+        let code: Code = Code(Buffer());
+        code.startFunction("void @f(i1 %a)");
+        let yes: string = code.block("yes");
+        let no: string = code.block("no");
+        code.branch("%a", yes, no);
+        code.start(yes);
+        code.jump(no);
+        code.start(no);
+        expect code.isOpen == 1;
+        code.end("ret void", []);
+        code.endFunction();
+        expect code.module.text() == "define void @f(i1 %a) {\nentry:\n  br i1 %a, label %yes.0, label %no.1\n" +
+                                     "\nyes.0:\n  br label %no.1\n\nno.1:\n  ret void\n}\n\n";
+    }
+}

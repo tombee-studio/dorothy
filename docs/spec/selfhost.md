@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、関数と数と文字列の LLVM IR の生成（#315）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -306,7 +306,7 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 | 1 | `checkNames`（`names.dorothy`） | 未定義の名前、定数への代入、未対応の文（`break`、`continue`） | 全部をまとめて出す |
 | 2 | `checkTypes`（`checker.dorothy`） | 式の型、型のエラー、整数の範囲、null 安全性、コンストラクターでのフィールドの初期化 | 最初の 1 つで終わる |
 
-C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約の検査（#320）がある。今の Dorothy 版は、2 が終わると `the LLVM IR is not supported yet` のエラーで終わる（#315）。
+C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約の検査（#320）がある。
 
 `src/typechecker.cpp` は、C++ 版のコンパイラでは使われず、GoogleTest だけが使うので、移さない。コンパイラの型の検査は `src/null_safety.cpp` にある。
 
@@ -356,7 +356,7 @@ C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約
 
 **C++ 版と違うところ**
 
-- `if` と `else` の両方に誤りがあれば、先に書いた方を報告する。C++ 版は、GCC でビルドすると `else` の方を報告する（#393）。
+- `if` と `else` の両方に誤りがあれば、先に書いた方を報告する。C++ 版は、GCC でビルドすると `else` の方を報告する（#392）。
 - 本体が必ず `return` する `for` の、更新の式も調べる。C++ 版は調べず、不正な IR を作る（#382）。
 
 ### 5.10 コードがすることの記録（#313）
@@ -377,6 +377,85 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - C++ 版は、型を書かない配列の宣言がループの中にあるときだけ、要素の型も使ったことにする（#394）。Dorothy 版は、書いてある型だけを入れる。
 
 `--emit-code-facts` で C++ 版と比べられる（[比べ方](selfhost-compare.md) の 8 章）。
+
+### 5.11 LLVM IR の生成（#315）
+
+`checkTypes` の後に、`generate`（`generator.dorothy`）が IR を書く。C++ 版と、番号も順序も同じ文字列にする。#315 は関数、数、文字列、ポインタだけで、配列と `struct`（#316）、`class` と `trait`（#317）は、`the LLVM IR of a class is not supported yet` のようなエラーで終わる。
+
+`Generator` は 1 つの `class` で、`Checker` と同じようにメソッドをファイルに分けた。
+
+| ファイル | 内容 |
+|---|---|
+| `generator.dorothy` | 入口、モジュールの順序、関数、文字列リテラルの宣言 |
+| `generate_statements.dorothy` | 文と宣言、`return` |
+| `generate_expressions.dorothy` | リテラル、変数、代入、アドレス |
+| `generate_operators.dorothy` | 計算と比較 |
+| `generate_calls.dorothy` | プログラムの関数と C 関数の呼び出し |
+| `generate_references.dorothy` | 参照の保持と解放 |
+| `generate_types.dorothy` | 値の置き方と、計算するときの形 |
+| `code.dorothy` | IR の文字列。Dorothy のことは何も知らない |
+| `frame.dorothy` | 1 つの関数を書く間だけ持つもの |
+| `literals.dorothy`、`runtime.dorothy` | 文字列の定数と、どのプログラムでも同じ部分 |
+
+**関数ごとの文脈**
+
+| もの | 場所 | 説明 |
+|---|---|---|
+| 次の番号 | `Code.next` | レジスタとブロックで共通。モジュール全体で続き、関数ごとに戻さない |
+| `alloca`、本体 | `Code.variables`、`Code.body` | 別の `Buffer` に書き、関数の終わりにつなげる。ループの中の `alloca` もスタックを増やさない |
+| 今のブロックが続いているか | `Code.isOpen` | `end()`、`jump()`、`branch()` で 0、`start()` で 1 になる |
+| 変数の場所 | `Frame.places` | `Variable.number` で引く、アドレスのレジスタの一覧。名前では引かない |
+| 参照を持つ変数 | `Frame.owned` | 場所と種類のスタック。ブロックの終わりで解放する |
+| 文が持つ一時的な参照 | `Frame.temporaries` | 値のレジスタと種類のスタック。文の終わりで解放する |
+
+- **スコープは、始まりのときのスタックの高さ（`count`）だけで表す。** 終わりで、そこまでを逆の順に解放する。`return` は 0 まで解放するが、スタックは縮めない。縮めるのは、そのブロックを閉じる側だけである。
+- **番号は、C++ 版が `fresh()` を呼ぶ順に取る。** 命令を書く順と違うところでは、先に `register()` で取り、後で `set()` で書く。1 行にまとめて書ける `value()` は、番号を取ってすぐに書く。
+- 命令は、`$` に値を順に入れる形で書く。例: `code.value("t", "add i64 $, $", [left, right])`
+
+**値**
+
+式の値は、定数かレジスタの文字列である。種類は値には付けず、木から求める。
+
+| 関数 | 答えるもの |
+|---|---|
+| `storedKind(node)` | 置く場所の型。`int` なら `i32`、参照とポインタなら `ptr` |
+| `computedKind(node)` | 計算するときの形。`kwDouble()`（`double`）、`kwString()`、`kwLong()`（`i64`）の 3 つだけ |
+
+- `p[i]` の要素の型は、`pointer<T>` なら `T`、型のない `pointer` なら `long` である。文字列と、型の上では数のもの（`var p = malloc(4);` の `p`）は、0 から 255 のバイトを読む。
+- 参照は、計算の間は `i64` のアドレスである。`toStored()` と `toComputed()` が、2 つの形の間を変換する。
+- 変数の型は `variable.type` を使う。固定長配列では、`node.type()` は要素への `pointer` になるためである。
+
+**参照の持ち主**
+
+- 変数と引数は、参照を 1 つ持つ。`a + b` や呼び出しのように文字列を作る式は、それを文に渡す（`own()`、`temporaries.add()`）。ほかの式の値は借りているだけである。
+- 借りた値を、ほかの式を計算した後に使うときは、`hold()` で文の終わりまで保持する。その式が参照を解放するかもしれないとき（`canRelease()`）だけである。
+- 文字列を数として置くと、だれも解放しない。`pin()` で保持したままにする。
+
+**モジュールの順序**
+
+1. C ヘッダーの関数の宣言。`import` の順で、1 つのヘッダーの中は名前の順
+2. 文字列と配列の実行時関数
+3. （#317）`class` のコンストラクタとメソッドの中の、文字列リテラル
+4. オブジェクトの実行時関数（参照カウントと `weak`）
+5. （#317）`class` の定義
+6. （#316）`struct` のコンストラクタ。名前の順に、`P.constructor` という名前の関数として書く
+7. `program.items` の順に、関数。前に、その関数の文字列リテラルを置く
+
+**#316 と #317 で加えるもの**
+
+- 配列と `struct` を値として使う式は、新しいファイル（`generate_arrays.dorothy`、`generate_structs.dorothy`、`generate_classes.dorothy`）に書き、`value()`、`place()`、`declaration()` から呼ぶ。今は `refuse()` と `demandSupported()` がエラーにしている場所である。
+- `struct` の変数の場所は、末端のフィールドのアドレスを深さ優先の順に並べる。フィールドは、その一覧の一部分になる。固定長配列は、変数のアドレスと、要素の先頭のアドレスを持つ。
+- `isString()` を、値がどの種類の参照かを返す関数に広げる。`retain()`、`release()`、`own()` は、もう種類を受け取る。
+- `struct` のコンストラクタは、`struct` を返す関数と同じく、変数の末端のフィールドのアドレスを先頭の引数で受け取る（#384）。`function()` の前半を分ければ、同じ処理で書ける。
+
+**C++ 版と違うところ**
+
+次の 4 つは C++ 版の誤りなので、正しい IR を書く。この形を使うプログラムだけ、IR が一致しない。
+
+- 内側の変数の初期値で、同じ名前の外側の変数を使うとき（#388）
+- 可変長の C 関数に、`int` に入らない整数リテラルか `null` を渡すとき（#389）
+- `main()` を呼び出すとき（#390）
+- C 関数の実数の引数に `null` を渡すとき（#396）。C++ 版の IR は clang のエラーになる。正しくは型のエラーで、#396 で両方を直す
 
 ## 6. 検討事項の推奨案
 
@@ -452,6 +531,12 @@ null 安全性の検査（#313）を加えても、C++ 版より速い。両方�
 | 小さな関数 2,000 個 | 1.61 秒、307 MB | 0.83 秒、187 MB | 0.52 倍、0.61 倍 |
 | `selfhost/main.dorothy` | 267 ミリ秒 | 129 ミリ秒 | 0.48 倍 |
 | `frameworks/munchkin/munchkin.dorothy` | 448 ミリ秒 | 380 ミリ秒 | 0.85 倍 |
+LLVM IR の生成（#315）までの全体も目標を満たした。`class` をまだ使えないので、関数、数、文字列、ポインタだけのプログラムを乱数で 2,000 個作り、名前を変えて 1 つにつなげた（2.0 MB、関数 6,812 個、IR は 25.8 MB で、両方同じ）。時間は 7 回の中央の値である。
+
+| 測ったもの | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
+|---|---|---|---|
+| Linux | 4.82 秒、219 MB | 0.92 秒、129 MB | 0.19 倍、0.59 倍 |
+| Windows | 4.05 秒、287 MB | 0.96 秒、139 MB | 0.24 倍、0.48 倍 |
 
 証明器（#322）は、プログラムの検証条件に答える時間で測った。条件の読み込みは比べるためだけの処理なので、読み込みだけをする版の時間を引いた。Linux での 5 回の最短である。
 
@@ -472,6 +557,7 @@ null 安全性の検査（#313）を加えても、C++ 版より速い。両方�
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
 - `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。検証器を Dorothy に移したら、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
+- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315）。2,040 個のうち 1,407 個が期待どおりに動き、失敗はない。残りの 633 個は未対応である。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法

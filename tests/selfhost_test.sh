@@ -460,29 +460,33 @@ trap 'rm -rf "$tmp" "$outside"' EXIT
 printf 'import "lib/first.dorothy"; import "example/primes.dorothy"; func f() { + }' >"$outside/outside.dorothy"
 mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
 
+# The mistakes that the version in Dorothy does not find yet (#319).
+missing='error[[]spec[.]'
+
 # compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
 compare() {
     stage=$1
     shift
-    sh selfhost/compare.sh --stage "$stage" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
+    sh selfhost/compare.sh --stage "$stage" --missing "$missing" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
         "$root/$tmp/programs/import_folders.dorothy" "./$tmp/programs/lib/../import_wrong.dorothy" \
         "$outside/outside.dorothy" "$outside/lib/first.dorothy"
 }
 
 # The tests of the language, as far as this version goes: all of them, also in a job of the CI. They
-# take about as long as the rest together. The stage 'errors' also covers the syntax, but not in the
+# take about as long as the rest together. The stage 'run' also covers the syntax, but not in the
 # programs for the verifier.
 language() {
     unset GTEST_TOTAL_SHARDS
     sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" $(grep -l '^--- verify' tests/language/*.txt) || return 1
-    sh tests/language_test.sh --stage errors --jobs 1 "$tmp/dorothy.exe"
+    sh tests/language_test.sh --stage run --missing "$missing" --jobs 1 "$tmp/dorothy.exe"
 }
 language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
-# A program without a mistake is 'not supported yet' (3) until this version makes LLVM IR.
-compare errors
+# Arrays, structs and classes are 'not supported yet' (3). See #316 and #317. This also compares the
+# errors.
+compare ir
 [ $? -eq 3 ] || failed=1
 # What the check finds out about the programs of the repository, where almost none has a mistake.
 sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1

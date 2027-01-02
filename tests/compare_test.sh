@@ -211,6 +211,14 @@ END
 compares 1 --stage tokens "$same" "$tmp/success" "$programs"
 shows '  exit code: reference 1, other 0'
 
+# A mistake that the other compiler does not look for yet
+compares 3 --stage ir --missing 'null safety in|wro[n]g' "$same" "$tmp/success" "$programs"
+shows 'ir: 2 programs, 0 different, 1 unsupported'
+shows "UNSUPPORTED: ir $programs/sub folder/bad.dorothy"
+compares 1 --stage ir --missing 'null safety in' "$same" "$tmp/success" "$programs"
+shows 'ir: 2 programs, 1 different'
+compares 1 --stage ir --missing 'wrong' "$same" "$tmp/message" "$programs"
+
 compiler crash <<'END'
 "${0%/*}/same" "$@" || exit 139
 END

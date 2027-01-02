@@ -14,7 +14,6 @@ spec func smtInteger(value: long) -> string;
 spec func smtSum(l: Lin, names: Array<string>) -> string;
 spec func smtDouble(number: string) -> string { uses only none; }
 spec func smtReal(value: double) -> string;
-spec func bitsOf(value: double) -> long;
 spec func toReal(value: long, isSingle: int) -> double;
 spec func addAround(to: Array<long>, value: long);
 spec func addOrdered(to: Array<long>, value: long);

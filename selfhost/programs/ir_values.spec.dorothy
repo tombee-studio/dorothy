@@ -1,0 +1,13 @@
+spec func swap(a: pointer<int>, b: pointer<int>);
+spec func pick(list: pointer<double>, n: int) -> double;
+spec func first(text: pointer<string>) -> string;
+spec func afterFirst(n: long) -> pointer<long>;
+spec func half(x: float) -> float;
+spec func letter(text: string, i: int) -> char;
+spec func joined(a: string, b: string) -> string;
+spec func rest(a: long, b: long) -> long;
+spec func early(n: int) -> string;
+spec func untyped(n: int) -> int;
+spec func nothing();
+spec func pointers();
+spec func numbers() -> int;

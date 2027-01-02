@@ -8,7 +8,7 @@
 //     out.release();  // otherwise the memory stays until the program ends
 //
 // A buffer can hold the byte 0, which a string cannot: text() stops there, but length counts
-// every byte. To add another buffer, use addBytes(other.bytes, other.length).
+// every byte. addBuffer() adds all of them.
 import "stdlib.h";
 import "string.h";
 import "text.dorothy";
@@ -50,6 +50,21 @@ impl Buffer {
         memcpy(bytes + this.length, from, count);
         this.length = this.length + count;
         bytes[this.length] = 0;
+    }
+    func addBuffer(from: Buffer) { if (from.length > 0) { this.addBytes(from.bytes, from.length); } }
+    // The template, in which each '$' becomes the next of the values.
+    func addFilled(template: string, values: Array<string>) {
+        var i: long = 0;
+        var used: int = 0;
+        while (template[i] != 0) {
+            if (template[i] == '$' && used < values.length) {
+                this.add(values[used]);
+                used = used + 1;
+            } else {
+                this.addByte(template[i]);
+            }
+            i = i + 1;
+        }
     }
     // The bytes as LLVM IR writes them in a string: '"', '\' and all that are not printable ASCII
     // become a '\' and two digits.

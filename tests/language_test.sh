@@ -20,6 +20,8 @@ Options:
                       run       the same, and also build and run the programs; needs clang
                       verify    only the tests that prove contracts, in the same way as 'run'
                       commands  only the tests of other commands, such as 'dorothy check'
+  --missing <regex> Count a program as unsupported if it should give an error that matches this
+                    extended regular expression and the compiler reports none
   --jobs <number>   How many processes to use at the same time (default: 2)
   --keep <folder>   Keep the programs and all output in this folder, which must be new
   --help            Show this help
@@ -42,6 +44,7 @@ fail() {
 }
 
 stages=
+missing=
 jobs=2
 keep=
 while [ $# -gt 0 ]; do
@@ -51,6 +54,10 @@ while [ $# -gt 0 ]; do
                 syntax | errors | run | verify | commands) stages="$stages $2" ;;
                 *) fail "--stage needs syntax, errors, run, verify or commands" ;;
             esac
+            shift 2 ;;
+        --missing)
+            [ -n "${2-}" ] || fail "--missing needs a regular expression"
+            missing=$2
             shift 2 ;;
         --jobs)
             case ${2-} in '' | *[!0-9]* | 0*) fail "--jobs needs a number" ;; esac
@@ -577,7 +584,10 @@ run_on_vm() {
         case ",$flags," in *,vm,*) belongs "$kind" "$flags" || continue ;; *) continue ;; esac
         cd "$work/$number" || exit 2
         capture got-vm "$dorothy" $(options_of run "$flags") main.dorothy
-        echo "$number -vm $?"
+        result=$?
+        # The compiler in Dorothy has no VM.
+        ! tail -n 1 got-vm.err | tr -d '\r' | grep -q ' is not supported yet$' || result=none
+        echo "$number -vm $result"
     done <"$work/plan" >"$work/codes.vm.$1"
 }
 
@@ -586,7 +596,7 @@ run_on_vm() {
 # Prints the failures of a stage and the number of programs, and returns the exit code of this script.
 judge() {
     cat "$work/codes.$stage".* "$work"/codes.native.* "$work"/codes.vm.* >"$work/codes" 2>/dev/null
-    awk -F '\t' -v work="$work" -v stage="$stage" '
+    awk -F '\t' -v work="$work" -v stage="$stage" -v missing="$missing" '
     function read_lines(file, lines,    count, line) {
         count = 0
         while ((getline line <file) > 0) {
@@ -640,6 +650,10 @@ judge() {
             print "  expected: " want[1]
             next
         }
+        if (missing != "" && expect_error && code[number] == 0 && read_lines(folder "want.error", want) && want[1] ~ missing) {
+            unsupported++
+            next
+        }
         if (flags == "design") { # what `dorothy check` says, except that there is no implementation
             wanted = read_lines(folder "want.design", want)
             lines = read_lines(folder "got-command", got)
@@ -691,6 +705,7 @@ judge() {
             if (count != (flags ~ /memory/ ? 3 : 2) + (flags ~ /vm/ ? 1 : 0)) problem("the program did not run")
             for (i = 1; i <= count; i++) {
                 result = native[number, mode[i]]
+                if (result == "none") continue
                 how = mode[i] == "-vm" ? "the VM" : "the program (" mode[i] ")"
                 lines = read_lines(folder "got" mode[i], got)
                 if (mode[i] == "-vm") { # it also prints the warnings, and no output here comes before them

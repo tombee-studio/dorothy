@@ -1,0 +1,36 @@
+// Writes the LLVM IR of short functions for the examples in generator_examples.spec.dorothy. The
+// compiler does not import this file. It imports the other examples, so that checking it checks
+// everything.
+import "text.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "program.dorothy";
+import "c_functions.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "generator.dorothy";
+import "parser_examples.dorothy";
+import "checker_examples.dorothy";
+import "generator_examples.spec.dorothy";
+
+// The IR of the whole program. The text has no mistakes.
+func generated(text: string) -> string {
+    let program: Program = parsed(text);
+    let errors: Diagnostics = Diagnostics();
+    let functions: CFunctions = CFunctions([], "");
+    let out: Buffer = Buffer();
+    checkNames(program, functions, errors);
+    checkTypes(program, functions, errors);
+    generate(program, functions, out, errors);
+    let result: string = out.text();
+    out.release();
+    return result;
+}
+// Only the instructions of the function `f` in the text, without the labels of the other blocks.
+func instructionsOf(text: string) -> string {
+    let all: string = generated(text);
+    let start: long = find(all, " @f(", 0);
+    if (start < 0) { return ""; }
+    let first: long = find(all, "entry:\n", start) + 7;
+    return substr(all, first, find(all, "}\n", first) - first);
+}

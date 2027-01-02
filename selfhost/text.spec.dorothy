@@ -19,6 +19,8 @@ spec func endsWith(text: string, end: string) -> int { ensures result == 0 || re
 spec func fromByte(byte: int) -> string;
 spec func fromLong(value: long) -> string;
 spec func fromDouble(value: double, digits: int) -> string { requires digits >= 1 && digits <= 17; }
+spec func bitsOf(value: double) -> long;
+spec func hexOf(value: double) -> string;
 
 spec struct LongResult { var value: long; var error: int; uses only none; }
 spec struct DoubleResult { var value: double; var error: int; uses only none; }
@@ -51,4 +53,12 @@ example "numbers become text and back" {
     let number: LongResult = toLong(fromLong(-12));
     expect number.value == -12;
     expect number.error == 0;
+}
+
+example "the bits of a real number" {
+    expect bitsOf(1.5) == 4609434218613702656;
+    expect bitsOf(0.0) == 0;
+    expect hexOf(1.5) == "0x3FF8000000000000";
+    expect hexOf(0.1) == "0x3FB999999999999A";
+    expect hexOf(0.0) == "0x0000000000000000";
 }

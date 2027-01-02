@@ -317,10 +317,3 @@ impl CodeFacts {
         if (onThis) { this.record.addSelfCall(SelfCall(this.owner, node)); }
     }
 }
-
-// The checker found the type of each expression that can run.
-func typeOf(node: any Expression) -> Type {
-    let type: Type? = node.type();
-    if (type == null) { return simpleType(kwLong()); }
-    return type;
-}

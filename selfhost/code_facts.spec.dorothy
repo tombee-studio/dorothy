@@ -58,4 +58,3 @@ spec class CodeFacts {
     func addMaker(type: Definition);
     func addFunction(function: Function);
 }
-spec func typeOf(node: any Expression) -> Type;

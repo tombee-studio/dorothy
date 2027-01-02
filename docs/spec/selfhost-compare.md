@@ -13,7 +13,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-llvm`（#312、#313）、`--emit-code-facts`（#313）を受け取る。`--emit-llvm` は、まだ名前、型、null 安全性のエラーを探すだけで、IR は出力しない。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
+今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315）を受け取る。`--emit-llvm` は、配列、`struct`、`class`、`trait` を使うプログラムではまだ未対応のエラーになる（#316、#317）。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
@@ -43,6 +43,7 @@ ast: 1 program, 1 different
 - Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
 - 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
 - 2 つ目のコンパイラが `is not supported yet` で終わるエラーを出したプログラムは、「未対応」（`unsupported`）と数え、一致に含めない。基準のコンパイラがそのプログラムの誤りを見つけたときは、`UNSUPPORTED:` の行と、見つけたエラーを表示する。まだ移していないエラーが、これで分かる。
+- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーを出し、2 つ目がエラーを出さないプログラムも「未対応」と数える。Dorothy 版では、`spec` の照合（#319）を移すまで、`--missing "error[[]spec[.]"` を付ける。
 - `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
 
 ### 時間とメモリ
@@ -79,7 +80,7 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 - `proofs`、`smt`、`z3` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
 - `smt` に Z3 は要らない。`z3` では、両方が同じ Z3 を探して使う（[Z3 の仕様書](z3.md) の 2 章）。見つからなくても失敗にはせず、どちらも内蔵の証明器だけの答えになるので、最後の行を確かめる。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
-- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。#315 までは、誤りのないプログラムがすべて「未対応」になる。
+- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
 
 ## 3. 共通の決まり

@@ -27,6 +27,8 @@ impl CFunctions {
         if (own != null) { return own; }
         return this.headers.find(this.paths, this.target, name);
     }
+    // All functions of a header.
+    func header(path: string) -> CHeader { return this.headers.open(path, this.target); }
     // Whether clang could read every header, so that there are no other functions.
     func areAllKnown() -> int {
         var i: int = 0;

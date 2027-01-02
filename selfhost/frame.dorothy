@@ -1,0 +1,67 @@
+// What the generator of LLVM IR keeps for the function that it writes now. Chapter 5.11 of
+// docs/spec/selfhost.md describes it.
+//
+//     let frame: Frame = Frame(function);
+//     frame.bind(variable, ["%n.addr.0"]);     // where the variable is
+//     frame.owned.add("%s.addr.1", kwString()); // released at the end of its block
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "checker.dorothy";
+import "frame.spec.dorothy";
+
+class Frame {
+    var name: string; // of the function
+    var result: Type; // as it is declared, but `long` for main()
+    // For each Variable.number: the registers with the addresses of its parts. Only a struct has more
+    // than one. None for a variable whose declaration has not been written.
+    var places: Array<Array<string>>;
+    // The places that own a reference: variables and parameters. A block releases those that were
+    // added since it started, and a `return` releases all.
+    var owned: References;
+    // The references that the statement owns: registers with the values that it has created.
+    var temporaries: References;
+
+    constructor(function: Function) {
+        this.name = function.name; this.result = resultType(function);
+        this.places = []; this.owned = References(); this.temporaries = References();
+        if (function.name == "main") { this.result = simpleType(kwLong()); }
+    }
+}
+impl Frame {
+    func bind(variable: Variable, places: Array<string>) {
+        while (this.places.length <= variable.number) { this.places.push([]); }
+        this.places[variable.number] = places;
+    }
+    // null if the variable is not known here.
+    func find(variable: Variable) -> Array<string>? {
+        if (variable.number >= this.places.length) { return null; }
+        let places: Array<string> = this.places[variable.number];
+        if (places.length == 0) { return null; }
+        return places;
+    }
+}
+
+// A stack of references to release, each with the kind of its type.
+class References {
+    var registers: Array<string>;
+    var kinds: Array<int>;
+    var count: int; // The arrays can be longer, because an array has no pop().
+
+    constructor() { this.registers = []; this.kinds = []; this.count = 0; }
+}
+impl References {
+    func add(register: string, kind: int) {
+        if (this.count < this.registers.length) {
+            this.registers[this.count] = register;
+            this.kinds[this.count] = kind;
+        } else {
+            this.registers.push(register);
+            this.kinds.push(kind);
+        }
+        this.count = this.count + 1;
+    }
+    // Forgets those that were added since there were this many.
+    func cut(count: int) { this.count = count; }
+}
