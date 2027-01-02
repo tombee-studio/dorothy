@@ -75,7 +75,9 @@ struct LLVMGenCtx {
     std::set<std::string> func_return_string;  // Dorothy functions returning string (+1)
     bool current_ret_is_pointer = false;
     bool current_ret_is_class = false;         // true if current func returns class
-    bool in_class_constructor = false;         // it returns nothing
+    bool in_constructor = false;               // it returns nothing
+    std::string constructor_end;               // the block with the checks after its body, or ""
+    size_t kept_scopes = 0;                    // the scopes that are released after those checks
     bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;
@@ -160,7 +162,7 @@ struct LLVMGenCtx {
 
     void emit_release_scope(const Scope& scope);
     void pop_scope();
-    void emit_release_all_scopes();
+    void emit_release_all_scopes(size_t kept = 0);
 
     explicit LLVMGenCtx(std::ostream& o, const std::string& triple = "")
         : out(o), target_triple(triple), counter(0), terminated(false), classes_emitted(false) {}

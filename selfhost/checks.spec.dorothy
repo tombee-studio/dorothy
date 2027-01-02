@@ -25,7 +25,9 @@ spec func codeOf(kind: int) -> string;
 spec class Checks {
     var at: Token;
     var checks: Array<any Statement>;
+    var isEnd: int;
 }
+spec func isEnd(node: any Statement) -> int;
 spec class SetContract {
     var at: Token;
     var isInside: int;

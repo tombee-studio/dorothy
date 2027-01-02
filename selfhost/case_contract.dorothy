@@ -251,7 +251,12 @@ impl CaseContract {
         if (old != null) { return this.typeOfValue(old.value); }
         if (node.name == resultName()) { return resultType(this.method.signature); }
         while (i < parameters.length) {
-            if (parameters[i].name == node.name) { return parameters[i].type; }
+            if (parameters[i].name == node.name) {
+                let type: Type = parameters[i].type;
+                // The C++ version ignores the `?` of a struct here, because a struct is never null.
+                if (type.kind == kwStruct()) { return withNullable(type, 0); }
+                return type;
+            }
             i = i + 1;
         }
         return simpleType(kwLong());

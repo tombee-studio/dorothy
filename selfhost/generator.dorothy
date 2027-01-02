@@ -163,10 +163,10 @@ impl Generator {
         }
         this.code.endFunction();
     }
-    // How LLVM returns the result. The constructor of a class has none.
+    // How LLVM returns the result. A constructor has none.
     func resultOf(node: Function) -> string {
         if (this.frame.name == "main") { return "i32"; }
-        if (node.name == "constructor" && this.isClass(node.owner)) { return "void"; }
+        if (node.name == "constructor") { return "void"; }
         return returnType(this.frame.result.kind);
     }
     func isClass(name: string) -> int {

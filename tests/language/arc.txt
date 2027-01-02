@@ -445,11 +445,11 @@ func main() -> int {
 --- exit 0
 --- memory
 
-### A `return` in the constructor of a class (#411). It ends the constructor, and releases the
-### variables and the value, which nobody gets.
+### A `return` in the constructor of a class (#411) or a struct (#419). It ends the constructor, and
+### releases the variables and the value, which nobody gets.
 === return in a constructor
 import "log.dorothy";
-class C {
+@T C {
     var n: int;
     var text: string?;
     constructor(log: Log, n: int) {
@@ -471,6 +471,7 @@ func main() -> int {
     }
     return rest(log);
 }
+--- @T class struct
 --- @ if (n > 0) { return 0; }
 --- @ if (n > 0) { let k = make(log); return k.n; } else { let u = s + s; }
 --- @ while (n > 0) { let t = s + "?"; return t; }
@@ -482,8 +483,9 @@ func main() -> int {
 --- memory
 
 === return at the end of a constructor
-class C { var n: int; constructor(n: int) { this.n = n; @ } }
-func main() -> int { return C(4).n; }
+@T C { var n: int; constructor(n: int) { this.n = n; @ } }
+func main() -> int { let c = C(4); return c.n; }
+--- @T class struct
 --- @ return 0;
 --- @ return 2.5;
 --- @ if (n > 9) { return 1; } else { return 2; }

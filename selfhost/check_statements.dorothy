@@ -44,7 +44,7 @@ impl Checker {
     func block(block: Block) {
         let declared: Array<Variable> = [];
         var i: int = 0;
-        while (i < block.statements.length && this.facts.isLive) {
+        while (i < block.statements.length && this.reaches(block.statements[i])) {
             let declaration: Declare? = block.statements[i] as Declare;
             this.statement(block.statements[i]);
             if (declaration != null) { declared.push(declaration.variable); }
@@ -52,6 +52,11 @@ impl Checker {
         }
         i = 0;
         while (i < declared.length) { this.endVariable(declared[i]); i = i + 1; }
+    }
+    // Whether the statement runs after those before it.
+    func reaches(node: any Statement) -> int {
+        if (isEnd(node)) { this.facts = this.facts.joined(this.atReturns); }
+        return this.facts.isLive;
     }
     // An expression whose value nothing uses: a statement, or a part of `for`.
     func unused(node: any Expression) {
@@ -116,6 +121,7 @@ impl Checker {
         let value: Value = this.value(node, this.result);
         if (this.isMaker) {
             this.demandFields();
+            this.atReturns = this.atReturns.joined(this.facts.copy());
         } else {
             this.convert(value, this.result, "return value", "");
             this.demandRange(node, this.result, "return value", null);

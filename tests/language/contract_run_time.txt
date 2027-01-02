@@ -375,3 +375,99 @@ main.spec.dorothy:1:54: error[contract.ensures]: f: '(a == null ==> result == 1)
   implemented at: main.dorothy:2:6
   a = "x"
   result = 2
+
+### #417. A `return` in a constructor goes on with the clauses after its body.
+=== return in a constructor with a contract
+import "main.spec.dorothy";
+@T
+C {
+    var n: int;
+    var text: string;
+    constructor(n: int, s: string) {
+        let before = s + "!";
+        this.n = n;
+        this.text = before;
+        @
+        n = 0;
+        this.n = 5;
+    }
+}
+func main() -> int {
+    let c = C(@N, "a");
+    return c.n;
+}
+--- file main.spec.dorothy
+spec @T C {
+    var n: int;
+    var text: string;
+    constructor(n: int, s: string) { requires n >= 0; ensures this.n <= n && this.text != s; }
+    invariant this.n != 3 && this.text != "";
+}
+--- contracts
+--- @T class struct
+--- @N 7
+--- @ if (n > 1) { let more = s + before; this.n = n - 1; return more; }
+--- @ if (n > 1) { this.n = n - 1; { let more = [s, before]; return more; } } else { let other = s; }
+--- @ while (n > 1) { this.n = n - 1; n = n + 1; return 0; }
+--- exit 6
+--- memory
+--- @N 4
+--- @ if (n > 1) { let more = s + before; this.n = n - 1; return more; }
+--- exit 1
+--- output
+main.spec.dorothy:5:5: error[contract.invariant]: C.constructor: 'this.n != 3 && this.text != ""' does not hold
+  implemented at: main.dorothy:3:1
+  this.n = 3
+  this.text = "a!"
+--- @N 1
+--- @ if (n > 1) { let more = s + before; this.n = n - 1; return more; }
+--- exit 1
+--- output
+main.spec.dorothy:4:55: error[contract.ensures]: C.constructor: 'this.n <= n && this.text != s' does not hold
+  implemented at: main.dorothy:3:1
+  this.n = 5
+  n = 1
+  this.text = "a!"
+  s = "a"
+
+=== a constructor with a contract that always returns
+import "main.spec.dorothy";
+struct C { var n: int; constructor(n: int) { if (n > 1) { let m = n; this.n = m; return 0; } this.n = 2; @ } }
+func main() -> int { let c = C(@N); return c.n; }
+--- file main.spec.dorothy
+spec struct C { var n: int; constructor(n: int) { ensures this.n < 7; } invariant this.n > 1; }
+--- contracts
+--- @N 6
+--- @ return 1;
+--- @ { let k = n; if (k < 0) { this.n = k; return 1; } else { return 2; } }
+--- exit 6
+--- vm
+--- @N 0
+--- @ { let k = n; if (k < 0) { this.n = k; return 1; } else { return 2; } }
+--- exit 2
+--- vm
+--- @N 7
+--- @ return 1;
+--- exit 1
+--- output
+main.spec.dorothy:1:51: error[contract.ensures]: C.constructor: 'this.n < 7' does not hold
+  implemented at: main.dorothy:2:8
+  this.n = 7
+--- vm
+
+### A clause can only use what is true at every `return`.
+=== null in a clause after a return in a constructor
+import "main.spec.dorothy";
+class K { var n: int; constructor() { this.n = 1; } }
+class C { var n: int; var k: K?; constructor(n: int) { this.n = n; this.k = K(); @ } }
+func main() -> int { return C(4).n; }
+--- file main.spec.dorothy
+spec class K { var n: int; }
+spec class C { var n: int; var k: K?; constructor(n: int) { ensures this.k.n == 1; } }
+--- contracts
+--- @ return 0;
+--- @ if (n > 9) { return 0; }
+--- exit 4
+--- @ if (n > 9) { this.k = null; return 0; }
+--- error
+main.spec.dorothy:2:61: null safety in C.constructor: possibly null receiver of .n; check against null first

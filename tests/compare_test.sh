@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks selfhost/compare.sh, and the output of the options that it compares.
+# Checks selfhost/compare.sh, the output of the options that it compares, and how
+# tests/language_test.sh finds the programs that clang rejects.
 # Run from the repository root:
 #   sh tests/compare_test.sh dist/dorothy
 # Without a compiler, only the script is checked, with small scripts in place of compilers.
@@ -304,6 +305,49 @@ compares 2 "$same" "$tmp/missing"
 compares 2 "$same" "$same" "$tmp/missing"
 compares 2 --stage ast "$same" "$same" "$programs/good.spec.dorothy"
 compares 0 --help
+
+# ===== The language tests =====
+
+if command -v clang >/dev/null; then
+    compiler writes_ir <<'END'
+result=$(sed -n 's/.*return \(.*\);.*/\1/p' "$file")
+printf 'define i32 @main() {\nentry:\n  ret i32 %s\n}\n' "$result"
+END
+    cat >"$tmp/rejected.txt" <<'END'
+=== good
+func main() -> int { return 3; }
+--- exit 3
+=== bad
+func main() -> int { return nothing; }
+=== good after
+func main() -> int { return 4; }
+--- exit 4
+=== good memory
+func main() -> int { return 5; }
+--- exit 5
+--- memory
+=== bad memory
+func main() -> int { return nothing; }
+--- memory
+=== wrong memory
+func main() -> int { return 6; }
+--- exit 7
+--- memory
+END
+    # All of them, also in a job of CI that has a part of the tests
+    GTEST_TOTAL_SHARDS= sh tests/language_test.sh --stage run "$tmp/writes_ir" "$tmp/rejected.txt" >"$tmp/log" 2>&1
+    if [ $? -eq 1 ]; then pass; else fail 'language_test.sh with programs that clang rejects' "$tmp/log"; fi
+    shows "FAILED: $tmp/rejected.txt:4: bad"
+    shows "FAILED: $tmp/rejected.txt:13: bad memory"
+    shows "FAILED: $tmp/rejected.txt:16: wrong memory"
+    shows '  exit code of the program (-O0): 6, expected 7'
+    shows 'run: 6 programs, 3 passed, 3 failed'
+    for mode in -O0 -O2 memory; do
+        if grep -q "^  clang rejects the IR ($mode): .*error: " "$tmp/log"; then pass; else
+            fail "the error of clang is missing ($mode)" "$tmp/log"
+        fi
+    done
+fi
 
 # ===== The compiler =====
 

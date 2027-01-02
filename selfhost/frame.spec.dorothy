@@ -6,16 +6,20 @@ spec class Frame {
     var returns: string;
     var self: Array<string>;
     var results: Array<string>;
+    var end: string;
+    var kept: int;
     var owned: References;
     var temporaries: References;
 
     exposes only {
         setReturns
+        setEnd
         bind
         find
     }
 
     func setReturns(type: string);
+    func setEnd(block: string, kept: int);
     func bind(variable: Variable, places: Array<string>);
     func find(variable: Variable) -> Array<string>? { writes none; }
 }

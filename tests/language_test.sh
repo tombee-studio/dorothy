@@ -531,10 +531,11 @@ merge() {
 }
 
 # build <folder> <flags>...: makes <folder>/program.exe of program.ll.
+# A variable of a function is also one of its caller, which uses `folder` itself.
 build() {
-    folder=$1
+    built=$1
     shift
-    clang -Wno-override-module "$@" "$folder/program.ll" -o "$folder/program.exe" $math 2>"$folder/log"
+    clang -Wno-override-module "$@" "$built/program.ll" -o "$built/program.exe" $math 2>"$built/log"
 }
 
 # Each line of $work/batches is a folder with the numbers of its programs, and how to build it.

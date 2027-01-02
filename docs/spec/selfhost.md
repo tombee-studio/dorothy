@@ -408,7 +408,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 | 今のブロックが続いているか | `Code.isOpen` | `end()`、`jump()`、`branch()` で 0、`start()` で 1 になる |
 | 変数の場所 | `Frame.places` | `Variable.number` で引く、アドレスのレジスタの一覧。名前では引かない |
 | `this` の場所、`struct` の結果を書く場所 | `Frame.self`、`Frame.results` | 末端のフィールドのアドレスの一覧 |
-| LLVM での戻り値の型 | `Frame.returns` | `i64` など。`struct` を返す関数と、`class` のコンストラクタは `void` |
+| LLVM での戻り値の型 | `Frame.returns` | `i64` など。`struct` を返す関数と、コンストラクタは `void` |
 | 参照を持つ変数 | `Frame.owned` | 場所と種類のスタック。ブロックの終わりで解放する |
 | 文が持つ一時的な参照 | `Frame.temporaries` | 値のレジスタと種類のスタック。文の終わりで解放する |
 
@@ -548,7 +548,7 @@ ensures; invariant; return result$;
 ```
 
 - `invariant` のある型の、契約のあるメソッドには、`invariant` を調べない `m$self` も作る。型が自分で呼ぶのはこれである。`invariant` は、外からの呼び出しが終わるときに成り立てばよい。呼ぶ場所は `record.selfCalls` で分かり、`CallMethod.setName()` で書き換える。
-- コンストラクターは関数を分けず、本体の前後に節を置く。
+- コンストラクターは関数を分けず、本体の前後に節を置く。後ろの節（`Checks.isEnd`）は、本体の途中の `return` の後でも動く（#417）。型の検査は `return` のときに分かっていたこと（`Checker.atReturns`）を合わせて節を調べ、IR の `return` は節のブロック（`Frame.end`）へ飛ぶ。
 - 作った関数は `Function.isGenerated` が 1 になる。エラーに出す名前は `sourceName()` で、`$` の前を使う。
 
 **節の中の式**

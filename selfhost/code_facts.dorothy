@@ -273,12 +273,13 @@ impl CodeFacts {
         this.unit = unit; this.isInContract = 0;
     }
     func block(block: Block) -> int {
+        var isLive: int = 1;
         var i: int = 0;
         while (i < block.statements.length) {
-            if (this.statement(block.statements[i]) == 0) { return 0; }
+            if (isLive || isEnd(block.statements[i])) { isLive = this.statement(block.statements[i]); }
             i = i + 1;
         }
-        return 1;
+        return isLive;
     }
     func choice(node: If) -> int {
         let otherwise: any Statement? = node.otherwise;

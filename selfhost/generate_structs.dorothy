@@ -130,7 +130,7 @@ impl Generator {
             if (maker == null) { return 0; }
             let all: Array<string> = this.argumentsInto(places, arguments, maker);
             this.markCall(type, made.at);
-            this.code.line("call i64 @$.constructor($)", [type, joined(all)]);
+            this.code.line("call void @$.constructor($)", [type, joined(all)]);
         } else {
             this.copyStruct(type, this.structPlaces(node, null), places);
         }

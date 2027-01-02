@@ -1447,10 +1447,9 @@ void LLVMGenCtx::pop_scope() {
     }
 }
 
-void LLVMGenCtx::emit_release_all_scopes() {
-    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-        emit_release_scope(*it);
-    }
+// The first `kept` scopes are not released.
+void LLVMGenCtx::emit_release_all_scopes(size_t kept) {
+    for (size_t i = scopes.size(); i-- > kept;) emit_release_scope(scopes[i]);
 }
 
 // ===== Class resolution helpers =====
@@ -2226,9 +2225,9 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
     FunctionBodyBuffer body_buffer(ctx);
 
     bind_params(ctx, cdef.constructor->param_decls);
-    ctx.in_class_constructor = true;
+    ctx.in_constructor = true;
     cdef.constructor->body->llvm_emit(ctx);
-    ctx.in_class_constructor = false;
+    ctx.in_constructor = false;
 
     if (!ctx.terminated) {
         ctx.pop_scope();
@@ -2848,7 +2847,7 @@ void InitializedDeclVar::initialize(LLVMGenCtx& ctx, const string& id) {
 
         emit_field_arguments(ctx, si, id);
         if (!sdef.constructor) return;
-        emit_call("i64", _struct_name + ".constructor", si->getArgs(), _struct_name, si->location);
+        emit_call("void", _struct_name + ".constructor", si->getArgs(), _struct_name, si->location);
         return;
     }
 
@@ -3002,9 +3001,18 @@ void Block::llvm_emit(LLVMGenCtx& ctx) {
 
 void Block::emit_statements(LLVMGenCtx& ctx) {
     ctx.push_scope();
-    for (auto st : _statements) {
-        if (ctx.terminated) break;
-        st->llvm_emit(ctx);
+    for (size_t i = 0; i < _statements.size() && !ctx.terminated; ++i) {
+        if (i + 1 == _statements.size() || !runs_after_return(_statements[i + 1])) {
+            _statements[i]->llvm_emit(ctx);
+            continue;
+        }
+        ctx.constructor_end = ctx.freshLabel("constructor.end");
+        ctx.kept_scopes = ctx.scopes.size();
+        _statements[i]->llvm_emit(ctx);
+        if (!ctx.terminated) ctx.out << "  br label %" << ctx.constructor_end << "\n";
+        ctx.startBlock(ctx.constructor_end);
+        ctx.constructor_end.clear();
+        ctx.kept_scopes = 0;
     }
     if (!ctx.terminated) {
         ctx.pop_scope();
@@ -3145,11 +3153,11 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
     }
 
     string val = _exp->llvm_rval(ctx);
-    if (ctx.in_class_constructor) { // nobody gets the value
+    if (ctx.in_constructor) { // nobody gets the value
         own_class_temporary(ctx, _exp, val);
-        ctx.emit_release_all_scopes();
+        ctx.emit_release_all_scopes(ctx.kept_scopes);
         release_pending_ref_temps(ctx);
-        ctx.out << "  ret void\n";
+        ctx.out << (ctx.constructor_end.empty() ? "  ret void\n" : "  br label %" + ctx.constructor_end + "\n");
         ctx.terminated = true;
         return;
     }
@@ -3370,11 +3378,12 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
 
     bool is_main = (_id == "main");
     bool returns_struct = (_ret_type == VarType::STRUCT && !_ret_struct_name.empty());
+    bool is_constructor = !_receiver_struct.empty() && _id == _receiver_struct + ".constructor";
 
     // Register signatures (also done by pre_register, but ensure consistency)
     llvm_pre_register(ctx);
 
-    string ret_llvm = is_main ? "i32" : (returns_struct ? "void" :
+    string ret_llvm = is_main ? "i32" : (returns_struct || is_constructor ? "void" :
         (ctx.current_ret_is_pointer ? "ptr" :
          (is_float_type(ctx.current_method_ret_type) ? "double" : "i64")));
 
@@ -3413,11 +3422,13 @@ void Function::llvm_emit(LLVMGenCtx& ctx) {
     FunctionBodyBuffer body_buffer(ctx);
 
     bind_params(ctx, _args);
+    ctx.in_constructor = is_constructor;
     _body->llvm_emit(ctx);
+    ctx.in_constructor = false;
 
     if (!ctx.terminated) {
         ctx.pop_scope();
-        if (returns_struct)
+        if (ret_llvm == "void")
             ctx.out << "  ret void\n";
         else
             ctx.out << "  ret " << ret_llvm << (ret_llvm == "ptr" ? " null\n" : (ret_llvm == "double" ? " 0.0\n" : " 0\n"));

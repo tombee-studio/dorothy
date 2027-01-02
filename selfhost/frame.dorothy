@@ -14,7 +14,7 @@ import "frame.spec.dorothy";
 class Frame {
     var name: string; // of the function, such as "main" or "Point.length"
     var result: Type; // as it is declared, but `long` for main()
-    var returns: string; // how LLVM returns it, such as "i64", or "void" for a struct and a constructor of a class
+    var returns: string; // how LLVM returns it, such as "i64", or "void" for a struct and a constructor
     // For each Variable.number: the registers with the addresses of its parts. Only a struct has more
     // than one. None for a variable whose declaration has not been written.
     var places: Array<Array<string>>;
@@ -22,6 +22,10 @@ class Frame {
     var self: Array<string>;
     // Of a function that returns a struct: where the caller wants its leaves.
     var results: Array<string>;
+    // In the body of a constructor with checks after it: the block with them, where a `return` goes, and
+    // how many of `owned` are released after them. Otherwise "".
+    var end: string;
+    var kept: int;
     // The places that own a reference: variables and parameters. A block releases those that were
     // added since it started, and a `return` releases all.
     var owned: References;
@@ -30,13 +34,14 @@ class Frame {
 
     constructor(function: Function) {
         this.name = function.name; this.result = resultType(function); this.returns = "";
-        this.places = []; this.self = []; this.results = []; this.owned = References(); this.temporaries = References();
+        this.places = []; this.self = []; this.results = []; this.end = ""; this.kept = 0; this.owned = References(); this.temporaries = References();
         if (function.owner != "") { this.name = function.owner + "." + function.name; }
         if (this.name == "main") { this.result = simpleType(kwLong()); }
     }
 }
 impl Frame {
     func setReturns(type: string) { this.returns = type; }
+    func setEnd(block: string, kept: int) { this.end = block; this.kept = kept; }
     func bind(variable: Variable, places: Array<string>) {
         while (this.places.length <= variable.number) { this.places.push([]); }
         this.places[variable.number] = places;
