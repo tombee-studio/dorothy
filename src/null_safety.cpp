@@ -1273,7 +1273,10 @@ class NullChecker {
             condition(i->getCond(), f);
             auto yes = f, no = f;
             refine(i->getCond(), true, yes); refine(i->getCond(), false, no);
-            f = join(stmt(i->getTrueSt(), yes), stmt(i->getFalseSt(), no));
+            // In the order of the program, so that the first mistake is the one that is reported.
+            yes = stmt(i->getTrueSt(), yes);
+            no = stmt(i->getFalseSt(), no);
+            f = join(yes, no);
         } else if (auto w = dynamic_cast<const WhileSt *>(s)) {
             f = loop(w->getCond(), w->getBody(), nullptr, f);
         } else if (auto l = dynamic_cast<const ForSt *>(s)) {

@@ -155,15 +155,20 @@ func addStringComparison(out: Buffer) {
 
 // --- Mistakes while the program runs ---
 
-// The use of a null reference.
+// The use of a null reference. `alwaysinline`, here and below, is for the small functions that
+// programs call most. What they seldom need is in functions of its own, so that little code is
+// repeated.
 func addNullCheck(out: Buffer) {
     out.add("@.str.npe = private unnamed_addr constant [57 x i8] c\"NullPointerException: Attempted to access null reference\\00\", align 1\n\n");
-    out.add("define void @_dorothy_check_null(ptr %obj) {\nentry:\n");
-    out.add("  %is_null = icmp eq ptr %obj, null\n");
-    out.add("  br i1 %is_null, label %npe, label %ok\nnpe:\n");
-    out.add("  %msg = getelementptr [57 x i8], ptr @.str.npe, i32 0, i32 0\n");
-    out.add("  call i32 @puts(ptr %msg)\n");
+    out.add("define void @_dorothy_panic_null() noreturn cold {\nentry:\n");
+    out.add("  call i32 @puts(ptr @.str.npe)\n");
     out.add("  call void @exit(i32 1)\n");
+    out.add("  unreachable\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_check_null(ptr %obj) alwaysinline {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %err, label %ok\nerr:\n");
+    out.add("  call void @_dorothy_panic_null()\n");
     out.add("  unreachable\nok:\n");
     out.add("  ret void\n");
     out.add("}\n\n");
@@ -209,6 +214,7 @@ func addElementCounting(out: Buffer, name: string) {
 }
 
 // The first function returns the kind of the elements, after giving it to an array that had none.
+// An array without capacity has no buffer until the first push.
 func addArrayCreation(out: Buffer) {
     out.add("define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind) {\nentry:\n");
     out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
@@ -220,16 +226,18 @@ func addArrayCreation(out: Buffer) {
     out.add("}\n\n");
     out.add("define ptr @_dorothy_array_new(i64 %cap, i64 %kind) {\nentry:\n");
     out.add("  %arr = call ptr @malloc(i64 40)\n");
-    out.add("  %c_zero = icmp sle i64 %cap, 0\n");
-    out.add("  %real_cap = select i1 %c_zero, i64 4, i64 %cap\n");
-    out.add("  %bytes = mul i64 %real_cap, 8\n");
-    out.add("  %buf = call ptr @malloc(i64 %bytes)\n");
+    out.add("  %empty = icmp eq i64 %cap, 0\n");
+    out.add("  br i1 %empty, label %init, label %alloc\nalloc:\n");
+    out.add("  %bytes = mul i64 %cap, 8\n");
+    out.add("  %new_buf = call ptr @malloc(i64 %bytes)\n");
+    out.add("  br label %init\ninit:\n");
+    out.add("  %buf = phi ptr [ null, %entry ], [ %new_buf, %alloc ]\n");
     out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
     out.add("  store ptr %buf, ptr %data_ptr\n");
     out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
     out.add("  store i64 0, ptr %size_ptr\n");
     out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
-    out.add("  store i64 %real_cap, ptr %cap_ptr\n");
+    out.add("  store i64 %cap, ptr %cap_ptr\n");
     out.add("  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n");
     out.add("  store i64 1, ptr %rc_ptr\n");
     out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
@@ -282,29 +290,44 @@ func addArrayCounting(out: Buffer) {
     out.add("}\n\n");
 }
 
-// The array takes its own reference to the value.
+// The array takes its own reference to the value. Nothing has to be counted if neither the array nor
+// the type of the value has a kind. The first function makes room for more elements.
 func addArrayPush(out: Buffer) {
-    out.add("define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) {\nentry:\n");
-    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
-    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n");
-    out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
-    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
-    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("define void @_dorothy_array_grow(ptr %arr) {\nentry:\n");
     out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
     out.add("  %cap = load i64, ptr %cap_ptr\n");
-    out.add("  %full = icmp sge i64 %size, %cap\n");
-    out.add("  br i1 %full, label %grow, label %store\ngrow:\n");
-    out.add("  %new_cap = mul i64 %cap, 2\n");
+    out.add("  %first = icmp eq i64 %cap, 0\n");
+    out.add("  %twice = mul i64 %cap, 2\n");
+    out.add("  %new_cap = select i1 %first, i64 4, i64 %twice\n");
     out.add("  store i64 %new_cap, ptr %cap_ptr\n");
     out.add("  %new_bytes = mul i64 %new_cap, 8\n");
     out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
     out.add("  %old_buf = load ptr, ptr %data_ptr\n");
     out.add("  %new_buf = call ptr @realloc(ptr %old_buf, i64 %new_bytes)\n");
     out.add("  store ptr %new_buf, ptr %data_ptr\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) alwaysinline {\nentry:\n");
+    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %cur = load i64, ptr %kind_ptr\n");
+    out.add("  %any_kind = or i64 %cur, %static_kind\n");
+    out.add("  %plain = icmp eq i64 %any_kind, 0\n");
+    out.add("  br i1 %plain, label %add, label %own\nown:\n");
+    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n");
+    out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
+    out.add("  br label %add\nadd:\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
+    out.add("  %cap = load i64, ptr %cap_ptr\n");
+    out.add("  %full = icmp sge i64 %size, %cap\n");
+    out.add("  br i1 %full, label %grow, label %store\ngrow:\n");
+    out.add("  call void @_dorothy_array_grow(ptr %arr)\n");
     out.add("  br label %store\nstore:\n");
-    out.add("  %data_ptr2 = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
-    out.add("  %buf2 = load ptr, ptr %data_ptr2\n");
-    out.add("  %slot = getelementptr i64, ptr %buf2, i64 %size\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %buf = load ptr, ptr %data_ptr\n");
+    out.add("  %slot = getelementptr i64, ptr %buf, i64 %size\n");
     out.add("  store i64 %val, ptr %slot\n");
     out.add("  %new_size = add i64 %size, 1\n");
     out.add("  store i64 %new_size, ptr %size_ptr\n");
@@ -313,14 +336,15 @@ func addArrayPush(out: Buffer) {
 }
 
 // Setting retains the new element before it releases the old one, so `a[i] = a[i]` keeps it alive.
+// As in push, other elements need neither.
 func addArrayAccess(out: Buffer) {
-    out.add("define i64 @_dorothy_array_size(ptr %arr) {\nentry:\n");
+    out.add("define i64 @_dorothy_array_size(ptr %arr) alwaysinline {\nentry:\n");
     out.add("  call void @_dorothy_check_null(ptr %arr)\n");
     out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
     out.add("  %size = load i64, ptr %size_ptr\n");
     out.add("  ret i64 %size\n");
     out.add("}\n\n");
-    out.add("define i64 @_dorothy_array_get(ptr %arr, i64 %idx) {\nentry:\n");
+    out.add("define i64 @_dorothy_array_get(ptr %arr, i64 %idx) alwaysinline {\nentry:\n");
     out.add("  call void @_dorothy_check_null(ptr %arr)\n");
     out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
     out.add("  %size = load i64, ptr %size_ptr\n");
@@ -336,7 +360,7 @@ func addArrayAccess(out: Buffer) {
     out.add("  %val = load i64, ptr %slot\n");
     out.add("  ret i64 %val\n");
     out.add("}\n\n");
-    out.add("define void @_dorothy_array_set(ptr %arr, i64 %idx, i64 %val, i64 %static_kind) {\nentry:\n");
+    out.add("define void @_dorothy_array_set(ptr %arr, i64 %idx, i64 %val, i64 %static_kind) alwaysinline {\nentry:\n");
     out.add("  call void @_dorothy_check_null(ptr %arr)\n");
     out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
     out.add("  %size = load i64, ptr %size_ptr\n");
@@ -346,11 +370,18 @@ func addArrayAccess(out: Buffer) {
     out.add("  br i1 %bad, label %err, label %ok\nerr:\n");
     out.add("  call void @_dorothy_panic_bounds(i64 %idx)\n");
     out.add("  unreachable\nok:\n");
-    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n");
-    out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
     out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
     out.add("  %buf = load ptr, ptr %data_ptr\n");
     out.add("  %slot = getelementptr i64, ptr %buf, i64 %idx\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %cur = load i64, ptr %kind_ptr\n");
+    out.add("  %any_kind = or i64 %cur, %static_kind\n");
+    out.add("  %plain = icmp eq i64 %any_kind, 0\n");
+    out.add("  br i1 %plain, label %store, label %own\nstore:\n");
+    out.add("  store i64 %val, ptr %slot\n");
+    out.add("  ret void\nown:\n");
+    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n");
+    out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
     out.add("  %old = load i64, ptr %slot\n");
     out.add("  store i64 %val, ptr %slot\n");
     out.add("  call void @_dorothy_array_release_elem(i64 %kind, i64 %old)\n");

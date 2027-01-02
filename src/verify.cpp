@@ -267,6 +267,7 @@ class Verifier {
     mutable vector<Atom> atoms;
     mutable vector<Role> roles; // of the atoms
     mutable map<vector<int>, int> products; // the atoms that are products, by factors
+    map<Lin, int> same_arrays; // the atoms of same_array(), by the difference of the references
     map<std::tuple<int, bool, uint64_t, int, int, Lin>, int> reals; // floating-point atoms, by what they are made of
     map<string, long long> literals;
     long long objects = kNewObject;
@@ -948,6 +949,63 @@ class Verifier {
         }
         return s.heap.at(slot);
     }
+    // For code and clauses that use the length as a number. That there is no memory for more
+    // elements is only assumed here, and not when the length changes: it has to do with whether
+    // arrays are the same, and would leave violations uncertain that do not.
+    Value used_length(State &s, const Value &array) {
+        const Value v = read_length(s, array);
+        const Lin most = combine(v.e, number(INT_MAX), -1);
+        if (!v.e.is_constant() && (v.e.constant > 0 || v.e.terms.size() > 1) &&
+            std::find(s.le.begin(), s.le.end(), most) == s.le.end()) s.le.push_back(most);
+        return v;
+    }
+    // How a contract can name the array: a parameter, a field of `this`, or "".
+    static string array_name(const State &s, const Lin &array) {
+        for (auto &v : s.entry)
+            if (v.second.base == VarType::ARRAY && v.second.e == array && v.first.find('$') == string::npos) return v.first;
+        auto self = s.entry.find("this");
+        if (self != s.entry.end())
+            for (auto &entry : s.heap)
+                if (entry.second.base == VarType::ARRAY && entry.second.e == array && entry.first.object == self->second.e &&
+                    entry.first.owner == self->second.type) return "this." + entry.first.path;
+        return "";
+    }
+    static Lin either_way(const Lin &difference) { return std::min(difference, scaled(difference, -1)); }
+    // 1 if two arrays are the same one, and otherwise 0. The same question is the
+    // same atom, so that both cases are told apart without following each of them.
+    Lin same_array(const State &s, const Lin &a, const Lin &b) {
+        const Lin d = combine(a, b, -1);
+        auto known = same_arrays.insert({either_way(d), 0});
+        if (known.second) {
+            const string x = array_name(s, a), y = array_name(s, b);
+            string tag = "two references may be to the same object";
+            if (!x.empty() && !y.empty()) tag += ", unless a contract requires '" + std::min(x, y) + " != " + std::max(x, y) + "'";
+            known.first->second = new_atom(tag, 0, 1);
+        }
+        return atom(known.first->second);
+    }
+    // The state where the difference of two references is 0, or is not. Returns false if that is impossible.
+    bool assume_same(State &s, const Lin &difference, bool same) const {
+        auto known = same_arrays.find(either_way(difference));
+        if (!(same ? assume_eq(s, difference) : assume_ne(s, difference))) return false;
+        if (known != same_arrays.end()) substitute(s, known->second, number(same)); // it follows, so this is no fact of its own
+        return true;
+    }
+    // Adds `change` to the length of the array, and to those of others if they are the same one.
+    void resize(State &s, const Value &array, const Lin &change) {
+        map<Slot, Value> changed;
+        for (auto &entry : s.heap) {
+            const Slot &other = entry.first;
+            if (other.owner != "Array" || other.path != "length") continue;
+            Lin more = change;
+            if (!(other.object == array.e)) {
+                if ((other.object.is_constant() && array.e.is_constant()) || !same_possible(s, other.object, array.e)) continue;
+                if (!multiply(same_array(s, other.object, array.e), change, more)) throw TooComplex();
+            }
+            (changed[other] = entry.second).e = combine(entry.second.e, more, 1);
+        }
+        for (auto &entry : changed) s.heap.change()[entry.first] = entry.second;
+    }
 
     // ----- Elements of arrays -----
     //
@@ -1259,7 +1317,7 @@ class Verifier {
         Lin d = combine(a.e, b.e, -1);
         bool can_be = true, can_fail = true;
         if (op == 1 || op == 2) {
-            bool equal = assume_eq(op == 1 ? t : f, d), differs = assume_ne(op == 1 ? f : t, d);
+            bool equal = assume_same(op == 1 ? t : f, d, true), differs = assume_same(op == 1 ? f : t, d, false);
             can_be = op == 1 ? equal : differs; can_fail = op == 1 ? differs : equal;
         } else {
             // A number that is too large for the solver makes a path unknown.
@@ -1669,7 +1727,7 @@ class Verifier {
                 State state = object.first;
                 Value o = object.second;
                 if (o.base == VarType::ARRAY) {
-                    auto length = read_length(state, o);
+                    auto length = used_length(state, o);
                     out.push_back({state, length});
                     continue;
                 }
@@ -2100,9 +2158,7 @@ class Verifier {
                 auto length = read_length(state, object);
                 Value result = integer(number(0));
                 if (name == "push") {
-                    Lin longer = combine(length.e, number(1), 1);
-                    state.le.push_back(combine(longer, number(INT_MAX), -1)); // there is no memory for more
-                    write_slot(state, length_of(object), integer(longer));
+                    resize(state, object, number(1));
                     if (args.empty()) throw TooComplex();
                     write_element(state, object, length, args[0], object.info.get_element_type(), x->getArgs()[0]);
                 }
@@ -2110,11 +2166,11 @@ class Verifier {
                     // At most one element goes away.
                     const string tag = "it is not known whether 'remove' finds the value";
                     Lin removed = atom(new_atom(tag, 0, 1));
-                    write_slot(state, length_of(object), integer(combine(length.e, removed, -1)));
+                    resize(state, object, scaled(removed, -1));
                     result = unknown(VarType::LONG, "", true, tag);
                     if (memory_of(object)) remember(state, {ElementAccess::LOSE, object.e, {}, {}, memory_of(object), 0, object.overflow});
                     else forget_elements(state, tag);
-                } else result = length;
+                } else result = used_length(state, object);
                 out.push_back({state, result});
                 continue;
             }

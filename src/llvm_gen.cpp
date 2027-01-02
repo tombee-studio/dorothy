@@ -373,14 +373,21 @@ static void emit_null_check_runtime(LLVMGenCtx& ctx) {
 
     ctx.out << "@.str.npe = private unnamed_addr constant [57 x i8] c\"NullPointerException: Attempted to access null reference\\00\", align 1\n\n";
 
-    ctx.out << "define void @_dorothy_check_null(ptr %obj) {\n"
+    ctx.out << "define void @_dorothy_panic_null() noreturn cold {\n"
+            << "entry:\n"
+            << "  call i32 @puts(ptr @.str.npe)\n"
+            << "  call void @exit(i32 1)\n"
+            << "  unreachable\n"
+            << "}\n\n";
+
+    // `alwaysinline`, here and below, is for the small functions that programs call most. What they
+    // seldom need is in functions of its own, so that little code is repeated.
+    ctx.out << "define void @_dorothy_check_null(ptr %obj) alwaysinline {\n"
             << "entry:\n"
             << "  %is_null = icmp eq ptr %obj, null\n"
-            << "  br i1 %is_null, label %npe, label %ok\n"
-            << "npe:\n"
-            << "  %msg = getelementptr [57 x i8], ptr @.str.npe, i32 0, i32 0\n"
-            << "  call i32 @puts(ptr %msg)\n"
-            << "  call void @exit(i32 1)\n"
+            << "  br i1 %is_null, label %err, label %ok\n"
+            << "err:\n"
+            << "  call void @_dorothy_panic_null()\n"
             << "  unreachable\n"
             << "ok:\n"
             << "  ret void\n"
@@ -476,19 +483,24 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  ret i64 %res\n"
             << "}\n\n";
 
+    // An array without capacity has no buffer until the first push.
     ctx.out << "define ptr @_dorothy_array_new(i64 %cap, i64 %kind) {\n"
             << "entry:\n"
             << "  %arr = call ptr @malloc(i64 40)\n"
-            << "  %c_zero = icmp sle i64 %cap, 0\n"
-            << "  %real_cap = select i1 %c_zero, i64 4, i64 %cap\n"
-            << "  %bytes = mul i64 %real_cap, 8\n"
-            << "  %buf = call ptr @malloc(i64 %bytes)\n"
+            << "  %empty = icmp eq i64 %cap, 0\n"
+            << "  br i1 %empty, label %init, label %alloc\n"
+            << "alloc:\n"
+            << "  %bytes = mul i64 %cap, 8\n"
+            << "  %new_buf = call ptr @malloc(i64 %bytes)\n"
+            << "  br label %init\n"
+            << "init:\n"
+            << "  %buf = phi ptr [ null, %entry ], [ %new_buf, %alloc ]\n"
             << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
             << "  store ptr %buf, ptr %data_ptr\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
             << "  store i64 0, ptr %size_ptr\n"
             << "  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n"
-            << "  store i64 %real_cap, ptr %cap_ptr\n"
+            << "  store i64 %cap, ptr %cap_ptr\n"
             << "  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n"
             << "  store i64 1, ptr %rc_ptr\n"
             << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
@@ -550,12 +562,38 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  ret void\n"
             << "}\n\n";
 
-    // The array takes its own reference to %val (by element kind).
-    ctx.out << "define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) {\n"
+    // Makes room for more elements.
+    ctx.out << "define void @_dorothy_array_grow(ptr %arr) {\n"
+            << "entry:\n"
+            << "  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n"
+            << "  %cap = load i64, ptr %cap_ptr\n"
+            << "  %first = icmp eq i64 %cap, 0\n"
+            << "  %twice = mul i64 %cap, 2\n"
+            << "  %new_cap = select i1 %first, i64 4, i64 %twice\n"
+            << "  store i64 %new_cap, ptr %cap_ptr\n"
+            << "  %new_bytes = mul i64 %new_cap, 8\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %old_buf = load ptr, ptr %data_ptr\n"
+            << "  %new_buf = call ptr @realloc(ptr %old_buf, i64 %new_bytes)\n"
+            << "  store ptr %new_buf, ptr %data_ptr\n"
+            << "  ret void\n"
+            << "}\n\n";
+
+    // The array takes its own reference to %val (by element kind). Nothing has
+    // to be counted if neither the array nor the type of the value has a kind.
+    ctx.out << "define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) alwaysinline {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  %cur = load i64, ptr %kind_ptr\n"
+            << "  %any_kind = or i64 %cur, %static_kind\n"
+            << "  %plain = icmp eq i64 %any_kind, 0\n"
+            << "  br i1 %plain, label %add, label %own\n"
+            << "own:\n"
             << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
             << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
+            << "  br label %add\n"
+            << "add:\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
             << "  %size = load i64, ptr %size_ptr\n"
             << "  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n"
@@ -563,25 +601,19 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  %full = icmp sge i64 %size, %cap\n"
             << "  br i1 %full, label %grow, label %store\n"
             << "grow:\n"
-            << "  %new_cap = mul i64 %cap, 2\n"
-            << "  store i64 %new_cap, ptr %cap_ptr\n"
-            << "  %new_bytes = mul i64 %new_cap, 8\n"
-            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
-            << "  %old_buf = load ptr, ptr %data_ptr\n"
-            << "  %new_buf = call ptr @realloc(ptr %old_buf, i64 %new_bytes)\n"
-            << "  store ptr %new_buf, ptr %data_ptr\n"
+            << "  call void @_dorothy_array_grow(ptr %arr)\n"
             << "  br label %store\n"
             << "store:\n"
-            << "  %data_ptr2 = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
-            << "  %buf2 = load ptr, ptr %data_ptr2\n"
-            << "  %slot = getelementptr i64, ptr %buf2, i64 %size\n"
+            << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
+            << "  %buf = load ptr, ptr %data_ptr\n"
+            << "  %slot = getelementptr i64, ptr %buf, i64 %size\n"
             << "  store i64 %val, ptr %slot\n"
             << "  %new_size = add i64 %size, 1\n"
             << "  store i64 %new_size, ptr %size_ptr\n"
             << "  ret void\n"
             << "}\n\n";
 
-    ctx.out << "define i64 @_dorothy_array_size(ptr %arr) {\n"
+    ctx.out << "define i64 @_dorothy_array_size(ptr %arr) alwaysinline {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
@@ -589,7 +621,7 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  ret i64 %size\n"
             << "}\n\n";
 
-    ctx.out << "define i64 @_dorothy_array_get(ptr %arr, i64 %idx) {\n"
+    ctx.out << "define i64 @_dorothy_array_get(ptr %arr, i64 %idx) alwaysinline {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
@@ -610,8 +642,8 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "}\n\n";
 
     // Retains the new element before releasing the one it replaces, so
-    // `a[i] = a[i]` keeps the element alive.
-    ctx.out << "define void @_dorothy_array_set(ptr %arr, i64 %idx, i64 %val, i64 %static_kind) {\n"
+    // `a[i] = a[i]` keeps the element alive. As in push, other elements need neither.
+    ctx.out << "define void @_dorothy_array_set(ptr %arr, i64 %idx, i64 %val, i64 %static_kind) alwaysinline {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
@@ -624,11 +656,20 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  call void @_dorothy_panic_bounds(i64 %idx)\n"
             << "  unreachable\n"
             << "ok:\n"
-            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
-            << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
             << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
             << "  %buf = load ptr, ptr %data_ptr\n"
             << "  %slot = getelementptr i64, ptr %buf, i64 %idx\n"
+            << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
+            << "  %cur = load i64, ptr %kind_ptr\n"
+            << "  %any_kind = or i64 %cur, %static_kind\n"
+            << "  %plain = icmp eq i64 %any_kind, 0\n"
+            << "  br i1 %plain, label %store, label %own\n"
+            << "store:\n"
+            << "  store i64 %val, ptr %slot\n"
+            << "  ret void\n"
+            << "own:\n"
+            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
+            << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
             << "  %old = load i64, ptr %slot\n"
             << "  store i64 %val, ptr %slot\n"
             << "  call void @_dorothy_array_release_elem(i64 %kind, i64 %old)\n"
@@ -4340,7 +4381,7 @@ string ClassInit::llvm_rval(LLVMGenCtx& ctx) {
 
 string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
     int count = (int)_elements.size();
-    int cap = count > 4 ? count : 4;
+    int cap = count == 0 || count > 4 ? count : 4;
     // The literal owns elements of the kind its elements have.
     int kind = kElemOther;
     for (auto element : _elements) {

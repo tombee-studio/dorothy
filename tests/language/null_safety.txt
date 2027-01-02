@@ -549,3 +549,27 @@ class Child { var box: Box; constructor(n: Node?) { this.box = Box(n); } }
 func main() -> int { return 0; }
 --- error
 4:53: null safety in Child.constructor: possibly null argument 'n' to Box; check against null first
+
+=== reports the first of two mistakes in an if and its else (1)
+func g(p: long) -> char {
+    if (p) {
+        var s: string;
+    } else {
+        return 255;
+    }
+    return 1;
+}
+func main() -> int { return 0; }
+--- error
+3:9: null safety in g: non-null variable 's' requires an initializer
+
+=== reports the first of two mistakes in an if and its else (2)
+class A { var next: A?; constructor() { this.next = null; } }
+func f(a: A, n: int) -> int {
+    if (n) { return a.next.f(); }
+    else { a.next.next = null; }
+    return 0;
+}
+func main() -> int { return 0; }
+--- error
+3:14: null safety in f: possibly null receiver of method f; check against null first

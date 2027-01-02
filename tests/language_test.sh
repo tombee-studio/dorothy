@@ -756,7 +756,7 @@ for stage in $stages; do
 #include <stdlib.h>
 static long blocks;
 void *counted_malloc(long size) { blocks++; return malloc(size); }
-void *counted_realloc(void *block, long size) { return realloc(block, size); }
+void *counted_realloc(void *block, long size) { if (!block) blocks++; return realloc(block, size); }
 void counted_free(void *block) { if (block) blocks--; free(block); }
 __attribute__((destructor)) static void report(void) {
     if (blocks) fprintf(stderr, "%ld blocks of memory are not freed\n", blocks);

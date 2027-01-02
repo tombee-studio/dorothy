@@ -1439,3 +1439,69 @@ func main() -> int {
 --- @ var ds = [1.5, 2.5]; var ns = [[1], [2]]; if (ds.remove(2.5) == 1 && ns.remove([1]) == 0 && ns.remove(ns[1]) == 1) { return 7; }
 --- exit 7
 --- memory
+
+### #358: an empty array has no buffer until the first push.
+=== empty arrays grow from the first push
+class K { var x: int; constructor(x: int) { this.x = x; } }
+struct P { var s: string; constructor(s: string) { this.s = s; } }
+func text(s: string) -> string { return s + ""; }
+func count(a: Array<string>) -> int { return a.length; }
+func main() -> int {
+    var i: int = 0;
+    @
+    return 1;
+}
+--- @ let a: Array<string> = []; if (a.length == 0 && count([]) == 0) { return 7; }
+--- @ var a: Array<string> = []; if (a.remove("x") == 0 && a.remove(text("x")) == 0 && a.length == 0) { return 7; }
+--- @ var a: Array<int> = []; for (i = 0; i < 17; i = i + 1) { a.push(i); } if (a.length == 17 && a[0] == 0 && a[3] == 3 && a[4] == 4 && a[8] == 8 && a[16] == 16) { return 7; }
+--- @ var a: Array<double> = []; for (i = 0; i < 9; i = i + 1) { a.push(i + 0.5); } a[4] = 0.25; if (a.length == 9 && a[3] == 3.5 && a[4] == 0.25 && a[8] == 8.5) { return 7; }
+--- @ var a: Array<string> = []; for (i = 0; i < 9; i = i + 1) { a.push(text("a") + "b"); } a[4] = text("c"); a[8] = a[4]; if (a.length == 9 && a[3] == "ab" && a[8] == "c") { return 7; }
+--- @ var a: Array<K> = []; for (i = 0; i < 9; i = i + 1) { a.push(K(i)); } a[0] = a[8]; a[8] = K(20); if (a[0].x == 8 && a[4].x == 4 && a[8].x == 20) { return 7; }
+--- @ var a: Array<P> = []; for (i = 0; i < 5; i = i + 1) { a.push(P(text("p"))); } a[0].s = text("q"); if (a[0].s == "q" && a[4].s == "p") { return 7; }
+--- @ var a: Array<Array<int>> = []; for (i = 0; i < 5; i = i + 1) { a.push([]); a[i].push(i); } a[1] = []; if (a[0].length == 1 && a[1].length == 0 && a[4][0] == 4) { return 7; }
+--- @ var a: Array<string> = [text("x")]; a.remove("x"); a.push(text("y")); a = []; a.push(text("z")); if (a.length == 1 && a[0] == "z") { return 7; }
+--- @ var a: Array<string?> = []; a.push(null); a.push(text("x")); a[1] = null; a[0] = text("y"); a[0] = null; a.push(null); if (a.length == 3 && a[0] == null && a[1] == null) { return 7; }
+--- exit 7
+--- memory
+
+=== an empty array has no elements
+func main() -> int {
+    @
+    return 0;
+}
+--- @ var a: Array<int> = []; return a[0];
+--- @ var a: Array<int> = []; a[0] = 1;
+--- @ var a: Array<string> = []; a[0] = "x" + "y";
+--- @ var a: Array<string> = ["x" + "y"]; a.remove("xy"); if (a[0] == "xy") { return 2; }
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 0
+
+=== an empty array has no buffer
+func main() -> int {
+    let none: Array<string> = [];
+    let one: Array<string> = ["a"];
+    let many: Array<int> = [1, 2, 3, 4, 5];
+    return none.length + one.length + many.length;
+}
+--- exit 6
+--- ir
+call ptr @_dorothy_array_new(i64 0, i64 0)
+call ptr @_dorothy_array_new(i64 4, i64 1)
+call ptr @_dorothy_array_new(i64 5, i64 0)
+
+### #358: the type `Array` does not say whether the array owns its elements, but the array knows it.
+=== arrays used without an element type own their elements
+func text(s: string) -> string { return s + ""; }
+func add(a: Array, s: string) { a.push(s); a.push(text("t")); }
+func first(a: Array, s: string) { a[0] = s; }
+func count(a: Array, n: int) { var i: int = 0; while (i < n) { a.push(i); i = i + 1; } a[0] = n; }
+func main() -> int {
+    @
+    return 1;
+}
+--- @ var a: Array<string> = []; add(a, text("x")); if (a.length == 2 && a[0] == "x" && a[1] == "t") { return 7; }
+--- @ var a: Array<string> = []; add(a, text("x")); a[1] = text("z"); first(a, a[1]); a[1] = ""; if (a.length == 2 && a[0] == "z" && a[1] == "") { return 7; }
+--- @ var a: Array<string> = [text("x"), text("y")]; first(a, a[1]); a.remove("y"); if (a.length == 1 && a[0] == "y") { return 7; }
+--- @ var a: Array = []; count(a, 9); a.push(20); if (a.length == 10 && a[0] == 9 && a[8] == 8 && a[9] == 20) { return 7; }
+--- exit 7
