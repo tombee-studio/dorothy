@@ -823,6 +823,7 @@ class NullChecker {
                 auto fn = it->second;
                 TypeInfo t = fn->getReturnTypeInfo();
                 t.base_type = fn->getRetType(); t.type_name = fn->getRetStructName(); t.is_nullable = fn->isRetNullable();
+                if (c->getId() == "main") t = type(VarType::LONG); // it returns an `int` to C, also if it is written with a real type
                 return {t, !t.is_nullable};
             }
             auto callee = c_function(c_headers, c->getId());

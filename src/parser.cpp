@@ -1032,6 +1032,16 @@ SpecList Parser::parse_spec_list(vector<Token> &tokens, const string &keyword) {
     return list;
 }
 
+// Whether main() can have these parameters. The second one is an array of texts.
+static bool takes_arguments_of_c(const vector<DeclVar *> &parameters) {
+    if (parameters.size() > 2 || (!parameters.empty() && parameters[0]->getType() != VarType::INT)) return false;
+    if (parameters.size() < 2) return true;
+    const auto type = parameters[1]->getTypeInfo();
+    const auto element = type.get_element_type().base_type;
+    return parameters[1]->getType() == VarType::POINTER &&
+           (type.generic_args.empty() || element == VarType::STRING || element == VarType::POINTER);
+}
+
 Function *Parser::parse_function(vector<Token> &tokens) {
     if (consume(tokens, Token::KW_FUNC).type == Token::NONE) {
         if (consume(tokens, Token::KW_IMPORT).type == Token::NONE) {
@@ -1075,8 +1085,11 @@ Function *Parser::parse_function(vector<Token> &tokens) {
         return_ti = parse_return_type(tokens, ret_type, ret_struct_name, is_ret_nullable);
     }
     auto block = parse_block(tokens);
-    if (id_token.id == "main" && ret_type == VarType::POINTER)
-        throw ParseError("main must return an integer, not pointer", id_token);
+    if (id_token.id == "main") {
+        if (!is_number(ret_type)) throw ParseError("main must return an integer, not " + type_text(return_ti), id_token);
+        if (!takes_arguments_of_c(declargs))
+            throw ParseError("main can only have the parameters that C gives it: 'argc: int' and 'argv: pointer<string>'", id_token);
+    }
     if (!block) throw ParseError("expected function body", tokens[_pos]);
     auto function = new Function(id_token.id, declargs, block, ret_type, ret_struct_name,
                                  has_explicit_ret_type, is_ret_nullable);

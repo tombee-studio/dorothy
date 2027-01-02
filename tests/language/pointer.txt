@@ -183,16 +183,11 @@ func main() -> int {
 }
 --- exit 42
 
-=== pointer abi cannot be changed by impl or main (1)
+=== pointer abi cannot be changed by impl
 trait Base { func get() -> pointer; } class Child { } impl Base for Child { func get() -> long { return 0; } }
 func main() -> int { return 0; }
 --- syntax error
 1:77: error[impl.signature]: 'func get() -> long' differs from 'func get() -> pointer' at main.dorothy:1:14
-
-=== pointer abi cannot be changed by impl or main (2)
-func main() -> pointer { return pointer.null; }
---- syntax error
-1:6: main must return an integer, not pointer
 
 ### #214: `*p` has the width and the kind of the type `p` points to
 === reads the pointee

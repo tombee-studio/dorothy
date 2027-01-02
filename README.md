@@ -80,7 +80,9 @@ The release holds only the compiler. To use the Glinda or Munchkin framework, cl
 dorothy script.txt
 ```
 
-The exit code of the process is the return value of `main()`.
+The exit code of the process is the return value of `main()`, which must be a number. To read the
+arguments of the command line, write `func main(argc: int, argv: pointer<string>) -> int`; `main()` cannot
+have other parameters.
 
 ### Emit LLVM IR & Compile to Native Binary
 
