@@ -133,7 +133,7 @@ impl Generator {
     func declareImport(name: string) {
         if (this.declared.has(name)) { return 0; }
         this.declared.set(name, 1);
-        if (isLookedUp(name)) {
+        if (this.functions.isForWindows() && isLookedUp(name)) {
             this.lookups.push(name);
         } else {
             this.code.module.addFilled("declare i64 @$(...)\n", [name]);

@@ -9,6 +9,7 @@ import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
 import "designs.dorothy";
+import "checks.dorothy";
 import "parser.dorothy";
 
 impl Parser {

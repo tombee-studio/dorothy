@@ -1,0 +1,38 @@
+// Where the programs are that build an executable, for the compiler written in Dorothy.
+//
+//     let clang: string = findTool("clang", processes);  // its path, or "" if there is none
+//
+// The environment variable LLVM_PREFIX comes first, which is a folder with bin/clang and bin/llc. Then
+// come the usual places, because the clang of Xcode in PATH is not complete, and then PATH.
+import "processes.dorothy";
+import "tools.spec.dorothy";
+
+func findTool(name: string, processes: any Processes) -> string {
+    let file: string = name + processes.extension();
+    let prefix: string = processes.variable("LLVM_PREFIX");
+    let folders: Array<string> = usualFolders(name);
+    var i: int = 0;
+    if (prefix != "" && name != mingwName()) {
+        let path: string = processes.pathIn(processes.pathIn(prefix, "bin"), file);
+        if (processes.isProgram(path)) { return absolutePath(path, processes); }
+    }
+    while (i < folders.length) {
+        let path: string = processes.pathIn(folders[i], file);
+        // On Windows, these are not absolute, but folders of the current drive.
+        if (processes.isAbsolute(path) && processes.isProgram(path)) { return path; }
+        i = i + 1;
+    }
+    return findProgram(name, processes);
+}
+func usualFolders(name: string) -> Array<string> {
+    // Homebrew on ARM64, Ubuntu, and a program that the user built.
+    if (name == mingwName()) { return ["/opt/homebrew/bin", "/usr/bin", "/usr/local/bin"]; }
+    // Homebrew on ARM64 and on Intel, Arch Linux, the other Linux systems, and a program that the user built.
+    return ["/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin", "/usr/lib/llvm/bin", "/usr/bin", "/usr/local/bin"];
+}
+// The linker for Windows.
+func mingwName() -> string { return "x86_64-w64-mingw32-gcc"; }
+func absolutePath(path: string, processes: any Processes) -> string {
+    if (processes.isAbsolute(path)) { return path; }
+    return processes.absolute(path);
+}

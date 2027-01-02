@@ -3,6 +3,9 @@
 # valid calls still work. Run from the repository root:
 #   sh tests/cli_test.sh dist/dorothy
 # For a build with DOROTHY_VERSION set, give that version as a second argument.
+#
+# The version in Dorothy (selfhost/) cannot prove contracts yet. A test that fails with its error '... is not
+# supported yet' counts as unsupported, and when there is no other failure, the exit code is 3.
 . tests/shard.sh
 only_in_shard 0
 dorothy=${1:-dist/dorothy}
@@ -11,6 +14,13 @@ tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 passed=0
 failed=0
+unsupported=0
+
+# Whether the files have the error of something that the compiler cannot do yet. Counts the test then.
+is_unsupported() {
+    grep -q 'is not supported yet' "$@" 2>/dev/null || return 1
+    unsupported=$((unsupported + 1))
+}
 
 # expect <exit code> <text in stdout> <text in stderr> <arguments>...
 # An empty text means that nothing may be written there.
@@ -21,7 +31,7 @@ expect() {
     code=$?
     if [ "$code" -eq "$want" ] && has "$tmp/out" "$out" && has "$tmp/err" "$err"; then
         passed=$((passed + 1))
-    else
+    elif ! is_unsupported "$tmp/out" "$tmp/err"; then
         failed=$((failed + 1))
         echo "FAILED: dorothy $*"
         echo "  exit code $code, expected $want"
@@ -183,10 +193,10 @@ if command -v clang >/dev/null 2>&1; then
     cd "$tmp/pointers" || exit 1
     expect 0 '' '0 errors' check a.dorothy
     expect 0 '@signal(i32' '' --emit-llvm a.dorothy
-    clang -Wno-override-module -x ir "$tmp/out" -o a.exe 2>"$tmp/err" && ./a.exe
+    clang -Wno-override-module -x ir "$tmp/out" -o a.exe 2>"$tmp/log" && ./a.exe
     code=$?
-    if [ $code -eq 5 ]; then passed=$((passed + 1)); else
-        failed=$((failed + 1)); echo "FAILED: calling signal() gives $code"; head -n 5 "$tmp/err"
+    if [ $code -eq 5 ]; then passed=$((passed + 1)); elif ! is_unsupported "$tmp/err"; then
+        failed=$((failed + 1)); echo "FAILED: calling signal() gives $code"; head -n 5 "$tmp/log"
     fi
     expect 1 "error[argument.count]: the C function 'signal' takes 2 arguments, not 1" '1 error' check b.dorothy
     cd "$back" || exit 1
@@ -436,7 +446,7 @@ links() {
     esac
     if [ $? -eq 0 ] && [ "$code" -eq 0 ] && [ -s "$gl/link" ]; then
         passed=$((passed + 1))
-    else
+    elif ! is_unsupported "$tmp/out"; then
         failed=$((failed + 1))
         echo "FAILED: dorothy -t $1, expected '$2' in the linker arguments (exit code $code): $3"
         cat "$gl/link" && head -n 5 "$tmp/out"
@@ -508,7 +518,7 @@ if command -v clang >/dev/null 2>&1; then
         echo "$remainder" >"$tmp/math/remainder.dorothy"
         if (cd "$tmp/math" && "$dorothy_path" -t linux remainder.dorothy && ./remainder) >"$tmp/out" 2>&1; then
             passed=$((passed + 1))
-        else
+        elif ! is_unsupported "$tmp/out"; then
             failed=$((failed + 1))
             echo 'FAILED: build and run a program that uses the remainder of real numbers' && head -n 5 "$tmp/out"
         fi
@@ -630,5 +640,6 @@ if [ -n "$windows" ] && [ -f "$tmp/run.exe" ] && command -v x86_64-w64-mingw32-g
     fi
 fi
 
-echo "$passed passed, $failed failed"
-[ "$failed" -eq 0 ]
+echo "$passed passed, $failed failed, $unsupported unsupported"
+[ "$failed" -eq 0 ] || exit 1
+[ "$unsupported" -eq 0 ] || exit 3

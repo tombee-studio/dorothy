@@ -1,0 +1,91 @@
+// The stages of the compiler in their order, for one program.
+//
+//     let warnings: Diagnostics = Diagnostics();
+//     let result: Compilation = compile(options, paths, processes, out, errors, warnings);
+//     errors.failIfAny();              // what is wrong with the contracts
+//     result.finish(1);                // the program checks its contracts while it runs
+//     result.generate(out, errors);
+//
+// Every other mistake ends the program in compile().
+import "stdio.h";
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "paths.dorothy";
+import "processes.dorothy";
+import "command_line.dorothy";
+import "program.dorothy";
+import "load.dorothy";
+import "parser.dorothy";
+import "settings.dorothy";
+import "c_functions.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "code_facts.dorothy";
+import "check_designs.dorothy";
+import "check_invariants.dorothy";
+import "check_flows.dorothy";
+import "check_relations.dorothy";
+import "strict.dorothy";
+import "cases.dorothy";
+import "weave.dorothy";
+import "proofs.dorothy";
+import "generator.dorothy";
+import "compilation.spec.dorothy";
+
+class Compilation {
+    var program: Program;
+    var functions: CFunctions;
+    var weaver: Weaver;
+    var record: CodeRecord;
+    var invariants: StringMap;
+    var proofs: Proofs?; // null with --no-verify
+
+    constructor(program: Program, functions: CFunctions, weaver: Weaver, record: CodeRecord, invariants: StringMap) {
+        this.program = program; this.functions = functions; this.weaver = weaver; this.record = record;
+        this.invariants = invariants; this.proofs = null;
+    }
+}
+impl Compilation {
+    func setProofs(proofs: Proofs) { this.proofs = proofs; }
+    func finish(isChecked: int) {
+        if (isChecked) { this.weaver.finish(this.record, this.invariants); } else { this.weaver.undo(); }
+    }
+    func generate(out: Buffer, errors: Diagnostics) { generate(this.program, this.functions, out, errors); }
+}
+
+// With --emit-code-facts, writes what the code does, and proves nothing.
+func compile(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics, warnings: Diagnostics) -> Compilation {
+    let program: Program = Program();
+    let given: StringMap = options.given;
+    loadProgram(options.path, paths, program, errors);
+    let parser: Parser = Parser(program.files[0], paths, program, errors);
+    let settings: SettingsFinder = SettingsFinder(paths, errors);
+    checkSettings(program, settings, errors);
+    parser.addMethods();
+    parser.parseDesigns();
+    parser.parseExamples();
+    let functions: CFunctions = CFunctions(headersOf(program), options.target);
+    let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
+    // A design can be compared with its flows and relations before it is implemented.
+    checkFlows(program, parser, errors, warnings);
+    StrictContracts(settings, options.path, given.has("--strict"), errors).judgeFlows(warnings);
+    checkRelations(program, parser, errors, warnings);
+    checkCases(program, parser, errors, warnings);
+    designs.checkDeclarations(given.has("--no-spec") == 0);
+    errors.failIfAny();
+    checkNames(program, functions, errors);
+    let invariants: StringMap = invariantFields(program, parser, errors);
+    let weaver: Weaver = Weaver(program, parser);
+    weaver.weave();
+    checkTypes(program, functions, errors);
+    let result: Compilation = Compilation(program, functions, weaver, codeRecord(program), invariants);
+    let isRecordWanted: int = options.option == "--emit-code-facts";
+    if (isRecordWanted) { result.record.write(out); }
+    designs.checkCode(result.record, invariants);
+    // The errors are about the record, so it comes first.
+    if (isRecordWanted && errors.found.length > 0) { printf("%s", out.bytes); }
+    errors.failIfAny();
+    if (!isRecordWanted && !given.has("--no-verify")) { result.setProofs(prove(program, result.record, processes, errors)); }
+    return result;
+}

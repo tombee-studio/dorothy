@@ -643,7 +643,13 @@ judge() {
         bad = 0
         lines = read_lines(folder (kind == "command" ? "got-command" : stage) ".err", got)
         expect_error = kind == "syntax" || (kind == "errors" && stage != "syntax")
-        if (code[number] != 0 && lines && got[lines] ~ / is not supported yet$/) {
+        cannot = code[number] != 0 && lines && got[lines] ~ / is not supported yet$/
+        # `dorothy check` shows its errors on stdout, and then a summary.
+        if (kind == "command") {
+            shown = read_lines(folder "got-command", got)
+            for (i = 1; i <= shown; i++) if (got[i] ~ /error(\[compile\]: |",).* is not supported yet("})?$/) cannot = 1
+        }
+        if (cannot) {
             unsupported++
             if (!expect_error) next
             read_lines(folder "want.error", want)

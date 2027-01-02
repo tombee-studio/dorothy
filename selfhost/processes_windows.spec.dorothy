@@ -2,16 +2,24 @@
 
 spec class WindowsProcesses {}
 spec class Child {
+    var output: long;
+    var errors: long;
+
     exposes only {
         openFiles
         start
         wait
         readOutput
+        startHere
+        waitHere
         close
     }
 }
 spec func isSeparator(byte: int) -> int { uses only none; }
 spec func closeHandle(handle: long);
+spec func fileSize(file: long) -> long;
+spec func commandLine(program: string, arguments: Array<string>) -> string;
+spec func quotedArgument(argument: string) -> string;
 spec func temporaryFile(name: string) -> long;
 spec func openedFile(path: string, access: long, how: int, flags: long) -> long;
 
@@ -32,6 +40,31 @@ example "every end that is not normal has a reason" {
     expect processes.run(shell, ["/c", "exit", "-5"], input, 30.0).problem == crashed();
     expect processes.run("C:\\no folder\\z3.exe", [], input, 30.0).problem == notStarted();
     expect processes.run(shell, ["/c", "ping", "-n", "30", "127.0.0.1"], input, 0.2).problem == notInTime();
+}
+example "the two outputs are separate, and a program that is stopped still gives what it wrote" {
+    let processes: WindowsProcesses = WindowsProcesses();
+    let shell: string = processes.variable("ComSpec");
+    let input: Buffer = Buffer();
+    let run: Run = processes.run(shell, ["/c", "echo", "a&echo", "b>&2&ping", "-n", "30", "127.0.0.1>NUL"], input, 1.0);
+    expect run.problem == notInTime();
+    expect run.output.text() == "a\r\n";
+    expect run.errors.text() == "b\r\n";
+}
+example "another program gets the same arguments" {
+    expect quotedArgument("-o") == "-o";
+    expect quotedArgument("") == "\"\"";
+    expect quotedArgument("C:\\a b\\c") == "\"C:\\a b\\c\"";
+    expect quotedArgument("a b\\") == "\"a b\\\\\"";
+    expect quotedArgument("a\\\"b") == "\"a\\\\\\\"b\"";
+}
+example "a new folder is empty and can be removed" {
+    let processes: WindowsProcesses = WindowsProcesses();
+    let folder: string = processes.newFolder(processes.variable("TEMP"));
+    expect folder != "" && folder != processes.newFolder("C:\\no folder");
+    processes.removeFolder(folder);
+    expect processes.newFolder("C:\\no folder") == "";
+    expect processes.runHere(processes.variable("ComSpec"), ["/c", "exit", "3"]).status == 3;
+    expect processes.runHere("C:\\no folder\\a.exe", []).problem == notStarted();
 }
 example "only a file that can be started is a program" {
     let processes: WindowsProcesses = WindowsProcesses();

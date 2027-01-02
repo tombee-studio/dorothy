@@ -1,0 +1,12 @@
+// The design of the result of `dorothy check`. See #326.
+
+spec class CheckResult {
+    var report: Report;
+
+    func setProofs(proofs: Proofs?);
+    func setExamples(count: int);
+    func addPassed();
+    func showWarnings();
+    func finish();
+}
+spec func printLines(lines: Array<string>);

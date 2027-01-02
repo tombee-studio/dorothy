@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、`spec flow`、`spec relation`、図（#321）を移した。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは契約の証明（#323、#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -289,12 +289,12 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 
 ### 5.8 別のプロセス（#325）
 
-ほかのプログラムを、標準入力と制限時間を付けて動かし、標準出力と終了コードを受け取る処理も、同じように trait の `Processes`（`selfhost/processes.dorothy`）にまとめた。環境変数と、プログラムを探すときのパスの規則も、ここに入る。今は Z3 だけが使う。
+ほかのプログラムを、標準入力と制限時間を付けて動かし、標準出力、標準エラー、終了コードを受け取る処理も、同じように trait の `Processes`（`selfhost/processes.dorothy`）にまとめた（`run()`）。環境変数、プログラムを探すときのパスの規則、一時フォルダーも、ここに入る。Z3、`example` の実行、ビルドに使う。ビルドの道具と `dorothy <file>` のプログラムは、標準入出力をそのまま引き継いで動かす（`runHere()`）。
 
 | ファイル | 内容 |
 |---|---|
-| `processes_posix.dorothy`（Linux、macOS） | `fork`、`pipe`、`poll`。時間切れでは `SIGKILL` で止め、`waitpid` で片付ける |
-| `processes_windows.dorothy` | `CreateProcessW`。Dorothy にはスレッドがなく、パイプの両端を同時に扱えないので、入力と出力は一時ファイルに置く。最後に使うプロセスが終わると、Windows がファイルを消す。ジョブに入れるので、Dorothy が異常終了しても、起動したプログラムは残らない |
+| `processes_posix.dorothy`（Linux、macOS） | `fork`、`pipe`、`poll`。時間切れでは `SIGKILL` で止め、`waitpid` で片付ける。Ctrl+C は、動かしているプログラムだけが受け取る |
+| `processes_windows.dorothy` | `CreateProcessW`。Dorothy にはスレッドがなく、パイプの両端を同時に扱えないので、入力と出力は一時ファイルに置く。最後に使うプロセスが終わると、Windows がファイルを消す。引数は、C のプログラムが同じ引数に戻せるように引用符を付ける。ジョブに入れるので、Dorothy が異常終了しても、起動したプログラムは残らない |
 
 - C の構造体を宣言できないので、`STARTUPINFOW` や `sigaction` は、`long` の配列として大きさと位置を決めて書く。どれも 64 ビットの対象だけを考えている。
 - `fork` した子では、`exec` に失敗しても `exit()` を呼ばない。親の出力のバッファーが 2 度書かれるためである。
@@ -602,11 +602,43 @@ ensures; invariant; return result$;
 | `graph.dorothy` | `graph` コマンドの 3 つの図 |
 
 - **検証器（#323）に残すものはない。** `flow.unproved` と `relation.unproved` も、証明を試した結果ではない。C++ 版でも、契約の式を状態や数ごとに評価して、決まらないときに出す警告である。証明器は使わない。
-- `StrictContracts.judge()` は、検証器が `contract.unproved` などの重さを決めるときにも使う。今はフローだけが使う。`--strict` は `dorothy check` の引数なので、`check` を移すとき（#326）に渡す。
+- `StrictContracts.judge()` は、検証器が `contract.unproved` などの重さを決めるときにも使う。今はフローだけが使う。`dorothy check --strict` は、設定より優先する。
 - **操作の一覧は、フローと関係のために 1 回ずつ作る。** C++ 版がそうしていて、節を読む回数で `old$N` の番号が変わるためである（5.13）。フローがなければフローの分は作らず、関係も同じである。
 - 節の中の型は、型の検査の前なので、設計のプロパティ、プログラムのフィールドの順に探す。
 - 配列の添字の中は調べない（`Operation.visits()`）。C++ 版の `walk()` と同じにしている。
 - `graph` は、構文解析と設計の読み取りだけをして、設定と `example` は読まない。
+
+### 5.16 lint、check、ビルド（#326）
+
+コマンドと引数は [README](../../README.md) に、`lint` の規則は [dorothy lint](lint.md) に書いてある。
+
+| ファイル | 内容 |
+|---|---|
+| `command_line.dorothy`、`compiler.dorothy` | 引数とヘルプ、コマンドごとの処理の選択 |
+| `lint.dorothy` ほか | `dorothy lint`。コメントは `comments.dorothy` が別に読む |
+| `compilation.dorothy` | 読み込みから型の検査、証明、生成まで。`check` とビルドが一緒に使う |
+| `proofs.dorothy` | **契約の証明をつなぐ場所** |
+| `check.dorothy`、`check_result.dorothy` | `dorothy check`。警告、誤り、要約を、C++ 版と同じ順に出す |
+| `example_runs.dorothy` | `example` を 1 つの実行ファイルにし、1 つずつ別のプロセスで、10 秒まで動かす |
+| `build.dorothy`、`tools.dorothy` | `clang`、`llc`、`gcc`（MinGW-w64）の探索、SDL と OpenGL のリンク、`dorothy <file>` の実行 |
+| `version.dorothy` | `dorothy --version` の版 |
+
+- **契約の証明は、`proofs.dorothy` の `prove()` だけが受け持つ。** 結果は `Proofs` に入り、`check` の要約と `--stats`、生成器が使う。検証器（#323、#324）は、ここにつなぐ。今は、証明するものがないと分かるプログラムだけを通す。契約の条項、ループ、添字、`*`、`/`、`%`、文字列でない `+`、引き算、再帰のどれかがあれば、未対応のエラーにする。
+- **途中で終わる誤りも、`check` では要約まで出す。** `Diagnostics.fail()` はプログラムを終えるので、その前に呼ぶ `ProgramEnd` を `check` が渡す。Dorothy に例外がないためである（5.2）。
+- **`example` の結果は、標準エラーに記録として書く。** 成り立たなかった `expect` と契約の、式、変数の値、責任がある側を、区切りの文字で分けて 1 つの記録にする。プログラムが書いた出力と混ざっても見分けられる。
+- **`dorothy <file>` は、ネイティブにビルドして動かす。** VM は移さない（6.2）。終了コードは `main` の戻り値である。一時フォルダーは、終わりに消す。
+- ビルドの道具は、`LLVM_PREFIX`、よくある場所、`PATH` の順に探す。Windows のカレントフォルダーは見ない。
+- リリースでは、`version.dorothy` の `version()` を、タグの版に書き換えてからビルドする。C++ 版の `DOROTHY_VERSION` に当たる（`.github/workflows/release.yml`）。切り替え（#331）で行う。
+- `tests/cli_test.sh` は、両方の版で動く。証明が要るために Dorothy 版が未対応のエラーを出したテストは、「未対応」と数える。
+
+C++ 版と違うところは次のとおり。
+
+- 道具が見つからないと、`error: 'clang' was not found, which builds the program` と出す。C++ 版は、シェルの文をそのまま出す。
+- `example` の出力が 16 MB を超えると、止めて `example.crashed` にする。C++ 版には上限がない。
+- Windows の `example` の出力と記録では、行末の `\r` を取り除く。C++ 版は、`--json` に `\u000d` を残す。
+- `lint` が数えるコメントの行は、文字リテラルの中の改行も行として数える。
+- `check` と `lint` は、名前に日本語を含むファイルも Windows で開ける（5.7）。
+- `dorothy --help` は、`dorothy <file>` を「ビルドして動かす」と書く。
 
 ## 6. 検討事項の推奨案
 
@@ -753,10 +785,12 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
 - C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
 
-Dorothy 版ができるのは、C++ 版と同じ名前のオプションで IR を出力することと、`graph` と `lint` のコマンドである。`check`（#326）は、未対応のエラーで終わる。まだ対応していない検証（#323）のために、`--no-verify` が要る。
+Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、契約の証明（#323、#324）だけである。証明するものがあるプログラムは、`--no-verify` を付けないと `proving contracts is not supported yet` のエラーで終わる。`check` には `--no-verify` がないので、いつもこのエラーになる（5.16）。
 
 ```sh
-dist/dorothy-selfhost --no-verify --emit-llvm main.dorothy > main.ll
+dist/dorothy-selfhost --no-verify main.dorothy          # ビルドして動かす
+dist/dorothy-selfhost --no-verify -t linux main.dorothy # 実行ファイルを作る
+dist/dorothy-selfhost lint main.dorothy
 ```
 
 ## 7. 段階と依存関係

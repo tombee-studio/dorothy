@@ -1,0 +1,175 @@
+// How `dorothy check` runs the examples of a program, for the compiler written in Dorothy.
+//
+// All of them become one executable, which runs the example with the number that is the length of its argument. So
+// each has a process of its own, and an example that crashes or does not end does not stop the others. A check that
+// fails writes a record to stderr (recordOf() in checks.dorothy), and the end of an example the record "done".
+import "stdio.h";
+import "string.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "processes.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "checks.dorothy";
+import "reports.dorothy";
+import "compilation.dorothy";
+import "build.dorothy";
+import "check_result.dorothy";
+import "example_runs.spec.dorothy";
+
+// For each example.
+func secondsToRun() -> double { return 10.0; }
+
+func runExamples(compilation: Compilation, result: CheckResult, processes: any Processes, errors: Diagnostics) {
+    let examples: Array<Function> = compilation.program.tests;
+    let names: Array<string> = [];
+    let code: Buffer = Buffer();
+    var i: int = 0;
+    while (i < examples.length) { names.push(examples[i].target()); i = i + 1; }
+    writeExamples(compilation, code, errors);
+    // After everything that can end the program.
+    let folder: BuildFolder = BuildFolder(processes);
+    if (folder.write(code) && buildProgram(folder, folder.program(), "", processes)) {
+        i = 0;
+        while (i < examples.length) {
+            let run: Run = processes.run(folder.program(), [repeated("x", i + 1)], Buffer(), secondsToRun());
+            judge(run, names[i], examples[i].at.location(), result);
+            run.release();
+            i = i + 1;
+        }
+    } else {
+        result.report.show(Diagnostic("error", "", "compile", "the examples could not be built"));
+    }
+    code.release();
+    folder.remove();
+}
+func repeated(text: string, count: int) -> string {
+    let all: Buffer = Buffer();
+    while (count > 0) { all.add(text); count = count - 1; }
+    let result: string = all.text();
+    all.release();
+    return result;
+}
+
+// --- The executable ---
+
+// The program with functions for the examples, and with another main().
+func writeExamples(compilation: Compilation, out: Buffer, errors: Diagnostics) {
+    let program: Program = compilation.program;
+    let items: Array<any Item> = [];
+    var i: int = 0;
+    compilation.finish(1);
+    while (i < program.items.length) {
+        let function: Function? = program.items[i] as Function;
+        if (function == null || (function.name != "main" && function.name != "main$body")) { items.push(program.items[i]); }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < program.tests.length) {
+        program.tests[i].setName("example$" + fromLong(i));
+        items.push(program.tests[i]);
+        i = i + 1;
+    }
+    program.setItems(items);
+    // Every example writes a record, also without a contract.
+    program.setChecked(1);
+    program.setRecorded(1);
+    compilation.generate(out, errors);
+    addMain(out, program.tests.length);
+}
+func addMain(out: Buffer, count: int) {
+    var i: int = 0;
+    out.add("\n@.example.done = private unnamed_addr constant [8 x i8] c\"\\1Edone\\1E\\0A\\00\"\n");
+    out.add("define i32 @main(i32 %argc, ptr %argv) {\nentry:\n");
+    out.add("  %slot = getelementptr ptr, ptr %argv, i64 1\n  %arg = load ptr, ptr %slot\n");
+    out.add("  %number = call i64 @strlen(ptr %arg)\n  switch i64 %number, label %done [\n");
+    while (i < count) { out.addFilled("    i64 $, label %run$\n", [fromLong(i + 1), fromLong(i)]); i = i + 1; }
+    out.add("  ]\n");
+    i = 0;
+    while (i < count) {
+        out.addFilled("run$:\n  call i64 @example$$()\n  br label %done\n", [fromLong(i), "$", fromLong(i)]);
+        i = i + 1;
+    }
+    out.add("done:\n  call void @_dorothy_diag_str(ptr @.example.done)\n  ret i32 0\n}\n");
+}
+
+// --- The results ---
+
+// The label and the location are those of the example.
+func judge(run: Run, label: string, location: string, result: CheckResult) {
+    let fields: Array<string> = takeRecord(run.errors);
+    if (fields.length == 1 && fields[0] == "done" && run.problem == "" && run.status == 0) { result.addPassed(); return 0; }
+    let name: string = "example \"" + label + "\"";
+    var found: Diagnostic = Diagnostic("error", location, "example.crashed", name + " crashed");
+    if (fields.length >= 6) { found = foundIn(fields, name); }
+    else if (run.problem == notInTime()) {
+        found = Diagnostic("error", location, "example.timeout", name + " did not end within 10 seconds");
+    } else if (run.problem == outputTooLong()) {
+        found.setMessage(name + " was stopped, because it wrote more than 16 MB");
+    } else if (run.problem != crashed() && run.status >= 0) {
+        found.setMessage(name + " ended before its last statement, with exit code " + fromLong(run.status));
+    }
+    if (found.target == "") { found.setTarget(label); }
+    found.setExample(label);
+    result.report.show(found);
+    if (!result.report.isJson) { printOutput(run.output.text()); printOutput(run.errors.text()); }
+}
+// The diagnostic of a check that failed.
+func foundIn(fields: Array<string>, name: string) -> Diagnostic {
+    var location: string = fields[3];
+    var related: string = fields[5];
+    var message: string = "'" + fields[2] + "' of " + fields[1] + " does not hold in " + name;
+    var i: int = 6;
+    if (fields[0] == "example.failed") { message = name + ": '" + fields[2] + "' does not hold"; }
+    // The mistake is where the caller is.
+    if (fields[4] == "caller" && related != "") { location = fields[5]; related = fields[3]; }
+    let found: Diagnostic = Diagnostic("error", location, fields[0], message);
+    found.setTarget(fields[1]);
+    found.setClause(fields[2], fields[4]);
+    if (related != "") { found.relate(related); }
+    while (i + 1 < fields.length) { found.addValue(fields[i], fields[i + 1]); i = i + 2; }
+    return found;
+}
+// Takes the record out of what an example wrote. Its fields, or none.
+func takeRecord(from: Buffer) -> Array<string> {
+    let fields: Array<string> = [];
+    let begin: long = positionOf(from, recordMark(), 0);
+    if (begin < 0) { return fields; }
+    let end: long = positionOf(from, recordMark(), begin + 1);
+    if (end < 0) { return fields; }
+    var start: long = begin + 1;
+    while (start <= end) {
+        var next: long = positionOf(from, fieldMark(), start);
+        if (next < 0 || next > end) { next = end; }
+        fields.push(from.part(start, next - start));
+        start = next + 1;
+    }
+    start = end + 1;
+    if (start < from.length && from.at(start) == 13) { start = start + 1; }
+    if (start < from.length && from.at(start) == 10) { start = start + 1; }
+    let other: string = from.part(0, begin) + from.part(start, from.length - start);
+    from.clear();
+    from.add(other);
+    return fields;
+}
+func positionOf(from: Buffer, byte: int, start: long) -> long {
+    var i: long = start;
+    while (i < from.length) { if (from.at(i) == byte) { return i; } i = i + 1; }
+    return -1;
+}
+func printOutput(text: string) {
+    var start: long = 0;
+    if (text == "") { return 0; }
+    printf("  output:\n");
+    while (text[start] != 0) {
+        var end: long = find(text, "\n", start);
+        if (end < 0) { end = strlen(text); }
+        var size: long = end - start;
+        // A program on Windows ends its lines with both.
+        if (size > 0 && text[end - 1] == 13 && text[end] != 0) { size = size - 1; }
+        printf("    %s\n", substr(text, start, size));
+        start = end;
+        if (text[end] != 0) { start = end + 1; }
+    }
+}

@@ -10,6 +10,15 @@ spec class Check {
     var values: Array<ShownValue>;
 
     func setValues(values: Array<ShownValue>);
+    func report(isRecord: int) -> Array<ReportPart> { writes none; }
+}
+spec class Expect {
+    var at: Token;
+    var value: any Expression;
+    var text: string;
+    var values: Array<ShownValue>;
+
+    func setValues(values: Array<ShownValue>);
     func report() -> Array<ReportPart> { writes none; }
 }
 spec class ShownValue {
@@ -20,6 +29,9 @@ spec class ReportPart {
     var text: string;
     var value: any Expression?;
 }
+spec func recordMark() -> int { uses only none; }
+spec func fieldMark() -> int { uses only none; }
+spec func recordOf(fields: Array<string>, values: Array<ShownValue>) -> Array<ReportPart>;
 spec func codeOf(kind: int) -> string;
 
 spec class Checks {

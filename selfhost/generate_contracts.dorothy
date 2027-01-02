@@ -17,18 +17,20 @@ import "generator.dorothy";
 impl Generator {
     // --- Internal: checks ---
 
-    func check(node: Check) {
+    func check(node: Check) { this.checkValue(node.value, node.report(this.program.isRecorded), 1); }
+    // Nothing that a contract calls checks another one, but what an example calls does.
+    func checkValue(node: any Expression, report: Array<ReportPart>, isContract: int) {
         let temporaries: int = this.frame.temporaries.count;
         let fails: string = this.code.block("contract.fails");
         let holds: string = this.code.block("contract.holds");
-        this.setContract(1);
-        let value: string = this.value(node.value);
-        this.setContract(0);
+        if (isContract) { this.setContract(1); }
+        let value: string = this.value(node);
+        if (isContract) { this.setContract(0); }
         let test: string = this.code.value("contract", "icmp ne i64 $, 0", [value]);
         this.endStatement(temporaries);
         this.code.branch(test, holds, fails);
         this.code.start(fails);
-        this.report(node.report());
+        this.report(report);
         // The program ends here, so nothing is released.
         this.frame.temporaries.cut(temporaries);
         this.code.line("call void @exit(i32 1)", []);
@@ -72,6 +74,8 @@ impl Generator {
         if (check != null) { this.check(check); return 0; }
         let checks: Checks? = node as Checks;
         if (checks != null) { this.checks(checks); return 0; }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.checkValue(expect.value, expect.report(), 0); return 0; }
         let change: SetContract? = node as SetContract;
         if (change != null) { this.setContract(change.isInside); }
     }
@@ -95,10 +99,13 @@ impl Generator {
         let checks: Checks? = node as Checks;
         var i: int = 0;
         while (checks != null && i < checks.checks.length) { this.declareReports(checks.checks[i]); i = i + 1; }
-        if (check == null) { return 0; }
-        this.declareLiteralsIn(check.value);
-        let parts: Array<ReportPart> = check.report();
-        i = 0;
+        if (check != null) { this.declareReport(check.value, check.report(this.program.isRecorded)); }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.declareReport(expect.value, expect.report()); }
+    }
+    func declareReport(value: any Expression, parts: Array<ReportPart>) {
+        var i: int = 0;
+        this.declareLiteralsIn(value);
         while (i < parts.length) {
             if (parts[i].text != "") { this.literals.declareReport(parts[i].text, this.code.module); }
             i = i + 1;

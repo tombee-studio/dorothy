@@ -1,0 +1,6 @@
+// The design of the search for clang, llc and gcc. See #326.
+
+spec func findTool(name: string, processes: any Processes) -> string;
+spec func usualFolders(name: string) -> Array<string>;
+spec func mingwName() -> string { uses only none; }
+spec func absolutePath(path: string, processes: any Processes) -> string;

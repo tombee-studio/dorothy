@@ -20,7 +20,6 @@ impl Checker {
         this.isMaker = 0;
         this.demandCondition(node.value);
         this.isMaker = isMaker;
-        // A part of the clause may only run for some values, so what it finds out does not count.
         addClauseValues(values, node.value, before);
         this.refine(node.value, 1);
         // When a `forall` does not hold, its variable still has the number for which it does not.
@@ -69,7 +68,8 @@ impl Checker {
     }
 }
 
-// Adds the variables and fields in a clause that can be read safely without running it. They have types.
+// Adds the variables and fields in a clause that can be read safely without running it. They have types. A part of
+// the clause may only run for some values, so what it finds out does not count: the facts are those before it.
 func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: Facts) {
     let parts: Array<any Expression> = node.parts();
     let name: Name? = node as Name;

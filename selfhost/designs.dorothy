@@ -298,20 +298,6 @@ impl Expression for Quantifier {
     func setType(type: Type) { this.type = type; }
 }
 
-// --- Examples ---
-
-// In an example: `expect value;`
-class Expect {
-    var at: Token; // the word
-    var value: any Expression;
-    var text: string; // the source of the value
-
-    constructor(at: Token, value: any Expression, text: string) { this.at = at; this.value = value; this.text = text; }
-}
-impl Statement for Expect {
-    func start() -> Token { return this.at; }
-}
-
 // --- Properties ---
 
 // The names of the types of the properties in the designs. They are needed to read contracts, which

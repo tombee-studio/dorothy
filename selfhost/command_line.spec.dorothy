@@ -4,6 +4,7 @@ spec class Options {
     var command: string;
     var option: string;
     var path: string;
+    var hasPath: int;
     var target: string;
     var given: StringMap;
     var focus: StringMap;
@@ -17,8 +18,14 @@ spec class Options {
     func addPath(path: string);
 }
 spec func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
-spec func readLintOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
-spec func readGraphOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
+spec func takeFile(word: string, options: Options, paths: any Paths);
+spec func readBuildOption(word: string, next: string?, options: Options) -> int;
+spec func isOutput(word: string) -> int;
+spec func isAboutConditions(option: string) -> int;
+spec func readCheckOption(word: string, options: Options) -> int;
+spec func readGraphOption(word: string, next: string?, options: Options) -> int;
+spec func checkGraphOptions(options: Options);
 spec func helpText() -> string;
+spec func helpOfCommands() -> string;
 spec func failUsage(message: string);
 spec func targetTriple(name: string) -> string;

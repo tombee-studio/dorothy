@@ -594,7 +594,7 @@ func addObjectCounting(out: Buffer) {
 // opengl32.dll has only the functions of OpenGL 1.1. The newer ones belong to the driver, and a program
 // has to ask for their addresses while it runs. Linux and macOS link all of them directly.
 func isLookedUp(name: string) -> int {
-    return onWindows() && startsWith(name, "gl") && name[2] >= 'A' && name[2] <= 'Z';
+    return startsWith(name, "gl") && name[2] >= 'A' && name[2] <= 'Z';
 }
 // Each of these functions looks up the real one, and passes the arguments on as they are. It returns 0
 // if there is none.

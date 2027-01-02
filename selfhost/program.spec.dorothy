@@ -32,8 +32,10 @@ spec class Function {
 
     func setBody(body: any Statement?);
     func setTrait(name: string);
+    func setName(name: string);
     func setVariables(count: int);
     func setGenerated(isGenerated: int);
+    func target() -> string { writes none; }
     func signature() -> string { writes none; }
     func parametersText() -> string { writes none; }
     func matches(other: Function) -> int { writes none; }
@@ -119,6 +121,7 @@ spec class Program {
     var oldCount: int;
     var quantifierCount: int;
     var isChecked: int;
+    var isRecorded: int;
     var required: StringMap;
 
     func definition(name: string) -> Definition? { writes none; }
@@ -126,6 +129,7 @@ spec class Program {
     func addFunction(function: Function);
     func setItems(items: Array<any Item>);
     func setChecked(isChecked: int);
+    func setRecorded(isRecorded: int);
     func require(name: string);
     func nextOld() -> int { ensures result == old(this.oldCount); }
     func nextQuantifier() -> int { ensures result == old(this.quantifierCount); }

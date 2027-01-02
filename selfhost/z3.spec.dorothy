@@ -31,19 +31,18 @@ spec class Solver {
     func findVersion();
 }
 spec func findSolver(processes: any Processes) -> Solver;
-spec func findInPath(processes: any Processes) -> string;
 spec func isKnownVersion(major: int, minor: int, patch: int) -> int;
 spec func isSimpleName(name: string) -> int;
 
 spec func endMark() -> string { uses only none; }
-spec class Expression {
+spec class SmtReply {
     var text: string;
-    var items: Array<Expression>;
+    var items: Array<SmtReply>;
     var isList: int;
 
     func setText(text: string);
     func beList();
-    func add(item: Expression);
+    func add(item: SmtReply);
     func isError() -> int { writes none; }
 }
 spec class ExpressionReader {
@@ -57,7 +56,7 @@ spec func isSpace(byte: int) -> int { uses only none; }
 spec func isInWord(byte: int) -> int;
 spec func understand(run: Run, names: Array<string>) -> Reply;
 spec func notUnderstood() -> Reply;
-spec func answerIn(status: int, parts: Array<Expression>, names: Array<string>) -> Reply;
+spec func answerIn(status: int, parts: Array<SmtReply>, names: Array<string>) -> Reply;
 spec func withoutEnds(text: string) -> string;
 spec func smtToLong(value: string) -> LongResult;
 

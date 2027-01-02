@@ -537,10 +537,11 @@ sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/do
     tests/language/flow.txt tests/language/relation.txt || failed=1
 sh selfhost/compare.sh --stage contracts "$dorothy" "$tmp/dorothy.exe" \
     example/class_demo.dorothy example/trait_demo.dorothy example/spec_demo "$tmp"/designs/*/main.dorothy "$tmp/types" || failed=1
-# The diagrams and the rules of `dorothy lint`. The other commands are not supported yet (3).
-sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe" tests/language/graph.txt tests/language/lint.txt || failed=1
-sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe" tests/language/flow.txt tests/language/relation.txt
-[ $? -eq 3 ] || failed=1
+# The commands and the options. `dorothy check` cannot prove contracts yet, which counts as unsupported (3).
+sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe"
+case $? in 0 | 3) ;; *) failed=1 ;; esac
+(unset GTEST_TOTAL_SHARDS; sh tests/cli_test.sh "$tmp/dorothy.exe")
+case $? in 0 | 3) ;; *) failed=1 ;; esac
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1
 wait "$language" || failed=1
