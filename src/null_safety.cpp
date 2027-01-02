@@ -1315,6 +1315,8 @@ class NullChecker {
         } else if (auto r = dynamic_cast<const ReturnSt *>(s)) {
             auto v = expr(r->getExpr(), f, &result);
             if (constructor) {
+                // Nothing uses the value, so it can have any type but a struct, which needs a place.
+                if (v.type.base_type == VarType::STRUCT) compatible(v, type(VarType::LONG), "return value");
                 initialized(f);
                 at_returns = join(at_returns, f);
             } else {

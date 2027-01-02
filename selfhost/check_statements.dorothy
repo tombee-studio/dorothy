@@ -124,6 +124,8 @@ impl Checker {
     func returned(node: any Expression) {
         let value: Value = this.value(node, this.result);
         if (this.isMaker) {
+            // Nothing uses the value, so it can have any type but a struct, which needs a place.
+            if (value.type.kind == kwStruct()) { this.convert(value, simpleType(kwLong()), "return value", ""); }
             this.demandFields();
             this.atReturns = this.atReturns.joined(this.facts.copy());
         } else {
