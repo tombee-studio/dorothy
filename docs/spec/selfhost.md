@@ -736,7 +736,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
 - `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。検証器を Dorothy に移したら、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
-- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。2,202 個のすべてが期待どおりに動く。
+- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。すべてが期待どおりに動く。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法
