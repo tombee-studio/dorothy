@@ -170,6 +170,7 @@ impl Verifier {
         if (path.doubt == "" && this.isWithoutInvariants()) {
             question.setDoubt("an invariant of " + this.unitType + " may not hold when '" + this.unit + "' is called");
         }
+        if (question.doubt == "" && this.describing != null) { question.setDoubt(quantifiedReason()); }
         question.setReplaced(path.replaced);
     }
     // What the answer means where the facts are those of the path. A prover only looks at the facts that have
@@ -261,7 +262,9 @@ impl Verifier {
     func addAssumed(question: Condition, before: Path, failing: Path) {
         addAssumedRows(question.subject, before, failing, failing.facts.le, before.facts.le.length);
         addAssumedRows(question.subject, before, failing, failing.facts.ne, before.facts.ne.length);
-        var i: int = 0;
+        var i: int = before.facts.universals.length;
+        while (i < failing.facts.universals.length) { question.subject.addAll(failing.facts.universals[i].fact.outer); i = i + 1; }
+        i = 0;
         while (i < failing.facts.reals.length) {
             let fact: RealFact = failing.facts.reals[i];
             if (!hasRealFact(before.facts.reals, fact)) { question.subject.add(fact.a); question.subject.add(fact.b); }
@@ -385,6 +388,8 @@ func addPath(question: Condition, path: Path) {
     while (i < facts.reals.length) { question.subject.add(facts.reals[i].a); question.subject.add(facts.reals[i].b); i = i + 1; }
     i = 0;
     while (i < facts.elements.length) { facts.elements[i].addTerms(question.subject); i = i + 1; }
+    i = 0;
+    while (i < facts.universals.length) { question.subject.addAll(facts.universals[i].fact.outer); i = i + 1; }
 }
 func addRowTerms(to: IdSet, rows: Array<Lin>) {
     var i: int = 0;

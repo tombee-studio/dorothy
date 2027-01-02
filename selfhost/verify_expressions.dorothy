@@ -13,7 +13,7 @@ impl Verifier {
     func eval(node: any Expression, path: Path) -> Array<Result> {
         // Counted instead of timed, so that the outcome is always the same.
         this.steps = this.steps + 1 + (path.heap.size() + path.variables.size() + path.facts.le.length) / 8;
-        if (this.steps > mostWork()) { this.work.giveUp(); }
+        if (this.steps > this.mostSteps) { this.work.giveUp(); }
         if (this.work.isTooComplex) { return []; }
         let name: Name? = node as Name;
         if (name != null) { return [Result(path, this.readName(path, name.name))]; }
@@ -322,7 +322,9 @@ impl Verifier {
             var row: Lin = scaled(this.work, value, -1);
             if (sign < 0) { row = plusLong(this.work, value, 1); }
             if (this.assumeLe(next, row)) {
-                let q: Lin = atomOf(this.quotientAtom("", value, divisor));
+                let quotient: int = this.quotientAtom("", value, divisor);
+                let q: Lin = atomOf(quotient);
+                this.atoms.setChosen(quotient);
                 let r: Lin = combine(this.work, value, q, 0 - divisor);
                 next.addLe(scaled(this.work, r, 0 - sign));
                 next.addLe(plusLong(this.work, scaled(this.work, r, sign), 1 - divisor));

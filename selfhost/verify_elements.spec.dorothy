@@ -7,3 +7,7 @@ spec func memoryOf(array: Symbolic) -> int;
 spec func hasElementType(type: Type) -> int;
 spec func widthOf(element: Type) -> int;
 spec func reasonFor(access: ElementAccess, array: Lin) -> string;
+spec func hasReads(fact: Universal) -> int;
+spec func hasSameWidth(fact: Universal, access: ElementAccess) -> int;
+spec func universalsAfter(known: Array<Assumption>, access: ElementAccess, oldest: ElementAccess?) -> Array<Assumption>;
+spec func universalsWithout(known: Array<Assumption>) -> Array<Assumption>;

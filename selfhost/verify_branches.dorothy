@@ -10,9 +10,10 @@ impl Verifier {
     func branch(node: any Expression, path: Path, yes: Array<Path>, no: Array<Path>) {
         let binary: Binary? = node as Binary;
         let unary: Unary? = node as Unary;
+        let quantifier: Quantifier? = node as Quantifier;
         var i: int = 0;
         if (this.work.isTooComplex) { return 0; }
-        if ((node as Quantifier) != null) { this.giveUpUnsupported(); return 0; }
+        if (quantifier != null) { this.quantify(quantifier, path, yes, no); return 0; }
         if (unary != null && unary.operator == '!') { this.branch(unary.operand, path, no, yes); return 0; }
         if (binary != null && isLogical(binary.operator)) { this.branchBoth(binary, path, yes, no); return 0; }
         if (binary != null && isComparison(binary.operator)) { this.compare(binary, path, yes, no); return 0; }
@@ -166,12 +167,15 @@ impl Verifier {
             i = i + 1;
         }
         i = 0;
-        while (i < cases.length) { this.addNewReals(about, before, cases[i]); i = i + 1; }
+        while (i < cases.length) { this.addOthers(about, before, cases[i]); i = i + 1; }
         open.addUnclear(about);
         return open;
     }
-    func addNewReals(about: IdSet, before: Path, path: Path) {
-        var i: int = before.facts.reals.length;
+    // The atoms in the other facts that are not known before.
+    func addOthers(about: IdSet, before: Path, path: Path) {
+        var i: int = before.facts.universals.length;
+        while (i < path.facts.universals.length) { about.addAll(path.facts.universals[i].fact.outer); i = i + 1; }
+        i = before.facts.reals.length;
         while (i < path.facts.reals.length) {
             addParts(this.atoms.list, path.facts.reals[i].a, about);
             addParts(this.atoms.list, path.facts.reals[i].b, about);
@@ -182,7 +186,7 @@ impl Verifier {
     func allAbout(before: Path, path: Path) -> IdSet {
         let ids: IdSet = path.unclear.copy();
         let question: Condition = this.question(path);
-        this.addNewReals(ids, before, path);
+        this.addOthers(ids, before, path);
         question.relevant(this.work, ids, [], []);
         if (question.relevantAccesses(ids).length > 0) { question.relevant(this.work, ids, [], []); }
         return ids;

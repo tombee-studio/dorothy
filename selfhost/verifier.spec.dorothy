@@ -61,6 +61,9 @@ spec class Verifier {
     var depth: int;
     var following: StringMap;
     var steps: long;
+    var mostSteps: long;
+    var approximated: int;
+    var describing: Universal?;
     var isUnsupported: int;
     var found: Findings;
     var proofs: StringMap;

@@ -105,6 +105,9 @@ spec class Path {
         addReal
         addElement
         setElements
+        addUniversal
+        setUniversals
+        forgetArrays
         changedFacts
         addImplied
         addReplaced
@@ -136,6 +139,9 @@ spec class Path {
     func addReal(fact: RealFact);
     func addElement(access: ElementAccess);
     func setElements(accesses: Array<ElementAccess>);
+    func addUniversal(assumption: Assumption);
+    func setUniversals(universals: Array<Assumption>);
+    func forgetArrays();
     func changedFacts() -> Facts;
     func addImplied(l: Lin);
     func addReplaced(id: int);

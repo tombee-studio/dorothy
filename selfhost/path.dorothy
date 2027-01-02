@@ -269,6 +269,10 @@ impl Path {
     func addReal(fact: RealFact) { this.changedFacts().addReal(fact); }
     func addElement(access: ElementAccess) { this.changedFacts().addElement(access); }
     func setElements(accesses: Array<ElementAccess>) { this.changedFacts().setElements(accesses); }
+    func addUniversal(assumption: Assumption) { this.changedFacts().addUniversal(assumption); }
+    func setUniversals(universals: Array<Assumption>) { this.changedFacts().setUniversals(universals); }
+    // Nothing is known about elements, and nothing is vague.
+    func forgetArrays() { this.setElements([]); this.setUniversals([]); this.vague = ""; }
     func changedFacts() -> Facts {
         if (this.ownsFacts == 0) { this.facts = this.facts.copy(); this.ownsFacts = 1; }
         return this.facts;
