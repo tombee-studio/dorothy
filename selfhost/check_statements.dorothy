@@ -40,11 +40,7 @@ impl Checker {
             i = i + 1;
         }
         i = 0;
-        while (i < declared.length) {
-            this.facts.setSource(declared[i], hidden());
-            this.endVariable(declared[i]);
-            i = i + 1;
-        }
+        while (i < declared.length) { this.endVariable(declared[i]); i = i + 1; }
     }
     func evaluate(node: any Expression) {
         let value: Value = this.value(node, null);

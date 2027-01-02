@@ -290,6 +290,9 @@ public:
 void compile_program(const vector<Function *> &program, vector<Code> &,
                      map<string, int> &functions, int offset);
 
+// The constructor of a struct as a function, whose receiver is the new struct.
+Function struct_constructor(const string &name);
+
 class ImportFunction : public Function {
 public:
   ImportFunction(string id, vector<DeclVar *> args)

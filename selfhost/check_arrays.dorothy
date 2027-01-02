@@ -68,7 +68,7 @@ impl Checker {
             this.failType("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
         }
         if (member != null) { return this.member(member, 1).type; }
-        if (name != null) { return addressedName(name, this.facts); }
+        if (name != null) { return addressedName(name); }
         let value: Value = this.value(target, null);
         this.demandNoStruct(target, value, "the operand of '&'");
         if (element != null) {
@@ -134,7 +134,10 @@ impl Checker {
             if (isReal(a) || isReal(b)) { return simpleType(kwDouble()); }
             return simpleType(kwLong());
         }
-        if (a.kind != b.kind) { this.failType("array.element", "array elements have different types; declare the array type"); }
+        let areClasses: int = a.kind == kwClass() && b.kind == kwClass() && !a.isAny && !b.isAny;
+        if (a.kind != b.kind || (areClasses && a.name != b.name)) {
+            this.failType("array.element", "array elements have different types; declare the array type");
+        }
         if (a.kind != tyArray() || b.kind != tyArray()) { return a; }
         let inner: Type = this.common(a.element(), b.element());
         return withNullable(arrayOf(withNullable(inner, a.element().isNullable)), a.isNullable);
@@ -188,15 +191,15 @@ impl Checker {
     }
 }
 
-func addressedName(node: Name, facts: Facts) -> Type {
+func addressedName(node: Name) -> Type {
     let variable: Variable? = node.variable;
-    var type: Type = simpleType(kwLong());
-    if (variable == null) { return type; }
-    if (variable.type.kind == tyFixedArray()) { node.setType(pointerTo(variable.type.element())); return type; }
-    type = variable.type;
-    if (facts.source(variable) == hidden()) { type = hiddenValue(variable).type; }
-    node.setType(type);
-    return type;
+    if (variable == null) { return simpleType(kwLong()); }
+    if (variable.type.kind == tyFixedArray()) {
+        node.setType(pointerTo(variable.type.element()));
+        return simpleType(kwLong());
+    }
+    node.setType(variable.type);
+    return variable.type;
 }
 // The type that a value gives to an array without a declared type. For an integer, this is `int` if
 // it always fits. A calculation is made with 64 bits, so it may not.

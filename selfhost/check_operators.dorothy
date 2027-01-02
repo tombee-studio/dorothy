@@ -34,9 +34,9 @@ impl Checker {
     }
     func demandSameTrait(left: Value, right: Value) {
         if (right.type.isAny) {
-            this.demandTrait(left, right.type, "comparison");
+            this.demandClass(left, right.type, "comparison");
         } else if (left.type.isAny) {
-            this.demandTrait(right, left.type, "comparison");
+            this.demandClass(right, left.type, "comparison");
         }
     }
     // One of the operands is a string. Anything but text would be read as the address of one.

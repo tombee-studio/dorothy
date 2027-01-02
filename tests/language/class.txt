@@ -762,3 +762,95 @@ func main() -> int {
     return result;
 }
 --- exit 41
+
+### #379: the fields of one class were read as those of the other.
+=== an instance of another class (1)
+class A { var x: int; constructor() { this.x = 7; } }
+class B { var s: string; constructor() { this.s = "b"; } }
+class Both { var a: A; var maybe: A?; weak var weakly: A?; var all: Array<A>; constructor(a: A) { this.a = a; this.all = []; } }
+struct Pair { var a: A?; }
+impl Both { func set(a: A) { this.a = a; } }
+func take(a: A) -> int { return a.x; }
+func main() -> int {
+    let a = A(); let b = B(); let none: B? = null; let bs = [B()]; var both = Both(a); var list = [a]; var pair = Pair();
+    @
+    return 0;
+}
+--- @ var v: A = b;
+--- @ var v: A = B();
+--- @ var v: A = none;
+--- @ var v: A? = b;
+--- @ var v: A? = none;
+--- error
+9:5: error[class.type]: class B cannot be used as variable 'v', which is class A (in main)
+--- @ both.a = b;
+--- @ both.maybe = none;
+--- @ both.weakly = b;
+--- @ pair.a = b;
+--- error
+9:5: error[class.type]: class B cannot be used as assignment target, which is class A (in main)
+--- @ take(b);
+--- @ return take(B());
+--- error
+9:5: error[class.type]: class B cannot be used as argument 'a' to take, which is class A (in main)
+--- @ both.set(b);
+--- error
+9:5: error[class.type]: class B cannot be used as argument 'a' to set, which is class A (in main)
+--- @ let other = Both(b);
+--- error
+9:5: error[class.type]: class B cannot be used as argument 'a' to Both, which is class A (in main)
+--- @ let other = Pair(a=b);
+--- error
+9:5: error[class.type]: class B cannot be used as field 'a' of Pair, which is class A (in main)
+--- @ both.all.push(b);
+--- @ list.push(b);
+--- @ list[0] = b;
+--- error
+9:5: error[class.type]: class B cannot be used as array element, which is class A (in main)
+--- @ let v: Array<A> = [b];
+--- @ let v: Array<A> = [a, b];
+--- @ let v: Array<Array<A>> = [[a], [b]];
+--- @ both.all = [b];
+--- error
+9:5: error[class.type]: class B cannot be used as array literal element, which is class A (in main)
+--- @ let v: Array<A> = bs;
+--- error
+9:5: error[class.type]: class B cannot be used as variable 'v' array element, which is class A (in main)
+--- @ let v: Array<Array<A>> = [bs];
+--- error
+9:5: error[class.type]: class B cannot be used as array literal element array element, which is class A (in main)
+--- @ let v = [a, b];
+--- @ let v = [[a], [b]];
+--- error
+9:5: error[array.element]: array elements have different types; declare the array type (in main)
+
+=== an instance of another class (2)
+class A { var x: int; constructor() { this.x = 7; } }
+class B { var s: string; constructor() { this.s = "b"; } }
+@
+func main() -> int { return 0; }
+--- @ func f() -> A { return B(); }
+--- @ func f() -> A? {return B(); }
+--- error
+3:17: error[class.type]: class B cannot be used as return value, which is class A (in f)
+--- @ impl A { func me() -> B { return this; } }
+--- error
+3:27: error[class.type]: class A cannot be used as return value, which is class B (in A.me)
+
+=== instances of a class and of a trait are still allowed
+trait T { func t() -> int; }
+class A { var x: int; constructor() { this.x = 7; } }
+class B { var s: string; constructor() { this.s = "b"; } }
+impl A { func me() -> A { return this; } }
+impl T for A { func t() -> int { return 7; } }
+impl T for B { func t() -> int { return 8; } }
+func main() -> int {
+    let a = A(); let b = B();
+    @
+}
+--- @ var v: A? = null; v = a.me(); v = null; v = A(); if (v != null) { return v.x; } return 0;
+--- @ let v: Array<any T> = [b, a]; return v[1].t();
+--- @ let v: any T = b; let other = v as A; if (other == null) { return 7; } return 0;
+--- @ let v = [[a], []]; v[1].push(a); return v[1][0].x;
+--- exit 7
+--- memory

@@ -858,16 +858,13 @@ func main() -> int {
     let kept = k.at;
     if (kept == null) { return 9; }
     if ("" + kept != "o") { return 10; }
-    if (i == 2) { let inner: string = "in"; }
-    s = "b" + inner;
-    if (s != "bin" || inner == "x") { return 11; }
     let none: string? = null;
-    if (none != null || s == null || null == s) { return 12; }
-    if (join("a", b) != "axyz" || join(null, b) != "") { return 13; }
+    if (none != null || s == null || null == s) { return 11; }
+    if (join("a", b) != "axyz" || join(null, b) != "") { return 12; }
     let names: string?[] = ["a", null, "b"];
     names.remove("b");
     names.remove(null);
-    if (names.length != 1) { return 14; }
+    if (names.length != 1) { return 13; }
     return 42;
 }
 --- exit 42

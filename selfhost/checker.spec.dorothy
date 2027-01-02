@@ -16,7 +16,6 @@ spec func resultType(function: Function) -> Type;
 
 // check_expressions.dorothy
 spec func nullValue(node: NullLiteral) -> Value;
-spec func hiddenValue(variable: Variable) -> Value;
 spec func isUntypedArray(variable: Variable) -> int;
 
 // check_assignments.dorothy
@@ -33,7 +32,7 @@ spec func textAdvice(value: Value) -> string;
 spec func resultC(function: CFunction?, expected: Type?) -> Value;
 
 // check_arrays.dorothy
-spec func addressedName(node: Name, facts: Facts) -> Type;
+spec func addressedName(node: Name) -> Type;
 spec func elementOf(node: any Expression, type: Type) -> Type;
 spec func isEmptyArray(node: any Expression) -> int;
 

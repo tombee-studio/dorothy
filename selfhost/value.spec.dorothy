@@ -1,6 +1,5 @@
 // The design of what the checker knows about values and variables. See #312.
 
-spec func hidden() -> int;
 spec func fromProgram() -> int;
 spec func fromC() -> int;
 spec func maybeAddress() -> int;
@@ -49,7 +48,6 @@ spec class Facts {
         other.setSource(inner, fromC());
         expect one.source(text) == fromProgram();
         expect one.joined(other).source(text) == maybeAddress();
-        expect one.joined(other).source(inner) == hidden();
         expect one.matches(other) == 0;
         other.setLive(0);
         expect one.joined(other).matches(one);

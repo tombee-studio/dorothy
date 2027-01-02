@@ -1429,6 +1429,15 @@ Statement *Parser::parse_returnst(vector<Token> &tokens) {
     return new ReturnSt(exp);
 }
 
+// A declaration without braces is a block, so that the variable does not hide one outside.
+Statement *Parser::parse_body(vector<Token> &tokens) {
+    Statement *statement = parse_statement(tokens);
+    if (!dynamic_cast<DeclVarSt *>(statement)) return statement;
+    auto block = new Block({statement});
+    block->location = statement->location;
+    return block;
+}
+
 Statement *Parser::parse_ifst(vector<Token> &tokens) {
     Statement *true_statement = NULL;
     Statement *else_statement = NULL;
@@ -1441,12 +1450,12 @@ Statement *Parser::parse_ifst(vector<Token> &tokens) {
                          tokens[_pos]);
     if (consume(tokens, (Token::Type)')').type == Token::NONE)
         throw ParseError(format("expected ')' at %d", _pos), tokens[_pos]);
-    true_statement = parse_statement(tokens);
+    true_statement = parse_body(tokens);
     if (!true_statement)
         throw ParseError(format("exprected 'statement' at %d", _pos),
                          tokens[_pos]);
     if (consume(tokens, Token::KW_ELSE).type != Token::NONE) {
-        else_statement = parse_statement(tokens);
+        else_statement = parse_body(tokens);
         if (!else_statement) throw ParseError("expected a statement", tokens[_pos]);
     }
     return new IfSt(exp, true_statement, else_statement);
@@ -1468,7 +1477,7 @@ Statement *Parser::parse_forst(vector<Token> &tokens) {
                          tokens[_pos]);
     if (consume(tokens, (Token::Type)')').type == Token::NONE)
         throw ParseError(format("expected ')' at %d", _pos), tokens[_pos]);
-    Statement *body = parse_statement(tokens);
+    Statement *body = parse_body(tokens);
     if (!body) throw ParseError("expected a statement", tokens[_pos]);
     return new ForSt(init, cond, proceed, body);
 }
@@ -1483,7 +1492,7 @@ Statement *Parser::parse_whilest(vector<Token> &tokens) {
                          tokens[_pos]);
     if (consume(tokens, (Token::Type)')').type == Token::NONE)
         throw ParseError(format("expected ')' at %d", _pos), tokens[_pos]);
-    Statement *body = parse_statement(tokens);
+    Statement *body = parse_body(tokens);
     if (!body) throw ParseError("expected a statement", tokens[_pos]);
     return new WhileSt(exp, body);
 }
