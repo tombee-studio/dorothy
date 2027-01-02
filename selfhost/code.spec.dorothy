@@ -11,6 +11,7 @@ spec class Code {
     exposes only {
         register
         block
+        unique
         line
         value
         set
@@ -26,6 +27,7 @@ spec class Code {
 
     func register(name: string) -> string;
     func block(name: string) -> string;
+    func unique(name: string) -> string;
     func line(template: string, values: Array<string>);
     func value(name: string, template: string, values: Array<string>) -> string;
     func set(register: string, template: string, values: Array<string>);

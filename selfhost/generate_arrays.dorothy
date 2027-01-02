@@ -1,0 +1,293 @@
+// The part of the generator for arrays. See generator.dorothy.
+//
+// An `Array<T>` is a reference to what the runtime keeps. It has 8 bytes for each element, and a number
+// for the kind of references that it owns (see ownedCode()). A struct is in a box of its own there, which
+// has the form of an object, so that the array releases it like one.
+//
+// An array with a fixed size has two places: the variable with its address, which makes it usable as
+// a pointer, and its elements. An index that is not below the size ends the program.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "names.dorothy";
+import "value.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "layouts.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: arrays ---
+
+    func arrayLiteral(node: ArrayLiteral) -> string {
+        let count: int = node.elements.length;
+        let element: int = typeOf(node).element().kind;
+        var owned: int = 0;
+        var room: int = 4;
+        var i: int = 0;
+        // The array owns the kind of reference that it has first.
+        while (i < count && isCounted(owned) == 0) { owned = ownedKind(node.elements[i], owned); i = i + 1; }
+        if (count == 0 || count > room) { room = count; }
+        let array: string = this.code.value("arr.inst", "call ptr @_dorothy_array_new(i64 $, i64 $)", [fromLong(room), ownedCode(owned)]);
+        i = 0;
+        while (i < count) {
+            this.storeElement("push", ["ptr " + array], node.elements[i], element, ownedKind(node.elements[i], owned));
+            i = i + 1;
+        }
+        this.frame.temporaries.add(array, tyArray());
+        return this.addressValue(array, "arr.i64");
+    }
+    // A `ptr` register with the array. The name is for the register.
+    func arrayAt(node: any Expression, name: string) -> string {
+        let variable: Name? = node as Name;
+        if (variable != null) { return this.code.value(name, "load ptr, ptr $", [this.placeOf(variable)]); }
+        return this.code.value(name, "inttoptr i64 $ to ptr", [this.value(node)]);
+    }
+    // What the program does next may release the array, which it still needs in this statement.
+    func holdArray(array: string) {
+        this.retain(tyArray(), array);
+        this.frame.temporaries.add(array, tyArray());
+    }
+    func arrayElement(node: Index) -> string {
+        var array: string = "";
+        if ((node.object as Name) != null) {
+            array = this.arrayAt(node.object, "arr.load");
+            if (this.canRelease(node.index)) { this.holdArray(array); }
+        } else {
+            let base: string = this.value(node.object);
+            this.hold(node.object, base, node.index);
+            array = this.code.value("arr.ptr", "inttoptr i64 $ to ptr", [base]);
+        }
+        let index: string = this.value(node.index);
+        let value: string = this.code.value("arr.get", "call i64 @_dorothy_array_get(ptr $, i64 $)", [array, index]);
+        if (computedKind(node) != kwDouble()) { return value; }
+        return this.code.value("get.dbl", "bitcast i64 $ to double", [value]);
+    }
+    func assignElement(node: Index, value: any Expression) -> string {
+        let element: int = typeOf(node.object).element().kind;
+        var name: string = "arr.ptr";
+        if ((node.object as Name) != null) { name = "arr.load"; }
+        let array: string = this.arrayAt(node.object, name);
+        if (this.canRelease(node.index) || this.canRelease(value)) { this.holdArray(array); }
+        let index: string = this.value(node.index);
+        return this.storeElement("set", ["ptr " + array, "i64 " + index], value, element, ownedKindIn(node.object, value));
+    }
+    // Calls a function of the runtime with these arguments and the value, for an array that has elements
+    // of the first kind. It stores the value by the second one, see ownedKind(). The result is the value.
+    func storeElement(name: string, all: Array<string>, node: any Expression, element: int, owned: int) -> string {
+        if (typeOf(node).kind == kwStruct()) { this.storeBox(name, all, node); return "0"; }
+        var value: string = this.value(node);
+        if (referenceKind(node) == 0) { value = this.toElement(node, value, element); }
+        all.push("i64 " + this.bitsOfElement(node, value, element, "elem.bitcast"));
+        all.push("i64 " + ownedCode(owned));
+        this.code.line("call void @_dorothy_array_$($)", [name, joined(all)]);
+        return value;
+    }
+    // A number gets the size that the elements have.
+    func toElement(node: any Expression, value: string, element: int) -> string {
+        if (isNumber(simpleType(element)) == 0) { return value; }
+        return this.toComputed(this.toStored(value, computedKind(node), element), element);
+    }
+    func bitsOfElement(node: any Expression, value: string, element: int, name: string) -> string {
+        var kind: int = computedKind(node);
+        if (isNumber(simpleType(element)) && kind != kwString()) { kind = computed(element); }
+        if (kind != kwDouble()) { return value; }
+        return this.code.value(name, "bitcast double $ to i64", [value]);
+    }
+    func callArray(node: CallMethod) -> string {
+        let element: int = typeOf(node.object).element().kind;
+        let array: string = this.arrayAt(node.object, "arr.obj");
+        this.code.line("call void @_dorothy_check_null(ptr $)", [array]);
+        if (node.arguments.length == 0) { return this.sizeOfArray(array); }
+        let argument: any Expression = node.arguments[0];
+        if (this.canRelease(argument)) { this.holdArray(array); }
+        if (node.name == "push") {
+            this.storeElement("push", ["ptr " + array], argument, element, ownedKindIn(node.object, argument));
+            return "0";
+        }
+        let kind: string = ownedCode(ownedKindIn(node.object, argument));
+        let value: string = this.toElement(argument, this.value(argument), element);
+        let bits: string = this.bitsOfElement(argument, value, element, "remove.bitcast");
+        return this.code.value("arr.rm_res", "call i64 @_dorothy_array_remove(ptr $, i64 $, i64 $)", [array, bits, kind]);
+    }
+    func sizeOfArray(array: string) -> string {
+        return this.code.value("arr.len", "call i64 @_dorothy_array_size(ptr $)", [array]);
+    }
+
+    // --- Internal: structs in arrays ---
+
+    // Such as "{ ptr, i64, i64, i32 }": the three that every object starts with, and the leaves.
+    func boxType(type: string) -> string {
+        let kinds: Array<int> = this.layouts.get(type).kinds;
+        var text: string = "{ ptr, i64, i64";
+        var i: int = 0;
+        while (i < kinds.length) { text = text + ", " + llvmType(kinds[i]); i = i + 1; }
+        return text + " }";
+    }
+    func boxField(name: string, type: string, box: string, number: int) -> string {
+        return this.code.value(name, "getelementptr $, ptr $, i32 0, i32 $", [type, box, fromLong(number + 3)]);
+    }
+    // Stores a copy of the struct in a new box. Each element has its own.
+    func storeBox(name: string, all: Array<string>, node: any Expression) {
+        let box: string = this.box(node, typeOf(node).name);
+        all.push("i64 " + box);
+        all.push("i64 " + ownedCode(kwClass()));
+        this.code.line("call void @_dorothy_array_$($)", [name, joined(all)]);
+        this.release(kwClass(), this.code.value("ref.release", "inttoptr i64 $ to ptr", [box]));
+    }
+    func box(node: any Expression, name: string) -> string {
+        let kinds: Array<int> = this.layouts.get(name).kinds;
+        let type: string = this.boxType(name);
+        let owned: int = this.frame.owned.count;
+        var i: int = 0;
+        if (this.boxes.has(name) == 0) { this.boxes.set(name, 0); }
+        let places: Array<string> = this.structValue(node);
+        let end: string = this.code.value("box.end", "getelementptr $, ptr null, i32 1", [type]);
+        let size: string = this.code.value("box.size", "ptrtoint ptr $ to i64", [end]);
+        let box: string = this.code.value("box", "call ptr @malloc(i64 $)", [size]);
+        this.code.line("store { ptr, i64, i64 } { ptr @box.vtable.$, i64 1, i64 1 }, ptr $", [name, box]);
+        while (i < kinds.length) {
+            this.copyLeaf(kinds[i], places[i], this.boxField("box.field", type, box, i));
+            i = i + 1;
+        }
+        this.endScope(owned);
+        return this.addressValue(box, "box.i64");
+    }
+    // The leaves of an element itself, and not of a copy. See structPlaces().
+    func boxPlaces(node: Index, owners: Array<string>?) -> Array<string> {
+        let name: string = typeOf(node).name;
+        let type: string = this.boxType(name);
+        let count: int = this.layouts.get(name).kinds.length;
+        let places: Array<string> = [];
+        let base: string = this.value(node.object);
+        this.hold(node.object, base, node.index);
+        let array: string = this.code.value("elem.array", "inttoptr i64 $ to ptr", [base]);
+        let index: string = this.value(node.index);
+        let value: string = this.code.value("elem.value", "call i64 @_dorothy_array_get(ptr $, i64 $)", [array, index]);
+        let box: string = this.code.value("elem.box", "inttoptr i64 $ to ptr", [value]);
+        if (owners != null) {
+            this.retain(kwClass(), box);
+            owners.push(box);
+        }
+        while (places.length < count) { places.push(this.boxField("elem.field", type, box, places.length)); }
+        return places;
+    }
+    // What releases the boxes that the last function was the first to use.
+    func writeBoxes() {
+        let names: Array<string> = this.boxes.sorted();
+        var i: int = 0;
+        while (i < names.length) {
+            if (this.boxes.get(names[i], 1) == 0) { this.writeBox(names[i]); }
+            this.boxes.set(names[i], 1);
+            i = i + 1;
+        }
+    }
+    func writeBox(name: string) {
+        let kinds: Array<int> = this.layouts.get(name).kinds;
+        let type: string = this.boxType(name);
+        var i: int = 0;
+        this.code.module.addFilled("@box.vtable.$ = private constant [1 x ptr] [ptr @box.destructor.$]\n", [name, name]);
+        this.code.startFunction("private void @box.destructor." + name + "(ptr %this)");
+        while (i < kinds.length) {
+            if (isCounted(kinds[i])) {
+                let place: string = this.boxField("box.field", type, "%this", i);
+                this.release(kinds[i], this.code.value("box.child", "load ptr, ptr $", [place]));
+            }
+            i = i + 1;
+        }
+        this.code.end("ret void", []);
+        this.code.endFunction();
+    }
+
+    // --- Internal: arrays with a fixed size ---
+
+    // The elements without a value are 0 or null.
+    func createFixedArray(variable: Variable, values: Array<any Expression>?) -> Array<string> {
+        let type: string = llvmType(variable.type.element().kind);
+        let size: int = variable.type.length;
+        // The three registers have the same number.
+        let number: string = this.code.unique("");
+        let elements: string = "%" + variable.name + ".data" + number;
+        let base: string = "%" + variable.name + ".base" + number;
+        let place: string = "%" + variable.name + ".addr" + number;
+        this.code.reserve(elements, "[" + fromLong(size) + " x " + type + "]");
+        this.code.set(base, "ptrtoint ptr $ to i64", [elements]);
+        this.code.reserve(place, "i64");
+        this.code.line("store i64 $, ptr $", [base, place]);
+        if (values == null || values.length < size) {
+            let bytes: long = size * sizeOf(variable.type.element().kind);
+            this.code.line("call void @llvm.memset.p0.i64(ptr $, i8 0, i64 $, i1 false)", [elements, fromLong(bytes)]);
+        }
+        if (values != null) { this.setElements(elements, values, variable.type.element().kind); }
+        return [place, elements];
+    }
+    func setElements(elements: string, values: Array<any Expression>, kind: int) {
+        var i: int = 0;
+        while (i < values.length) {
+            let value: string = this.value(values[i]);
+            let element: string = this.code.value("elem", "getelementptr $, ptr $, i64 $", [llvmType(kind), elements, fromLong(i)]);
+            let stored: string = this.toStored(value, computedKind(values[i]), kind);
+            this.code.line("store $ $, ptr $", [llvmType(kind), stored, element]);
+            i = i + 1;
+        }
+    }
+    func elementsOf(variable: Variable) -> string {
+        let places: Array<string>? = this.frame.find(variable);
+        if (places == null) { return ""; }
+        return places[1];
+    }
+    func demandInside(node: any Expression, index: string, size: int) {
+        if (isLiteral(node) && literalValue(node) >= 0 && literalValue(node) < size) { return 0; }
+        // Without a sign, a number below 0 is too large.
+        let isOutside: string = this.code.value("out.of.bounds", "icmp uge i64 $, $", [index, fromLong(size)]);
+        this.panicIf(isOutside, "@_dorothy_panic_bounds(i64 " + index + ")");
+    }
+}
+
+// The number that the runtime has for elements of this kind: references of the three kinds, or kwLong()
+// for anything that is not one. 0 says that the program does not know it.
+func ownedCode(kind: int) -> string {
+    if (kind == kwString()) { return "1"; }
+    if (kind == kwClass()) { return "2"; }
+    if (kind == tyArray()) { return "3"; }
+    if (kind == kwLong()) { return "4"; }
+    return "0";
+}
+// The kind for ownedCode() by which an array stores the value. The other one is that of the array, for
+// a value that does not say it, such as null.
+func ownedKind(node: any Expression, kind: int) -> int {
+    let own: int = referenceKind(node);
+    if (own != 0) { return own; }
+    if ((node as NullLiteral) != null || isUntypedElement(node) || typeOf(node).kind == kwStruct()) { return kind; }
+    // The result of an operator or a function is a number for the C++ version, also if it is an address.
+    let unary: Unary? = node as Unary;
+    let isAddress: int = unary != null && unary.operator == '&';
+    if (storedKind(node) == kwPointer() && isAddress == 0 && (node as Call) == null) { return kind; }
+    return kwLong();
+}
+// The same for an array that is not a literal. Its type decides, if that has references.
+func ownedKindIn(array: any Expression, node: any Expression) -> int {
+    let type: Type = typeOf(array);
+    if (hasElement(type) == 0) { return ownedKind(node, 0); }
+    let element: int = type.element().kind;
+    if (isCounted(element)) { return element; }
+    if (element == kwPointer() || isNumber(type.element())) { return ownedKind(node, kwLong()); }
+    return ownedKind(node, 0);
+}
+// Whether it is an element of an array whose type is only `Array`, which can be anything.
+func isUntypedElement(node: any Expression) -> int {
+    let assign: Assign? = node as Assign;
+    if (assign != null) { return isUntypedElement(assign.value); }
+    let element: Index? = node as Index;
+    if (element == null) { return 0; }
+    let type: Type = typeOf(element.object);
+    return type.kind == tyArray() && hasElement(type) == 0;
+}
+// The variable, if the expression is only the name of an array with a fixed size.
+func fixedVariable(node: any Expression) -> Variable? {
+    let name: Name? = node as Name;
+    if (name == null || isFixedArray(name.variable) == 0) { return null; }
+    return name.variable;
+}

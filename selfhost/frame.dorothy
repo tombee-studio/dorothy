@@ -12,11 +12,15 @@ import "checker.dorothy";
 import "frame.spec.dorothy";
 
 class Frame {
-    var name: string; // of the function
+    var name: string; // of the function, such as "main" or "Point.length"
     var result: Type; // as it is declared, but `long` for main()
     // For each Variable.number: the registers with the addresses of its parts. Only a struct has more
     // than one. None for a variable whose declaration has not been written.
     var places: Array<Array<string>>;
+    // Of a method or a constructor of a struct: where the leaves of `this` are. See layouts.dorothy.
+    var self: Array<string>;
+    // Of a function that returns a struct: where the caller wants its leaves.
+    var results: Array<string>;
     // The places that own a reference: variables and parameters. A block releases those that were
     // added since it started, and a `return` releases all.
     var owned: References;
@@ -25,8 +29,9 @@ class Frame {
 
     constructor(function: Function) {
         this.name = function.name; this.result = resultType(function);
-        this.places = []; this.owned = References(); this.temporaries = References();
-        if (function.name == "main") { this.result = simpleType(kwLong()); }
+        this.places = []; this.self = []; this.results = []; this.owned = References(); this.temporaries = References();
+        if (function.owner != "") { this.name = function.owner + "." + function.name; }
+        if (this.name == "main") { this.result = simpleType(kwLong()); }
     }
 }
 impl Frame {

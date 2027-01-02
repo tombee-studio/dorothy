@@ -1,0 +1,26 @@
+// The design of the comparison of the designs with the program. See #319.
+
+spec class DesignChecker {
+    exposes only {
+        checkDeclarations
+        checkCode
+        effectsOf
+    }
+
+    func checkDeclarations(isRequired: int);
+    func checkCode(record: CodeRecord, invariants: StringMap);
+    func effectsOf(type: string, name: string) -> string;
+}
+spec func propertyText(field: Field) -> string;
+
+// check_design_code.dorothy
+spec class FactList {
+    var facts: Array<CodeFact>;
+
+    func add(fact: CodeFact);
+}
+spec func unitOf(fact: CodeFact) -> string;
+spec func allowsWrite(design: Design, fact: CodeFact) -> int;
+spec func hasProperty(design: Design, name: string) -> int;
+spec func exposesMethod(exposes: NameList, method: Function) -> int;
+spec func sortedFacts(facts: Array<CodeFact>) -> Array<CodeFact>;

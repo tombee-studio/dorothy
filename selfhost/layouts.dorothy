@@ -1,0 +1,70 @@
+// The fields of structs as the generator of LLVM IR stores them. Chapter 5.11 of
+// docs/spec/selfhost.md describes it.
+//
+// A struct is not one value: each of its leaves has a place of its own. A leaf is a field that is not
+// a struct. The leaves of an inner struct are in its place, so that it is a part of the whole:
+//
+//     struct Point { var x: int; var y: int; }
+//     struct Line { var name: string; var end: Point; }   // name, end.x, end.y
+import "string_map.dorothy";
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "program.dorothy";
+import "layouts.spec.dorothy";
+
+class Layout {
+    // For each leaf: its path, such as "end.x", and the kind of its type.
+    var paths: Array<string>;
+    var kinds: Array<int>;
+
+    constructor() { this.paths = []; this.kinds = []; }
+}
+impl Layout {
+    func add(path: string, kind: int) { this.paths.push(path); this.kinds.push(kind); }
+    // The leaves of a struct that is the field with this name.
+    func addInner(name: string, inner: Layout) {
+        var i: int = 0;
+        while (i < inner.paths.length) { this.add(name + "." + inner.paths[i], inner.kinds[i]); i = i + 1; }
+    }
+    // The first leaf that belongs to the field, or how many there are if it has none.
+    func start(field: string) -> int {
+        let inside: string = field + ".";
+        var i: int = 0;
+        while (i < this.paths.length) {
+            if (this.paths[i] == field || startsWith(this.paths[i], inside)) { return i; }
+            i = i + 1;
+        }
+        return i;
+    }
+}
+
+// Makes each layout when it is needed first.
+class Layouts {
+    var program: Program;
+    var numbers: StringMap; // the name of the struct -> its number in known
+    var known: Array<Layout>;
+
+    constructor(program: Program) { this.program = program; this.numbers = StringMap(); this.known = []; }
+}
+impl Layouts {
+    func get(name: string) -> Layout {
+        let number: long = this.numbers.get(name, -1);
+        if (number >= 0) { return this.known[number]; }
+        let layout: Layout = Layout();
+        let type: Definition? = this.program.definition(name);
+        var i: int = 0;
+        while (type != null && i < type.fields.length) {
+            let field: Field = type.fields[i];
+            if (field.type.kind == kwStruct()) {
+                layout.addInner(field.at.text, this.get(field.type.name));
+            } else {
+                layout.add(field.at.text, field.type.kind);
+            }
+            i = i + 1;
+        }
+        this.numbers.set(name, this.known.length);
+        this.known.push(layout);
+        return layout;
+    }
+}

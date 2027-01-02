@@ -1,0 +1,31 @@
+// The design of reading JSON. See #319.
+
+spec func jsonNull() -> int;
+spec func jsonBoolean() -> int;
+spec func jsonNumber() -> int;
+spec func jsonString() -> int;
+spec func jsonArray() -> int;
+spec func jsonObject() -> int;
+spec func nameOfJson(kind: int) -> string;
+spec func addUtf8(out: Buffer, code: int);
+
+spec class JsonValue {
+    var kind: int;
+    var location: string;
+    var isTrue: int;
+    var number: double;
+    var text: string;
+    var items: Array<JsonValue>;
+    var key: string;
+    var keyLocation: string;
+
+    func member(key: string, kind: int, path: string, errors: Diagnostics) -> JsonValue?;
+    func allowOnly(keys: Array<string>, path: string, errors: Diagnostics);
+    func setKey(key: string, location: string);
+    func setText(text: string);
+    func setNumber(number: double);
+    func setTrue();
+    func add(item: JsonValue);
+    func shown() -> string { writes none; }
+}
+spec class JsonReader { exposes only read; }

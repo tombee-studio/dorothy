@@ -142,7 +142,6 @@ impl Checker {
     }
 }
 
-func isEquality(operator: int) -> int { return operator == tkEq() || operator == tkNe(); }
 // Whether the value is real without the result of a C function.
 func isOwnReal(value: Value) -> int { return isReal(value.type) && value.isRealFromC == 0; }
 func isConstant(expression: any Expression) -> int {

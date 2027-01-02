@@ -1,0 +1,385 @@
+// Compares the designs of a program with the program, for the compiler written in Dorothy.
+//
+//     let checker: DesignChecker = DesignChecker(program, settings, errors, warnings);
+//     checker.checkDeclarations(1);       // adds the errors, before the names and types are checked
+//     let fields: StringMap = invariantFields(program, errors);  // in check_invariants.dorothy
+//     checker.checkCode(codeRecord(program), fields);  // adds the errors, after that
+//
+// The errors have the order of the C++ version. Here is whether everything in the designs is in the
+// program with the same types, and the other way round. check_design_code.dorothy has the rules for the
+// code, such as `uses only`. Chapter 5.12 of docs/spec/selfhost.md describes both.
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "settings.dorothy";
+import "names.dorothy";
+import "check_design_code.dorothy";
+import "check_designs.spec.dorothy";
+
+class DesignChecker {
+    var program: Program;
+    var settings: SettingsFinder;
+    var errors: Diagnostics;
+    var warnings: Diagnostics;
+    var target: string; // the type or the function that is being checked, for the errors
+    var reported: StringMap; // a clause is checked once for each method that it applies to
+    // The name of each design -> its number in program.designs. That of an impl is "Trait for Type".
+    var types: StringMap;
+    var traits: StringMap;
+    var impls: StringMap;
+    var functions: StringMap;
+    var stereotypes: StringMap;
+    var items: StringMap; // the name of each function and `import name;` -> its number in program.items
+    // Only for checkCode(): where the facts of each function are in `units`, and what an invariant uses.
+    var places: StringMap;
+    var units: Array<FactList>;
+    var invariants: StringMap;
+
+    constructor(program: Program, settings: SettingsFinder, errors: Diagnostics, warnings: Diagnostics) {
+        this.program = program; this.settings = settings; this.errors = errors; this.warnings = warnings;
+        this.target = ""; this.reported = StringMap();
+        this.types = StringMap(); this.traits = StringMap(); this.impls = StringMap();
+        this.functions = StringMap(); this.stereotypes = StringMap(); this.items = StringMap();
+        this.places = StringMap(); this.units = []; this.invariants = StringMap();
+    }
+}
+
+impl DesignChecker {
+    // With `isRequired`, every class, struct and function except `main` needs a design.
+    func checkDeclarations(isRequired: int) {
+        let designs: Array<Design> = this.program.designs;
+        var i: int = 0;
+        this.findItems();
+        while (i < designs.length) { this.declare(designs[i], i); i = i + 1; }
+        i = 0;
+        while (i < designs.length) {
+            let design: Design = designs[i];
+            this.target = design.name;
+            if (design.kind == dsType()) {
+                this.checkType(design);
+            } else if (design.kind == dsFunction()) {
+                this.checkFunction(design);
+            } else if (design.kind != dsStereotype()) {
+                this.checkTraitMethods(design);
+            }
+            i = i + 1;
+        }
+        if (isRequired) { this.demandDesigns(); }
+    }
+
+    // --- Internal: errors ---
+
+    func add(severity: string, location: string, code: string, message: string) -> Diagnostic {
+        let found: Diagnostic = Diagnostic(severity, location, code, message);
+        let key: string = location + " " + message;
+        found.setTarget(this.target);
+        if (!this.reported.has(key)) { this.errors.addFound(found); }
+        this.reported.set(key, 1);
+        return found;
+    }
+    func error(location: string, code: string, message: string) { this.add("error", location, code, message); }
+    func unimplemented(location: string, message: string) { this.add("unimplemented", location, "unimplemented", message); }
+
+    // --- Internal: what there is ---
+
+    func findItems() {
+        let items: Array<any Item> = this.program.items;
+        var i: int = 0;
+        while (i < items.length) {
+            let function: Function? = items[i] as Function;
+            let name: string = items[i].label();
+            // The methods of the structs are among these.
+            if ((items[i] as ImportHeader) == null && (function == null || function.owner == "")) { this.items.set(name, i); }
+            i = i + 1;
+        }
+    }
+    // A function of the program, or null.
+    func function(name: string) -> Function? {
+        let number: int = this.items.get(name, -1);
+        if (number < 0) { return null; }
+        return this.program.items[number] as Function;
+    }
+    func kindOf(name: string) -> int {
+        let type: Definition? = this.program.definition(name);
+        if (type == null) { return 0; }
+        return type.kind;
+    }
+    func methodOf(type: string, name: string) -> Function? {
+        let definition: Definition? = this.program.definition(type);
+        if (definition == null) { return null; }
+        return definition.method(name);
+    }
+    func declare(design: Design, number: int) {
+        let table: StringMap = this.tableOf(design.kind);
+        var key: string = design.name;
+        var what: string = "spec";
+        this.target = design.name;
+        if (design.kind == dsImpl()) { key = design.fromTrait + " for " + key; }
+        if (design.kind == dsStereotype()) { what = "stereotype"; }
+        if (table.has(key)) {
+            let other: Design = this.program.designs[table.get(key, 0)];
+            this.error(design.location(), "spec.duplicate", "'" + key + "' already has a " + what + " at " + other.location());
+            return 0;
+        }
+        table.set(key, number);
+    }
+    func tableOf(kind: int) -> StringMap {
+        if (kind == dsType()) { return this.types; }
+        if (kind == dsTrait()) { return this.traits; }
+        if (kind == dsImpl()) { return this.impls; }
+        if (kind == dsFunction()) { return this.functions; }
+        return this.stereotypes;
+    }
+    func designIn(table: StringMap, name: string) -> Design? {
+        let number: int = table.get(name, -1);
+        if (number < 0) { return null; }
+        return this.program.designs[number];
+    }
+    func designOf(type: string) -> Design? { return this.designIn(this.types, type); }
+    func stereotypeOf(type: string) -> Design? {
+        let design: Design? = this.designOf(type);
+        if (design == null) { return null; }
+        let name: Token? = design.stereotype;
+        if (name == null) { return null; }
+        return this.designIn(this.stereotypes, name.text);
+    }
+    func hasDesign(name: string) -> int { return this.types.has(name) || this.traits.has(name) || this.functions.has(name); }
+
+    // --- Internal: a design for everything ---
+
+    func demandDesigns() {
+        let classes: Array<Definition> = sortedDefinitions(this.program, 0);
+        let structs: Array<Definition> = sortedDefinitions(this.program, 1);
+        let names: Array<string> = this.items.sorted();
+        var i: int = 0;
+        while (i < classes.length) {
+            if (classes[i].kind == kwClass()) { this.demandDesign("class", "class", classes[i].at); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < structs.length) { this.demandDesign("struct", "struct", structs[i].at); i = i + 1; }
+        i = 0;
+        while (i < names.length) {
+            let function: Function? = this.function(names[i]);
+            if (function != null && names[i] != "main") { this.demandDesign("function", "func", function.at); }
+            i = i + 1;
+        }
+    }
+    func demandDesign(what: string, word: string, at: Token) {
+        if (this.hasDesign(at.text)) { return 0; }
+        this.target = at.text;
+        this.error(at.location(), "spec.required", what + " " + at.text + " has no spec; write 'spec " + word + " " + at.text +
+                   "' in a .spec.dorothy file");
+    }
+
+    // --- Internal: stereotypes ---
+
+    // The type has a stereotype if it needs one, and its design is one that the stereotype allows. This
+    // does not depend on the program.
+    func checkRole(design: Design, kind: string) {
+        let name: Token? = design.stereotype;
+        if (name == null) { this.demandStereotype(design, kind); return 0; }
+        let stereotype: Design? = this.stereotypeOf(design.name);
+        if (stereotype == null) {
+            this.error(name.location(), "stereotype.unknown", "'" + name.text + "' is not a stereotype");
+            return 0;
+        }
+        if (stereotype.onlyKind != "" && stereotype.onlyKind != kind) {
+            this.error(name.location(), "stereotype.kind", kind + " " + design.name + " cannot have stereotype " + name.text +
+                       ", which is for a " + stereotype.onlyKind + " at " + stereotype.location());
+        }
+        var i: int = 0;
+        while (stereotype.hasNoFields && i < design.fields.length) {
+            let field: DesignField = design.fields[i];
+            this.error(field.at.location(), "stereotype.property", design.name + " cannot have the property '" + field.field.at.text +
+                       "'; stereotype " + name.text + " has 'var none' at " + stereotype.location());
+            i = i + 1;
+        }
+    }
+    func demandStereotype(design: Design, kind: string) {
+        let settings: Settings? = this.settings.find(design.at.file);
+        if (settings == null) { return 0; }
+        let rule: StereotypeRule = stereotypeRule(settings, this.errors);
+        var required: string = rule.forClass;
+        if (design.isStruct) { required = rule.forStruct; }
+        if (required == "") { return 0; }
+        this.add("error", design.location(), "stereotype.required", kind + " " + design.name + " requires a stereotype\n  required by " +
+                 settings.file + " (architecture.requireStereotype." + kind + ")").relate(required);
+    }
+
+    // --- Internal: types ---
+
+    func checkType(design: Design) {
+        let type: Definition? = this.program.definition(design.name);
+        var kind: string = "class";
+        if (design.isStruct) { kind = "struct"; }
+        this.checkRole(design, kind);
+        if (type == null) { this.unimplemented(design.location(), kind + " " + design.name); return 0; }
+        let actual: string = spellingOf(type.kind);
+        if (actual != kind) {
+            this.error(design.location(), "spec.kind", "'" + design.name + "' is a " + actual + "; write 'spec " + actual + " " + design.name + "'");
+            return 0;
+        }
+        this.checkFields(design, design, type);
+        this.checkMaker(design, type);
+        this.checkMethods(design, type);
+        this.checkExposed(design, design, type);
+        let stereotype: Design? = this.stereotypeOf(design.name);
+        if (stereotype == null) { return 0; }
+        this.checkFields(stereotype, design, type);
+        this.checkStereotypeMethods(stereotype, design, type);
+        this.checkExposed(stereotype, design, type);
+    }
+    // The type has every property of its design or its stereotype. It can have more.
+    func checkFields(rule: Design, design: Design, type: Definition) {
+        var i: int = 0;
+        while (i < rule.fields.length) { this.checkField(rule, rule.fields[i], design, type); i = i + 1; }
+    }
+    func checkField(rule: Design, field: DesignField, design: Design, type: Definition) {
+        let text: string = propertyText(field.field);
+        let actual: Field? = type.field(field.field.at.text);
+        var location: string = field.at.location();
+        var by: string = "";
+        var from: string = "";
+        if (rule.kind == dsStereotype()) {
+            by = " (stereotype " + rule.name + ")";
+            from = " of stereotype " + rule.name + " at " + location;
+            location = design.location();
+        }
+        if (actual == null) { this.unimplemented(location, type.name() + ": " + text + by); return 0; }
+        if (text != propertyText(actual)) {
+            this.error(location, "spec.signature", "'" + text + "'" + from + " differs from '" + propertyText(actual) + "' of " + type.name());
+        }
+    }
+    func checkMaker(design: Design, type: Definition) {
+        let declared: DesignMethod? = design.maker;
+        let maker: Function? = type.maker;
+        var actual: Function = Function(design.at, "constructor", "", [], null);
+        if (declared == null) { return 0; }
+        if (maker != null) { actual = maker; }
+        if (!declared.signature.matches(actual)) {
+            this.error(declared.location(), "spec.signature", "constructor" + declared.signature.parametersText() +
+                       " differs from constructor" + actual.parametersText() + " of " + design.name);
+        }
+    }
+    func checkMethods(design: Design, type: Definition) {
+        var i: int = 0;
+        while (i < design.methods.length) {
+            let method: DesignMethod = design.methods[i];
+            let actual: Function? = type.method(method.name());
+            if (actual == null) {
+                this.unimplemented(method.location(), design.name + ": " + method.signature.signature());
+            } else if (actual.fromTrait != "") {
+                this.error(method.location(), "spec.trait_method", "'" + method.name() + "' belongs to trait " + actual.fromTrait +
+                           "; write it in 'spec trait " + actual.fromTrait + "' or 'spec impl " + actual.fromTrait + " for " + design.name + "'");
+            } else {
+                this.compare(method, actual);
+            }
+            i = i + 1;
+        }
+    }
+    func compare(method: DesignMethod, actual: Function) {
+        if (!method.signature.matches(actual)) {
+            this.error(method.location(), "spec.signature", "'" + method.signature.signature() + "' differs from '" +
+                       actual.signature() + "' at " + actual.at.location());
+        }
+    }
+    // The type has every method of its stereotype. The method of a trait counts.
+    func checkStereotypeMethods(stereotype: Design, design: Design, type: Definition) {
+        var i: int = 0;
+        while (i < stereotype.methods.length) {
+            let method: DesignMethod = stereotype.methods[i];
+            let text: string = method.signature.signature();
+            let actual: Function? = type.method(method.name());
+            if (actual == null) {
+                this.unimplemented(design.location(), design.name + ": " + text + " (stereotype " + stereotype.name + ")");
+            } else if (!method.signature.matches(actual)) {
+                this.error(design.location(), "spec.signature", "'" + text + "' of stereotype " + stereotype.name + " at " +
+                           method.location() + " differs from '" + actual.signature() + "' at " + actual.at.location());
+            }
+            i = i + 1;
+        }
+    }
+    // Everything in `exposes only` exists, and every trait of the type is there.
+    func checkExposed(rule: Design, design: Design, type: Definition) {
+        let exposes: NameList? = rule.exposes;
+        let traits: StringMap = StringMap();
+        var i: int = 0;
+        if (exposes == null) { return 0; }
+        while (i < exposes.names.length) { this.checkExposedName(rule, exposes.names[i], design, type); i = i + 1; }
+        i = 0;
+        while (i < type.traits.length) { traits.set(type.traits[i].text, i); i = i + 1; }
+        let names: Array<string> = traits.sorted();
+        i = 0;
+        while (i < names.length) {
+            if (!exposes.hasTrait(names[i])) {
+                this.error(type.traits[traits.get(names[i], 0)].location(), "exposes.trait", type.name() + " cannot implement " + names[i] +
+                           ", which is not in 'exposes only' at " + rule.location());
+            }
+            i = i + 1;
+        }
+    }
+    func checkExposedName(rule: Design, item: DesignName, design: Design, type: Definition) {
+        let method: Function? = type.method(item.name);
+        var location: string = item.at.location();
+        var by: string = "";
+        if (rule.kind == dsStereotype()) { by = " (stereotype " + rule.name + ")"; location = design.location(); }
+        if (item.isImpl) {
+            if (type.implementation(item.name) == null) { this.unimplemented(location, "impl " + item.name + " for " + type.name() + by); }
+        } else if (method == null) {
+            this.unimplemented(location, "method '" + item.name + "' of " + type.name() + by);
+        } else if (method.fromTrait != "") {
+            this.error(location, "constraint.unknown", "'" + item.name + "' belongs to trait " + method.fromTrait +
+                       "; write 'impl " + method.fromTrait + "'" + by);
+        }
+    }
+
+    // --- Internal: traits and functions ---
+
+    // Of a `spec trait` or a `spec impl`.
+    func checkTraitMethods(design: Design) {
+        var name: string = design.name;
+        if (design.kind == dsImpl()) { name = design.fromTrait; }
+        let target: Definition? = this.program.definition(name);
+        var i: int = 0;
+        if (target == null || target.kind != kwTrait()) { this.unimplemented(design.location(), "trait " + name); return 0; }
+        if (design.kind == dsImpl()) {
+            let type: Definition? = this.program.definition(design.name);
+            if (type == null && this.types.has(design.name)) { return 0; } // reported for the type
+            if (type == null || type.implementation(name) == null) {
+                this.unimplemented(design.location(), "impl " + name + " for " + design.name);
+            }
+        }
+        while (i < design.methods.length) {
+            let method: DesignMethod = design.methods[i];
+            let declared: Function? = target.method(method.name());
+            if (declared == null) {
+                this.unimplemented(method.location(), "trait " + name + ": " + method.signature.signature());
+            } else {
+                this.compare(method, declared);
+            }
+            i = i + 1;
+        }
+    }
+    func checkFunction(design: Design) {
+        let signature: Function = design.methods[0].signature;
+        let actual: Function? = this.function(design.name);
+        if (actual == null) { this.unimplemented(design.location(), signature.signature()); return 0; }
+        if (!signature.matches(actual)) {
+            this.error(design.location(), "spec.signature", "'" + signature.signature() + "' differs from '" + actual.signature() +
+                       "' at " + actual.at.location());
+        }
+    }
+}
+
+// Such as "weak var owner: Shape?".
+func propertyText(field: Field) -> string {
+    let text: string = "var " + field.at.text + ": " + field.type.shortText();
+    if (field.isWeak) { return "weak " + text; }
+    return text;
+}

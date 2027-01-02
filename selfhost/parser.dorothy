@@ -11,7 +11,9 @@
 //     parse_statements.dorothy    statements
 //     parse_types.dorothy         the names of types, and classes, structs and traits
 //     parse_impls.dorothy         the methods in an impl
-//     parse_specs.dorothy         the designs in a .spec.dorothy file
+//     parse_specs.dorothy         which designs a .spec.dorothy file has, and the flows
+//     parse_designs.dorothy       the other designs, and the examples
+//     parse_clauses.dorothy       the expressions of contracts
 //     load.dorothy                files and imports
 import "text.dorothy";
 import "diagnostics.dorothy";
@@ -20,11 +22,14 @@ import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
+import "designs.dorothy";
 import "parse_expressions.dorothy";
 import "parse_statements.dorothy";
 import "parse_types.dorothy";
 import "parse_impls.dorothy";
 import "parse_specs.dorothy";
+import "parse_designs.dorothy";
+import "parse_clauses.dorothy";
 import "load.dorothy";
 import "parser.spec.dorothy";
 
@@ -45,12 +50,16 @@ class Parser {
     var split: int;
     // The number of the '>=' that was split and is now a '=', or -1.
     var splitAt: int;
+    // Of the contract whose expression this parses, or null.
+    var clause: ClauseScope?;
+    // How many `expect` the example had so far, or -1 outside of an example.
+    var expects: int;
 
     constructor(file: SourceFile, paths: any Paths, program: Program, errors: Diagnostics) {
         this.file = file; this.tokens = file.tokens; this.paths = paths;
         this.program = program; this.errors = errors;
         this.at = 0; this.kind = file.tokens[0].kind; this.first = 0; this.end = file.tokens.length - 1;
-        this.split = 0; this.splitAt = -1;
+        this.split = 0; this.splitAt = -1; this.clause = null; this.expects = -1;
     }
 }
 
@@ -64,7 +73,8 @@ impl Parser {
     // --- Internal: tokens ---
 
     func token() -> Token {
-        // The end of a slice has the position of its last token.
+        // The end of a clause is its ';'. That of any other slice has the position of its last token.
+        if (this.clause != null && this.at == this.end) { return this.tokens[this.end]; }
         if (this.at == this.end && this.end < this.tokens.length - 1) { return this.tokens[this.end - 1]; }
         let token: Token = this.tokens[this.at];
         if (this.at != this.splitAt) { return token; }

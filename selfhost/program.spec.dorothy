@@ -31,6 +31,7 @@ spec class Function {
     func setBody(body: any Statement?);
     func setTrait(name: string);
     func signature() -> string { writes none; }
+    func parametersText() -> string { writes none; }
     func matches(other: Function) -> int { writes none; }
 }
 spec class ImportFunction {
@@ -104,6 +105,9 @@ spec class Program {
     var loaded: StringMap;
     var specs: Array<Slice>;
     var examples: Array<Slice>;
+    var designs: Array<Design>;
+    var designFields: DesignFields;
+    var tests: Array<Function>;
 
     func definition(name: string) -> Definition? { writes none; }
     func add(item: any Item);
@@ -112,6 +116,9 @@ spec class Program {
     func addImplementation(implementation: Implementation);
     func addSpec(spec: Slice);
     func addExample(example: Slice);
+    func addDesign(design: Design);
+    func isMakerChecked(type: string) -> int { writes none; }
+    func addTest(example: Function);
     func addFlow(flow: Flow);
     func define(type: Definition);
     func flow(name: string) -> Flow? { writes none; }

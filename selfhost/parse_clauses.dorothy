@@ -1,0 +1,262 @@
+// The part of the parser for the expressions of contracts. See parser.dorothy.
+//
+// They are parsed like any other expression, with a ClauseScope that gives some names another
+// meaning. This only reads them: that they have no effects and the right types is checked in #320.
+import "string.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // --- Internal: clauses ---
+
+    // At the word that the clause starts with. Moves over the ';'.
+    func takeClause(scope: ClauseScope) -> Clause {
+        let at: Token = this.take();
+        let first: int = this.at;
+        while (this.kind != ';') {
+            if (this.kind == tkEof() || this.kind == '{' || this.kind == '}') { this.fail("expected ';'"); }
+            this.advance();
+        }
+        let slice: Slice = Slice(this.file, first, this.takeNumber(), 0);
+        return Clause(at, slice, sourceText(this.tokens, first, slice.end), this.parseClause(slice, scope));
+    }
+    // Each call makes another tree.
+    func parseClause(slice: Slice, scope: ClauseScope) -> any Expression {
+        let parser: Parser = this.parserOf(slice);
+        parser.setClause(scope);
+        let value: any Expression? = parser.parseExpression();
+        if (value == null || parser.kind != tkEof()) { parser.fail("expected an expression and ';'"); return NullLiteral(0); }
+        parser.rejectAmbiguousStates(scope);
+        return value;
+    }
+    func setClause(scope: ClauseScope) { this.clause = scope; }
+    func rejectPointer() {
+        if (this.clause != null && (this.kind == '*' || this.kind == '&')) {
+            this.failWithCode(this.token(), "contract.impure", "a contract cannot use pointers");
+        }
+    }
+    func rejectAssignment() {
+        if (this.clause != null) {
+            this.failWithCode(this.token(), "contract.impure", "a contract cannot assign; use '==' to compare");
+        }
+    }
+
+    // --- Internal: names ---
+
+    // A name that means something else in a clause, or null for the rest.
+    func parseClauseName(scope: ClauseScope) -> any Expression? {
+        let at: Token = this.token();
+        let name: string = at.text;
+        let isCall: int = this.kindAfter(1) == '(';
+        if (this.kind == kwThis()) { this.checkSelf(scope); return null; }
+        if (this.kind != tkId()) { return null; }
+        if (this.atQuantifier()) { return this.parseQuantifier(scope); }
+        if (!isCall && hasText(scope.bound, name)) {
+            if (scope.isInOld) { this.failName(at, "'" + name + "' cannot be used in 'old', whose value is saved once before the call"); }
+            this.advance();
+            return Name(at, name);
+        }
+        let parameter: Variable? = scope.parameter(name);
+        if (parameter == null && (name != "result" || scope.result == null)) {
+            let state: any Expression? = this.parseClauseState(scope);
+            if (state != null) { return state; }
+        }
+        if (scope.kind == forInvariant()) {
+            this.failWithCode(at, "invariant.expression", "'" + name + "' cannot be used; an invariant can only use the fields of 'this'");
+        }
+        if (isCall) { return this.parseClauseCall(scope); }
+        this.advance();
+        if (parameter != null) { return Name(at, name); }
+        if (name != "result") { this.failName(at, "'" + name + "' is not a parameter"); }
+        if (scope.result == null || scope.isInOld) { this.failName(at, "'result' cannot be used here"); }
+        return ResultValue(at);
+    }
+    func failName(at: Token, message: string) { this.failWithCode(at, "contract.name", message); }
+    func checkSelf(scope: ClauseScope) {
+        if (scope.self == "") { this.failName(this.token(), "'this' cannot be used here"); }
+        if (scope.isTrait && (this.kindAfter(1) != '.' || this.kindAfter(2) != tkId() || this.kindAfter(3) != '(')) {
+            this.failWithCode(this.token(), "contract.trait_field", "the contract of a trait can only use 'this' to call its methods");
+        }
+    }
+    // At a name before a '('. Returns null for the call of a function.
+    func parseClauseCall(scope: ClauseScope) -> any Expression? {
+        let at: Token = this.token();
+        let type: int = this.program.types.get(at.text, 0);
+        if (type == kwClass() || type == kwStruct() || type == kwTrait()) {
+            this.failWithCode(at, "contract.impure", "a contract cannot create an object");
+        }
+        if (at.text != "old" || (scope.kind != forEnsures() && this.program.functions.has("old"))) { return null; }
+        if (scope.hasOld == 0 || scope.isInOld) { this.failName(at, "'old' cannot be used here"); }
+        let first: int = this.at;
+        this.moveTo(first + 2);
+        scope.setInOld(1);
+        let value: any Expression? = this.parseExpression();
+        scope.setInOld(0);
+        if (value == null || !this.accept(')')) { this.fail("expected one expression in 'old'"); return null; }
+        return Old(at, value, sourceText(this.tokens, first, this.at));
+    }
+
+    // --- Internal: quantifiers ---
+
+    // `forall` and `exists` are only special before a name and `in`, so that they can still be the
+    // names of parameters and functions.
+    func atQuantifier() -> int {
+        if (!this.atWord("forall") && !this.atWord("exists")) { return 0; }
+        if (this.kindAfter(1) != tkId() || this.kindAfter(2) != tkId()) { return 0; }
+        return this.tokens[this.at + 2].text == "in";
+    }
+    // forall i in low..high : condition
+    func parseQuantifier(scope: ClauseScope) -> any Expression? {
+        let word: Token = this.take();
+        let name: Token = this.take();
+        if (scope.kind == forInvariant()) {
+            this.failWithCode(word, "invariant.expression", "an invariant cannot use '" + word.text + "'");
+        }
+        if (scope.isInOld) { this.failName(word, "'" + word.text + "' cannot be used in 'old'"); }
+        if (scope.parameter(name.text) != null || hasText(scope.bound, name.text) || name.text == "result" || name.text == "old") {
+            this.failName(name, "'" + name.text + "' already has a meaning here; use another name");
+        }
+        this.advance();
+        let form: string = "; write '" + word.text + " " + name.text + " in low..high : condition'";
+        let low: any Expression? = this.parseSum();
+        if (low == null) { this.fail("expected the first number" + form); return null; }
+        this.expect(tkRange(), "expected '..'" + form);
+        let high: any Expression? = this.parseSum();
+        if (high == null) { this.fail("expected the end of the range" + form); return null; }
+        this.expect(':', "expected ':'" + form);
+        scope.bind(name.text);
+        let body: any Expression? = this.parseExpression();
+        if (body == null) { this.fail("expected a condition" + form); return null; }
+        scope.unbind(name.text);
+        return Quantifier(word, Variable(name.text, simpleType(kwLong()), 1), low, high, body);
+    }
+
+    // --- Internal: states ---
+
+    // Flow.state, or only the name of a state, or null. The other side of a comparison can decide
+    // which flow the state belongs to.
+    func parseClauseState(scope: ClauseScope) -> any Expression? {
+        let at: Token = this.token();
+        let flows: Array<Flow> = this.program.flows;
+        var found: Flow? = null;
+        var count: int = 0;
+        var i: int = 0;
+        let state: any Expression? = this.parseFlowState();
+        if (state != null || this.kindAfter(1) == '(') { return state; }
+        while (i < flows.length) {
+            if (numberOf(flows[i].states, at.text) >= 0) { found = flows[i]; count = count + 1; }
+            i = i + 1;
+        }
+        if (found == null) { return null; }
+        this.advance();
+        let short: State = State(at, found.name, at.text, numberOf(found.states, at.text));
+        short.setShort();
+        if (count > 1) { short.resolve("", -1); }
+        scope.addState(short);
+        return short;
+    }
+    // At '==' or '!='.
+    func resolveStates(left: any Expression?, right: any Expression?) {
+        let scope: ClauseScope? = this.clause;
+        if (scope == null || left == null || right == null) { return 0; }
+        this.resolveState(scope, left as State, right);
+        this.resolveState(scope, right as State, left);
+    }
+    func resolveState(scope: ClauseScope, state: State?, other: any Expression) {
+        if (state == null) { return 0; }
+        let flow: Flow? = this.program.flow(this.typeInClause(scope, other));
+        if (flow == null || flow.name == state.flow) { return 0; }
+        let number: int = numberOf(flow.states, state.name);
+        if (!state.isShort || number < 0) { this.rejectState(state.at, flow); }
+        state.resolve(flow.name, number);
+    }
+    func rejectAmbiguousStates(scope: ClauseScope) {
+        var i: int = 0;
+        while (i < scope.states.length) {
+            if (scope.states[i].flow == "") { this.failAmbiguous(scope.states[i]); }
+            i = i + 1;
+        }
+    }
+    func failAmbiguous(state: State) {
+        let flows: Array<Flow> = this.program.flows;
+        var names: string = "";
+        var i: int = 0;
+        while (i < flows.length) {
+            if (numberOf(flows[i].states, state.name) >= 0) {
+                if (names != "") { names = names + " or "; }
+                names = names + "'" + flows[i].name + "." + state.name + "'";
+            }
+            i = i + 1;
+        }
+        this.failWithCode(state.at, "flow.state", "several flows have a state '" + state.name + "'; write " + names);
+    }
+    // The name of the type of `this`, a parameter, `result` or a property of one, or "". The types of
+    // the program are not checked yet, and a property can be missing in it.
+    func typeInClause(scope: ClauseScope, node: any Expression) -> string {
+        if ((node as This) != null) { return scope.self; }
+        let name: Name? = node as Name;
+        if (name != null) {
+            let parameter: Variable? = scope.parameter(name.name);
+            if (parameter == null) { return ""; }
+            return parameter.type.name;
+        }
+        let result: Type? = scope.result;
+        if ((node as ResultValue) != null && result != null) { return result.name; }
+        let old: Old? = node as Old;
+        if (old != null) { return this.typeInClause(scope, old.value); }
+        let member: Member? = node as Member;
+        if (member == null) { return ""; }
+        let owner: string = this.typeInClause(scope, member.object);
+        let type: string = this.program.designFields.get(owner, member.name);
+        let definition: Definition? = this.program.definition(owner);
+        if (type != "" || definition == null) { return type; }
+        let field: Field? = definition.field(member.name);
+        if (field == null) { return ""; }
+        return field.type.name;
+    }
+}
+
+// --- The source ---
+
+// The text of the tokens from the first and before the end, with any white space as one space.
+func sourceText(tokens: Array<Token>, first: int, end: int) -> string {
+    let text: Buffer = Buffer();
+    var column: int = 0; // after the last token
+    var i: int = first;
+    while (i < end) {
+        let token: Token = tokens[i];
+        let word: string = sourceOf(token);
+        if (i > first && (token.line != tokens[i - 1].line || token.column > column)) { text.add(" "); }
+        text.add(word);
+        column = token.column + strlen(word);
+        i = i + 1;
+    }
+    let all: string = text.text();
+    text.release();
+    return all;
+}
+func sourceOf(token: Token) -> string {
+    if (token.kind == tkId()) { return token.text; }
+    if (token.kind == tkInt()) { return fromLong(token.number); }
+    if (token.kind == tkFloat()) { return fromDouble(token.real, 6); }
+    if (token.kind != tkString()) { return spellingOf(token.kind); }
+    let text: Buffer = Buffer();
+    var i: long = 0;
+    text.add("\"");
+    while (token.text[i] != 0) {
+        let byte: int = token.text[i];
+        if (byte == '"' || byte == '\') { text.addByte('\'); }
+        if (byte == 10) { text.add("\\n"); } else if (byte == 9) { text.add("\\t"); } else { text.addByte(byte); }
+        i = i + 1;
+    }
+    text.add("\"");
+    let all: string = text.text();
+    text.release();
+    return all;
+}

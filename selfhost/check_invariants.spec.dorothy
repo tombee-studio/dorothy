@@ -1,0 +1,10 @@
+// The design of what an invariant can use. See #319.
+
+spec func invariantFields(program: Program, errors: Diagnostics) -> StringMap;
+spec class InvariantFields {
+    var names: StringMap;
+
+    exposes only addClause;
+
+    func addClause(design: Design, clause: Clause);
+}

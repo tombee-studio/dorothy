@@ -1,0 +1,410 @@
+// The part of DesignChecker for the code: `uses only`, `writes`, `exposes only`, `used only by`, the
+// properties of other types, and the fields of invariants. See check_designs.dorothy.
+//
+// It does not look at the syntax tree, but at the facts in a CodeRecord.
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "code_facts.dorothy";
+import "check_designs.dorothy";
+
+class FactList {
+    var facts: Array<CodeFact>;
+
+    constructor() { this.facts = []; }
+}
+impl FactList {
+    func add(fact: CodeFact) { this.facts.push(fact); }
+}
+
+impl DesignChecker {
+    // `invariants` has the "Type.field" of each field that an invariant uses. Nothing may be wrong with
+    // the declarations.
+    func checkCode(record: CodeRecord, invariants: StringMap) {
+        let facts: Array<CodeFact> = sortedFacts(record.facts);
+        let called: StringMap = StringMap(); // the functions
+        var i: int = 0;
+        this.invariants = invariants;
+        while (i < facts.length) {
+            this.addToUnit(facts[i]);
+            if (facts[i].kind == usesFunction()) { called.set(facts[i].name, 1); }
+            i = i + 1;
+        }
+        // #320 adds the facts about the contracts here, before the other errors.
+        i = 0;
+        while (i < this.program.designs.length) { this.checkRules(this.program.designs[i], called); i = i + 1; }
+        i = 0;
+        while (i < facts.length) { this.checkFact(facts[i]); i = i + 1; }
+    }
+    // Why calling a method, or a function for the type "", has an effect that a contract must not have, or
+    // "". This is known after checkCode(). The code of every class that may be behind the type counts.
+    func effectsOf(type: string, name: string) -> string { return this.impurity(type, name, StringMap()); }
+
+    // --- Internal ---
+
+    func addToUnit(fact: CodeFact) {
+        let unit: string = unitOf(fact);
+        if (!this.places.has(unit)) { this.places.set(unit, this.units.length); this.units.push(FactList()); }
+        this.units[this.places.get(unit, 0)].add(fact);
+    }
+    func factsOf(unit: string) -> Array<CodeFact> {
+        let place: int = this.places.get(unit, -1);
+        if (place < 0) { return []; }
+        return this.units[place].facts;
+    }
+    // The design and the stereotype that restrict the code of a type or a function.
+    func rulesFor(type: string, function: string) -> Array<Design> {
+        let rules: Array<Design> = [];
+        var design: Design? = this.designOf(type);
+        let stereotype: Design? = this.stereotypeOf(type);
+        if (type == "") { design = this.designIn(this.functions, function); }
+        if (design != null) { rules.push(design); }
+        if (stereotype != null) { rules.push(stereotype); }
+        return rules;
+    }
+
+    // --- Internal: effects ---
+
+    func impurity(type: string, name: string, visited: StringMap) -> string {
+        let units: Array<string> = this.unitsOf(type, name);
+        var i: int = 0;
+        if (type == "" && units.length == 0) { return "'" + name + "' is a C function"; }
+        while (i < units.length) {
+            if (!visited.has(units[i])) {
+                visited.set(units[i], 1);
+                let reason: string = this.impurityIn(units[i], visited);
+                if (reason != "") { return reason; }
+            }
+            i = i + 1;
+        }
+        return "";
+    }
+    // The methods or the function that a call can run.
+    func unitsOf(type: string, name: string) -> Array<string> {
+        if (type == "") {
+            if (this.function(name) == null) { return []; }
+            return [name];
+        }
+        if (this.kindOf(type) == kwStruct()) { return [type + "." + name]; }
+        let units: Array<string> = [];
+        let classes: Array<Definition> = sortedDefinitions(this.program, 0);
+        var i: int = 0;
+        while (i < classes.length) {
+            let method: Function? = classes[i].method(name);
+            if (method != null && classes[i].kind == kwClass() && (classes[i].name() == type || classes[i].implementation(type) != null)) {
+                units.push(classes[i].name() + "." + name);
+            }
+            i = i + 1;
+        }
+        return units;
+    }
+    func impurityIn(unit: string, visited: StringMap) -> string {
+        let facts: Array<CodeFact> = this.factsOf(unit);
+        var i: int = 0;
+        while (i < facts.length) {
+            var reason: string = this.impurityOf(facts[i], visited);
+            if (reason != "") {
+                if (facts[i].kind == isImpure()) { reason = "'" + unit + "' " + reason; }
+                if (endsWith(reason, ")")) { return reason; }
+                return reason + " (" + facts[i].at.location() + ")";
+            }
+            i = i + 1;
+        }
+        return "";
+    }
+    func impurityOf(fact: CodeFact, visited: StringMap) -> string {
+        if (fact.kind == isImpure()) { return fact.name; }
+        if (fact.kind == usesFunction()) { return this.impurity("", fact.name, visited); }
+        if (fact.kind == callsMethod()) { return this.impurity(fact.type, fact.name, visited); }
+        return "";
+    }
+
+    // --- Internal: the names in the designs ---
+
+    func checkRules(design: Design, called: StringMap) {
+        var i: int = 0;
+        this.target = design.name;
+        this.checkUsesNames(design, called);
+        if (design.kind == dsStereotype()) { this.checkExposesNames(design.exposes); }
+        this.checkUsedNames(design.usedBy);
+        this.checkWritesNames(design, design.writes);
+        while (i < design.methods.length) { this.checkWritesNames(design, design.methods[i].writes); i = i + 1; }
+        i = 0;
+        while ((design.kind == dsType() || design.kind == dsImpl()) && i < design.methods.length) {
+            this.checkMethodWrites(design, design.methods[i]);
+            i = i + 1;
+        }
+    }
+    func checkUsesNames(design: Design, called: StringMap) {
+        let uses: NameList? = design.uses;
+        var i: int = 0;
+        if (uses == null) { return 0; }
+        while (i < uses.names.length) {
+            let name: string = uses.names[i].name;
+            let location: string = uses.names[i].at.location();
+            if (this.stereotypes.has(name)) {
+                // It stands for its types.
+            } else if (this.kindOf(name) != 0 || this.function(name) != null) {
+                if (!this.hasDesign(name) && name != design.name) {
+                    this.warn(location, "uses.unspecified", "'" + name + "' has no spec, so what it does is not checked");
+                }
+            } else if (!this.items.has(name) && !called.has(name)) {
+                this.failUnknown(location, name);
+            }
+            i = i + 1;
+        }
+    }
+    // The functions of a C header are only known when code is generated.
+    func failUnknown(location: string, name: string) {
+        if (this.hasHeader()) {
+            this.warn(location, "constraint.unknown", "'" + name + "' is not in this program; it is taken to be a C function");
+        } else {
+            this.error(location, "constraint.unknown", "'" + name + "' is not a type, function or stereotype");
+        }
+    }
+    func hasHeader() -> int {
+        var i: int = 0;
+        while (i < this.program.items.length) {
+            if ((this.program.items[i] as ImportHeader) != null) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func warn(location: string, code: string, message: string) {
+        let warning: Diagnostic = Diagnostic("warning", location, code, message);
+        warning.setTarget(this.target);
+        this.warnings.addFound(warning);
+    }
+    func checkExposesNames(exposes: NameList?) {
+        var i: int = 0;
+        while (exposes != null && i < exposes.names.length) {
+            let item: DesignName = exposes.names[i];
+            if (item.isImpl && this.kindOf(item.name) != kwTrait()) {
+                this.error(item.at.location(), "constraint.unknown", "'" + item.name + "' is not a trait");
+            }
+            i = i + 1;
+        }
+    }
+    func checkUsedNames(users: NameList?) {
+        var i: int = 0;
+        while (users != null && i < users.names.length) {
+            let name: string = users.names[i].name;
+            let kind: int = this.kindOf(name);
+            // `main` is not in every program that has the stereotype.
+            if (!this.stereotypes.has(name) && kind != kwStruct() && kind != kwClass() && name != "main" && this.function(name) == null) {
+                this.error(users.names[i].at.location(), "constraint.unknown",
+                           "'" + name + "' is not a class, struct, function or stereotype");
+            }
+            i = i + 1;
+        }
+    }
+    func checkWritesNames(design: Design, writes: NameList?) {
+        var i: int = 0;
+        while (writes != null && i < writes.names.length) {
+            let item: DesignName = writes.names[i];
+            var owner: string = item.owner;
+            if (owner == "this") { owner = design.name; }
+            let type: Definition? = this.program.definition(owner);
+            if (item.owner == "this" && design.kind != dsType() && design.kind != dsImpl()) {
+                this.error(item.at.location(), "constraint.unknown", "'this' cannot be used here");
+            } else if (type == null || type.field(item.name) == null) {
+                this.error(item.at.location(), "constraint.unknown", "there is no field '" + item.owner + "." + item.name + "'");
+            }
+            i = i + 1;
+        }
+    }
+    // The method, and those that it calls on `this`, only write what is listed.
+    func checkMethodWrites(design: Design, method: DesignMethod) {
+        let writes: NameList? = method.writes;
+        let reached: StringMap = StringMap();
+        var pending: Array<string> = [method.name()];
+        var count: int = 1; // of those that are left in `pending`
+        if (writes == null) { return 0; }
+        reached.set(method.name(), 1);
+        while (count > 0) {
+            count = count - 1;
+            let unit: string = pending[count];
+            let facts: Array<CodeFact> = this.factsOf(design.name + "." + unit);
+            var i: int = 0;
+            while (i < facts.length) {
+                let fact: CodeFact = facts[i];
+                if (fact.kind == callsMethod() && fact.onThis && !reached.has(fact.name)) {
+                    reached.set(fact.name, 1);
+                    if (count < pending.length) { pending[count] = fact.name; } else { pending.push(fact.name); }
+                    count = count + 1;
+                }
+                if (fact.kind == writesField() && !fact.isNested) { this.checkMethodWrite(design, method, writes, fact); }
+                i = i + 1;
+            }
+        }
+    }
+    func checkMethodWrite(design: Design, method: DesignMethod, writes: NameList, fact: CodeFact) {
+        let isOwn: int = fact.type == design.name;
+        var owner: string = fact.type;
+        var through: string = "";
+        if (writes.has(fact.type, fact.name) || (isOwn && writes.has("this", fact.name))) { return 0; }
+        if (isOwn) { owner = "this"; }
+        if (fact.unit != method.name()) { through = " (called by " + method.name() + ")"; }
+        this.error(fact.at.location(), "writes.violation", unitOf(fact) + through + " writes " + owner + "." + fact.name +
+                   ", which is not in 'writes' of " + method.name() + " at " + method.location());
+    }
+
+    // --- Internal: the code ---
+
+    func checkFact(fact: CodeFact) {
+        this.target = unitOf(fact);
+        if (fact.kind == writesField() || fact.kind == changesField()) { this.checkInvariantWrite(fact); }
+        if (fact.kind == writesField()) { this.checkWrite(fact); }
+        if (fact.kind < writesField()) { this.checkUses(fact); }
+        this.checkUsed(fact);
+        if (fact.kind == callsMethod()) { this.checkCall(fact); }
+        if (fact.kind == usesField()) { this.checkAccess(fact); }
+    }
+    // A field of an invariant only changes in the type's own code, through `this`.
+    func checkInvariantWrite(fact: CodeFact) {
+        let field: string = fact.type + "." + fact.name;
+        if (!this.invariants.has(field) || (fact.owner == fact.type && fact.onThis)) { return 0; }
+        if (fact.kind == changesField()) {
+            let dot: long = find(fact.callee, ".", 0);
+            if (dot >= 0 && this.effectsOf(substr(fact.callee, 0, dot), rest(fact.callee, dot + 1)) == "") { return 0; }
+        }
+        this.error(fact.at.location(), "invariant.write", this.target + " changes " + field +
+                   ", which an invariant uses; only " + fact.type + " can change it, through 'this'");
+    }
+    func checkUses(fact: CodeFact) {
+        let rules: Array<Design> = this.rulesFor(fact.owner, fact.unit);
+        var name: string = fact.type;
+        var stereotype: Design? = null;
+        var i: int = 0;
+        if (fact.kind == usesFunction()) { name = fact.name; } else { stereotype = this.stereotypeOf(name); }
+        if (name == fact.owner || (fact.kind == usesFunction() && fact.owner == "" && name == fact.unit)) { return 0; }
+        // The traits that a type exposes are part of its own interface.
+        while (i < rules.length) {
+            let exposes: NameList? = rules[i].exposes;
+            if (exposes != null && exposes.hasTrait(name)) { return 0; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < rules.length) {
+            let uses: NameList? = rules[i].uses;
+            if (uses != null && !uses.has("", name) && (stereotype == null || !uses.has("", stereotype.name))) {
+                this.error(fact.at.location(), "uses.violation", unitOf(fact) + " uses '" + name + "', which is not in 'uses only' at " +
+                           rules[i].location());
+            }
+            i = i + 1;
+        }
+    }
+    // Only what `used only by` lists uses a type with that stereotype.
+    func checkUsed(fact: CodeFact) {
+        let stereotype: Design? = this.stereotypeOf(fact.type);
+        var user: string = fact.owner;
+        if (fact.type == "" || fact.type == fact.owner || stereotype == null) { return 0; }
+        let users: NameList? = stereotype.usedBy;
+        if (user == "") { user = fact.unit; }
+        if (users == null || users.has("", user) || startsWith(user, "example \"")) { return 0; }
+        let role: Design? = this.stereotypeOf(fact.owner);
+        if (role != null && users.has("", role.name)) { return 0; }
+        this.error(fact.at.location(), "used.violation", unitOf(fact) + " uses '" + fact.type + "', but is not in 'used only by' of stereotype " +
+                   stereotype.name + " at " + stereotype.location());
+    }
+    func checkWrite(fact: CodeFact) {
+        let field: string = fact.type + "." + fact.name;
+        let rules: Array<Design> = this.rulesFor(fact.owner, fact.unit);
+        var own: Design? = this.designOf(fact.owner);
+        if (fact.type == fact.owner) { return 0; }
+        if (!this.types.has(fact.type) && (rules.length == 0 || fact.isNested)) { return 0; }
+        if (fact.owner == "") { own = this.designIn(this.functions, fact.unit); }
+        let message: string = unitOf(fact) + " writes " + field;
+        if (own == null) {
+            this.error(fact.at.location(), "writes.violation", message + " without 'writes " + field + "'");
+            return 0;
+        }
+        if (!allowsWrite(own, fact)) {
+            this.error(fact.at.location(), "writes.violation", message + " without 'writes " + field + "' in its spec at " + own.location());
+            return 0;
+        }
+        // A stereotype only forbids. It does not allow the write by itself.
+        let stereotype: Design? = this.stereotypeOf(fact.owner);
+        if (stereotype != null && stereotype.writes != null && !allowsWrite(stereotype, fact)) {
+            this.error(fact.at.location(), "writes.violation", message + ", which stereotype " + stereotype.name + " does not allow");
+        }
+    }
+    // Code outside of a type only refers to the properties in its design.
+    func checkAccess(fact: CodeFact) {
+        let design: Design? = this.designOf(fact.type);
+        let rules: Array<Design> = this.rulesFor(fact.type, "");
+        var i: int = 0;
+        if (fact.type == fact.owner || design == null) { return 0; }
+        // What a stereotype requires is a part of the design.
+        while (i < rules.length) {
+            if (hasProperty(rules[i], fact.name)) { return 0; }
+            i = i + 1;
+        }
+        this.error(fact.at.location(), "property.access", unitOf(fact) + " refers to " + fact.type + "." + fact.name +
+                   ", which is not in the spec of " + fact.type + " at " + design.location());
+    }
+    func checkCall(fact: CodeFact) {
+        let method: Function? = this.methodOf(fact.type, fact.name);
+        let rules: Array<Design> = this.rulesFor(fact.type, "");
+        var i: int = 0;
+        if (fact.type == fact.owner || method == null) { return 0; }
+        while (i < rules.length) {
+            let exposes: NameList? = rules[i].exposes;
+            if (exposes != null && !exposesMethod(exposes, method)) {
+                this.error(fact.at.location(), "exposes.call", unitOf(fact) + " calls " + fact.type + "." + fact.name +
+                           ", which is not in 'exposes only' at " + rules[i].location());
+                return 0;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// Such as "Shape.area", or the name of a function.
+func unitOf(fact: CodeFact) -> string {
+    if (fact.owner == "") { return fact.unit; }
+    return fact.owner + "." + fact.unit;
+}
+func allowsWrite(design: Design, fact: CodeFact) -> int {
+    let writes: NameList? = design.writes;
+    return writes != null && writes.has(fact.type, fact.name);
+}
+func hasProperty(design: Design, name: string) -> int {
+    var i: int = 0;
+    while (i < design.fields.length) {
+        if (design.fields[i].field.at.text == name) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func exposesMethod(exposes: NameList, method: Function) -> int {
+    var i: int = 0;
+    if (method.fromTrait != "") { return exposes.hasTrait(method.fromTrait); }
+    while (i < exposes.names.length) {
+        if (!exposes.names[i].isImpl && exposes.names[i].name == method.name) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// In the order of the C++ version, which is also that of the errors: by each part of a fact in turn.
+func sortedFacts(facts: Array<CodeFact>) -> Array<CodeFact> {
+    let numbers: StringMap = StringMap();
+    let sorted: Array<CodeFact> = [];
+    let end: string = fromByte(1); // before every byte of a name
+    var i: int = 0;
+    while (i < facts.length) {
+        let fact: CodeFact = facts[i];
+        numbers.set(fromLong(fact.kind) + end + fact.owner + end + fact.unit + end + fact.type + end + fact.name + end +
+                    fromLong(fact.onThis) + end + fromLong(fact.isNested) + end + fact.at.location() + end + fact.callee, i);
+        i = i + 1;
+    }
+    let keys: Array<string> = numbers.sorted();
+    i = 0;
+    while (i < keys.length) { sorted.push(facts[numbers.get(keys[i], 0)]); i = i + 1; }
+    return sorted;
+}

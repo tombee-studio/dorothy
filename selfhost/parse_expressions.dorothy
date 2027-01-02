@@ -3,6 +3,7 @@
 // Each method returns null if there is no expression, without moving over a token.
 import "token.dorothy";
 import "ast.dorothy";
+import "designs.dorothy";
 import "parser.dorothy";
 
 impl Parser {
@@ -11,6 +12,7 @@ impl Parser {
     func parseExpression() -> any Expression? {
         let target: any Expression? = this.parseImplies();
         if (target == null || this.kind != '=') { return target; }
+        this.rejectAssignment();
         let value: any Expression? = this.operand(this.take(), this.parseExpression());
         if (value == null) { return null; }
         return Assign(target, value);
@@ -48,7 +50,10 @@ impl Parser {
         let start: int = this.at;
         let left: any Expression? = this.parseSum();
         if (!isComparison(this.kind)) { return left; }
-        return this.binary(start, this.takeNumber(), left, this.parseComparison());
+        let center: int = this.takeNumber();
+        let right: any Expression? = this.parseComparison();
+        if (isEquality(this.tokens[center].kind)) { this.resolveStates(left, right); }
+        return this.binary(start, center, left, right);
     }
     func parseSum() -> any Expression? {
         let start: int = this.at;
@@ -69,6 +74,7 @@ impl Parser {
     func parseUnary() -> any Expression? {
         let kind: int = this.kind;
         if (kind != '-' && kind != '*' && kind != '&' && kind != '!') { return this.parsePostfix(); }
+        this.rejectPointer();
         let start: int = this.takeNumber();
         let operand: any Expression? = this.operand(this.tokens[start], this.parseUnary());
         if (operand == null) { return null; }
@@ -138,6 +144,11 @@ impl Parser {
     }
     func parseValue() -> any Expression? {
         let at: Token = this.token();
+        let scope: ClauseScope? = this.clause;
+        if (scope != null) {
+            let named: any Expression? = this.parseClauseName(scope);
+            if (named != null) { return named; }
+        }
         if (this.kind == tkId()) { return this.parseNamed(at); }
         if (this.accept(tkInt())) { return IntLiteral(at.number); }
         if (this.accept(kwThis())) { return This(); }

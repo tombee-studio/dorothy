@@ -5,11 +5,35 @@ spec class Diagnostic {
     var location: string;
     var code: string;
     var message: string;
+    var names: Array<string>;
+    var values: Array<string>;
+    var related: Array<string>;
 
-    uses only none;
-    exposes only text;
+    uses only {
+        Buffer
+        jsonText
+        startMember
+        addMember
+    }
+    exposes only {
+        text
+        json
+        setTarget
+        setClause
+        setExample
+        addValue
+        relate
+        continueWith
+    }
 
     func text() -> string { writes none; }
+    func json() -> string { writes none; }
+    func setTarget(target: string);
+    func setClause(clause: string, blame: string);
+    func setExample(example: string);
+    func addValue(name: string, value: string);
+    func relate(location: string);
+    func continueWith(line: string);
 
     example "an error has a position and a code" {
         let found: Diagnostic = Diagnostic("error", "a.dorothy:3:7", "spec.kind", "wrong");
@@ -22,6 +46,14 @@ spec class Diagnostic {
     example "something unimplemented is not an error" {
         let found: Diagnostic = Diagnostic("unimplemented", "1:2", "unimplemented", "no body");
         expect found.text() == "1:2: unimplemented: no body";
+    }
+    example "JSON leaves out what does not apply" {
+        let found: Diagnostic = Diagnostic("error", "", "contract.requires", "a \"b\"\n" + fromByte(1));
+        found.addValue("n", "-1");
+        found.addValue("m", "0");
+        found.relate("a.dorothy:1:1");
+        expect found.json() == "{\"code\":\"contract.requires\",\"severity\":\"error\",\"message\":\"a \\\"b\\\"\\n\\u0001\"," +
+               "\"values\":{\"n\":\"-1\",\"m\":\"0\"},\"related\":[\"a.dorothy:1:1\"]}";
     }
 }
 
@@ -36,12 +68,14 @@ spec class Diagnostics {
     }
     exposes only {
         add
+        addFound
         text
         fail
         failIfAny
     }
 
     func add(severity: string, location: string, code: string, message: string);
+    func addFound(found: Diagnostic);
     func text() -> string { writes none; }
     func fail(location: string, code: string, message: string) { writes none; }
     func failIfAny() { writes none; }
@@ -60,6 +94,14 @@ spec class Diagnostics {
     }
 }
 
+spec func startMember(out: Buffer, name: string);
+spec func addMember(out: Buffer, name: string, value: string);
+spec func jsonText(text: string) -> string;
+spec func parseDiagnostics(text: string) -> Array<Diagnostic>;
+spec func parseDiagnostic(line: string) -> Diagnostic?;
+spec func endOfLocation(line: string) -> long;
+spec func endOfPosition(line: string, at: long) -> long;
+spec func endOfDigits(line: string, at: long) -> long;
 spec func locationOf(file: string, line: int, column: int) -> string;
 spec func printError(text: string) {
     uses only {
@@ -74,4 +116,20 @@ example "a location can have no file" {
     expect locationOf("a.dorothy", 3, 7) == "a.dorothy:3:7";
     expect locationOf("", 3, 7) == "3:7";
     expect locationOf("a.dorothy", 0, 0) == "";
+}
+example "what was written can be read again" {
+    let found: Array<Diagnostic> = parseDiagnostics("C:\\a.dorothy:3:7: error[spec.kind]: wrong\n  note\n1:2: unimplemented: no body\nerror[a.b]: c");
+    expect found.length == 3;
+    expect found[0].location == "C:\\a.dorothy:3:7";
+    expect found[0].code == "spec.kind";
+    expect found[0].message == "wrong\n  note";
+    expect found[1].severity == "unimplemented";
+    expect found[2].text() == "error[a.b]: c";
+}
+example "a line without a code is an error of the compiler" {
+    let found: Array<Diagnostic> = parseDiagnostics("3:7: wrong");
+    expect found[0].code == "compile";
+    expect found[0].location == "3:7";
+    expect parseDiagnostics("wrong")[0].message == "wrong";
+    expect parseDiagnostics("").length == 0;
 }

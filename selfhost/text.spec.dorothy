@@ -15,6 +15,7 @@ spec func hasAt(text: string, at: long, part: string) -> int {
 }
 spec func startsWith(text: string, start: string) -> int { ensures result == 0 || result == 1; }
 spec func endsWith(text: string, end: string) -> int { ensures result == 0 || result == 1; }
+spec func hasText(list: Array<string>, text: string) -> int;
 
 spec func fromByte(byte: int) -> string;
 spec func fromLong(value: long) -> string;

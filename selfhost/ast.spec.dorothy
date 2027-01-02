@@ -40,6 +40,7 @@ spec class Binary {
     func setRange(start: int, center: int, end: int);
     func setNegates();
 }
+spec func isEquality(operator: int) -> int;
 spec func isArithmetic(operator: int) -> int { ensures result == 0 || result == 1; }
 spec class Unary {
     var operator: int;
@@ -96,6 +97,10 @@ spec class State {
     var flow: string;
     var name: string;
     var value: int;
+    var isShort: int;
+
+    func setShort();
+    func resolve(flow: string, value: int);
 }
 
 spec trait Statement {

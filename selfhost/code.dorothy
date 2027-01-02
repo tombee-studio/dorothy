@@ -36,6 +36,8 @@ impl Code {
 
     func register(name: string) -> string { return this.numbered("%", name); }
     func block(name: string) -> string { return this.numbered("", name); }
+    // The same for a part of a longer name.
+    func unique(name: string) -> string { return this.numbered("", name); }
 
     // --- Lines of the function ---
 

@@ -7,11 +7,14 @@
 //
 // fail() ends the program, but the compiler does not know that, so a return has to follow.
 // To find more than one error, use add(), and failIfAny() where the C++ version throws.
+//
+// parseDiagnostics() reads such text again, and Diagnostic.json() writes it for other programs.
 import "stdio.h";
 import "stdlib.h";
 import "string.h";
 import "unistd.h";
 import "text.dorothy";
+import "buffer.dorothy";
 import "diagnostics.spec.dorothy";
 
 class Diagnostic {
@@ -19,9 +22,19 @@ class Diagnostic {
     var location: string; // from locationOf()
     var code: string;     // such as "undefined.function", or "" for an error that has none
     var message: string;
+    // Only for json(). "" and an empty list mean that it does not apply.
+    var target: string; // the type or the function
+    var clause: string; // of a contract
+    var blame: string; // "caller" or "implementation"
+    var names: Array<string>; // the variables of a contract that does not hold
+    var values: Array<string>; // of each of the names
+    var example: string;
+    var related: Array<string>; // other locations
 
     constructor(severity: string, location: string, code: string, message: string) {
         this.severity = severity; this.location = location; this.code = code; this.message = message;
+        this.target = ""; this.clause = ""; this.blame = ""; this.names = []; this.values = [];
+        this.example = ""; this.related = [];
     }
 }
 
@@ -37,6 +50,163 @@ impl Diagnostic {
         if (this.location == "") { return text; }
         return this.location + ": " + text;
     }
+    // One line.
+    func json() -> string {
+        let out: Buffer = Buffer();
+        addMember(out, "code", this.code);
+        addMember(out, "severity", this.severity);
+        addMember(out, "target", this.target);
+        addMember(out, "message", this.message);
+        addMember(out, "location", this.location);
+        addMember(out, "clause", this.clause);
+        addMember(out, "blame", this.blame);
+        this.addValues(out);
+        addMember(out, "example", this.example);
+        this.addRelated(out);
+        if (out.length == 0) { out.add("{"); }
+        out.add("}");
+        let text: string = out.text();
+        out.release();
+        return text;
+    }
+    func setTarget(target: string) { this.target = target; }
+    func setClause(clause: string, blame: string) { this.clause = clause; this.blame = blame; }
+    func setExample(example: string) { this.example = example; }
+    func addValue(name: string, value: string) { this.names.push(name); this.values.push(value); }
+    func relate(location: string) { this.related.push(location); }
+    func continueWith(line: string) { this.message = this.message + "\n" + line; }
+
+    // --- Internal ---
+
+    func addValues(out: Buffer) {
+        var i: int = 0;
+        if (this.names.length == 0) { return 0; }
+        startMember(out, "values");
+        while (i < this.names.length) {
+            if (i == 0) { out.add("{"); } else { out.add(","); }
+            out.add(jsonText(this.names[i]) + ":" + jsonText(this.values[i]));
+            i = i + 1;
+        }
+        out.add("}");
+    }
+    func addRelated(out: Buffer) {
+        var i: int = 0;
+        if (this.related.length == 0) { return 0; }
+        startMember(out, "related");
+        while (i < this.related.length) {
+            if (i == 0) { out.add("["); } else { out.add(","); }
+            out.add(jsonText(this.related[i]));
+            i = i + 1;
+        }
+        out.add("]");
+    }
+}
+
+// The name of a member of the object in the buffer, which is empty before the first one.
+func startMember(out: Buffer, name: string) {
+    if (out.length == 0) { out.add("{"); } else { out.add(","); }
+    out.add(jsonText(name) + ":");
+}
+func addMember(out: Buffer, name: string, value: string) {
+    if (value == "") { return 0; }
+    startMember(out, name);
+    out.add(jsonText(value));
+}
+// With the quotes.
+func jsonText(text: string) -> string {
+    let out: Buffer = Buffer();
+    let digits: string = "0123456789abcdef";
+    var i: long = 0;
+    out.add("\"");
+    while (text[i] != 0) {
+        let byte: int = text[i];
+        if (byte == '"' || byte == '\') {
+            out.addByte('\');
+            out.addByte(byte);
+        } else if (byte == 10) {
+            out.add("\\n");
+        } else if (byte < 32) {
+            out.add("\\u00" + fromByte(digits[byte / 16]) + fromByte(digits[byte % 16]));
+        } else {
+            out.addByte(byte);
+        }
+        i = i + 1;
+    }
+    out.add("\"");
+    let json: string = out.text();
+    out.release();
+    return json;
+}
+
+// --- From a text ---
+
+// The diagnostics in lines that text() wrote. A line of another form belongs to the message before it.
+func parseDiagnostics(text: string) -> Array<Diagnostic> {
+    let found: Array<Diagnostic> = [];
+    var start: long = 0;
+    while (text[start] != 0) {
+        var end: long = find(text, "\n", start);
+        if (end < 0) { end = strlen(text); }
+        let line: string = substr(text, start, end - start);
+        let diagnostic: Diagnostic? = parseDiagnostic(line);
+        if (diagnostic != null) {
+            found.push(diagnostic);
+        } else if (found.length > 0) {
+            found[found.length - 1].continueWith(line);
+        } else {
+            found.push(Diagnostic("error", "", "compile", line));
+        }
+        start = end;
+        if (text[end] != 0) { start = end + 1; }
+    }
+    return found;
+}
+// Null if the line has neither a location nor a code.
+func parseDiagnostic(line: string) -> Diagnostic? {
+    let end: long = endOfLocation(line);
+    var start: long = 0;
+    var location: string = "";
+    if (strchr(line, 13) != null) { return null; }
+    if (end > 0) { location = substr(line, 0, end); start = end + 2; }
+    if (end > 0 && hasAt(line, start, "unimplemented: ")) {
+        return Diagnostic("unimplemented", location, "unimplemented", rest(line, start + 15));
+    }
+    var severity: string = "error";
+    if (hasAt(line, start, "warning[")) { severity = "warning"; }
+    if (hasAt(line, start, severity + "[")) {
+        let code: long = start + strlen(severity) + 1;
+        let size: long = strspn(rest(line, code), "abcdefghijklmnopqrstuvwxyz._");
+        if (size > 0 && hasAt(line, code + size, "]: ")) {
+            return Diagnostic(severity, location, substr(line, code, size), rest(line, code + size + 3));
+        }
+    }
+    if (end == 0) { return null; }
+    return Diagnostic("error", location, "compile", rest(line, start));
+}
+// Where the location ends at the start of a line, such as "a.dorothy:3:7: ", or 0. The file can
+// start with "C:".
+func endOfLocation(line: string) -> long {
+    var i: long = 0;
+    while (line[i] != 0) {
+        if (line[i] == ':') {
+            let end: long = endOfPosition(line, i + 1);
+            if (end > 0) { return end; }
+        }
+        i = i + 1;
+    }
+    return endOfPosition(line, 0);
+}
+// Where "3:7" ends at this position, if ": " follows, or 0.
+func endOfPosition(line: string, at: long) -> long {
+    let middle: long = endOfDigits(line, at);
+    if (middle == at || line[middle] != ':') { return 0; }
+    let end: long = endOfDigits(line, middle + 1);
+    if (end == middle + 1 || !hasAt(line, end, ": ")) { return 0; }
+    return end;
+}
+func endOfDigits(line: string, at: long) -> long {
+    while (line[at] >= '0' && line[at] <= '9') { at = at + 1; }
+    return at;
 }
 
 class Diagnostics {
@@ -49,6 +219,7 @@ impl Diagnostics {
     func add(severity: string, location: string, code: string, message: string) {
         this.found.push(Diagnostic(severity, location, code, message));
     }
+    func addFound(found: Diagnostic) { this.found.push(found); }
     // One line for each diagnostic, without a line break at the end.
     func text() -> string {
         var text: string = "";

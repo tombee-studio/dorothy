@@ -207,6 +207,7 @@ struct State : Facts {
     Shared<map<string, Value>> vars, entry; // entry: the parameters when the function was called
     Shared<map<Slot, Value>> heap;
     Shared<std::set<int>> replaced_; // atoms that are now written as others
+    Shared<std::set<Lin>> implied;   // those of the facts that follow from others; see same_fields()
     Shared<map<pair<string, string>, string>> lost; // fields that a call or loop may have changed, with the reason
     Shared<std::set<Lin>> valid; // objects whose invariants are already assumed
     string vague;        // why the path is not known exactly, or ""
@@ -611,7 +612,9 @@ class Verifier {
         c.wants_example = false;
         return ask(c).kind != Verdict::PROVED;
     }
-    void substitute(State &s, int id, const Lin &value) const {
+    // Two objects may become the same one, which has each field only once. `twice`
+    // gets both values of such fields.
+    void substitute(State &s, int id, const Lin &value, vector<pair<Value, Value>> *twice = nullptr) const {
         auto has = [&](const Lin &l) { return has_atom(l, id); };
         auto change = [&](Value &v) { if (has(v.e)) v.e = rewritten(v.e, id, value); };
         // Only what has the atom is changed, so that the rest stays shared with other states.
@@ -624,9 +627,16 @@ class Verifier {
             for (auto &entry : s.heap) {
                 Slot slot = entry.first;
                 slot.object = rewritten(slot.object, id, value);
-                change(heap[slot] = entry.second);
+                auto place = heap.emplace(slot, entry.second);
+                Value &now = place.first->second;
+                if (!place.second) {
+                    if (twice && !(slot.object == Lin())) twice->push_back({now, entry.second}); // null has no fields
+                    now = entry.second;
+                }
+                change(now);
             }
             s.heap = heap;
+            if (twice) for (auto &both : *twice) change(both.second);
         }
         if (std::any_of(s.valid.begin(), s.valid.end(), has)) {
             std::set<Lin> valid;
@@ -690,7 +700,8 @@ class Verifier {
         long long sign = rest.terms.at(chosen);
         rest.terms.erase(chosen);
         Lin value = scaled(rest, -sign);
-        substitute(s, chosen, value);
+        vector<pair<Value, Value>> twice;
+        substitute(s, chosen, value, &twice);
         // Values computed before this still use the atom.
         Lin same = combine(atom(chosen), value, -1);
         s.le.push_back(same);
@@ -698,8 +709,23 @@ class Verifier {
         s.replaced_.change().insert(chosen);
         if (atoms[chosen].low > kNoLow) s.le.push_back(combine(number(atoms[chosen].low), value, -1));
         if (atoms[chosen].high < kNoHigh) s.le.push_back(combine(number(-atoms[chosen].high), value, 1));
-        if (value.is_constant()) return value.constant >= atoms[chosen].lowest() && value.constant <= atoms[chosen].highest() && possible(s, l);
-        return possible(s, value);
+        if (value.is_constant() && (value.constant < atoms[chosen].lowest() || value.constant > atoms[chosen].highest())) return false;
+        return possible(s, value.is_constant() ? l : value) && same_fields(s, twice);
+    }
+    // Assumes that the two values of each field are the same. They are fields of one object, so
+    // this is not something that a clause assumes: judge() leaves these facts out.
+    bool same_fields(State &s, const vector<pair<Value, Value>> &twice) const {
+        for (auto &both : twice) {
+            if (no_integer(both.first) || no_integer(both.second)) continue;
+            Lin difference;
+            try { difference = combine(both.first.e, both.second.e, -1); } catch (const TooComplex &) { continue; }
+            if (difference == Lin()) continue;
+            rely(s, both.first); rely(s, both.second);
+            const size_t before = s.le.size();
+            if (!can_equal(s, difference)) return false;
+            for (size_t i = before; i < s.le.size(); ++i) s.implied.change().insert(s.le[i]);
+        }
+        return true;
     }
     bool always_le(const State &s, const Lin &l) const {
         if (l.is_constant()) return l.constant <= 0;
@@ -860,7 +886,7 @@ class Verifier {
     }
     bool same_possible(const State &s, const Lin &a, const Lin &b) const {
         State equal = s;
-        return can_equal(equal, combine(a, b, -1));
+        return can_equal(equal, combine(a, b, -1)) || (equal.overflow && !s.overflow); // it may only be impossible without a limit
     }
     // A struct value has no owner type: its slots belong to the object it is in.
     static Slot slot_of(const Value &object, const string &field) {
@@ -987,23 +1013,58 @@ class Verifier {
     // The state where the difference of two references is 0, or is not. Returns false if that is impossible.
     bool assume_same(State &s, const Lin &difference, bool same) const {
         auto known = same_arrays.find(either_way(difference));
-        if (!(same ? assume_eq(s, difference) : assume_ne(s, difference))) return false;
         if (known != same_arrays.end()) substitute(s, known->second, number(same)); // it follows, so this is no fact of its own
-        return true;
+        return same ? assume_eq(s, difference) : assume_ne(s, difference);
+    }
+    // Whether two arrays may be the same one. If not, their lengths may be what shows it. They may
+    // become equal later, so that is kept as a fact.
+    bool may_be_same(State &s, const Lin &a, const Lin &b) const {
+        if (a.is_constant() && b.is_constant()) return a == b;
+        const Lin d = either_way(combine(a, b, -1));
+        if (std::any_of(s.ne.begin(), s.ne.end(), [&](const Lin &l) { return either_way(l) == d; })) return false;
+        if (same_possible(s, a, b)) return true;
+        s.ne.push_back(d);
+        s.implied.change().insert(d);
+        return false;
+    }
+    // Whether two lengths can surely be equal, as nothing is known about them but that they are not
+    // negative. Then all numbers in the difference can be 0, or one of them is the rest.
+    bool surely_equal(const State &s, const Lin &difference) const {
+        const long long rest = difference.constant;
+        bool found = rest == 0;
+        for (auto &term : difference.terms) {
+            const Atom &a = atoms[term.first];
+            if (is_product(term.first) || a.lowest() > 0 || a.highest() < 0) return false;
+            found = found || (std::abs(term.second) == 1 && (term.second < 0) == (rest > 0) && a.highest() >= std::abs(rest));
+        }
+        auto about = [&](const Lin &l) {
+            if (l.constant == 0 && l.terms.size() == 1 && l.terms.begin()->second < 0) return false;
+            return std::any_of(difference.terms.begin(), difference.terms.end(), [&](auto &term) { return has_atom(l, term.first); });
+        };
+        return found && std::none_of(s.le.begin(), s.le.end(), about) && std::none_of(s.ne.begin(), s.ne.end(), about);
     }
     // Adds `change` to the length of the array, and to those of others if they are the same one.
     void resize(State &s, const Value &array, const Lin &change) {
         map<Slot, Value> changed;
+        vector<pair<Lin, Lin>> others; // and their lengths
         for (auto &entry : s.heap) {
             const Slot &other = entry.first;
             if (other.owner != "Array" || other.path != "length") continue;
             Lin more = change;
             if (!(other.object == array.e)) {
-                if ((other.object.is_constant() && array.e.is_constant()) || !same_possible(s, other.object, array.e)) continue;
+                if (!may_be_same(s, other.object, array.e)) continue;
                 if (!multiply(same_array(s, other.object, array.e), change, more)) throw TooComplex();
+                others.push_back({other.object, entry.second.e});
             }
             (changed[other] = entry.second).e = combine(entry.second.e, more, 1);
         }
+        size_t questions = kMostCompared;
+        for (size_t i = 0; i < others.size(); ++i)
+            for (size_t j = 0; j < i && questions; ++j) {
+                if (surely_equal(s, combine(others[i].second, others[j].second, -1))) continue;
+                may_be_same(s, others[i].first, others[j].first);
+                --questions;
+            }
         for (auto &entry : changed) s.heap.change()[entry.first] = entry.second;
     }
 
@@ -1603,9 +1664,23 @@ class Verifier {
         return states;
     }
     // The names of a clause replace those of the code. The old ones are kept
-    // under other names so that substitutions still reach them.
+    // under other names so that substitutions still reach them. They may not have
+    // reached the scope, which is used for several clauses, but can_equal() adds
+    // an equation for each of them.
     void enter(State &s, const map<string, Value> &scope) {
         map<string, Value> vars = scope;
+        for (auto &v : vars) {
+            const Lin given = v.second.e;
+            for (auto &term : given.terms) {
+                if (!s.replaced_.count(term.first)) continue;
+                for (size_t i = 0; i + 1 < s.le.size(); ++i) {
+                    auto now = s.le[i].terms.find(term.first);
+                    if (now == s.le[i].terms.end() || now->second != 1 || !(s.le[i + 1] == scaled(s.le[i], -1))) continue;
+                    v.second.e = rewritten(v.second.e, term.first, combine(atom(term.first), s.le[i], -1));
+                    break;
+                }
+            }
+        }
         string mark = "|";
         for (auto &v : s.vars) vars[mark + v.first] = v.second;
         s.vars = vars;
@@ -2386,10 +2461,13 @@ class Verifier {
         }
         std::set<Lin> known(before.le.begin(), before.le.end());
         known.insert(before.ne.begin(), before.ne.end());
-        for (auto list : {&failing.le, &failing.ne})
-            for (auto &l : *list) {
-                if (!known.count(l)) collect(l, c.subject);
-            }
+        known.insert(failing.implied.begin(), failing.implied.end());
+        // The first facts are those of `before`, which may be written in another way now.
+        auto assumed = [&](const Shared<vector<Lin>> &facts, size_t first) {
+            for (size_t i = first; i < facts.size(); ++i) if (!known.count(facts[i])) collect(facts[i], c.subject);
+        };
+        assumed(failing.le, before.le.size());
+        assumed(failing.ne, before.ne.size());
         for (size_t i = before.universals.size(); i < failing.universals.size(); ++i)
             c.subject.insert(failing.universals[i].fact->outer.begin(), failing.universals[i].fact->outer.end());
         for (auto &fact : failing.reals)

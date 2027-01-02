@@ -3,6 +3,7 @@ import "text.dorothy";
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
+import "designs.dorothy";
 import "value.dorothy";
 import "checker.dorothy";
 
@@ -25,6 +26,8 @@ impl Checker {
         if (result != null) { this.returned(result.value); return 0; }
         let loop: While? = node as While;
         if (loop != null) { this.loop(loop.condition, loop.body, null, loop.at); return 0; }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.expected(expect.value); return 0; }
         let counted: For? = node as For;
         if (counted == null) { return 0; }
         this.unused(counted.first);
@@ -89,6 +92,14 @@ impl Checker {
         if (value.type.kind == kwString()) {
             this.failType("operand.type", "a string cannot be used as a condition; compare it, as in 's != \"\"' or 's != null'");
         }
+    }
+    // The example ends if it does not hold, so the rest can rely on it.
+    func expected(node: any Expression) {
+        let value: Value = this.value(node, null);
+        if (value.isNull || !isInteger(value.type)) {
+            this.failType("contract.type", "a condition must be an integer, where 0 means that it does not hold");
+        }
+        this.refine(node, 1);
     }
     func returned(node: any Expression) {
         let value: Value = this.value(node, this.result);

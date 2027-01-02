@@ -19,7 +19,6 @@ spec func involvedIn(work: Work, question: Condition) -> IdSet;
 spec func hasCalculation(atoms: Array<Atom>, ids: IdSet) -> int;
 spec func violatedBy(question: Condition, ids: IdSet, reply: Reply, unsure: Verdict) -> Verdict;
 spec class ProverPair { exposes only prove; }
-spec func jsonText(text: string) -> string;
 
 example "a text in JSON" {
     expect jsonText("a \"b\" \\ \n\t") == "\"a \\\"b\\\" \\\\ \\n\\u0009\"";

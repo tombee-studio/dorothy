@@ -1,0 +1,279 @@
+// The part of the generator for structs. See generator.dorothy.
+//
+// A struct is a list of places, one for each leaf (see layouts.dorothy), and never one value. So an
+// expression with a struct gives the places where its leaves are. A function takes the values of the
+// leaves, and returns a struct by writing to places that the caller has made. A method and a
+// constructor get the places of `this`.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "layouts.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: where structs are ---
+
+    // The leaves of a struct that is stored somewhere. Something after this may release the object that
+    // the struct is in: if the caller gives a list, the object is retained and added there. The caller
+    // ends with releaseOwners().
+    func structPlaces(node: any Expression, owners: Array<string>?) -> Array<string> {
+        let name: Name? = node as Name;
+        if (name != null) { return this.placesOf(name); }
+        if ((node as This) != null) { return this.frame.self; }
+        let member: Member? = node as Member;
+        if (member != null && typeOf(member.object).kind == kwStruct()) { return this.memberPlaces(member, owners); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.boxPlaces(element, owners); }
+        this.refuse(node);
+        return [];
+    }
+    func placesOf(node: Name) -> Array<string> {
+        let variable: Variable? = node.variable;
+        var places: Array<string>? = null;
+        if (variable != null) { places = this.frame.find(variable); }
+        if (places == null) { return []; }
+        return places;
+    }
+    // Those of a field, which are a part of those of its struct.
+    func memberPlaces(node: Member, owners: Array<string>?) -> Array<string> {
+        let type: Type = typeOf(node.object);
+        return this.fieldPlaces(this.structPlaces(node.object, owners), type.name, node.name);
+    }
+    func releaseOwners(owners: Array<string>) {
+        var i: int = owners.length - 1;
+        while (i >= 0) { this.release(kwClass(), owners[i]); i = i - 1; }
+    }
+    func fieldPlaces(places: Array<string>, type: string, name: string) -> Array<string> {
+        let inner: Type = this.fieldType(type, name);
+        let field: Array<string> = [];
+        var i: int = this.layouts.get(type).start(name);
+        var end: int = i + 1;
+        if (inner.kind == kwStruct()) { end = i + this.layouts.get(inner.name).kinds.length; }
+        while (i < end) { field.push(places[i]); i = i + 1; }
+        return field;
+    }
+    func fieldType(type: string, name: string) -> Type {
+        let definition: Definition? = this.program.definition(type);
+        if (definition == null) { return simpleType(kwLong()); }
+        let field: Field? = definition.field(name);
+        if (field == null) { return simpleType(kwLong()); }
+        return field.type;
+    }
+    // The value of a field that is not a struct.
+    func member(node: Member) -> string {
+        if (typeOf(node.object).kind == tyArray()) { return this.sizeOfArray(this.arrayAt(node.object, "arr.ptr")); }
+        let kind: int = storedKind(node);
+        let type: string = llvmType(kind);
+        let value: string = this.code.value("struct.field", "load $, ptr $", [type, this.place(node)]);
+        if (type == "ptr") { return this.addressValue(value, "field.i64"); }
+        return this.toComputed(value, kind);
+    }
+
+    // --- Internal: new structs ---
+
+    // The leaves of any struct. The block owns a new one.
+    func structValue(node: any Expression) -> Array<string> {
+        if (isNewStruct(node) == 0) { return this.structPlaces(node, null); }
+        return this.createStruct(this.code.unique("$elem"), typeOf(node).name, node);
+    }
+    // Places for a new struct, which has a copy of the value. The name is for the registers.
+    func createStruct(name: string, type: string, value: any Expression?) -> Array<string> {
+        let layout: Layout = this.layouts.get(type);
+        let places: Array<string> = [];
+        var i: int = 0;
+        while (i < layout.kinds.length) {
+            places.push(this.code.variable(name + "." + layout.paths[i], llvmType(layout.kinds[i])));
+            i = i + 1;
+        }
+        i = 0;
+        while (i < places.length) {
+            let kind: int = layout.kinds[i];
+            this.code.line("store $ $, ptr $", [llvmType(kind), llvmZero(kind), places[i]]);
+            i = i + 1;
+        }
+        this.ownLeaves(layout, places);
+        if (value != null) { this.fillStruct(value, type, places); }
+        return places;
+    }
+    func ownLeaves(layout: Layout, places: Array<string>) {
+        var i: int = 0;
+        while (i < places.length) {
+            if (isCounted(layout.kinds[i])) { this.frame.owned.add(places[i], layout.kinds[i]); }
+            i = i + 1;
+        }
+    }
+    // The places are 0 or null before.
+    func fillStruct(node: any Expression, type: string, places: Array<string>) {
+        let call: Call? = node as Call;
+        let made: NewStruct? = node as NewStruct;
+        if (call != null) {
+            let function: Function? = this.called(call);
+            if (function != null) { this.callInto(places, "void", this.symbol(call.name), call.arguments, function); }
+        } else if (made != null) {
+            let maker: Function? = this.makerOf(type);
+            if (maker == null) { this.setFields(made, type, places); return 0; }
+            this.callInto(places, "i64", type + ".constructor", made.arguments, maker);
+        } else {
+            this.copyStruct(type, this.structPlaces(node, null), places);
+        }
+    }
+    func makerOf(type: string) -> Function? {
+        let definition: Definition? = this.program.definition(type);
+        if (definition == null) { return null; }
+        return definition.maker;
+    }
+    func callInto(places: Array<string>, type: string, symbol: string, arguments: Array<any Expression>, function: Function) {
+        let all: Array<string> = addresses(places);
+        this.addArguments(all, arguments, function.parameters);
+        this.code.line("call $ @$($)", [type, symbol, joined(all)]);
+    }
+    // `Point(x=1)` for a struct without a constructor.
+    func setFields(node: NewStruct, type: string, places: Array<string>) {
+        var i: int = 0;
+        while (i < node.arguments.length) {
+            let argument: Assign? = node.arguments[i] as Assign;
+            if (argument != null) { this.setField(type, labelOf(argument), argument.value, places); }
+            i = i + 1;
+        }
+    }
+    func setField(type: string, name: string, value: any Expression, places: Array<string>) {
+        let field: Type = this.fieldType(type, name);
+        let own: Array<string> = this.fieldPlaces(places, type, name);
+        if (field.kind == kwStruct()) {
+            let owned: int = this.frame.owned.count;
+            this.copyStruct(field.name, this.structValue(value), own);
+            this.endScope(owned);
+        } else {
+            // The C++ version uses a number here.
+            this.code.unique("$init");
+            this.store(value, field.kind, own[0], []);
+        }
+    }
+
+    // --- Internal: copies ---
+
+    // The new places are 0 or null before. They get their own references.
+    func copyStruct(type: string, from: Array<string>, to: Array<string>) {
+        let kinds: Array<int> = this.layouts.get(type).kinds;
+        var i: int = 0;
+        while (i < kinds.length) {
+            this.copyLeaf(kinds[i], from[i], to[i]);
+            i = i + 1;
+        }
+    }
+    func copyLeaf(kind: int, from: string, to: string) {
+        let type: string = llvmType(kind);
+        let value: string = this.code.value("copy.field", "load $, ptr $", [type, from]);
+        this.retain(kind, value);
+        this.code.line("store $ $, ptr $", [type, value, to]);
+    }
+    func assignStruct(node: Assign) {
+        let kinds: Array<int> = this.layouts.get(typeOf(node.target).name).kinds;
+        let owners: Array<string> = [];
+        let places: Array<string> = this.structPlaces(node.target, owners);
+        let owned: int = this.frame.owned.count;
+        let source: Array<string> = this.structValue(node.value);
+        let values: Array<string> = [];
+        let old: Array<string> = [];
+        var i: int = 0;
+        while (i < kinds.length) {
+            values.push(this.code.value("assign.field", "load $, ptr $", [llvmType(kinds[i]), source[i]]));
+            this.retain(kinds[i], values[i]);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < kinds.length) {
+            old.push(this.code.value("old.field", "load $, ptr $", [llvmType(kinds[i]), places[i]]));
+            this.code.line("store $ $, ptr $", [llvmType(kinds[i]), values[i], places[i]]);
+            i = i + 1;
+        }
+        // This may release what the source is a part of, so it comes last.
+        i = 0;
+        while (i < kinds.length) { this.release(kinds[i], old[i]); i = i + 1; }
+        this.endScope(owned);
+        this.releaseOwners(owners);
+    }
+
+    // --- Internal: functions with structs ---
+
+    // Adds the values of the leaves of an argument.
+    func addStruct(all: Array<string>, arguments: Array<any Expression>, number: int) {
+        let node: any Expression = arguments[number];
+        let kinds: Array<int> = this.layouts.get(typeOf(node).name).kinds;
+        let owned: int = this.frame.owned.count;
+        // A new struct ends here, but the call still needs what it refers to.
+        let isHeld: int = isNewStruct(node) || this.releaserAfter(arguments, number) >= 0;
+        let places: Array<string> = this.structValue(node);
+        var i: int = 0;
+        while (i < kinds.length) {
+            let type: string = llvmType(kinds[i]);
+            let value: string = this.code.value("arg.field", "load $, ptr $", [type, places[i]]);
+            if (isHeld && isCounted(kinds[i])) {
+                this.retain(kinds[i], value);
+                this.frame.temporaries.add(value, kinds[i]);
+            }
+            all.push(type + " " + value);
+            i = i + 1;
+        }
+        this.endScope(owned);
+    }
+    // A parameter starts as the copy of the caller, from the register with this number on.
+    func bindStruct(variable: Variable, number: int) {
+        let layout: Layout = this.layouts.get(variable.type.name);
+        let places: Array<string> = [];
+        var i: int = 0;
+        while (i < layout.kinds.length) {
+            places.push(this.code.variable(variable.name + "." + layout.paths[i], llvmType(layout.kinds[i])));
+            i = i + 1;
+        }
+        i = 0;
+        while (i < places.length) {
+            let value: string = "%param." + fromLong(number + i);
+            this.retain(layout.kinds[i], value);
+            this.code.line("store $ $, ptr $", [llvmType(layout.kinds[i]), value, places[i]]);
+            i = i + 1;
+        }
+        this.ownLeaves(layout, places);
+        this.frame.bind(variable, places);
+    }
+    func returnStruct(node: any Expression) {
+        let places: Array<string> = this.structValue(node);
+        this.copyStruct(this.frame.result.name, places, this.frame.results);
+        this.releaseAll();
+        this.code.end("ret void", []);
+    }
+    func callMethod(node: CallMethod) -> string {
+        let type: Type = typeOf(node.object);
+        if (type.kind == tyArray()) { return this.callArray(node); }
+        let definition: Definition? = this.program.definition(type.name);
+        if (type.kind != kwStruct() || definition == null) { this.refuse(node); return "0"; }
+        let method: Function? = definition.method(node.at.text);
+        if (method == null) { return "0"; }
+        let kind: int = resultType(method).kind;
+        let owners: Array<string> = [];
+        let all: Array<string> = addresses(this.structPlaces(node.object, owners));
+        this.addArguments(all, node.arguments, method.parameters);
+        let values: Array<string> = [returnType(kind), type.name, node.name, joined(all)];
+        let result: string = this.code.value("struct.method", "call $ @$.$($)", values);
+        this.releaseOwners(owners);
+        return this.received(result, kind);
+    }
+}
+
+// Whether the expression makes a struct, which has no places yet.
+func isNewStruct(node: any Expression) -> int {
+    return (node as NewStruct) != null || (node as Call) != null || (node as CallMethod) != null;
+}
+// As arguments of a call, such as "ptr %p.x.addr.0".
+func addresses(places: Array<string>) -> Array<string> {
+    let list: Array<string> = [];
+    var i: int = 0;
+    while (i < places.length) { list.push("ptr " + places[i]); i = i + 1; }
+    return list;
+}

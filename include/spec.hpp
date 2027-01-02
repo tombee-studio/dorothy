@@ -100,7 +100,7 @@ struct CodeRecord {
   vector<pair<string, CallMethodExp *>> self_calls; // calls on `this`, with its type
 };
 
-// One line for each fact outside of an `example`, sorted, to compare this compiler with the one written
+// One line for each fact, sorted, to compare this compiler with the one written
 // in Dorothy. The form is described in docs/spec/selfhost-compare.md.
 void write_code_facts(const std::set<CodeFact> &facts, std::ostream &out);
 

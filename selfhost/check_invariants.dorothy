@@ -1,0 +1,88 @@
+// The fields that the invariants of a program use, for the compiler written in Dorothy.
+//
+// An invariant only has to be checked after a method of the type, so it can only use what changes
+// through `this`: the fields, those of struct values in them, and the length of arrays.
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "check_invariants.spec.dorothy";
+
+// The "Type.field" of each. Nothing may be wrong with the declarations.
+func invariantFields(program: Program, errors: Diagnostics) -> StringMap {
+    let fields: InvariantFields = InvariantFields(program, errors);
+    var i: int = 0;
+    while (i < program.designs.length) {
+        let design: Design = program.designs[i];
+        var j: int = 0;
+        while (j < design.invariants.length) { fields.addClause(design, design.invariants[j]); j = j + 1; }
+        i = i + 1;
+    }
+    return fields.names;
+}
+
+class InvariantFields {
+    var program: Program;
+    var errors: Diagnostics;
+    var names: StringMap;
+    // The clause that is being read.
+    var type: string;
+    var at: string;
+
+    constructor(program: Program, errors: Diagnostics) {
+        this.program = program; this.errors = errors; this.names = StringMap(); this.type = ""; this.at = "";
+    }
+}
+impl InvariantFields {
+    func addClause(design: Design, clause: Clause) {
+        this.type = design.name;
+        this.at = clause.at.location();
+        this.expression(clause.value);
+    }
+
+    // --- Internal ---
+
+    func fail(message: string) { this.errors.fail(this.at, "invariant.expression", message); }
+    func expression(node: any Expression) {
+        let member: Member? = node as Member;
+        var i: int = 0;
+        if ((node as This) != null) { this.fail("'this' can only be used to read a field in an invariant"); }
+        if ((node as CallMethod) != null || (node as Index) != null || (node as As) != null || (node as ArrayLiteral) != null) {
+            this.fail("an invariant can only use the fields of 'this' and the length of arrays");
+        }
+        if (member != null) { this.path(member); return 0; }
+        let parts: Array<any Expression> = node.parts();
+        while (i < parts.length) { this.expression(parts[i]); i = i + 1; }
+    }
+    func path(node: Member) {
+        let names: Array<string> = []; // from the last one to the first
+        var member: Member? = node;
+        var root: any Expression = node;
+        while (member != null) {
+            names.push(member.name);
+            root = member.object;
+            member = root as Member;
+        }
+        if ((root as This) == null) { this.fail("an invariant can only use the fields of 'this'"); }
+        this.names.set(this.type + "." + names[names.length - 1], 1);
+        this.follow(names);
+    }
+    func follow(names: Array<string>) {
+        var owner: string = this.type;
+        var i: int = names.length - 1;
+        while (i >= 0) {
+            let type: Definition? = this.program.definition(owner);
+            if (type == null) { return 0; }
+            let field: Field? = type.field(names[i]);
+            if (field == null) { return 0; } // the type checker reports it
+            if (field.isWeak) { this.fail("weak field '" + names[i] + "' can change at any time, so an invariant cannot use it"); }
+            if (i == 0 || (field.type.kind == tyArray() && i == 1 && names[0] == "length")) { return 0; }
+            if (field.type.kind != kwStruct()) { this.fail("an invariant cannot use the fields of another object"); }
+            owner = field.type.name;
+            i = i - 1;
+        }
+    }
+}

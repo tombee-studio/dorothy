@@ -31,6 +31,12 @@ impl Generator {
         if (element != null) { return this.element(element); }
         let unary: Unary? = node as Unary;
         if (unary != null) { return this.unary(unary); }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { return this.callMethod(method); }
+        let member: Member? = node as Member;
+        if (member != null) { return this.member(member); }
+        let list: ArrayLiteral? = node as ArrayLiteral;
+        if (list != null) { return this.arrayLiteral(list); }
         let real: RealLiteral? = node as RealLiteral;
         // All bits of the number, as the decimal digits may not give the same one.
         if (real != null) { return this.code.value("flit", "fadd double 0.0, $", [hexOf(real.value)]); }
@@ -40,8 +46,7 @@ impl Generator {
         return "0";
     }
     func refuse(node: any Expression) {
-        if ((node as ArrayLiteral) != null) { this.fail("an array"); }
-        if ((node as Member) != null || (node as NewStruct) != null) { this.fail("a struct"); }
+        if (typeOf(node).kind == kwStruct()) { this.fail("a struct"); }
         this.fail("a class");
     }
     // An address in a `ptr` as a value.
@@ -77,12 +82,12 @@ impl Generator {
         this.code.set(result, "zext i1 $ to i64", [inverted]);
         return result;
     }
-    // What `p[i]` or `s[i]` reads.
+    // What `p[i]`, `s[i]` or `a[i]` reads.
     func element(node: Index) -> string {
+        if (typeOf(node.object).kind == tyArray()) { return this.arrayElement(node); }
         let kind: int = storedKind(node);
-        let base: string = this.value(node.object);
-        this.hold(node.object, base, node.index);
-        let value: string = this.code.value("t", "load $, ptr $", [llvmType(kind), this.elementAt(node, base)]);
+        let place: string = this.elementAt(node, 1);
+        let value: string = this.code.value("t", "load $, ptr $", [llvmType(kind), place]);
         // A byte of a string is 0 to 255, and not a `char` with a sign.
         if (isPointer(node.object) == 0) { return this.code.value("zext", "zext i8 $ to i64", [value]); }
         return this.toComputed(value, kind);
@@ -90,17 +95,20 @@ impl Generator {
 
     // --- Internal: places ---
 
-    // A `ptr` register with the address of a variable, of `*p` or of `p[i]`.
+    // A `ptr` register with the address of a variable, of a field, of `*p` or of `p[i]`.
     func place(node: any Expression) -> string {
         let name: Name? = node as Name;
         if (name != null) { return this.placeOf(name); }
         let element: Index? = node as Index;
-        if (element != null) { return this.elementAt(element, this.value(element.object)); }
+        if (element != null) { return this.elementAt(element, 0); }
+        let member: Member? = node as Member;
+        if (member != null) { return this.placeOfMember(member); }
         let access: Unary? = node as Unary;
         if (access == null) { this.refuse(node); return ""; }
         return this.code.value("ptr", "inttoptr i64 $ to ptr", [this.value(access.operand)]);
     }
     func placeOf(node: Name) -> string {
+        if (typeOf(node).kind == kwStruct()) { this.errors.fail("", "", "struct variable cannot be used as a value: " + node.name); }
         let variable: Variable? = node.variable;
         if (variable != null) {
             let places: Array<string>? = this.frame.find(variable);
@@ -110,33 +118,61 @@ impl Generator {
         this.errors.fail("", "", "undefined variable: " + node.name);
         return "";
     }
-    func elementAt(node: Index, base: string) -> string {
-        this.demandSupported(typeOf(node.object));
-        let array: string = this.code.value("arr.ptr", "inttoptr i64 $ to ptr", [base]);
+    func placeOfMember(node: Member) -> string {
+        if (typeOf(node).kind == kwStruct()) {
+            this.errors.fail("", "", "struct field '" + node.name + "' is a struct type; assign field-by-field");
+        }
+        if (typeOf(node.object).kind != kwStruct()) { this.refuse(node); }
+        return this.memberPlaces(node, null)[0];
+    }
+    func elementAt(node: Index, isRead: int) -> string {
+        let fixed: Variable? = fixedVariable(node.object);
+        var array: string = "";
+        if (fixed != null) {
+            array = this.elementsOf(fixed);
+        } else {
+            let base: string = this.value(node.object);
+            if (isRead) { this.hold(node.object, base, node.index); }
+            array = this.code.value("arr.ptr", "inttoptr i64 $ to ptr", [base]);
+        }
         let index: string = this.value(node.index);
+        if (fixed != null) { this.demandInside(node.index, index, fixed.type.length); }
         return this.code.value("elem.ptr", "getelementptr $, ptr $, i64 $", [llvmType(storedKind(node)), array, index]);
     }
     // The result is the value that the left side has then.
     func assign(node: Assign) -> string {
+        let element: Index? = node.target as Index;
+        if (element != null && typeOf(element.object).kind == tyArray()) { return this.assignElement(element, node.value); }
+        if (typeOf(node.target).kind == kwStruct()) { this.assignStruct(node); return "0"; }
         let kind: int = storedKind(node.target);
-        this.demandSupported(typeOf(node.target));
-        let place: string = this.place(node.target);
-        let value: string = this.value(node.value);
-        if (kind == kwString()) { this.replace(value, place); return value; }
-        this.pin(node.value, value, kind);
-        let stored: string = this.toStored(value, computedKind(node.value), kind);
+        let owners: Array<string> = [];
+        let member: Member? = node.target as Member;
+        if (member != null && typeOf(member.object).kind == kwStruct()) {
+            return this.store(node.value, kind, this.memberPlaces(member, owners)[0], owners);
+        }
+        return this.store(node.value, kind, this.place(node.target), owners);
+    }
+    // Stores the value in the place, which is in these objects.
+    func store(node: any Expression, kind: int, place: string, owners: Array<string>) -> string {
+        let value: string = this.value(node);
+        if (isStringOrArray(kind)) { this.replace(value, kind, place); this.releaseOwners(owners); return value; }
+        this.pin(node, value, kind);
+        let stored: string = this.toStored(value, computedKind(node), kind);
         this.code.line("store $ $, ptr $", [llvmType(kind), stored, place]);
+        this.releaseOwners(owners);
         if (kind == kwPointer()) { return value; }
         return this.toComputed(stored, kind);
     }
-    // The place owns its string. It keeps the new one before it releases the old one, as they can be
-    // the same.
-    func replace(value: string, place: string) {
-        let text: string = this.code.value("assign.str", "inttoptr i64 $ to ptr", [value]);
-        this.retain(kwString(), text);
-        let old: string = this.code.value("old.str", "load ptr, ptr $", [place]);
-        this.code.line("store ptr $, ptr $", [text, place]);
-        this.release(kwString(), old);
+    // The place owns its string or array. It keeps the new one before it releases the old one, as they
+    // can be the same.
+    func replace(value: string, kind: int, place: string) {
+        var name: string = "str";
+        if (kind == tyArray()) { name = "arr"; }
+        let reference: string = this.code.value("assign." + name, "inttoptr i64 $ to ptr", [value]);
+        this.retain(kind, reference);
+        let old: string = this.code.value("old." + name, "load ptr, ptr $", [place]);
+        this.code.line("store ptr $, ptr $", [reference, place]);
+        this.release(kind, old);
     }
 }
 

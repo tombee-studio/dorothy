@@ -454,14 +454,30 @@ made_in null_value 'this.p = P(a); this.own = this.v;'
 made_in nullable_field 'this.own = a; this.p = P(a); this.v = a; this.v.k; this.v = null; this.v.k;'
 made_in method 'this.own = a; this.p = P(a); this.m();'
 
+# Two mistakes in different steps, so that the order of the steps matters. See chapter 5.12 of
+# docs/spec/selfhost.md.
+order() { design "order_$1" "spec class A { var n: int; $2 } $3" "class A { var n: int; constructor() { this.n = 1; } } impl A { func m() { } } func main() -> int { $4 return 0; }"; }
+order clause_declaration 'func m() { requires ; } func x();' '' ''
+order clause_name 'func m() { requires zz > 1; }' '' 'a;'
+order declarations 'func y(); func m(a: int);' 'spec class A { } spec func f(); spec class B { }' 'a;'
+order example_declaration 'func x();' 'example "a" { } example "a" { expect 1; }' ''
+order example_name '' 'example "a" { expect b; }' 'a;'
+order example_type '' 'example "a" { expect null; }' 'let a: int = "a";'
+order invariant_name 'invariant this.m() > 0;' '' 'a;'
+order invariant_type 'invariant this.m() > 0;' '' 'let a: int = "a";'
+order type_code 'uses only B;' '' 'let a: int = "a";'
+order code 'uses only B; writes A.x; exposes only none;' 'spec func f() { uses only C; }' 'A().m(); A().n = 2;'
+order code_twice 'invariant this.n > 0;' 'stereotype S { used only by T; }' 'A().n = 2; A().n = 3; A().m();'
+
 # The same file by other paths, and one that is not below the current folder.
 outside=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp" "$outside"' EXIT
 printf 'import "lib/first.dorothy"; import "example/primes.dorothy"; func f() { + }' >"$outside/outside.dorothy"
 mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
 
-# The mistakes that the version in Dorothy does not find yet (#319).
-missing='error[[]spec[.]'
+# The mistakes that the version in Dorothy does not find yet: about contracts (#320), flows and
+# relations (#321).
+missing='[[](contract|flow|relation)[.]'
 
 # compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
 compare() {
@@ -478,19 +494,24 @@ compare() {
 language() {
     unset GTEST_TOTAL_SHARDS
     sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" $(grep -l '^--- verify' tests/language/*.txt) || return 1
-    sh tests/language_test.sh --stage run --missing "$missing" --jobs 1 "$tmp/dorothy.exe"
+    sh tests/language_test.sh --stage run --jobs 1 "$tmp/dorothy.exe"
 }
 language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
-# Arrays, structs and classes are 'not supported yet' (3). See #316 and #317. This also compares the
-# errors.
+# Classes are 'not supported yet' (3). See #317. This also compares the errors.
 compare ir
 [ $? -eq 3 ] || failed=1
 # What the check finds out about the programs of the repository, where almost none has a mistake.
 sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1
 sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
+# The same for the tests of designs, settings and contracts. The other files of a program are not
+# programs.
+sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/dorothy.exe" \
+    tests/language/spec.txt tests/language/spec_settings.txt tests/language/contract.txt || failed=1
+sh selfhost/compare.sh --stage errors --missing "$missing" "$dorothy" "$tmp/dorothy.exe" "$tmp"/designs/*/main.dorothy
+[ $? -eq 3 ] || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1
 wait "$language"

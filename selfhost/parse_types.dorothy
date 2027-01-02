@@ -292,13 +292,16 @@ impl Parser {
     }
     // func name(parameters) -> type { ... }, or with a ';' instead of the body.
     func parseMethod(owner: string) -> Function {
-        let at: Token = this.token();
-        this.accept(kwFunc());
-        let name: Token = this.takeKind(tkId(), "expected method name");
-        let method: Function = this.parseSignature(at, name.text, owner);
+        let method: Function = this.parseMethodSignature(owner);
         let body: any Statement? = this.parseBlock();
         if (body == null) { this.expect(';', "expected method body"); }
         method.setBody(body);
         return method;
+    }
+    func parseMethodSignature(owner: string) -> Function {
+        let at: Token = this.token();
+        this.accept(kwFunc());
+        let name: Token = this.takeKind(tkId(), "expected method name");
+        return this.parseSignature(at, name.text, owner);
     }
 }

@@ -10,10 +10,12 @@
 //     generate_expressions.dorothy   literals, variables, assignments and addresses
 //     generate_operators.dorothy     arithmetic and comparisons
 //     generate_calls.dorothy         calls of functions of the program and of C
+//     generate_structs.dorothy       structs, and their constructors and methods
+//     generate_arrays.dorothy        arrays, and structs in them
 //     generate_references.dorothy    who owns a reference, and when it is released
 //     generate_types.dorothy         how values are stored and computed
-//     code.dorothy, frame.dorothy, literals.dorothy, runtime.dorothy
-// Arrays and structs (#316) and classes (#317) are not supported yet.
+//     code.dorothy, frame.dorothy, layouts.dorothy, literals.dorothy, runtime.dorothy
+// Classes (#317) are not supported yet.
 import "string_map.dorothy";
 import "buffer.dorothy";
 import "diagnostics.dorothy";
@@ -26,6 +28,7 @@ import "c_functions.dorothy";
 import "checker.dorothy";
 import "code.dorothy";
 import "frame.dorothy";
+import "layouts.dorothy";
 import "literals.dorothy";
 import "runtime.dorothy";
 import "generate_types.dorothy";
@@ -34,6 +37,8 @@ import "generate_statements.dorothy";
 import "generate_expressions.dorothy";
 import "generate_operators.dorothy";
 import "generate_calls.dorothy";
+import "generate_structs.dorothy";
+import "generate_arrays.dorothy";
 import "generator.spec.dorothy";
 
 class Generator {
@@ -42,13 +47,16 @@ class Generator {
     var errors: Diagnostics;
     var code: Code;
     var literals: Literals;
+    var layouts: Layouts;
+    var boxes: StringMap; // the structs that are in arrays -> whether what releases them is written
     var declared: StringMap; // the C functions that the module declares
     var lookups: Array<string>; // those of OpenGL that the program looks up while it runs
     var frame: Frame; // of the function that is written now
 
     constructor(program: Program, functions: CFunctions, errors: Diagnostics, code: Code, frame: Frame) {
         this.program = program; this.functions = functions; this.errors = errors;
-        this.code = code; this.literals = Literals(); this.declared = StringMap(); this.lookups = [];
+        this.code = code; this.literals = Literals(); this.layouts = Layouts(program); this.boxes = StringMap();
+        this.declared = StringMap(); this.lookups = [];
         this.frame = frame;
     }
 }
@@ -79,8 +87,6 @@ impl Generator {
     // What is not written yet. tests/language_test.sh looks for the end of this message.
     func fail(what: string) { this.errors.fail("", "", "the LLVM IR of " + what + " is not supported yet"); }
     func demandSupported(type: Type) {
-        if (type.kind == tyArray() || type.kind == tyFixedArray()) { this.fail("an array"); }
-        if (type.kind == kwStruct()) { this.fail("a struct"); }
         if (type.kind == kwClass()) { this.fail("a class"); }
     }
 
@@ -97,7 +103,8 @@ impl Generator {
         addObjectRuntime(this.code.module);
         // Their constructors are functions, which come here.
         while (i < structs.length) {
-            if (structs[i].maker != null) { this.fail("a struct"); }
+            let maker: Function? = structs[i].maker;
+            if (maker != null) { this.function(maker); }
             i = i + 1;
         }
     }
@@ -136,54 +143,94 @@ impl Generator {
     func function(node: Function) {
         let body: any Statement? = node.body;
         if (body == null) { return 0; }
-        if (node.owner != "") { this.fail("a method"); }
         this.frame = Frame(node);
-        this.demandSupported(resultType(node));
+        this.demandSupported(this.frame.result);
         this.declareLiterals(body);
         this.code.startFunction(this.signature(node));
         this.bindParameters(node.parameters);
         this.statement(body);
         this.endScope(0);
         if (this.code.isOpen) {
-            let kind: int = resultKind(this.frame.result.kind);
-            if (node.name == "main") {
+            let type: string = returnType(this.frame.result.kind);
+            if (this.frame.name == "main") {
                 this.code.end("ret i32 0", []);
+            } else if (type == "void") {
+                this.code.end("ret void", []);
             } else {
-                this.code.end("ret $ $", [llvmType(kind), llvmZero(kind)]);
+                this.code.end("ret $ $", [type, llvmZero(resultKind(this.frame.result.kind))]);
             }
         }
         this.code.endFunction();
+        this.writeBoxes();
     }
     // Such as "i64 @twice(i32 %param.0)".
     func signature(node: Function) -> string {
-        var text: string = llvmType(resultKind(this.frame.result.kind));
+        let parameters: Array<string> = [];
+        let result: Type = this.frame.result;
+        let owner: Definition? = this.program.definition(node.owner);
+        let kinds: Array<int> = this.leafKinds(node.parameters);
+        var type: string = returnType(result.kind);
         var i: int = 0;
-        if (node.name == "main") { text = "i32"; }
-        text = text + " @" + this.symbol(node.name) + "(";
-        while (i < node.parameters.length) {
-            if (i > 0) { text = text + ", "; }
-            text = text + llvmType(node.parameters[i].type.kind) + " %param." + fromLong(i);
+        if (this.frame.name == "main") { type = "i32"; }
+        if (result.kind == kwStruct()) { this.addPlaces(parameters, this.frame.results, "%sret.", result.name); }
+        if (owner != null && owner.kind == kwStruct()) { this.addPlaces(parameters, this.frame.self, "%receiver.", node.owner); }
+        while (i < kinds.length) {
+            parameters.push(llvmType(kinds[i]) + " %param." + fromLong(i));
             i = i + 1;
         }
-        return text + ")";
+        return type + " @" + this.symbol(this.frame.name) + "(" + joined(parameters) + ")";
+    }
+    // Parameters with the addresses of the leaves of a struct. The function keeps them as its places.
+    func addPlaces(parameters: Array<string>, places: Array<string>, name: string, type: string) {
+        let count: int = this.layouts.get(type).kinds.length;
+        var i: int = 0;
+        while (i < count) {
+            places.push(name + fromLong(i));
+            parameters.push("ptr " + places[i]);
+            i = i + 1;
+        }
+    }
+    // A struct is passed as its leaves.
+    func leafKinds(parameters: Array<Variable>) -> Array<int> {
+        let kinds: Array<int> = [];
+        var i: int = 0;
+        while (i < parameters.length) {
+            let type: Type = parameters[i].type;
+            if (type.kind == kwStruct()) {
+                let inner: Array<int> = this.layouts.get(type.name).kinds;
+                var j: int = 0;
+                while (j < inner.length) { kinds.push(inner[j]); j = j + 1; }
+            } else {
+                kinds.push(type.kind);
+            }
+            i = i + 1;
+        }
+        return kinds;
     }
     // A parameter is a variable that starts with the value of the caller, and has its own reference to it.
     func bindParameters(parameters: Array<Variable>) {
         var i: int = 0;
+        var register: int = 0;
         while (i < parameters.length) {
-            let variable: Variable = parameters[i];
-            let kind: int = variable.type.kind;
-            let value: string = "%param." + fromLong(i);
-            this.demandSupported(variable.type);
-            let place: string = this.code.variable(variable.name, llvmType(kind));
-            this.code.line("store $ $, ptr $", [llvmType(kind), value, place]);
-            this.frame.bind(variable, [place]);
-            if (kind == kwString()) {
-                this.retain(kind, value);
-                this.frame.owned.add(place, kind);
+            let type: Type = parameters[i].type;
+            if (type.kind == kwStruct()) {
+                this.bindStruct(parameters[i], register);
+                register = register + this.layouts.get(type.name).kinds.length;
+            } else {
+                this.bindParameter(parameters[i], "%param." + fromLong(register));
+                register = register + 1;
             }
             i = i + 1;
         }
+    }
+    func bindParameter(variable: Variable, value: string) {
+        let kind: int = variable.type.kind;
+        this.demandSupported(variable.type);
+        let place: string = this.code.variable(variable.name, llvmType(kind));
+        this.code.line("store $ $, ptr $", [llvmType(kind), value, place]);
+        this.frame.bind(variable, [place]);
+        this.retain(kind, value);
+        if (isCounted(kind)) { this.frame.owned.add(place, kind); }
     }
 
     // --- Internal: string literals ---

@@ -68,3 +68,49 @@ example "the minus of a real number also changes the sign of 0.0" {
     expect find(instructionsOf("func f(x: double) -> double { return -x; }"), " = fneg double ", 0) > 0;
     expect find(instructionsOf("func f(x: long) -> long { return -x; }"), " = sub i64 0, ", 0) > 0;
 }
+
+example "each leaf of a struct has its own place" {
+    expect instructionsOf("struct P { var x: int; var y: double; } func f(p: P) -> double { return p.y; }") ==
+        "  %p.x.addr.0 = alloca i32\n" +
+        "  %p.y.addr.1 = alloca double\n" +
+        "  store i32 %param.0, ptr %p.x.addr.0\n" +
+        "  store double %param.1, ptr %p.y.addr.1\n" +
+        "  %struct.field.2 = load double, ptr %p.y.addr.1\n" +
+        "  ret double %struct.field.2\n";
+}
+
+example "a call passes each leaf of a struct" {
+    let text: string = generated("struct P { var x: int; var y: int; } func g(p: P) { } func f() { let p = P(x=1); g(p); }");
+    expect find(text, "call i64 @g(i32 %arg.field.7, i32 %arg.field.8)", 0) > 0;
+}
+
+example "the constructor of a struct is a function" {
+    let text: string = generated("struct P { var x: int; constructor(n: int) { this.x = n; } } func f() { let p = P(2); }");
+    expect find(text, "@P.constructor(", 0) > 0;
+}
+
+example "an index of an array with a fixed size is checked" {
+    expect find(instructionsOf("func f(i: int) -> int { var a: int[3]; return a[i]; }"), "panic", 0) > 0;
+}
+
+example "an array retains a borrowed element that is not of the kind that it owns" {
+    let text: string = instructionsOf("func f(a: string) { var list: Array<string> = [a]; }");
+    expect find(text, "call ptr @_dorothy_array_new(i64 4, i64 1)", 0) > 0;
+    expect find(text, "call void @_dorothy_array_push(ptr %arr.inst.", 0) > 0;
+}
+
+example "a struct in an array is in a box of its own" {
+    let text: string = generated("struct P { var s: string?; } func f() { var list: Array<P> = [P()]; }");
+    expect find(text, "@box.vtable.P = private constant [1 x ptr] [ptr @box.destructor.P]", 0) > 0;
+    expect find(text, "define private void @box.destructor.P(ptr %this)", 0) > 0;
+}
+
+example "an array stores an element by its kind, which the type of the array need not say" {
+    expect find(instructionsOf("func f(list: Array, a: string) { list.push(a); }"), ", i64 1)", 0) > 0;
+    expect find(instructionsOf("func f(list: Array, n: int) { list.push(n); }"), ", i64 4)", 0) > 0;
+    expect find(instructionsOf("func f(list: Array) { list.push(list[0]); }"), ", i64 0)", 0) > 0;
+}
+
+example "an empty array has no room" {
+    expect find(instructionsOf("func f() { let list: Array<int> = []; }"), "call ptr @_dorothy_array_new(i64 0, i64 0)", 0) > 0;
+}
