@@ -169,6 +169,10 @@ jobs:
       - name: Compare the generations
         run: sh selfhost/bootstrap.sh dist/dorothy
 
+      # Nothing releases this program yet (#331).
+      - name: Build the compiler as for a release
+        run: sh selfhost/release.sh --version 0.0.0 dist/dorothy
+
   # ------------------------------------------------------------------ #
   # The VS Code extension. Its tests need only Node.js, and also read    #
   # the specs of example/ and frameworks/.                               #

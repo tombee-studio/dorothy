@@ -1,5 +1,5 @@
 // The version of the compiler written in Dorothy.
 import "version.spec.dorothy";
 
-// The release workflow puts the version of the tag here, such as "0.0.8".
+// release.sh puts the version of a release here, such as "0.0.11".
 func version() -> string { return "dev"; }
