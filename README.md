@@ -168,6 +168,17 @@ Only a variable, a field, an element or `*p` can be assigned. Anything else on t
 `1 = n` or `xs.length = 3`, is a compile error (`assign.target`), and so is the address of a value that is
 not stored, such as `&(n + 1)` (`address.target`).
 
+A variable or constant can be used until the end of the block that declares it, which releases its value.
+After that, its name is an error (`undefined.variable`), so declare it before the block to use it later:
+
+```dorothy
+if (found) { let name = "Dorothy"; }
+printf("%s\n", name); // Compile Error: undefined variable 'name'
+```
+
+A block can declare a variable with the name of one outside, which it hides until it ends. The code of an
+`if`, `else`, `while` or `for` is a block also without braces.
+
 #### Type Inference
 Type annotations can be omitted when an initializer expression is provided:
 

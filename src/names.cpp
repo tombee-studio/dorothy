@@ -13,8 +13,7 @@ namespace {
 class NameChecker {
     std::set<string> _functions;
     vector<string> _c_headers;
-    // The variables of the function so far. Both backends can use one anywhere
-    // after its declaration, also after the block that declares it.
+    // The variables that the code can use here.
     std::map<string, const DeclVar *> _variables;
     string _target; // what is being checked
     vector<Diagnostic> _errors;
@@ -124,22 +123,12 @@ class NameChecker {
         return true;
     }
 
-    // The variables that the declarations of a block hide are visible again after it.
+    // A variable ends with the block that declares it, which releases its value. Then
+    // the variable that it hides can be used again.
     void scope(const vector<Statement *> &statements) {
-        std::map<string, const DeclVar *> hidden;
-        for (auto s : statements) {
-            auto d = dynamic_cast<const DeclVarSt *>(s);
-            auto outer = d ? _variables.find(d->getDecl()->getId()) : _variables.end();
-            if (outer != _variables.end()) hidden.insert(*outer);
-        }
+        const auto outer = _variables;
         for (auto s : statements) stmt(s);
-        for (auto &variable : hidden) _variables[variable.first] = variable.second;
-    }
-
-    // The code of a branch or a loop is a block, also without braces.
-    void body(Statement *s) {
-        if (dynamic_cast<Block *>(s)) stmt(s);
-        else scope({s});
+        _variables = outer;
     }
 
     void stmt(const Statement *s) {
@@ -154,16 +143,16 @@ class NameChecker {
             _variables[decl->getId()] = decl;
         } else if (auto i = dynamic_cast<const IfSt *>(s)) {
             expr(i->getCond());
-            body(i->getTrueSt());
-            body(i->getFalseSt());
+            stmt(i->getTrueSt());
+            stmt(i->getFalseSt());
         } else if (auto w = dynamic_cast<const WhileSt *>(s)) {
             expr(w->getCond());
-            body(w->getBody());
+            stmt(w->getBody());
         } else if (auto f = dynamic_cast<const ForSt *>(s)) {
             expr(f->getInit());
             expr(f->getCond());
             expr(f->getProceed());
-            body(f->getBody());
+            stmt(f->getBody());
         } else if (auto r = dynamic_cast<const ReturnSt *>(s)) {
             expr(r->getExpr());
         } else if (auto e = dynamic_cast<const ExpressionSt *>(s)) {

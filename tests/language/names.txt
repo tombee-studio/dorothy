@@ -47,18 +47,73 @@ return 0; }
 3:20: error[undefined.variable]: undefined variable 'i'
 3:24: error[undefined.variable]: undefined variable 'i'
 
-### Both backends accept a variable anywhere after its declaration.
-=== variables stay declared after their block (1)
+### #380: the value was already released after the block, and the type was forgotten.
+=== a variable ends with its block
 func main() -> int {
     @
     return 0;
 }
---- @ if (1) { var a: int = 1; } a = 3;
---- @ while (0) var a: int = 1; a = 3;
---- exit 0
 --- @ a = 3; var a: int = 1;
 --- error
 2:5: error[undefined.variable]: undefined variable 'a'
+--- @ if (1) { var a: int = 1; } a = 3;
+--- error
+2:32: error[undefined.variable]: undefined variable 'a'
+--- @ if (1) { let a: string = "a"; } else { a == "b"; }
+--- error
+2:44: error[undefined.variable]: undefined variable 'a'
+--- @ while (0) var a: int = 1; a = 3;
+--- error
+2:31: error[undefined.variable]: undefined variable 'a'
+--- @ var i: int = 0; for (i = 0; i < 3; i = i + a) { let a: int = 1; }
+--- error
+2:48: error[undefined.variable]: undefined variable 'a'
+--- @ if (1) { let n: int = 1; if (n) { let a: int = n; } return a; }
+--- error
+2:64: error[undefined.variable]: undefined variable 'a'
+
+### The code of a branch or a loop is a block, also without braces.
+=== a block hides an outer variable until it ends (1)
+func add(a: string, b: string) -> string { return a + b; }
+func main() -> int {
+    var x: int = 1;
+    var i: int = 0;
+    @
+    let y: int = x;
+    return y;
+}
+--- @ if (1) { var x: string = add("a", "b"); if (x != "ab") { return 2; } }
+--- @ if (1) var x: string = add("a", "b");
+--- @ if (0) { } else var x: string = "a";
+--- @ if (0) var x: double = 2.5; else var x: string = "a";
+--- @ while (i < 2) { i = i + 1; var x: double = 2.5; x = x + i; }
+--- @ for (i = 0; i < 2; i = i + 1) let x: string = add("a", "b");
+--- @ for (i = 0; i < 2; i = i + 1) { var x: int[3]; x[1] = 5; if (x[1] != 5 || x[2] != 0) { return 2; } }
+--- @ if (1) { let x: int = 2; if (1) { var x: double = 3; x = 9.5; } if (x != 2) { return 2; } }
+--- @ if (1) { let x: int = 2; } if (1) { let x: string = "a"; }
+--- exit 1
+--- vm
+--- memory
+--- @ x = 2; if (1) { x = x + 1; var x: int = 7; x = 8; }
+--- exit 3
+--- vm
+
+=== a block hides an outer variable until it ends (2)
+class Node { var n: int; constructor(n: int) { this.n = n; } }
+struct Pair { var a: Node; constructor(a: Node) { this.a = a; } }
+func main() -> int {
+    var x: Node = Node(4);
+    var i: int = 0;
+    @
+    return x.n;
+}
+--- @ if (1) var x: Node? = null;
+--- @ if (1) { var x: int = 7; x = 8; }
+--- @ for (i = 0; i < 3; i = i + 1) let x = Pair(Node(i));
+--- @ for (i = 0; i < 3; i = i + 1) { let x = Node(i); if (x.n != i) { return 2; } }
+--- @ if (1) { let x = [Node(1)]; if (x.length != 1) { return 2; } }
+--- exit 4
+--- memory
 
 === variables stay declared after their block (2)
 func f() -> int { var a: int = 1; return a; }
@@ -291,8 +346,6 @@ func main() -> int {
 --- @ *q[0] = 3;
 --- exit 0
 
-### The same rules as in the generated code: a block hides the outer variable
-### until it ends, and another variable stays visible after it.
 === constants follow the blocks
 func main() -> int {
     @
@@ -306,11 +359,11 @@ func main() -> int {
 --- @ var n = 1; if (n) { let n = 5; } n = 2;
 --- @ var n = 1; if (n) let n = 5; else let n = 6; while (0) let n = 5; n = 2;
 --- exit 0
---- @ if (1) { let n = 5; } n = 2;
+--- @ let n = 1; if (n) { if (n) { var n = 5; n = 7; } n = 2; }
 --- error
-2:27: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
+2:54: error[constant.assign]: cannot assign to constant 'n'; declare it with 'var' to change it
 --- @ let n = 1; var n = 2; n = 3;
---- @ if (1) { if (1) { let n = 1; } var n = 2; } n = 3;
+--- @ var n = 1; if (1) { if (1) { let n = 1; } var n = 2; n = 4; } n = 3;
 --- exit 0
 
 === checks methods and constructors

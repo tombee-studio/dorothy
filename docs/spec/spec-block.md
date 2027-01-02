@@ -1224,7 +1224,7 @@ game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stere
 | 変数 | `undefined.variable` | `undefined.variable` |
 | 関数 | `undefined.function` | どのヘッダーも宣言していなければ `undefined.function` |
 
-- 変数は、同じ関数の中で宣言より後なら、宣言したブロックの外でも使える。
+- 変数は、宣言した所から、それを囲むブロックの終わりまで使える（#380）。ブロックが終わると、変数の値は解放される。同じ名前の変数が外側にあれば、ブロックが終わるまでそれを隠す。`if`、`else`、`while`、`for` の本体は、波括弧がなくてもブロックとみなす。
 - 関数は、プログラムのどこに書いても、宣言の前から使える。VM とネイティブのどちらでも呼び出せるので、2つの関数が互いを呼ぶこともできる。`import put;` のように名前を指定して import したものも、宣言とみなす。
 - 生成するコードが自分で宣言する C 関数（`malloc`、`realloc`、`free`、`strlen`、`strcpy`、`strcat`、`strcmp`、`puts`、`printf`、`exit`）は、import しなくても呼べる。ただし、VM では呼べない。
 - C ヘッダーの関数は、ヘッダーを clang で読んで調べる。`check` は動かしているコンピューターの、`-t` を付けたビルドはその対象のヘッダーを読む。import したファイルのどれか1つに C ヘッダーがあれば、その関数はプログラム全体で使える。clang で読めないヘッダーが1つでもあれば、そこで宣言しているかもしれないので、見つからない関数を報告しない。

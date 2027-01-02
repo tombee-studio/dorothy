@@ -694,12 +694,10 @@ class NullChecker {
             return {type(struct_constructor ? VarType::STRUCT : VarType::CLASS, owner)};
         }
         if (auto v = dynamic_cast<const Variable *>(e)) {
-            auto it = f.vars.find(v->getVarName());
-            // A variable can also be used after the block that declares it, but its type is not known there.
-            if (it == f.vars.end()) return {type(VarType::LONG), true, false, {}, "", {""}};
-            if (!it->second.fixed_array) return {it->second.type, it->second.nonnull, false, {}, it->second.untyped, it->second.c_values};
+            const auto &variable = f.vars.at(v->getVarName()); // check_names rejects the other names
+            if (!variable.fixed_array) return {variable.type, variable.nonnull, false, {}, variable.untyped, variable.c_values};
             // As in C, the value of a fixed-size array is the address of its first element.
-            return {address_of(it->second.type)};
+            return {address_of(variable.type)};
         }
         if (auto cast = dynamic_cast<const AsExp *>(e)) {
             auto value = expr(cast->getValue(), f);

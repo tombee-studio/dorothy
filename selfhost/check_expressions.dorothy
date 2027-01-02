@@ -56,12 +56,10 @@ impl Checker {
     func name(node: Name) -> Value {
         let variable: Variable? = node.variable;
         if (variable == null) { return Value(simpleType(kwLong())); }
-        let source: int = this.facts.source(variable);
-        if (source == hidden()) { return hiddenValue(variable); }
         // As in C, the value of a fixed-size array is the address of its first element.
         if (variable.type.kind == tyFixedArray()) { return Value(pointerTo(variable.type.element())); }
         let value: Value = valueOf(variable.type);
-        value.setSource(source, 0);
+        value.setSource(this.facts.source(variable), 0);
         if (isUntypedArray(variable)) { value.setUntyped(variable); }
         this.readVariable(variable, value);
         return value;
@@ -123,17 +121,6 @@ func nullValue(node: NullLiteral) -> Value {
     if (node.isPointer) { kind = kwPointer(); }
     let value: Value = Value(Type(kind, "", 0, 1, null));
     value.setNull();
-    return value;
-}
-// Of a variable after the block that declares it. Numbers are still there, but the references are
-// not: these count as an address that nothing is known about.
-func hiddenValue(variable: Variable) -> Value {
-    let type: Type = variable.type;
-    if (isNumber(type)) { return Value(type); }
-    if (type.kind == tyFixedArray()) { return Value(pointerTo(type.element())); }
-    if (type.kind == kwPointer()) { return loaded(type); }
-    let value: Value = Value(simpleType(kwLong()));
-    value.setSource(maybeAddress(), 0);
     return value;
 }
 // Whether the program does not say what the elements of the array are. `let a = b` does not count.

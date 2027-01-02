@@ -4,7 +4,7 @@
 //     checkNames(program, functions, errors);  // all errors end the program together
 //     name.variable;                           // is known from here on
 //
-// A variable can be used anywhere after its declaration, also after the block that declares it.
+// A variable can be used from its declaration to the end of the block around it.
 import "text.dorothy";
 import "string_map.dorothy";
 import "diagnostics.dorothy";
@@ -20,10 +20,10 @@ class Names {
     var functions: CFunctions;
     var errors: Diagnostics;
     var imported: StringMap; // the names in `import puts;`
-    // The variables of the function so far. The methods that use the same default share its
-    // positions, so each error is only reported once.
-    var visible: StringMap; // the name -> its number in variables
+    // The variables of the function so far.
+    var visible: StringMap; // the name -> its number in variables, or -1 after its block
     var variables: Array<Variable>;
+    // The methods that use the same default share its positions, so each error is only reported once.
     var reported: StringMap;
 
     constructor(program: Program, functions: CFunctions, errors: Diagnostics) {
@@ -131,17 +131,17 @@ impl Names {
         if (condition != null) {
             let otherwise: any Statement? = condition.otherwise;
             this.expression(condition.condition);
-            this.body(condition.body);
-            if (otherwise != null) { this.body(otherwise); }
+            this.statement(condition.body);
+            if (otherwise != null) { this.statement(otherwise); }
         }
         let loop: While? = node as While;
-        if (loop != null) { this.expression(loop.condition); this.body(loop.body); }
+        if (loop != null) { this.expression(loop.condition); this.statement(loop.body); }
         let counted: For? = node as For;
         if (counted != null) {
             this.expression(counted.first);
             this.expression(counted.condition);
             this.expression(counted.next);
-            this.body(counted.body);
+            this.statement(counted.body);
         }
     }
     func declaration(node: Declare) {
@@ -151,26 +151,23 @@ impl Names {
         if (values != null) { this.expressions(values); }
         this.declare(node.variable);
     }
-    // The code of a branch or a loop is a block, also without braces.
-    func body(node: any Statement) {
-        if ((node as Block) != null) { this.statement(node); } else { this.scope([node]); }
-    }
-    // The variables that the declarations of a block hide are visible again after it.
+    // A variable ends with the block that declares it, which releases its value. Then the variable
+    // that it hides can be used again.
     func scope(statements: Array<any Statement>) {
-        let hidden: Array<Variable> = [];
+        let hidden: Array<long> = []; // for each declaration, the number of the variable before it
         var i: int = 0;
         while (i < statements.length) {
             let declaration: Declare? = statements[i] as Declare;
-            if (declaration != null) {
-                let outer: Variable? = this.variable(declaration.variable.name);
-                if (outer != null) { hidden.push(outer); }
-            }
+            if (declaration != null) { hidden.push(this.visible.get(declaration.variable.name, -1)); }
+            this.statement(statements[i]);
             i = i + 1;
         }
-        i = 0;
-        while (i < statements.length) { this.statement(statements[i]); i = i + 1; }
-        i = 0;
-        while (i < hidden.length) { this.visible.set(hidden[i].name, hidden[i].number); i = i + 1; }
+        var left: int = hidden.length;
+        while (i > 0) {
+            i = i - 1;
+            let declaration: Declare? = statements[i] as Declare;
+            if (declaration != null) { left = left - 1; this.visible.set(declaration.variable.name, hidden[left]); }
+        }
     }
     // `break;` is parsed as the use of a variable. It is rejected even when there is such a
     // variable, as it would do nothing.

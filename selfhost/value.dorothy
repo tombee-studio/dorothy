@@ -10,7 +10,6 @@ import "value.spec.dorothy";
 // --- Where the number in a `long` comes from ---
 
 // C functions return an address as a number, so a `long` can be one.
-func hidden() -> int { return -1; }        // not a source: of a variable whose block has ended
 func fromProgram() -> int { return 0; }
 func fromC() -> int { return 1; }          // from a C function that returns a number
 func maybeAddress() -> int { return 2; }   // from one that returns an address, or that is not known
@@ -78,7 +77,7 @@ func valueOf(type: Type) -> Value {
 // function has its own copy; joined() is what is known where two of them meet.
 class Facts {
     var isLive: int; // 0 after a `return`
-    // For each Variable.number, where its number comes from, or hidden().
+    // For each Variable.number, where its number comes from.
     var sources: Array<int>;
 
     constructor() { this.isLive = 1; this.sources = []; }
@@ -93,11 +92,10 @@ impl Facts {
     }
     func setLive(isLive: int) { this.isLive = isLive; }
     func source(variable: Variable) -> int {
-        if (variable.number >= this.sources.length) { return hidden(); }
         return this.sources[variable.number];
     }
     func setSource(variable: Variable, source: int) {
-        while (this.sources.length <= variable.number) { this.sources.push(hidden()); }
+        while (this.sources.length <= variable.number) { this.sources.push(fromProgram()); }
         this.sources[variable.number] = source;
     }
     // The variables are those of this one.
@@ -108,7 +106,7 @@ impl Facts {
         var i: int = 0;
         while (i < this.sources.length) {
             var source: int = this.sources[i];
-            if (source != hidden() && i < other.sources.length) { source = maximum(source, other.sources[i]); }
+            if (i < other.sources.length) { source = maximum(source, other.sources[i]); }
             result.sources.push(source);
             i = i + 1;
         }

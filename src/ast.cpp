@@ -521,9 +521,21 @@ void Block::print(ostream& os, int tab) {
 
 void Block::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
+    // A variable of the block can hide one outside, which can be used again after the block.
+    const auto outer = vars;
+    const auto outer_types = g_var_struct_types;
     for (Statement* statement : _statements) {
+        auto st = dynamic_cast<DeclVarSt *>(statement);
+        const string id = st ? st->getDecl()->getId() : "";
+        const auto hidden = outer.find(id);
+        if (hidden != outer.end() && vars[id] == hidden->second)
+            for (auto kind : {"", "$t:", "$const:", "$n:", "$e:"}) vars.erase(kind + id);
         statement->compile(ofs, vars, functions, offset);
     }
+    const int slots = vars["."];
+    vars = outer;
+    vars["."] = slots;
+    g_var_struct_types = outer_types;
 }
 
 void CallFuncSt::print(ostream& os, int tab) {

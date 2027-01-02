@@ -114,14 +114,12 @@ impl Checker {
         if (variable.type.kind == tyFixedArray()) {
             this.failType("array.assign", "the fixed-size array '" + node.name + "' cannot be assigned; assign its elements");
         }
-        var type: Type = variable.type;
-        if (this.facts.source(variable) == hidden()) { type = hiddenValue(variable).type; }
-        node.setType(type);
-        return type;
+        node.setType(variable.type);
+        return variable.type;
     }
     func changeName(node: Name, value: Value) {
         let variable: Variable? = node.variable;
-        if (variable == null || this.facts.source(variable) == hidden()) { return 0; }
+        if (variable == null) { return 0; }
         this.facts.setSource(variable, value.source);
         this.changeVariable(variable, value.isNonNull);
     }

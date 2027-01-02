@@ -38,11 +38,18 @@ impl Parser {
         this.expect(';', "expected ';'");
         return Evaluate(at, value);
     }
-    // A statement that cannot be left out.
-    func statement(message: string) -> any Statement {
-        let statement: any Statement? = this.parseStatement();
-        if (statement == null) { this.fail(message); return Block(this.token(), []); }
-        return statement;
+    // The code of a branch or a loop. A declaration without braces is a block, so that the variable
+    // does not hide one outside.
+    func parseBody() -> any Statement? {
+        let body: any Statement? = this.parseStatement();
+        let declaration: Declare? = body as Declare;
+        if (declaration == null) { return body; }
+        return Block(declaration.at, [declaration]);
+    }
+    func body() -> any Statement {
+        let body: any Statement? = this.parseBody();
+        if (body == null) { this.fail("expected a statement"); return Block(this.token(), []); }
+        return body;
     }
     // '(' and a condition, without the ')'.
     func parseCondition() -> any Expression {
@@ -54,15 +61,15 @@ impl Parser {
         let condition: any Expression = this.parseCondition();
         var otherwise: any Statement? = null;
         this.expectAt(')', "expected ')' at ");
-        let body: any Statement? = this.parseStatement();
+        let body: any Statement? = this.parseBody();
         if (body == null) { this.failWithNumber("exprected 'statement' at "); return Return(at, condition); }
-        if (this.accept(kwElse())) { otherwise = this.statement("expected a statement"); }
+        if (this.accept(kwElse())) { otherwise = this.body(); }
         return If(at, condition, body, otherwise);
     }
     func parseWhile(at: Token) -> any Statement {
         let condition: any Expression = this.parseCondition();
         this.expectAt(')', "expected ')' at ");
-        return While(at, condition, this.statement("expected a statement"));
+        return While(at, condition, this.body());
     }
     // That an expression is missing is only reported after the last one.
     func parseFor(at: Token) -> any Statement {
@@ -78,7 +85,7 @@ impl Parser {
             return Block(at, []);
         }
         this.expectAt(')', "expected ')' at ");
-        return For(at, first, condition, next, this.statement("expected a statement"));
+        return For(at, first, condition, next, this.body());
     }
 
     // --- Internal: declarations of variables ---

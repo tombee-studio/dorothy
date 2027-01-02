@@ -216,6 +216,7 @@ private:
   Statement *parse_statement(vector<Token> &);
   Statement *parse_statement_body(vector<Token> &);
   Statement *parse_declvarst(vector<Token> &);
+  Statement *parse_body(vector<Token> &);
   Statement *parse_ifst(vector<Token> &);
   Statement *parse_whilest(vector<Token> &);
   Statement *parse_forst(vector<Token> &tokens);
