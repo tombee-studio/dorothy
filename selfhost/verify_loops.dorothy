@@ -1,0 +1,543 @@
+// The part of the verifier for loops. See verifier.dorothy.
+//
+// One iteration stands for all of them: before it, all that the loop changes is unknown, except for some simple
+// facts. Those are guessed. Each one is left out that is not true before the loop, or that an iteration does not
+// keep true. What a loop does to the elements of arrays is in verify_fillings.dorothy, and whether it ends is in
+// verify_endings.dorothy.
+import "string_map.dorothy";
+import "verifier.dorothy";
+import "endings.dorothy";
+import "equations.dorothy";
+import "loops.dorothy";
+import "verify_loops.spec.dorothy";
+
+// For relations between variables, in one method.
+func mostInference() -> long { return 30000; }
+// Variables of one loop.
+func mostRelated() -> int { return 12; }
+func mostPaired() -> int { return 6; }
+func mostChecked() -> int { return 8; }
+// Iterations that confirm() follows.
+func exactRounds() -> int { return 3; }
+
+impl Verifier {
+    // Like execute().
+    func followLoop(node: any Statement, path: Path) -> Array<Path> {
+        let simple: While? = node as While;
+        let counted: For? = node as For;
+        if (simple != null) { return this.repeat(this.loopOf(simple.condition, simple.body, null, simple.at.location()), [path]); }
+        if (counted == null) { this.giveUp(); return []; }
+        let starts: Array<Path> = pathsOf(this.eval(counted.first, path));
+        return this.repeat(this.loopOf(counted.condition, counted.body, counted.next, counted.at.location()), starts);
+    }
+
+    // --- What holds in every iteration ---
+
+    func invariantsOf(loop: Loop, start: Path) -> Invariants {
+        // An outer loop looks for relations, which also needs those of this one.
+        if (this.isRelating) { return this.inductive(loop, start, loop.numbers.length <= mostRelated()); }
+        let wasSimple: int = this.isSimple;
+        let wasStrict: int = this.isStrict;
+        let canRelate: int = this.isThorough && !wasSimple;
+        this.quiet = this.quiet + 1;
+        this.isSimple = 1;
+        this.isStrict = wasStrict || !this.isThorough;
+        var known: Invariants = this.inductive(loop, start, 0);
+        if (this.work.recovers()) { known = Invariants(); }
+        this.isSimple = wasSimple;
+        this.isStrict = wasStrict;
+        if (canRelate && loop.numbers.length > 0 && loop.numbers.length <= mostRelated() && this.inference < mostInference()) {
+            this.relate(loop, start, known);
+        }
+        if (canRelate) { this.findFillings(loop, start, known); }
+        this.quiet = this.quiet - 1;
+        return known;
+    }
+    // The path before any iteration, where all that the loop changes is unknown. Null if there is none.
+    func anyIteration(loop: Loop, start: Path, known: Invariants) -> Path? {
+        let names: Array<string> = loop.mentions.assigned.sorted();
+        var path: Path = start;
+        var i: int = 0;
+        while (i < names.length) {
+            let old: Symbolic? = path.variable(names[i]);
+            if (old != null) {
+                let value: Symbolic = this.atoms.unknownOf(old.kind, old.name, 1, loop.text() + " changes '" + names[i] + "'", old.info);
+                path.setVariable(names[i], this.local(names[i], value));
+            }
+            i = i + 1;
+        }
+        this.forget(path, loop.written, null, loop.text() + " may change a value", 1);
+        i = 0;
+        while (i < loop.numbers.length && !this.work.isTooComplex) { this.atoms.setLoop(this.numberOf(path, loop.numbers[i]).atom()); i = i + 1; }
+        i = 0;
+        while (i < known.equations.length && !this.work.isTooComplex) {
+            if (!this.assumeEq(path, this.differenceOf(loop, path, known.equations[i]))) { return null; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < known.bounds.length && !this.work.isTooComplex) {
+            let bounded: Bounded? = this.rowOf(path, known.bounds[i]);
+            if (bounded != null) {
+                path = bounded.path;
+                if (!this.assumeLe(path, bounded.row)) { return null; }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < known.fillings.length && !this.work.isTooComplex) { path = this.assumeFilled(path, known.fillings[i]); i = i + 1; }
+        if (this.work.isTooComplex) { return null; }
+        return path;
+    }
+    // The same for a first look, which reports nothing.
+    func tryIteration(loop: Loop, start: Path, known: Invariants) -> Path? {
+        let path: Path = start.copy();
+        path.setOverflow(0);
+        path.setUncertain(0);
+        return this.anyIteration(loop, path, known);
+    }
+    // What the facts about the variables depend on.
+    func reliedOn(loop: Loop, path: Path) -> int {
+        var i: int = 0;
+        while (i < loop.numbers.length && !this.work.isTooComplex) {
+            let overflow: int = this.numberOf(path, loop.numbers[i]).overflow;
+            if (overflow != 0) { return overflow; }
+            i = i + 1;
+        }
+        return path.overflow;
+    }
+    func isBounded(path: Path, bound: Bound) -> int {
+        let bounded: Bounded? = this.rowOf(path.copy(), bound);
+        return bounded != null && !this.work.isTooComplex && this.isNeverMore(bounded.path, bounded.row);
+    }
+    // The paths after what a `for` does after its body.
+    func afterStep(loop: Loop, path: Path) -> Array<Path> {
+        let step: any Expression? = loop.step;
+        if (step != null) { return pathsOf(this.eval(step, path)); }
+        this.countWork(path);
+        if (this.work.isTooComplex) { return []; }
+        return [path];
+    }
+
+    // --- Values that depend on the iteration ---
+
+    // The constant that an expression is equal to, or the expression itself.
+    func settled(path: Path, l: Lin) -> Lin {
+        if (l.isConstant() || !path.isUncertain || this.work.isTooComplex) { return l; }
+        let reduction: Reduction = Reduction(this.work, this.zerosAbout(path, [l]));
+        let row: ReducedRow = reduction.reduce(l, Equation(atomOf(0), number(0)));
+        if (this.work.isTooComplex || !row.l.isConstant()) { return l; }
+        let factor: long = row.from.of.factor(0);
+        if (row.l.constant % factor != 0) { return l; }
+        return number(row.l.constant / factor);
+    }
+    // Whether the row is about a number that a loop changes, in an iteration that may not happen.
+    func dependsOnLoop(path: Path, l: Lin) -> int {
+        var i: int = 0;
+        if (!path.isUncertain) { return 0; }
+        while (i < l.count()) {
+            if (this.atoms.loops[l.id(i)]) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // --- Internal: following ---
+
+    func loopOf(condition: any Expression, body: any Statement, step: any Expression?, location: string) -> Loop {
+        let mentions: Mentions = Mentions();
+        mentions.add(condition);
+        if (step != null) { mentions.add(step); }
+        mentions.addStatement(body);
+        return Loop(condition, body, step, location, mentions, this.writtenInLoop(mentions));
+    }
+    func repeat(loop: Loop, starts: Array<Path>) -> Array<Path> {
+        if (this.isExact) { return this.followExactly(loop, starts); }
+        let all: Array<Difference> = [];
+        let differences: Array<Difference> = [];
+        let out: Array<Path> = [];
+        var i: int = 0;
+        this.approximated = this.approximated + 1;
+        this.wantsThorough = 1;
+        if (this.quiet == 0) {
+            addCompared(loop.condition, all);
+            addComparedIn(loop.body, all);
+            while (i < all.length && i < mostDifferences()) { differences.push(all[i]); i = i + 1; }
+            i = 0;
+        }
+        while (i < starts.length && !this.work.isTooComplex) { this.iterate(loop, starts[i], differences, out); i = i + 1; }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func iterate(loop: Loop, start: Path, differences: Array<Difference>, out: Array<Path>) {
+        let first: int = out.length;
+        this.findNumbers(loop, start);
+        let variables: int = loop.numbers.length;
+        this.addLengths(loop, start);
+        if (this.work.isTooComplex) { return 0; }
+        let known: Invariants = this.invariantsOf(loop, start);
+        let before: Path = start.copy();
+        start.setUncertain(this.isThorough);
+        if (start.doubt == "") { start.setDoubt(loop.text() + " may end before that"); }
+        if (start.overflow == 0) { start.setOverflow(known.overflow); }
+        let path: Path? = this.anyIteration(loop, start, known);
+        if (path == null) { return 0; }
+        let yes: Array<Path> = [];
+        let no: Array<Path> = [];
+        this.branch(loop.condition, path, yes, no);
+        let rounds: Array<Round> = [];
+        this.followRounds(loop, yes, differences, rounds, out);
+        if (this.work.isTooComplex) { return 0; }
+        let hasLeft: int = out.length > first;
+        if (this.quiet == 0) {
+            let isEnding: int = mustEnd(rounds);
+            this.ending.addLoop(loop.location, isEnding);
+            if (!isEnding) { this.findEndless(loop, before, known); }
+        }
+        var i: int = 0;
+        while (i < no.length && !this.work.isTooComplex) {
+            if (this.isAfter(no[i], before, hasLeft || no.length > 1)) { out.push(no[i]); }
+            i = i + 1;
+        }
+        i = variables;
+        while (i < loop.numbers.length) {
+            var j: int = first;
+            while (j < out.length) { out[j].removeVariable(loop.numbers[i]); j = j + 1; }
+            i = i + 1;
+        }
+    }
+    func followRounds(loop: Loop, starts: Array<Path>, differences: Array<Difference>, rounds: Array<Round>, out: Array<Path>) {
+        var i: int = 0;
+        while (i < starts.length && !this.work.isTooComplex) {
+            let measures: Measures = this.measured(starts[i], differences);
+            let ends: Array<Path> = this.execute(loop.body, [measures.path]);
+            var j: int = 0;
+            while (j < ends.length && !this.work.isTooComplex) {
+                if (ends[j].hasReturned) { out.push(ends[j]); }
+                else { this.addRounds(rounds, measures, this.afterStep(loop, ends[j]), differences); }
+                j = j + 1;
+            }
+            this.limit(out.length + rounds.length);
+            i = i + 1;
+        }
+    }
+    func addRounds(rounds: Array<Round>, before: Measures, ends: Array<Path>, differences: Array<Difference>) {
+        var i: int = 0;
+        while (i < ends.length && this.quiet == 0 && !this.work.isTooComplex) {
+            let after: Measures = this.measured(ends[i].copy(), differences);
+            rounds.push(this.roundOf("", "", before, after));
+            i = i + 1;
+        }
+    }
+    // What is certain on a path after the loop. Returns 0 if the path is impossible.
+    func isAfter(path: Path, before: Path, hasOthers: int) -> int {
+        if (!this.isThorough) { return 1; }
+        path.setUncertain(before.isUncertain || hasOthers); // it may have ended in another way before
+        if (path.isUncertain) { return 1; }
+        path.setDoubt(before.doubt);
+        return this.settle(path);
+    }
+    // Replaces the loop variables that can only have one value, so that a counterexample after the loop is known
+    // to be possible.
+    func settle(path: Path) -> int {
+        while (!this.work.isTooComplex) {
+            let all: Array<Lin> = equalitiesIn(this.work, path.facts.le);
+            var found: Lin? = null;
+            var i: int = 0;
+            while (i < all.length && found == null) { if (this.canSettle(path, all[i])) { found = all[i]; } i = i + 1; }
+            if (found == null) { return 1; }
+            if (!this.assumeEq(path, found)) { return 0; }
+        }
+        return 1;
+    }
+    func canSettle(path: Path, l: Lin) -> int {
+        var isUseful: int = 0;
+        var i: int = 0;
+        while (i < l.count()) {
+            let id: int = l.id(i);
+            if (path.replaced.has(id) || this.atoms.isProduct(id)) { return 0; }
+            if (this.atoms.loops[id] && (l.factor(i) == 1 || l.factor(i) == -1)) { isUseful = 1; }
+            i = i + 1;
+        }
+        return isUseful;
+    }
+    // The first iterations. Later ones, and what follows them, are left out.
+    func followExactly(loop: Loop, starts: Array<Path>) -> Array<Path> {
+        let out: Array<Path> = [];
+        var paths: Array<Path> = starts;
+        var round: int = 0;
+        while (paths.length > 0 && round <= exactRounds() && !this.work.isTooComplex) {
+            let begin: Array<Path> = [];
+            let next: Array<Path> = [];
+            var i: int = 0;
+            while (i < paths.length) { this.branch(loop.condition, paths[i], begin, out); i = i + 1; }
+            if (round < exactRounds()) {
+                let ends: Array<Path> = this.execute(loop.body, begin);
+                i = 0;
+                while (i < ends.length && !this.work.isTooComplex) {
+                    if (ends[i].hasReturned) { out.push(ends[i]); } else { addPaths(next, this.afterStep(loop, ends[i])); }
+                    i = i + 1;
+                }
+            }
+            paths = next;
+            this.limit(out.length + paths.length);
+            round = round + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+
+    // --- Internal: the numbers of a loop ---
+
+    func findNumbers(loop: Loop, path: Path) {
+        let names: Array<string> = loop.mentions.assigned.sorted();
+        let addresses: StringMap = this.mentioned(this.unit).names;
+        var i: int = 0;
+        loop.clear();
+        while (i < names.length) {
+            let value: Symbolic? = path.variable(names[i]);
+            if (value != null && !value.isReference() && !value.isNoInteger() && value.kind != kwStruct() && !addresses.has("&" + names[i])) { loop.add(names[i]); }
+            i = i + 1;
+        }
+    }
+    func addLengths(loop: Loop, path: Path) {
+        let used: Array<Symbolic> = []; // some may not have been asked for their length yet
+        let added: Bindings = Bindings();
+        let none: Lin = number(0);
+        var i: int = 0;
+        if (!this.isThorough || !loop.written.hasLengths) { return 0; }
+        addArrays(used, path.variables.values);
+        addArrays(used, path.heap.values);
+        while (i < used.length && i < mostRelated()) { if (!used[i].e.equals(none)) { this.readLength(path, used[i]); } i = i + 1; }
+        i = 0;
+        while (i < path.heap.size() && loop.numbers.length < mostRelated()) {
+            if (path.heap.slots[i].isLength()) {
+                let name: string = "#" + fromLong(path.variables.size() + added.size());
+                loop.add(name);
+                added.set(name, integerOf(path.heap.slots[i].object).withKind(tyArray()));
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < added.size()) {
+            if (path.variable(added.names[i]) == null) { path.setVariable(added.names[i], added.values[i]); }
+            i = i + 1;
+        }
+        this.tellAllApart(path);
+    }
+    // The value of a variable, or the length of the array that it stands for.
+    func numberOf(path: Path, name: string) -> Symbolic {
+        let value: Symbolic = this.variableIn(path, name);
+        if (!isLengthName(name)) { return value; }
+        let length: Symbolic? = path.field(lengthOf(value.e));
+        if (length == null) { this.giveUp(); return integerOf(number(0)); }
+        return length;
+    }
+    func variableIn(path: Path, name: string) -> Symbolic {
+        let value: Symbolic? = path.variable(name);
+        if (value == null) { this.giveUp(); return integerOf(number(0)); }
+        return value;
+    }
+
+    // --- Internal: guesses ---
+
+    // Simple facts that may hold in every iteration: a variable only grows or only shrinks, two variables change
+    // together, and `i <= n` for `i < n`.
+    func guesses(loop: Loop, start: Path) -> Array<Bound> {
+        let out: Array<Bound> = [];
+        let variables: int = loop.variables();
+        let count: int = loop.numbers.length;
+        let none: Lin = number(0);
+        var paired: int = 0;
+        var i: int = 0;
+        if (variables <= mostPaired()) { paired = variables; }
+        if (count <= mostPaired()) { paired = count; }
+        while (i < variables) { out.push(Bound(isNotNegative(), loop.numbers[i], "", none, 1)); i = i + 1; }
+        i = 0;
+        while (i < count && !this.work.isTooComplex) {
+            this.addGrowing(out, loop, start, i, paired, 1);
+            this.addGrowing(out, loop, start, i, paired, -1);
+            i = i + 1;
+        }
+        this.addOrders(out, loop);
+        return out;
+    }
+    func addGrowing(out: Array<Bound>, loop: Loop, start: Path, i: int, paired: int, sign: int) {
+        let name: string = loop.numbers[i];
+        let first: Lin = this.numberOf(start, name).e;
+        var j: int = i + 1;
+        out.push(Bound(isGrowing(), name, "", first, sign));
+        while (j < paired && !this.work.isTooComplex) {
+            let other: string = loop.numbers[j];
+            out.push(Bound(isGrowing(), name, other, combine(this.work, first, this.numberOf(start, other).e, -1), sign));
+            j = j + 1;
+        }
+    }
+    func addOrders(out: Array<Bound>, loop: Loop) {
+        let order: Binary? = loop.condition as Binary;
+        let checked: Array<Difference> = [];
+        var i: int = 0;
+        if (order != null) {
+            if (order.operator == '<') { out.push(orderOf(order.left, order.right, 0, 0)); }
+            if (order.operator == '>') { out.push(orderOf(order.right, order.left, 0, 0)); }
+            if (order.operator == tkLe()) { out.push(orderOf(order.left, order.right, 1, 0)); }
+            if (order.operator == tkGe()) { out.push(orderOf(order.right, order.left, 1, 0)); }
+            if (order.operator == tkNe()) { addCompared(order, checked); }
+        }
+        // `i != n` may count up or down to `n`, and so may `if (i == n) return 0;`.
+        if (isConstantExpression(loop.condition)) { addComparedIn(loop.body, checked); }
+        while (i < checked.length && i < mostChecked()) {
+            let more: any Expression? = checked[i].more;
+            let less: any Expression? = checked[i].less;
+            if (more != null && less != null) { out.push(orderOf(more, less, 0, 1)); }
+            i = i + 1;
+        }
+    }
+    // The row of the bound. Null if that cannot be told; then the path has not changed.
+    func rowOf(path: Path, bound: Bound) -> Bounded? {
+        let low: any Expression? = bound.low;
+        let high: any Expression? = bound.high;
+        var now: Lin = number(0);
+        if (this.work.isTooComplex) { return null; }
+        if (low != null && high != null) { return this.orderRow(path, bound, low, high); }
+        if (bound.kind == isNotNegative()) { return Bounded(path, scaled(this.work, this.numberOf(path, bound.a).e, -1)); }
+        if (bound.kind == isAsLong()) { now = combine(this.work, this.readLength(path, this.variableIn(path, bound.a)).e, this.variableIn(path, bound.b).e, -1); }
+        else {
+            now = this.numberOf(path, bound.a).e;
+            if (bound.b != "") { now = combine(this.work, now, this.numberOf(path, bound.b).e, -1); }
+        }
+        return Bounded(path, scaled(this.work, combine(this.work, now, bound.first, -1), bound.sign));
+    }
+    func orderRow(path: Path, bound: Bound, low: any Expression, high: any Expression) -> Bounded? {
+        if (bound.isGuess && !(this.isSteady(low, path) && this.isSteady(high, path))) { return null; }
+        let both: Array<Both> = this.evalBoth(low, high, path.copy());
+        if (both.length != 1 || both[0].left.isNoInteger() || both[0].right.isNoInteger()) { return null; }
+        if (bound.isGuess && (both[0].left.isReference() || both[0].right.isReference())) { return null; }
+        return Bounded(both[0].path, plusLong(this.work, combine(this.work, both[0].left.e, both[0].right.e, -1), 0 - bound.slack));
+    }
+
+    // --- Internal: what an iteration keeps true ---
+
+    // The equations start as "every variable has its first value". Each iteration leaves only the combinations
+    // that it respects, so `i = i + 1; s = s + 2;` leaves `s - 2 * i`.
+    func inductive(loop: Loop, start: Path, withEquations: int) -> Invariants {
+        let known: Invariants = Invariants();
+        let all: Array<Bound> = this.guesses(loop, start);
+        let bounds: Array<Bound> = [];
+        let equations: Array<Equation> = [];
+        var i: int = 0;
+        while (i < all.length && !this.work.isTooComplex) { if (this.isBounded(start, all[i])) { bounds.push(all[i]); } i = i + 1; }
+        i = 0;
+        while (withEquations && i < loop.numbers.length) { equations.push(Equation(atomOf(i), this.numberOf(start, loop.numbers[i]).e)); i = i + 1; }
+        known.setBounds(bounds);
+        known.setEquations(equations);
+        var isDone: int = 0;
+        while (!isDone && known.bounds.length + known.equations.length > 0 && !this.work.isTooComplex) {
+            let path: Path? = this.tryIteration(loop, start, known);
+            if (path == null) { isDone = 1; } else { isDone = this.areKept(loop, start, path, known); }
+        }
+        known.rely(this.reliedOn(loop, start));
+        return known;
+    }
+    // Leaves only what is still true after an iteration. Returns 1 if that is everything.
+    func areKept(loop: Loop, start: Path, path: Path, known: Invariants) -> int {
+        let yes: Array<Path> = [];
+        let kept: Kept = Kept(known);
+        var i: int = 0;
+        known.setOverflow(0);
+        this.branch(loop.condition, path, yes, []);
+        let ends: Array<Path> = this.execute(loop.body, yes);
+        while (i < ends.length && !this.work.isTooComplex) {
+            if (!ends[i].hasReturned) {
+                let after: Array<Path> = this.afterStep(loop, ends[i]);
+                var j: int = 0;
+                while (j < after.length && !this.work.isTooComplex) { this.keepTrue(loop, after[j], known, kept); j = j + 1; }
+            }
+            i = i + 1;
+        }
+        let bounds: Array<Bound> = boundsThat(known.bounds, kept.holds);
+        var equations: Array<Equation> = kept.equations;
+        var isProved: int = kept.isProved;
+        let isSame: int = bounds.length == known.bounds.length && equations.length == known.equations.length;
+        // The elimination only suggests equations. The prover has to agree.
+        i = 0;
+        while (i < known.equations.length) { isProved = isProved && (!isSame || this.isEqual(loop, start, known.equations[i])); i = i + 1; }
+        if (isSame && isProved) { return 1; }
+        if (isSame) { equations = []; }
+        known.setBounds(bounds);
+        known.setEquations(equations);
+        known.setOverflow(0);
+        return 0;
+    }
+    // Leaves out of `kept` what is not true on a path after the iteration.
+    func keepTrue(loop: Loop, path: Path, known: Invariants, kept: Kept) {
+        var isProved: int = kept.isProved;
+        var i: int = 0;
+        known.rely(this.reliedOn(loop, path));
+        while (i < known.bounds.length) { if (kept.holds[i] && !this.isBounded(path, known.bounds[i])) { kept.leaveOut(i); } i = i + 1; }
+        kept.setEquations(this.stillEqual(loop, path, kept.equations));
+        i = 0;
+        while (i < known.equations.length) { isProved = isProved && this.isEqual(loop, path, known.equations[i]); i = i + 1; }
+        kept.setProved(isProved);
+    }
+    func relate(loop: Loop, start: Path, known: Invariants) {
+        // This has its own limit, so that no method becomes too complex by it.
+        let steps: long = this.steps;
+        this.steps = 0;
+        this.mostSteps = (mostInference() - this.inference + 1) / 2;
+        this.isRelating = 1;
+        let more: Invariants = this.inductive(loop, start, 1);
+        if (!this.work.recovers()) {
+            known.addBounds(more.bounds);
+            known.setEquations(more.equations);
+            known.rely(more.overflow);
+        }
+        this.isRelating = 0;
+        this.inference = this.inference + this.steps;
+        this.steps = steps;
+        this.mostSteps = mostWork();
+    }
+    // An expression that is 0 where the equation holds.
+    func differenceOf(loop: Loop, path: Path, equation: Equation) -> Lin {
+        var sum: Lin = scaled(this.work, equation.is, -1);
+        var i: int = 0;
+        while (i < equation.of.count() && !this.work.isTooComplex) {
+            sum = combine(this.work, sum, this.numberOf(path, loop.numbers[equation.of.id(i)]).e, equation.of.factor(i));
+            i = i + 1;
+        }
+        return sum;
+    }
+    func isEqual(loop: Loop, path: Path, equation: Equation) -> int {
+        let difference: Lin = this.differenceOf(loop, path, equation);
+        return !this.work.isTooComplex && this.isAlwaysZero(path, difference);
+    }
+    // The combinations of the equations that hold on the path.
+    func stillEqual(loop: Loop, path: Path, equations: Array<Equation>) -> Array<Equation> {
+        let out: Array<Equation> = [];
+        let rows: Array<Lin> = [];
+        var i: int = 0;
+        while (i < equations.length) { rows.push(this.differenceOf(loop, path, equations[i])); i = i + 1; }
+        let reduction: Reduction = Reduction(this.work, this.zerosAbout(path, rows));
+        i = 0;
+        while (i < equations.length && !this.work.isTooComplex) {
+            let combined: Equation? = reduction.insert(rows[i], equations[i]);
+            if (combined != null) { out.push(combined); }
+            i = i + 1;
+        }
+        return out;
+    }
+    // What is known to be 0 among the facts about the atoms of the rows.
+    func zerosAbout(path: Path, rows: Array<Lin>) -> Array<Lin> {
+        let ids: IdSet = IdSet();
+        let found: Array<Lin> = [];
+        var i: int = 0;
+        if (this.work.isTooComplex) { return []; }
+        while (i < rows.length) { ids.addTerms(rows[i]); i = i + 1; }
+        this.question(path).relevant(this.work, ids, found, []);
+        return equalitiesIn(this.work, found);
+    }
+}
+
+func addArrays(to: Array<Symbolic>, values: Array<Symbolic>) {
+    var i: int = 0;
+    while (i < values.length) { if (values[i].kind == tyArray()) { to.push(values[i]); } i = i + 1; }
+}

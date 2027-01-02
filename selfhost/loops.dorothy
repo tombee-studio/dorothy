@@ -1,0 +1,154 @@
+// What the verifier finds out about a loop. See verify_loops.dorothy.
+import "ast.dorothy";
+import "designs.dorothy";
+import "linear.dorothy";
+import "atoms.dorothy";
+import "path.dorothy";
+import "mentions.dorothy";
+import "equations.dorothy";
+import "loops.spec.dorothy";
+
+class Loop {
+    var condition: any Expression;
+    var body: any Statement;
+    var step: any Expression?; // what a `for` does after the body
+    var location: string;
+    var mentions: Mentions; // of all three
+    var written: Written;
+    // The variables that it changes: those that are integers, and then arrays whose lengths are. Each array has a
+    // variable here, with a name that the code cannot use, as the references to it may change.
+    var numbers: Array<string>;
+
+    constructor(condition: any Expression, body: any Statement, step: any Expression?, location: string, mentions: Mentions, written: Written) {
+        this.condition = condition; this.body = body; this.step = step; this.location = location;
+        this.mentions = mentions; this.written = written; this.numbers = [];
+    }
+}
+impl Loop {
+    func text() -> string { return "the loop at " + this.location; }
+    func clear() { this.numbers = []; }
+    func add(name: string) { this.numbers.push(name); }
+    // Those that are not lengths.
+    func variables() -> int {
+        var i: int = 0;
+        while (i < this.numbers.length && !isLengthName(this.numbers[i])) { i = i + 1; }
+        return i;
+    }
+}
+func isLengthName(name: string) -> int { return name[0] == '#'; }
+
+// Something that is always <= 0 where the condition of a loop is checked:
+//   isNotNegative()   -a
+//   isGrowing()       (a - b - first) * sign, where `b` may be ""
+//   isOrdered()       low + slack - high
+//   isAsLong()        (the length of the array a - b - first) * sign
+func isNotNegative() -> int { return 0; }
+func isGrowing() -> int { return 1; }
+func isOrdered() -> int { return 2; }
+func isAsLong() -> int { return 3; }
+class Bound {
+    var kind: int;
+    var a: string;
+    var b: string;
+    var first: Lin;
+    var sign: int;
+    var low: any Expression?;
+    var high: any Expression?;
+    var slack: int;
+    var isGuess: int; // it has to be checked that `low` and `high` can be read in any iteration
+
+    constructor(kind: int, a: string, b: string, first: Lin, sign: int) {
+        this.kind = kind; this.a = a; this.b = b; this.first = first; this.sign = sign;
+        this.low = null; this.high = null; this.slack = 0; this.isGuess = 0;
+    }
+}
+impl Bound {
+    func setOrder(low: any Expression, high: any Expression, slack: int, isGuess: int) {
+        this.low = low; this.high = high; this.slack = slack; this.isGuess = isGuess;
+    }
+}
+func orderOf(low: any Expression, high: any Expression, slack: int, isGuess: int) -> Bound {
+    let bound: Bound = Bound(isOrdered(), "", "", number(0), 1);
+    bound.setOrder(low, high, slack, isGuess);
+    return bound;
+}
+
+// A quantifier of the contract of the unit, for the names of the code. Its condition has the same result for
+// all numbers of the range, see generalize().
+class Filling {
+    var quantifier: Quantifier;
+    var result: string; // the variable that is returned, if the condition uses `result`
+    var number: string; // the variable that is used as the end of the range, or ""
+    var isUpper: int; // whether it is the upper end
+    var offset: int; // what is added to it
+
+    constructor(quantifier: Quantifier, result: string, number: string, isUpper: int, offset: int) {
+        this.quantifier = quantifier; this.result = result; this.number = number; this.isUpper = isUpper; this.offset = offset;
+    }
+}
+
+// What holds whenever the condition of a loop is checked.
+class Invariants {
+    var bounds: Array<Bound>;
+    var equations: Array<Equation>; // over the places in Loop.numbers
+    var fillings: Array<Filling>;
+    var overflow: int; // only true as long as this does not wrap around; see Path.overflow
+
+    constructor() { this.bounds = []; this.equations = []; this.fillings = []; this.overflow = 0; }
+}
+impl Invariants {
+    func setBounds(bounds: Array<Bound>) { this.bounds = bounds; }
+    func setEquations(equations: Array<Equation>) { this.equations = equations; }
+    func setFillings(fillings: Array<Filling>) { this.fillings = fillings; }
+    func addBounds(bounds: Array<Bound>) {
+        let all: Array<Bound> = [];
+        var i: int = 0;
+        while (i < this.bounds.length) { all.push(this.bounds[i]); i = i + 1; }
+        i = 0;
+        while (i < bounds.length) { all.push(bounds[i]); i = i + 1; }
+        this.bounds = all;
+    }
+    func setOverflow(overflow: int) { this.overflow = overflow; }
+    // The first one counts.
+    func rely(overflow: int) { if (this.overflow == 0) { this.overflow = overflow; } }
+    func copy() -> Invariants {
+        let result: Invariants = Invariants();
+        result.setBounds(this.bounds); result.setEquations(this.equations); result.setFillings(this.fillings);
+        result.setOverflow(this.overflow);
+        return result;
+    }
+}
+// What an iteration keeps true.
+class Kept {
+    var holds: Array<int>; // for each of the bounds
+    var equations: Array<Equation>;
+    var isProved: int; // whether the equations that were assumed are true
+
+    constructor(known: Invariants) { this.holds = ones(known.bounds.length); this.equations = known.equations; this.isProved = 1; }
+}
+impl Kept {
+    func leaveOut(bound: int) { this.holds[bound] = 0; }
+    func setEquations(equations: Array<Equation>) { this.equations = equations; }
+    func setProved(isProved: int) { this.isProved = isProved; }
+}
+// Those of the bounds that still hold.
+func boundsThat(bounds: Array<Bound>, hold: Array<int>) -> Array<Bound> {
+    let result: Array<Bound> = [];
+    var i: int = 0;
+    while (i < bounds.length) { if (hold[i]) { result.push(bounds[i]); } i = i + 1; }
+    return result;
+}
+func ones(count: int) -> Array<int> {
+    let result: Array<int> = [];
+    var i: int = 0;
+    while (i < count) { result.push(1); i = i + 1; }
+    return result;
+}
+
+// The row of a bound, which is <= 0 if the bound holds, and the path after reading it.
+class Bounded {
+    var path: Path;
+    var row: Lin;
+
+    constructor(path: Path, row: Lin) { this.path = path; this.row = row; }
+}

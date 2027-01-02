@@ -34,6 +34,8 @@ impl Verifier {
             this.units.push(found[all.get(names[i], 0)]);
             i = i + 1;
         }
+        i = 0;
+        while (i < names.length) { this.endings.push(Ending()); i = i + 1; }
         this.findFacts(record);
         this.findCalls();
     }
@@ -179,15 +181,18 @@ impl Verifier {
             addClauses(mentions, info.requires_); addClauses(mentions, info.ensures);
             addClauses(mentions, info.entry); addClauses(mentions, info.exit);
             while (i < info.olds.length) { mentions.addStatement(info.olds[i]); i = i + 1; }
-            i = 0;
-            // A method counts for every type that has it.
-            while (mentions.calls.size() > 0 && i < this.units.length) {
-                if (mentions.calls.has(nameInUnit(this.units[i].name))) { found.set(this.units[i].name, 1); }
-                i = i + 1;
-            }
+            this.addCalled(found, mentions);
         }
         if (place >= 0) { this.contractCalls[place] = found; }
         return found;
+    }
+    // The units that are called. A method counts for every type that has it.
+    func addCalled(to: StringMap, mentions: Mentions) {
+        var i: int = 0;
+        while (mentions.calls.size() > 0 && i < this.units.length) {
+            if (mentions.calls.has(nameInUnit(this.units[i].name))) { to.set(this.units[i].name, 1); }
+            i = i + 1;
+        }
     }
     // Checks a unit after all units that reliesOn() asks for. That leaves no choice: a unit that is being
     // visited depends on the one that asks.
@@ -235,6 +240,7 @@ impl Verifier {
         this.isDoubted = 0;
         let isComplete: int = this.followUnit(unit);
         let first: Findings = this.found;
+        this.setEnding(unit.name, this.ending);
         let isOpen: int = this.wantsThorough && (first.errors.length + first.warnings.length > 0 || hasLoopReason(first.risks));
         if (isComplete && isOpen) { this.lookAgain(unit, first); }
         if (!isOnlyRisks && this.isDoubted) { this.confirm(unit, first); }
@@ -252,12 +258,13 @@ impl Verifier {
     func followUnit(unit: Unit) -> int {
         let info: ContractInfo = this.infoOf(unit.name);
         this.unit = unit.name; this.root = unit.name; this.unitType = unit.type; this.statement = "";
-        this.steps = 0;
+        this.steps = 0; this.inference = 0; this.filling = 0; this.hasFilled = 0;
+        this.ending = Ending();
         this.questions.start();
         if (this.recursive.has(unit.name)) { this.giveUpUnsupported(); }
         else { this.followToEnd(unit, info); }
         this.quiet = 0; this.depth = 0; this.evaluating = inCode();
-        if (!this.work.recovers()) { return 1; }
+        if (!this.work.recovers()) { this.ending.setComplete(1); return 1; }
         this.reportTooComplex(unit, info);
         return 0;
     }
@@ -368,7 +375,10 @@ impl Verifier {
         let isComplete: int = this.followUnit(unit);
         this.isThorough = 0;
         this.onThis = before;
-        if (isComplete) { first.narrowTo(this.found); }
+        if (!isComplete) { return 0; }
+        first.narrowTo(this.found);
+        this.ending.join(this.endingOf(unit.name));
+        this.setEnding(unit.name, this.ending);
     }
     // A clause may not hold on a path that the program may never take, such as only if an invariant does not
     // hold. Follows the unit again, where the invariants hold, and leaves out what is not certain. So what is

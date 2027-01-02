@@ -21,6 +21,7 @@ spec func missingValue(type: Type) -> string;
 spec func typeOfValue(value: any Expression) -> Type;
 spec func bytesOf(literal: Token, areChars: int) -> Array<any Expression>;
 spec func isComparison(kind: int) -> int;
+spec func isLogical(kind: int) -> int;
 spec func addSlots(type: Definition, target: Definition);
 spec func moveToFront(list: Array<Token>, number: int);
 spec func itemsOfMethod(kind: int) -> Array<string>;

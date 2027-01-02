@@ -15,6 +15,7 @@ spec class Questions {
     exposes only {
         start
         setUnaided
+        setQuantified
         ask
         report
         decide
@@ -23,6 +24,7 @@ spec class Questions {
 
     func start();
     func setUnaided(isUnaided: int);
+    func setQuantified(quantified: int);
     func ask(question: Condition) -> Verdict;
     func report(question: Condition) -> Verdict;
     func decide(question: Condition) -> Verdict;

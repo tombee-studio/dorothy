@@ -1,0 +1,321 @@
+// The part of the verifier for loops over the elements of arrays. See verifier.dorothy.
+//
+// `while (i < a.length) { a[i] = 0; i = i + 1; }` keeps what a contract says about `0..a.length` true for `0..i`.
+// So the facts that are tried are the quantifiers of the contract, with a loop variable as one end of the range.
+import "string_map.dorothy";
+import "verifier.dorothy";
+import "loops.dorothy";
+import "verify_fillings.spec.dorothy";
+
+// For the elements of arrays in loops, in one method.
+func mostFilling() -> long { return 30000; }
+// That are tried for one loop.
+func mostFillings() -> int { return 32; }
+func mostLengthGuesses() -> int { return 24; }
+
+impl Verifier {
+    // Adds what is true before the loop and, if it is true before an iteration, also after it. What was known
+    // already is not looked at again.
+    func findFillings(loop: Loop, start: Path, known: Invariants) {
+        let possible: Array<Filling> = this.possibleFillings(loop, start);
+        if (possible.length == 0 || this.filling >= mostFilling()) { return 0; }
+        let steps: long = this.steps;
+        let asked: int = this.questions.quantified;
+        let found: Invariants = Invariants();
+        this.hasFilled = 1;
+        this.steps = 0;
+        this.questions.setQuantified(0);
+        this.mostSteps = (mostFilling() - this.filling + 1) / 2;
+        this.isRelating = 1;
+        this.fill(loop, start, known, possible, found);
+        if (this.work.recovers()) { found.setFillings([]); }
+        this.isRelating = 0;
+        this.filling = this.filling + this.steps;
+        this.steps = steps;
+        this.questions.setQuantified(asked);
+        this.mostSteps = mostWork();
+        if (found.fillings.length == 0) { return 0; }
+        known.addBounds(found.bounds);
+        known.setFillings(found.fillings);
+        known.rely(found.overflow);
+    }
+    // The path after assuming that it is true, which may be another one.
+    func assumeFilled(path: Path, filling: Filling) -> Path {
+        this.quiet = this.quiet + 1;
+        let found: Path? = this.withFilling(path, filling);
+        this.quiet = this.quiet - 1;
+        if (found == null || this.work.isTooComplex) { return path; }
+        leave(found);
+        found.setDoubt(path.doubt); // it is a fact, not a choice
+        return found;
+    }
+
+    // --- Internal: guesses ---
+
+    func possibleFillings(loop: Loop, start: Path) -> Array<Filling> {
+        let out: Array<Filling> = [];
+        let info: ContractInfo? = this.contracts.get(this.unit);
+        let unit: Unit? = this.unitNamed(this.unit);
+        let all: Array<Quantifier> = [];
+        let results: StringMap = StringMap();
+        var i: int = 0;
+        if (info == null || unit == null) { return out; }
+        while (i < info.ensures.length) { addQuantifiers(info.ensures[i].value, all); i = i + 1; }
+        i = 0;
+        while (i < info.requires_.length) { addQuantifiers(info.requires_[i].value, all); i = i + 1; }
+        if (all.length == 0) { return out; }
+        addReturned(unit.body, results);
+        i = 0;
+        while (i < all.length) {
+            var names: Array<string> = [""];
+            var j: int = 0;
+            if (usesResult(all[i])) { names = results.sorted(); }
+            while (j < names.length) {
+                if (names[j] == "" || start.variable(names[j]) != null) { addFillings(out, loop, all[i], names[j]); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+    // `push` in every iteration makes an array as long as a variable says.
+    func lengthGuesses(loop: Loop, start: Path) -> Array<Bound> {
+        let out: Array<Bound> = [];
+        let names: Array<string> = start.variables.names;
+        var i: int = 0;
+        if (!loop.mentions.resizes()) { return out; }
+        while (i < names.length) {
+            let array: Symbolic = start.variables.values[i];
+            if (array.kind == tyArray() && !array.isShared && !isLengthName(names[i]) && out.length < mostLengthGuesses()) {
+                this.addLengthGuesses(out, loop, start, names[i]);
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+    func addLengthGuesses(out: Array<Bound>, loop: Loop, start: Path, array: string) {
+        let count: int = loop.variables();
+        var i: int = 0;
+        while (i < count && !this.work.isTooComplex) {
+            let path: Path = start.copy();
+            let length: Lin = this.readLength(path, this.variableIn(path, array)).e;
+            let first: Lin = combine(this.work, length, this.variableIn(path, loop.numbers[i]).e, -1);
+            out.push(Bound(isAsLong(), array, loop.numbers[i], first, 1));
+            out.push(Bound(isAsLong(), array, loop.numbers[i], first, -1));
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: what an iteration keeps true ---
+
+    // Leaves in `found` what stays true.
+    func fill(loop: Loop, start: Path, known: Invariants, possible: Array<Filling>, found: Invariants) {
+        let first: Array<Filling> = [];
+        let before: Invariants = Invariants(); // what they depend on before the loop
+        var i: int = 0;
+        while (i < possible.length) { if (this.isFilled(start, possible[i], before)) { first.push(possible[i]); } i = i + 1; }
+        found.setFillings(first);
+        if (first.length > 0) {
+            let lengths: Array<Bound> = this.lengthGuesses(loop, start);
+            let bounds: Array<Bound> = [];
+            i = 0;
+            while (i < lengths.length && !this.work.isTooComplex) { if (this.isBounded(start, lengths[i])) { bounds.push(lengths[i]); } i = i + 1; }
+            found.setBounds(bounds);
+        }
+        var isDone: int = 0;
+        while (!isDone && found.fillings.length > 0 && !this.work.isTooComplex) { isDone = this.areStillFilled(loop, start, known, found); }
+        found.rely(before.overflow);
+    }
+    // Leaves only what is still true after an iteration. Returns 1 if that is everything.
+    func areStillFilled(loop: Loop, start: Path, known: Invariants, found: Invariants) -> int {
+        let all: Invariants = known.copy();
+        let yes: Array<Path> = [];
+        let holds: Array<int> = ones(found.fillings.length);
+        let fits: Array<int> = ones(found.bounds.length);
+        var i: int = 0;
+        found.setOverflow(0);
+        all.addBounds(found.bounds);
+        all.setFillings(found.fillings);
+        let path: Path? = this.tryIteration(loop, start, all);
+        if (path == null) { return 1; }
+        this.branch(loop.condition, path, yes, []);
+        let ends: Array<Path> = this.execute(loop.body, yes);
+        while (i < ends.length && !this.work.isTooComplex) {
+            if (!ends[i].hasReturned) {
+                let after: Array<Path> = this.afterStep(loop, ends[i]);
+                var j: int = 0;
+                while (j < after.length) { this.lookAt(loop, after[j], found, fits, holds); j = j + 1; }
+            }
+            i = i + 1;
+        }
+        let bounds: Array<Bound> = boundsThat(found.bounds, fits);
+        let fillings: Array<Filling> = fillingsThat(found.fillings, holds);
+        let isSame: int = bounds.length == found.bounds.length && fillings.length == found.fillings.length;
+        found.setBounds(bounds);
+        found.setFillings(fillings);
+        return isSame;
+    }
+    func lookAt(loop: Loop, path: Path, found: Invariants, fits: Array<int>, holds: Array<int>) {
+        var i: int = 0;
+        found.rely(this.reliedOn(loop, path));
+        while (i < fits.length) { fits[i] = fits[i] && this.isBounded(path, found.bounds[i]); i = i + 1; }
+        i = 0;
+        while (i < holds.length) { holds[i] = holds[i] && this.isFilled(path, found.fillings[i], found); i = i + 1; }
+    }
+
+    // --- Internal: one of them ---
+
+    // The ranges, where the names are those of the contract.
+    func rangesOf(path: Path, filling: Filling) -> Array<Both> {
+        let unit: Unit? = this.unitNamed(this.unit);
+        let scope: Bindings = path.entry.copy();
+        let result: Symbolic? = path.variable(filling.result);
+        let number: Symbolic? = path.variable(filling.number);
+        let inner: Path = path.copy();
+        var i: int = 0;
+        while (unit != null && i < unit.parameters.length) {
+            let value: Symbolic? = path.entry.get(unit.parameters[i].name);
+            if (value != null) { scope.set(unit.parameters[i].name + "$in", value); }
+            i = i + 1;
+        }
+        if (filling.result != "" && result != null) { scope.set("result$", result); }
+        if (filling.number != "" && number != null) { scope.set("end$", number); }
+        this.enter(inner, scope);
+        return this.evalBoth(filling.quantifier.low, filling.quantifier.high, inner);
+    }
+    func followRange(range: Both, filling: Filling, all: Array<Path>, some: Array<Path>) {
+        let path: Path = range.path;
+        var low: Symbolic = range.left;
+        var high: Symbolic = range.right;
+        if (filling.number != "") {
+            let end: Symbolic = this.variableIn(path, "end$");
+            let moved: Symbolic = end.withLin(plusLong(this.work, end.e, filling.offset));
+            if (filling.isUpper) { high = moved; } else { low = moved; }
+        }
+        low = this.whole(low);
+        high = this.whole(high);
+        path.rely(low);
+        path.rely(high);
+        this.generalize(filling.quantifier, path, low.e, high.e, all, some);
+    }
+    // Whether it is certainly true on the path. `relied` gets what that depends on.
+    func isFilled(path: Path, filling: Filling, relied: Invariants) -> int {
+        let evaluating: int = this.evaluating;
+        var holds: int = !this.work.isTooComplex;
+        var i: int = 0;
+        this.evaluating = inOtherClause();
+        let ranges: Array<Both> = this.rangesOf(path, filling);
+        while (i < ranges.length && holds) {
+            let all: Array<Path> = [];
+            let some: Array<Path> = [];
+            var j: int = 0;
+            this.followRange(ranges[i], filling, all, some);
+            while (j < all.length) { relied.rely(all[j].overflow); j = j + 1; }
+            j = 0;
+            while (j < some.length) { relied.rely(some[j].overflow); j = j + 1; }
+            j = 0;
+            while (j < some.length && holds) {
+                let question: Condition = this.question(some[j]);
+                addPath(question, some[j]);
+                question.needNoExample();
+                holds = this.ask(question).kind == proved();
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        this.evaluating = evaluating;
+        return holds && !this.work.isTooComplex;
+    }
+    // The path with the fact, or null if it cannot be written down.
+    func withFilling(path: Path, filling: Filling) -> Path? {
+        let evaluating: int = this.evaluating;
+        let before: int = path.facts.universals.length;
+        var found: Array<Path> = [];
+        var isSingle: int = 1;
+        var i: int = 0;
+        this.evaluating = inOtherClause();
+        let ranges: Array<Both> = this.rangesOf(path, filling);
+        while (i < ranges.length && !this.work.isTooComplex) {
+            let all: Array<Path> = [];
+            this.followRange(ranges[i], filling, all, []);
+            isSingle = isSingle && found.length == 0 && all.length == 1;
+            found = all;
+            i = i + 1;
+        }
+        this.evaluating = evaluating;
+        if (!isSingle || found.length == 0 || this.work.isTooComplex) { return null; }
+        let result: Path = found[0];
+        let universals: Array<Assumption> = result.facts.universals;
+        if (universals.length != before + 1 || !universals[before].isUsable) { return null; }
+        // The names may stand for null, and then it was only looked at where they do not.
+        i = path.facts.ne.length;
+        while (i < result.facts.ne.length) {
+            if (!this.isNeverZero(path, result.facts.ne[i])) { return null; }
+            i = i + 1;
+        }
+        return result;
+    }
+    func isNeverZero(path: Path, l: Lin) -> int {
+        let question: Condition = this.question(path);
+        question.against.addLe(l);
+        question.against.addLe(scaled(this.work, l, -1));
+        question.needNoExample();
+        return this.ask(question).kind == proved();
+    }
+}
+
+// The quantifiers that are not inside of others.
+func addQuantifiers(node: any Expression, out: Array<Quantifier>) {
+    let quantifier: Quantifier? = node as Quantifier;
+    let parts: Array<any Expression> = operandsOf(node);
+    var i: int = 0;
+    if (quantifier != null) { out.push(quantifier); return 0; }
+    while (i < parts.length) { addQuantifiers(parts[i], out); i = i + 1; }
+}
+func usesResult(node: any Expression) -> int {
+    let name: Name? = node as Name;
+    let parts: Array<any Expression> = operandsOf(node);
+    var i: int = 0;
+    if (name != null) { return name.name == "result$"; }
+    while (i < parts.length) {
+        if (usesResult(parts[i])) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+// The variables that the statement returns.
+func addReturned(node: any Statement?, names: StringMap) {
+    let block: Block? = node as Block;
+    let condition: If? = node as If;
+    let loop: While? = node as While;
+    let counted: For? = node as For;
+    let result: Return? = node as Return;
+    var i: int = 0;
+    while (block != null && i < block.statements.length) { addReturned(block.statements[i], names); i = i + 1; }
+    if (condition != null) { addReturned(condition.body, names); addReturned(condition.otherwise, names); }
+    if (loop != null) { addReturned(loop.body, names); }
+    if (counted != null) { addReturned(counted.body, names); }
+    if (result != null) {
+        let name: Name? = result.value as Name;
+        if (name != null) { names.set(name.name, 1); }
+    }
+}
+// The quantifier as it is, and with each variable as one end of the range.
+func addFillings(out: Array<Filling>, loop: Loop, quantifier: Quantifier, result: string) {
+    let count: int = loop.variables();
+    var i: int = 0;
+    addFilling(out, Filling(quantifier, result, "", 0, 0));
+    while (i < count) {
+        addFilling(out, Filling(quantifier, result, loop.numbers[i], 1, 0));
+        addFilling(out, Filling(quantifier, result, loop.numbers[i], 0, 0));
+        addFilling(out, Filling(quantifier, result, loop.numbers[i], 0, 1));
+        i = i + 1;
+    }
+}
+func addFilling(out: Array<Filling>, filling: Filling) { if (out.length < mostFillings()) { out.push(filling); } }
+func fillingsThat(fillings: Array<Filling>, hold: Array<int>) -> Array<Filling> {
+    let result: Array<Filling> = [];
+    var i: int = 0;
+    while (i < fillings.length) { if (hold[i]) { result.push(fillings[i]); } i = i + 1; }
+    return result;
+}

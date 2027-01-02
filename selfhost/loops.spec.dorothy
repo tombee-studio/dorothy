@@ -1,0 +1,76 @@
+// The design of what the verifier finds out about a loop. See #324.
+
+spec class Loop {
+    var condition: any Expression;
+    var body: any Statement;
+    var step: any Expression?;
+    var location: string;
+    var mentions: Mentions;
+    var written: Written;
+    var numbers: Array<string>;
+
+    func text() -> string;
+    func clear();
+    func add(name: string);
+    func variables() -> int;
+}
+spec func isLengthName(name: string) -> int;
+spec func isNotNegative() -> int;
+spec func isGrowing() -> int;
+spec func isOrdered() -> int;
+spec func isAsLong() -> int;
+
+spec class Bound {
+    var kind: int;
+    var a: string;
+    var b: string;
+    var first: Lin;
+    var sign: int;
+    var low: any Expression?;
+    var high: any Expression?;
+    var slack: int;
+    var isGuess: int;
+
+    func setOrder(low: any Expression, high: any Expression, slack: int, isGuess: int);
+}
+spec func orderOf(low: any Expression, high: any Expression, slack: int, isGuess: int) -> Bound;
+
+spec class Filling {
+    var quantifier: Quantifier;
+    var result: string;
+    var number: string;
+    var isUpper: int;
+    var offset: int;
+}
+
+spec class Invariants {
+    var bounds: Array<Bound>;
+    var equations: Array<Equation>;
+    var fillings: Array<Filling>;
+    var overflow: int;
+
+    func setBounds(bounds: Array<Bound>);
+    func setEquations(equations: Array<Equation>);
+    func setFillings(fillings: Array<Filling>);
+    func addBounds(bounds: Array<Bound>);
+    func setOverflow(overflow: int);
+    func rely(overflow: int);
+    func copy() -> Invariants;
+}
+
+spec class Kept {
+    var holds: Array<int>;
+    var equations: Array<Equation>;
+    var isProved: int;
+
+    func leaveOut(bound: int);
+    func setEquations(equations: Array<Equation>);
+    func setProved(isProved: int);
+}
+spec func boundsThat(bounds: Array<Bound>, hold: Array<int>) -> Array<Bound>;
+spec func ones(count: int) -> Array<int>;
+
+spec class Bounded {
+    var path: Path;
+    var row: Lin;
+}

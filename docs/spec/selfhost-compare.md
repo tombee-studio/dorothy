@@ -21,9 +21,9 @@ clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost -lm
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
 
-`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。検証器は `conditions`、`summary`、`verify` で比べる（#323）。ループか再帰のあるプログラムは未対応になる（#324）。`spec flow` と `spec relation` の照合（#321）の結果は、`errors` から `contracts` までのどの工程にも出る。図は `tests/language_test.sh --stage commands` で比べる。
+`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。検証器は `conditions`、`summary`、`verify` で比べる（#323）。再帰のあるプログラムは未対応になる（#324）。`spec flow` と `spec relation` の照合（#321）の結果は、`errors` から `contracts` までのどの工程にも出る。図は `tests/language_test.sh --stage commands` で比べる。
 
-`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
+`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。CI では、`dorothy check`、出力の比較、設計と契約の比較の 3 つに分け、別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
 2 つの世代の Dorothy 版を比べて、自分自身をコンパイルできることを確かめるのは、`selfhost/bootstrap.sh` である（[方針](selfhost.md) の 6.7）。
 

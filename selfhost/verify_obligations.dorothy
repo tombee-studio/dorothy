@@ -235,6 +235,7 @@ impl Verifier {
             else { this.blame(question, clause, verdict.involved, this.inCalls); }
             return 0;
         }
+        if (verdict.kind == unproved() && this.hasFilled) { this.isDoubted = 1; }
         if (verdict.kind == unproved()) { this.warn(clause, location, isUnchecked, verdict.reason); }
         else { this.fail(clause, location, values, verdict.example); }
         return 0;

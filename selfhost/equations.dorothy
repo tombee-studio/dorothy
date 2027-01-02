@@ -1,0 +1,141 @@
+// Equations between the numbers of a loop, for the verifier. See verify_loops.dorothy.
+//
+//     let reduction: Reduction = Reduction(work, equalitiesIn(rows));
+//     let found: Equation? = reduction.insert(l, equation);  // null if `l` is new
+import "linear.dorothy";
+import "path.dorothy";
+import "equations.spec.dorothy";
+
+// `of`, over the numbers of some variables, always equals `is`, over atoms.
+class Equation {
+    var of: Lin;
+    var is: Lin;
+
+    constructor(of: Lin, is: Lin) { this.of = of; this.is = is; }
+}
+
+// The expressions that the rows, which are <= 0, force to be 0. They are in the order of compareLin().
+func equalitiesIn(work: Work, rows: Array<Lin>) -> Array<Lin> {
+    let known: Array<Lin> = sortedRows(rows);
+    let result: Array<Lin> = [];
+    var i: int = 0;
+    while (i < known.length && !work.isTooComplex) {
+        let opposite: Lin = scaled(work, known[i], -1);
+        if (!known[i].isConstant() && compareLin(known[i], opposite) < 0 && isAmong(known, opposite)) { result.push(known[i]); }
+        i = i + 1;
+    }
+    return result;
+}
+
+// An expression without the atom of its first term, or the constant if there is none (-1), and the equation
+// that it came from.
+class ReducedRow {
+    var pivot: int;
+    var l: Lin;
+    var from: Equation;
+
+    constructor(l: Lin, from: Equation) {
+        this.pivot = -1; this.l = l; this.from = from;
+        if (!l.isConstant()) { this.pivot = l.id(0); }
+    }
+}
+impl ReducedRow {
+    func factorIn(l: Lin) -> long {
+        if (this.pivot < 0) { return l.constant; }
+        return l.factorOf(this.pivot);
+    }
+}
+
+// Gaussian elimination without fractions.
+class Reduction {
+    var work: Work;
+    var rows: Array<ReducedRow>;
+
+    constructor(work: Work, zeros: Array<Lin>) {
+        this.work = work; this.rows = [];
+        let none: Equation = Equation(number(0), number(0));
+        var i: int = 0;
+        while (i < zeros.length && !work.isTooComplex) { insertRow(work, this.rows, zeros[i], none); i = i + 1; }
+    }
+}
+impl Reduction {
+    // The expression without the pivots, and the equation multiplied in the same way.
+    func reduce(l: Lin, from: Equation) -> ReducedRow { return reduced(this.work, this.rows, l, from); }
+    // If the expression is a combination of the rows, returns the same combination of the equations.
+    func insert(l: Lin, from: Equation) -> Equation? { return insertRow(this.work, this.rows, l, from); }
+}
+
+// --- Internal ---
+
+func reduced(work: Work, rows: Array<ReducedRow>, l: Lin, from: Equation) -> ReducedRow {
+    var now: Lin = l;
+    var equation: Equation = from;
+    var i: int = 0;
+    while (i < rows.length && !work.isTooComplex) {
+        let mine: long = rows[i].factorIn(now);
+        let pivot: long = rows[i].factorIn(rows[i].l);
+        if (mine != 0) {
+            now = combine(work, scaled(work, now, pivot), rows[i].l, 0 - mine);
+            let of: Lin = combine(work, scaled(work, equation.of, pivot), rows[i].from.of, 0 - mine);
+            let is: Lin = combine(work, scaled(work, equation.is, pivot), rows[i].from.is, 0 - mine);
+            let divisor: long = commonDivisor(divisorOf(now), commonDivisor(divisorOf(of), divisorOf(is)));
+            now = dividedBy(now, divisor);
+            equation = Equation(dividedBy(of, divisor), dividedBy(is, divisor));
+        }
+        i = i + 1;
+    }
+    return ReducedRow(now, equation);
+}
+func insertRow(work: Work, rows: Array<ReducedRow>, l: Lin, from: Equation) -> Equation? {
+    let row: ReducedRow = reduced(work, rows, l, from);
+    if (work.isTooComplex) { return null; }
+    if (row.l.isConstant() && row.l.constant == 0) {
+        let divisor: long = commonDivisor(divisorOf(row.from.of), divisorOf(row.from.is));
+        return Equation(dividedBy(row.from.of, divisor), dividedBy(row.from.is, divisor));
+    }
+    rows.push(row);
+    return null;
+}
+func divisorOf(l: Lin) -> long {
+    var divisor: long = l.constant;
+    var i: int = 0;
+    while (i < l.count()) { divisor = commonDivisor(divisor, l.factor(i)); i = i + 1; }
+    return divisor;
+}
+func dividedBy(l: Lin, divisor: long) -> Lin {
+    var i: int = 0;
+    if (divisor < 2) { return l; }
+    let less: Lin = number(l.constant / divisor);
+    while (i < l.count()) { less.addTerm(l.id(i), l.factor(i) / divisor); i = i + 1; }
+    return less;
+}
+// In ascending order, and each one only once.
+func sortedRows(rows: Array<Lin>) -> Array<Lin> {
+    var sorted: Array<Lin> = [];
+    var i: int = 0;
+    while (i < rows.length) {
+        let place: int = placeOfRow(sorted, rows[i]);
+        if (place == sorted.length || compareLin(sorted[place], rows[i]) != 0) {
+            var j: int = sorted.length;
+            sorted.push(rows[i]);
+            while (j > place) { sorted[j] = sorted[j - 1]; j = j - 1; }
+            sorted[place] = rows[i];
+        }
+        i = i + 1;
+    }
+    return sorted;
+}
+// Of the first row that is not less.
+func placeOfRow(sorted: Array<Lin>, l: Lin) -> int {
+    var low: int = 0;
+    var high: int = sorted.length;
+    while (low < high) {
+        let middle: int = (low + high) / 2;
+        if (compareLin(sorted[middle], l) < 0) { low = middle + 1; } else { high = middle; }
+    }
+    return low;
+}
+func isAmong(sorted: Array<Lin>, l: Lin) -> int {
+    let place: int = placeOfRow(sorted, l);
+    return place < sorted.length && compareLin(sorted[place], l) == 0;
+}

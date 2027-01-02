@@ -40,6 +40,7 @@ impl Verifier {
             }
             i = i + 1;
         }
+        this.reportEndings();
         this.reportOverflows();
     }
     // Sets Check.isNeeded, and records what is known about each clause.

@@ -78,6 +78,13 @@ spec class Verifier {
     var wantsThorough: int;
     var isStrict: int;
     var isExact: int;
+    var isSimple: int;
+    var isRelating: int;
+    var inference: long;
+    var filling: long;
+    var hasFilled: int;
+    var ending: Ending;
+    var endings: Array<Ending>;
     var onThis: StringMap;
     var visited: StringMap;
     var open: StringMap;

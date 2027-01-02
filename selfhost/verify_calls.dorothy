@@ -317,7 +317,7 @@ impl Verifier {
         while (i < saved.length && !this.work.isTooComplex) {
             let before: Path = saved[i];
             if (written.hasLengths && this.quiet == 0) { this.tellAllApart(before); }
-            this.forget(before, written, call.self, text + " may change a value and its contract does not say how");
+            this.forget(before, written, call.self, text + " may change a value and its contract does not say how", 0);
             before.setVariable("result$", this.atoms.roundedUnknown(this.atoms.unknown(call.result, tag)));
             var after: Array<Path> = [before];
             if (reason == "") { after = this.withClauses(after, info.ensures); }

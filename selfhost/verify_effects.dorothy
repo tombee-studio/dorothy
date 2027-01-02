@@ -76,8 +76,23 @@ impl Verifier {
         this.written.push(found);
         return found;
     }
-    // Nothing is known about what the call may have written, for the reason in the tag.
-    func forget(path: Path, written: Written, receiver: Symbolic?, tag: string) {
+    // The part of what the unit writes that is written in a loop with these mentions.
+    func writtenInLoop(mentions: Mentions) -> Written {
+        let found: Written = Written();
+        let facts: Array<CodeFact> = this.factsOf(this.labelOf(this.unit));
+        var i: int = 0;
+        if (mentions.stores()) { found.setElements(); }
+        while (i < facts.length) {
+            let called: Array<string> = this.calledInLoop(found, mentions, facts[i]);
+            var j: int = 0;
+            while (j < called.length) { found.add(this.writtenBy(called[j])); j = j + 1; }
+            i = i + 1;
+        }
+        return found;
+    }
+    // Nothing is known about what a call or a loop may have written, for the reason in the tag. `withStructs`: also
+    // about struct values of their own.
+    func forget(path: Path, written: Written, receiver: Symbolic?, tag: string, withStructs: int) {
         let fields: Array<string> = written.fields.sorted();
         let heap: Heap = path.heap;
         let count: int = heap.size();
@@ -87,7 +102,8 @@ impl Verifier {
         while (i < count) {
             let slot: Slot = heap.slots[i];
             let old: Symbolic = heap.values[i];
-            if (slot.path != "[size]" && (isWritten(written, slot) || isInReceiver(fields, slot, receiver))) {
+            let isOwn: int = withStructs && slot.owner == "";
+            if (slot.path != "[size]" && (isOwn || isWritten(written, slot) || isInReceiver(fields, slot, receiver))) {
                 let value: Symbolic = this.atoms.unknownOf(old.kind, old.name, 1, tag, old.info);
                 slots.push(slot);
                 values.push(value);
@@ -120,6 +136,24 @@ impl Verifier {
         }
         if (fact.kind == callsMethod()) { return this.unitsBehind(fact.type, fact.name); }
         if (fact.kind == usesType() && this.constructs(name, fact.type)) { return [fact.type + ".constructor"]; }
+        return [];
+    }
+    // Adds what one fact about the unit says about the loop. Returns what the loop calls.
+    func calledInLoop(found: Written, mentions: Mentions, fact: CodeFact) -> Array<string> {
+        let isCalled: int = mentions.calls.has(fact.name);
+        if (fact.kind == writesField() && mentions.fields.has(fact.name)) { found.addField(fact.type + "." + fact.name); }
+        // Of a struct, and not of an array.
+        if (fact.kind == changesField() && mentions.fieldCalls.has(fact.name)) { found.addField(fact.type + "." + fact.name); }
+        if (fact.kind == isImpure() && fact.name == "changes a field or an array" && mentions.resizes()) { found.setLengths(); }
+        if (fact.kind == usesFunction() && isCalled) {
+            if (!this.hasUnit(fact.name)) { found.setElements(); }
+            return [fact.name];
+        }
+        if (fact.kind == callsMethod() && isCalled) { return this.unitsBehind(fact.type, fact.name); }
+        if (fact.kind == usesType()) {
+            let definition: Definition? = this.program.definition(fact.type);
+            if (mentions.calls.has(fact.type) || (definition != null && definition.kind == kwStruct())) { return [fact.type + ".constructor"]; }
+        }
         return [];
     }
     // Using an object is not the same as making one.

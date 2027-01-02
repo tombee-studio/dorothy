@@ -42,6 +42,7 @@ impl Questions {
     // For the next method.
     func start() { this.asked = 0; this.reported = 0; this.quantified = 0; }
     func setUnaided(isUnaided: int) { this.isUnaided = isUnaided; }
+    func setQuantified(quantified: int) { this.quantified = quantified; }
 
     func ask(question: Condition) -> Verdict {
         if (question.known.universals.length > 0) {

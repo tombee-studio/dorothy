@@ -1,0 +1,30 @@
+// The design of the equations between the numbers of a loop. See #324.
+
+spec class Equation {
+    var of: Lin;
+    var is: Lin;
+}
+spec func equalitiesIn(work: Work, rows: Array<Lin>) -> Array<Lin>;
+
+spec class ReducedRow {
+    var pivot: int;
+    var l: Lin;
+    var from: Equation;
+
+    func factorIn(l: Lin) -> long;
+}
+
+spec class Reduction {
+    var work: Work;
+    var rows: Array<ReducedRow>;
+
+    func reduce(l: Lin, from: Equation) -> ReducedRow;
+    func insert(l: Lin, from: Equation) -> Equation?;
+}
+spec func reduced(work: Work, rows: Array<ReducedRow>, l: Lin, from: Equation) -> ReducedRow;
+spec func insertRow(work: Work, rows: Array<ReducedRow>, l: Lin, from: Equation) -> Equation?;
+spec func divisorOf(l: Lin) -> long;
+spec func dividedBy(l: Lin, divisor: long) -> Lin;
+spec func sortedRows(rows: Array<Lin>) -> Array<Lin>;
+spec func placeOfRow(sorted: Array<Lin>, l: Lin) -> int;
+spec func isAmong(sorted: Array<Lin>, l: Lin) -> int;

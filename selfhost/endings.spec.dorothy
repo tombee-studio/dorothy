@@ -1,0 +1,65 @@
+// The design of whether code ends, for the verifier. See #324.
+spec func mostRounds() -> int;
+spec func mostDifferences() -> int;
+
+spec class Round {
+    var from: string;
+    var to: string;
+    var arcs: IdMap;
+
+    func addArc(before: int, after: int, isLess: int);
+    func text() -> string;
+    func followedBy(next: Round) -> Round;
+    func hasLess() -> int;
+}
+spec func arcOf(before: int, after: int) -> int;
+spec func beforeOf(arc: int) -> int;
+spec func afterOf(arc: int) -> int;
+spec func mustEnd(steps: Array<Round>) -> int;
+spec func addRound(known: StringMap, all: Array<Round>, round: Round);
+
+spec class Difference {
+    var more: any Expression?;
+    var less: any Expression?;
+}
+
+spec class Measures {
+    var path: Path;
+    var numbers: Array<int>;
+    var values: Array<Lin>;
+
+    func add(number: int, value: Lin);
+    func setPath(path: Path);
+}
+spec func addCompared(node: any Expression, out: Array<Difference>);
+spec func addBoth(out: Array<Difference>, a: any Expression, b: any Expression?);
+spec func addComparedIn(node: any Statement?, out: Array<Difference>);
+spec func isConstantExpression(node: any Expression) -> int;
+
+spec class Ending {
+    var isComplete: int;
+    var loops: StringMap;
+    var calls: Array<Round>;
+    var callSite: string;
+    var paths: Array<StringMap>;
+    var never: Array<Diagnostic>;
+
+    func setComplete(isComplete: int);
+    func addLoop(location: string, isEnding: int);
+    func addNever(diagnostic: Diagnostic);
+    func setNever(diagnostic: Diagnostic);
+    func join(other: Ending);
+    func hasNever(diagnostic: Diagnostic) -> int;
+}
+
+spec class Doubts {
+    var places: StringMap;
+    var texts: Array<string>;
+    var locations: Array<string>;
+
+    func has(name: string) -> int;
+    func textOf(name: string) -> string;
+    func locationOf(name: string) -> string;
+    func add(name: string, text: string, location: string);
+    func spread(callee: string, caller: string) -> int;
+}

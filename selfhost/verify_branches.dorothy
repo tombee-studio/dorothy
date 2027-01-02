@@ -214,7 +214,6 @@ impl Verifier {
     }
 }
 
-func isLogical(operator: int) -> int { return operator == tkAnd() || operator == tkOr() || operator == tkImplies(); }
 func addPaths(to: Array<Path>, paths: Array<Path>) {
     var i: int = 0;
     while (i < paths.length) { to.push(paths[i]); i = i + 1; }

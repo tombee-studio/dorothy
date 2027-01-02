@@ -75,6 +75,7 @@ spec class Path {
     var vague: string;
     var doubt: string;
     var overflow: int;
+    var isUncertain: int;
     var hasReturned: int;
     var result: Symbolic?;
     var ownsVariables: int;
@@ -115,6 +116,7 @@ spec class Path {
         blur
         setDoubt
         setOverflow
+        setUncertain
         rely
         returnWith
         setReturned
@@ -149,6 +151,7 @@ spec class Path {
     func blur(reason: string);
     func setDoubt(reason: string);
     func setOverflow(overflow: int);
+    func setUncertain(isUncertain: int);
     func rely(value: Symbolic);
     func returnWith(result: Symbolic?);
     func setReturned(hasReturned: int);

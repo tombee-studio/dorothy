@@ -1,0 +1,7 @@
+// The design of loops, for the verifier. See #324.
+spec func mostInference() -> long;
+spec func mostRelated() -> int;
+spec func mostPaired() -> int;
+spec func mostChecked() -> int;
+spec func exactRounds() -> int;
+spec func addArrays(to: Array<Symbolic>, values: Array<Symbolic>);

@@ -21,10 +21,13 @@
 //   verify_calls.dorothy         calls and new objects
 //   verify_obligations.dorothy   clauses, indices and divisors that may be wrong
 //   verify_statements.dorothy    statements
+//   verify_loops.dorothy         loops, and what holds in every iteration
+//   verify_fillings.dorothy      the elements of arrays in loops
+//   verify_endings.dorothy       whether the code ends
 //   verify_units.dorothy         functions, in the order in which they need each other
 //   verify_reports.dorothy       messages, and the result for the program
 //
-// It does not follow loops and recursive functions yet (#324): giveUp() says that the
+// It does not follow recursive functions yet (#324): giveUp() says that the
 // function is too complex, as for other code that takes too long. `isUnsupported` remembers it.
 //
 // The C++ version leaves a function with an exception. Here, work.isTooComplex is set, no question is
@@ -48,6 +51,7 @@ import "condition.dorothy";
 import "questions.dorothy";
 import "atoms.dorothy";
 import "path.dorothy";
+import "endings.dorothy";
 import "verify_sizes.dorothy";
 import "verify_fields.dorothy";
 import "verify_elements.dorothy";
@@ -57,6 +61,9 @@ import "verify_quantifiers.dorothy";
 import "verify_expressions.dorothy";
 import "verify_calls.dorothy";
 import "verify_statements.dorothy";
+import "verify_loops.dorothy";
+import "verify_fillings.dorothy";
+import "verify_endings.dorothy";
 import "verify_obligations.dorothy";
 import "verify_units.dorothy";
 import "verify_reports.dorothy";
@@ -167,6 +174,15 @@ class Verifier {
     var isStrict: int; // a number that may wrap around is not known
     var isExact: int; // only what certainly can happen, see confirm()
 
+    // --- Loops, see verify_loops.dorothy ---
+    var isSimple: int; // looks for simple facts about inner loops too
+    var isRelating: int; // or for relations
+    var inference: long; // the work spent on relations in this unit
+    var filling: long; // and on the elements of arrays
+    var hasFilled: int; // looked for what loops do to them, which may leave a violation uncertain
+    var ending: Ending; // of this unit
+    var endings: Array<Ending>; // of each unit
+
     // --- The order of the units, see verify_units.dorothy ---
     var onThis: StringMap; // methods that are called on `this` while its invariants may not hold
     var visited: StringMap;
@@ -190,6 +206,8 @@ class Verifier {
         this.steps = 0; this.mostSteps = mostWork(); this.approximated = 0; this.describing = null;
         this.found = Findings(); this.proofs = StringMap(); this.sameArrays = StringMap(); this.hasAsked = 0; this.sites = []; this.relied = 0; this.isDoubted = 0; this.hasDoubt = 0; this.isHelped = 0;
         this.isThorough = 0; this.wantsThorough = 0; this.isStrict = 0; this.isExact = 0;
+        this.isSimple = 0; this.isRelating = 0; this.inference = 0; this.filling = 0; this.hasFilled = 0;
+        this.ending = Ending(); this.endings = [];
         this.onThis = StringMap(); this.visited = StringMap(); this.open = StringMap(); this.callees = []; this.contractCalls = []; this.reached = [];
         this.recursive = StringMap(); this.inCalls = StringMap(); this.inContracts = StringMap();
     }
@@ -260,7 +278,9 @@ impl Verifier {
     func canBeZero(path: Path, l: Lin) -> int {
         if (l.isConstant()) { return l.constant == 0; }
         let chosen: int = this.chosenAtom(l);
-        if (chosen < 0) {
+        // An iteration may skip the number that it is compared with, so the variable must stay something that is
+        // not known.
+        if (chosen < 0 || this.dependsOnLoop(path, l)) {
             path.addLe(l);
             return this.assumeLe(path, scaled(this.work, l, -1));
         }

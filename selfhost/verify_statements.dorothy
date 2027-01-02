@@ -41,8 +41,7 @@ impl Verifier {
             this.branch(expect.value, path, yes, []);
             return yes;
         }
-        this.giveUpUnsupported(); // a loop
-        return [];
+        return this.followLoop(node, path);
     }
     // Keeps the variables that those of the block hide.
     func executeBlock(block: Block, path: Path) -> Array<Path> {
