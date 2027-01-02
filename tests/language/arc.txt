@@ -409,6 +409,42 @@ func main() -> int {
 --- @ let ks = [make(log)]; if (ks[0].value() != 3) return 10;
 --- exit 0
 
+### The same where only the truth or the address of the value is used, or nothing of it (#410).
+=== returned instance is released after a condition, a for loop and an address
+import "stdio.h";
+import "log.dorothy";
+func none(log: Log) -> K? { make(log); return null; }
+func some(log: Log) -> K? { return make(log); }
+func set(place: pointer<int>, value: int) -> int { if (place == null) return 0; *place = value; return *place; }
+func main() -> int {
+    var log = Log();
+    var i: int = 0;
+    { @ }
+    return rest(log);
+}
+--- @ if (make(log)) { i = 1; } if (i != 1) return 10;
+--- @ if (make(log)) { log.last = null; if (log.seen != null) return 10; return 0; }
+--- @ if (none(log)) return 10; else { log.last = null; if (log.seen != null) return 11; return 0; }
+--- @ if (wrap(log).self()) { i = 1; } if (i != 1) return 10;
+--- @ if (K(1)) { make(log); }
+--- @ while (make(log)) { i = i + 1; if (i > 2) return rest(log); } return 10;
+--- @ for (i = 0; make(log); i = i + 1) { if (i > 2) return rest(log); } return 10;
+--- @ if (some(log)) { i = 1; } if (i != 1) return 10;
+--- @ if (some(log) != null && none(log) == null) { i = 1; } if (i != 1) return 10;
+--- @ for (make(log); i < 3; i = i + 1) { }
+--- @ for (make(log); i < 1; i = i + 1) { log.last = null; if (log.seen != null) return 10; return 0; }
+--- @ for (wrap(log).self(); i < 3; i = i + 1) { }
+--- @ for (i = 0; i < 3; make(log)) { i = i + 1; }
+--- @ for (i = 0; i < 3; wrap(log).self()) { i = i + 1; }
+--- @ for (K(1); i < 3; K(2)) { i = i + 1; make(log); }
+--- @ let p: pointer<int> = &make(log).n; let k = log.last; if (k == null || *p != 3) return 10;
+--- @ if (*&make(log).n != 3) return 10;
+--- @ if (set(&make(log).n, 5) != 5) return 10; let k = log.last; if (k == null) return 11; if (k.n != 5) return 12;
+--- @ if (set(&K(1).n, 5) != 5) return 10; make(log);
+--- @ var text: char[8]; if (snprintf(text, 8, "%p", &make(log).n) < 1) return 10;
+--- exit 0
+--- memory
+
 ### A `return` in the constructor of a class (#411). It ends the constructor, and releases the
 ### variables and the value, which nobody gets.
 === return in a constructor
