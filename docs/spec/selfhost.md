@@ -518,8 +518,18 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 
 **#320 で加えるもの**
 
-- 契約の節は、構文だけを調べてある。式の名前は、構文解析のときに引数か、`this`、`result`、フローの状態、`forall` の変数に決まる。型、null 安全性、副作用（`contract.type`、`contract.impure`）は調べていない。C++ 版は 7 の中で、契約を組み込んだ関数と一緒に調べる。そのため、関数のエラーと、節のエラーの順番に注意する。コンストラクターの節は、そのコンストラクターの本体の前後で調べる。
-- 節の中のコードの記録は、8 の前に `checkCode()` へ渡す。場所は `contract` になる。加える場所にコメントがある。今は、節の中から設計にないプロパティを読んでも、エラーにならない。
+- 契約の節は、構文だけを調べてある。式の名前は、構文解析のときに引数か、`this`、`result`、フローの状態、`forall` の変数に決まる。次の検査が残っている。
+
+| 残っている検査 | C++ 版で調べるとき |
+|---|---|
+| `contract.type`: 節の条件と、`forall`、`exists` の範囲と条件が整数か。`expect` は移してある | 7 の中（`null_safety.cpp`） |
+| `contract.old`: `old` の式が数か文字列か | 同じ |
+| 節の中の式の型と null 安全性（知らないフィールド、`null` かもしれない値など） | 同じ |
+| `contract.impure`: 節から呼ぶ関数やメソッドに副作用があるか。節の中でオブジェクトを作る誤りは、構文解析で見つけてある | 8 の中（`spec.cpp`） |
+| `property.access`: 節の中から、設計にないプロパティを読んでいないか | 同じ |
+
+- 7 の検査は、契約を組み込んだ（`weave_contracts`）関数を、本体と一緒にたどる。最初のエラーで終わるので、関数のエラーと節のエラーの順番に注意する。コンストラクターの節は、そのコンストラクターの本体の前後で調べる。
+- 8 の検査には、節の中のコードの記録が要る。場所は `contract` で、`checkCode()` の中の、ほかのエラーの前に調べる。加える場所にコメントがある。
 - `Checker` と `CodeFacts` は `Old`、`ResultValue`、`Quantifier` を知らない。
 - 契約どうしの矛盾（`contract.conflict`）と、場合分けの漏れ（`contract.incomplete`）は、4 の直前に調べ、4 のエラーと一緒に出す。
 - `demandSupported()` は、`--no-verify` と `--no-contracts` がなければ未対応のエラーにする。
