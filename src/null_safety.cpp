@@ -72,6 +72,7 @@ class NullChecker {
     string location; // of the statement or method being checked
     TypeInfo result;
     bool constructor = false, struct_constructor = false;
+    bool reached = true; // false for code that never runs, where a null is not a mistake
     CodeRecord *record_ = nullptr;
     std::set<CodeFact> *facts = nullptr;
     string unit; // the method or function being checked, or "" when it is not part of the program
@@ -113,6 +114,7 @@ class NullChecker {
         return t;
     }
     void demand(const Value &v, const string &where) const {
+        if (!reached) return;
         if (v.null_literal || (reference(v.type.base_type) && !v.nonnull))
             error("possibly null " + where + "; check against null first");
     }
@@ -130,6 +132,7 @@ class NullChecker {
         }
     }
     void initialized(const Flow &f) const {
+        if (!reached) return;
         for (auto &name : required)
             if (!f.initialized.count(name)) error("non-null field '" + name + "' is not initialized");
     }
@@ -289,7 +292,7 @@ class NullChecker {
             auto a = target.get_element_type(), b = v.type.get_element_type();
             if (reference(a.base_type) != reference(b.base_type))
                 error("array reference element types differ in " + where);
-            if (reference(a.base_type) && a.is_nullable != b.is_nullable)
+            if (reached && reference(a.base_type) && a.is_nullable != b.is_nullable)
                 error("array element nullability differs in " + where);
             // The array could receive an instance of another class through the new type.
             if ((is_any(a) || is_any(b)) && a.type_name != b.type_name)
@@ -343,7 +346,7 @@ class NullChecker {
         TypeInfo t = field_type(*info);
         string key = path(m);
         string leaf = key.compare(0, 5, "this.") == 0 ? key.substr(5) : "";
-        if (!writing && constructor && required.count(leaf) && !f.initialized.count(leaf))
+        if (reached && !writing && constructor && required.count(leaf) && !f.initialized.count(leaf))
             error("field '" + leaf + "' is read before initialization");
         return {t, !t.is_nullable || (!key.empty() && f.fields.count(key))};
     }
@@ -694,7 +697,7 @@ class NullChecker {
         if (dynamic_cast<const ThisExpr *>(e)) {
             if (constructor) {
                 initialized(f);
-                if (!struct_constructor) error("constructors cannot expose this or call virtual methods");
+                if (reached && !struct_constructor) error("constructors cannot expose this or call virtual methods");
             }
             return {type(struct_constructor ? VarType::STRUCT : VarType::CLASS, owner)};
         }
@@ -717,7 +720,7 @@ class NullChecker {
         if (auto m = dynamic_cast<const MemberAccess *>(e)) {
             auto value = member(m, f, false);
             string prefix = path(m);
-            if (constructor && value.type.base_type == VarType::STRUCT && prefix.compare(0, 5, "this.") == 0) {
+            if (reached && constructor && value.type.base_type == VarType::STRUCT && prefix.compare(0, 5, "this.") == 0) {
                 prefix = prefix.substr(5) + ".";
                 for (auto &name : required)
                     if (name.compare(0, prefix.size(), prefix) == 0 && !f.initialized.count(name))
@@ -846,7 +849,7 @@ class NullChecker {
                 record(CodeFact::CALL_METHOD, obj.type.type_name, c->getMethodName(), is_this(c->getObject()));
             if (obj.type.base_type == VarType::STRUCT)
                 record_write(c->getObject(), f, false, obj.type.type_name + "." + c->getMethodName());
-            if (record_ && !unit.empty() && is_this(c->getObject()))
+            if (record_ && reached && !unit.empty() && is_this(c->getObject()))
                 record_->self_calls.push_back({owner, const_cast<CallMethodExp *>(c)});
             if (obj.type.base_type == VarType::ARRAY) {
                 array_method(c);
@@ -1153,6 +1156,15 @@ class NullChecker {
         }
         return true;
     }
+    // Code is generated for the last part of a `for` also when the body always returns.
+    void unreached(const Expression *step, Flow f) {
+        auto saved = facts;
+        facts = nullptr; // it does nothing in the program
+        reached = false;
+        unused(step, f);
+        reached = true;
+        facts = saved;
+    }
     Flow loop(const Expression *cond, const Statement *body, const Expression *step, Flow entry) {
         Flow head = entry;
         const string start = location;
@@ -1166,6 +1178,7 @@ class NullChecker {
             iteration = stmt(body, iteration);
             location = start;
             if (step && iteration.live) unused(step, iteration);
+            else if (step) unreached(step, iteration);
             Flow next = join(entry, iteration);
             if (same(head, next)) return exit;
             head = next;
