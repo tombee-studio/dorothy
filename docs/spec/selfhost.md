@@ -594,6 +594,7 @@ ensures; invariant; return result$;
 | `case_gaps.dorothy` | 漏れ（`contract.incomplete`） |
 
 - 1 次式の計算と解き方は、証明器の `linear.dorothy` を使う。
+- `textOf()` が同じ文字列を返す式は、同じ値とみなす。実数の定数は `toExact()` で、読み直すと同じ値になる 15〜17 桁で書く。違う値が同じ文字列になってはならない（#378）。
 - C++ 版は、複雑すぎると例外（`TooComplex`）で終わる。Dorothy 版は `work.giveUp()` を呼び、その後の計算は何も変えない。`work.recovers()` で受け止めた場所が、`contract.undecided` を報告する。
 - C++ 版が `Path` をコピーする場所では、`path.copy()` を呼ぶ。一覧の中の `CasePath` は共有しているので、書き換えない。
 - アトムの番号と、表示する値の順番は、最初に読んだ順で決まる。`std::map` と `std::set` を順にたどる場所は、`sorted()` と `RowSet` が同じ順にする。

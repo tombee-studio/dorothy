@@ -104,11 +104,13 @@ func fromDouble(value: double, digits: int) -> string {
     snprintf(text, 32, "%.*g", digits, value);
     return "" + text;
 }
-// With 6 digits after the point, like std::to_string().
-func toDecimal(value: double) -> string {
-    var text: char[330];
-    snprintf(text, 330, "%f", value);
-    return "" + text;
+// The shortest text with at least 15 digits that reads as the same value. It is never that of an integer: "2.0".
+func toExact(value: double) -> string {
+    var digits: int = 15;
+    var text: string = fromDouble(value, digits);
+    while (digits < 17 && strtod(text, null) != value) { digits = digits + 1; text = fromDouble(value, digits); }
+    if (text[strspn(text, "-0123456789")] == 0) { return text + ".0"; }
+    return text;
 }
 // The 64 bits of the number.
 func bitsOf(value: double) -> long {

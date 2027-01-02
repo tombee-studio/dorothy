@@ -281,6 +281,29 @@ main.spec.dorothy:1:67: warning[contract.undecided]: cannot decide whether 'x >=
 --- @ class P { var hp: int; constructor() { this.hp = 1; } } spec class P { var hp: int; func vip() -> int; func f() -> int { ensures this.vip() ==> result == 1; ensures !this.vip() ==> result == 2; } }
 --- design
 
+### Real constants are only the same if they have the same value. (#378)
+=== cases with real constants
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec func f(x: double) -> int { ensures x >= 0.0000002 ==> result == 1; ensures !(x >= 0.0000001) ==> result == 2; }
+--- design
+main.spec.dorothy:1:33: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it uses floating-point numbers
+main.spec.dorothy:1:73: warning[contract.undecided]: cannot decide whether 'x >= 2e-07 ==> result == 1' and '!(x >= 1e-07 ) ==> result == 2' of f can hold together for every input, because it uses floating-point numbers
+--- @ spec func f(x: double) -> int { ensures x >= 0.30000000000000004 ==> result == 1; ensures !(x >= 0.3) ==> result == 2; }
+--- design
+main.spec.dorothy:1:33: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it uses floating-point numbers
+main.spec.dorothy:1:83: warning[contract.undecided]: cannot decide whether 'x >= 0.3 ==> result == 1' and '!(x >= 0.3) ==> result == 2' of f can hold together for every input, because it uses floating-point numbers
+--- @ spec func g(x: double) -> int; spec func f() -> int { ensures g(0.0000001) == 1 ==> result == 1; ensures g(0.0000002) != 1 ==> result == 2; }
+--- design
+main.spec.dorothy:1:55: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it depends on the result of 'g(1e-07)'
+main.spec.dorothy:1:98: warning[contract.undecided]: cannot decide whether 'g(1e-07 ) == 1 ==> result == 1' and 'g(2e-07 ) != 1 ==> result == 2' of f can hold together for every input, because it depends on the result of 'g(1e-07)'
+### The same value, also when it is written in another way.
+--- @ spec func f(x: double) -> int { ensures x >= 0.0000001 ==> result == 1; ensures !(x >= 0.0000001) ==> result == 2; }
+--- @ spec func f(x: double) -> int { ensures x >= 0.50 ==> result == 1; ensures !(x >= 0.5) ==> result == 2; }
+--- @ spec func f(x: double) -> int { ensures x >= 0.1 ==> result == 1; ensures !(x >= 0.10000000000000001) ==> result == 2; }
+--- design
+
 === many clauses (1)
 import "main.spec.dorothy";
 --- file main.spec.dorothy
