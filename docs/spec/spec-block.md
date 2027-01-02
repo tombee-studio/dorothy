@@ -635,9 +635,32 @@ main.dorothy:2:44: warning[division.zero]: 'a / b' in div divides by zero when b
 次のものは判定できない。
 
 - 値の分からない配列の要素を添字にした場合と、配列の配列の内側の長さ
-- 長さが同じはずの別の配列の添字。`this.keys` の範囲で確かめた `i` を `this.values[i]` に使う場合などである。長さが等しいことを `requires` か `invariant` に書く
+- 長さが同じはずの別の配列の添字。`this.keys` の範囲で確かめた `i` を `this.values[i]` に使う場合などである。長さが等しいことを `requires` か `invariant` に書く（下の「長さの等しい配列」）
 - 比較の結果を `*` でつないだ条件。`&&` を使う
 - 4.6 で判定できないものに依存する場合
+
+**長さの等しい配列**
+
+2つの引数やフィールドは、同じ配列を参照しているかもしれない。同じ配列なら、一方への `push` と `remove` で、もう一方の長さも変わる。検証器は、同じ配列の場合と違う配列の場合の両方を調べ、どちらでも成り立つ条項を証明する。
+
+```dorothy
+// invariant this.names.length == this.codes.length;
+func add(name: int, code: int) { this.names.push(name); this.codes.push(code); } // 成り立つ: 同じ配列でも、長さは等しい
+
+// requires i >= 0 && i < a.length;
+func get(a: int[], b: int[], i: int) -> int { b.push(1); return a[i]; }          // 成り立つ: 長さは減らない
+
+// invariant this.a.length == 3;
+func grow() { this.b.push(1); }                                                  // 警告: this.a と同じ配列なら、4になる
+```
+
+```text
+main.spec.dorothy:4:5: warning[contract.unproved]: 'this.a.length == 3' in C.grow will be checked when the program runs, because two references may be to the same object, unless a contract requires 'this.a != this.b'
+```
+
+- いつも違う配列なら、警告が示すとおり、`this.a != this.b` を `invariant` に（引数なら `a != b` を `requires` に）書く。
+- 3つ以上の配列の長さが等しいことは、すべてに1つずつ `push` しても、そのうちの2つだけが同じ配列なら成り立たない。どの2つも違うことを、`this.a != this.b && this.a != this.c && this.b != this.c` のように書く。
+- ループの中で `push` した配列の長さは、ループの後では分からない（#403）。`!=` を書いても変わらない。
 
 次のものは検査しない。
 

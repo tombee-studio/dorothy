@@ -627,4 +627,4 @@ spec func f(a0: long[], a1: long[], a2: long[], a3: long[]) -> int {
 }
 --- verify
 --- warning
-main.spec.dorothy:6:5: warning[contract.unproved]: 'forall i in 0..a0.length : forall j in i..a0.length : a0[i] <= a0[j]' in f will be checked when the program runs, because two references may be to the same object
+main.spec.dorothy:6:5: warning[contract.unproved]: 'forall i in 0..a0.length : forall j in i..a0.length : a0[i] <= a0[j]' in f will be checked when the program runs, because two references may be to the same object, unless a contract requires 'a0 != a1'
