@@ -13,7 +13,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-llvm`（#312）を受け取る。`--emit-llvm` は、まだ名前と型のエラーを探すだけで、IR は出力しない。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
+今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315）を受け取る。`--emit-llvm` は、配列、`struct`、`class`、`trait` を使うプログラムではまだ未対応のエラーになる（#316、#317）。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
@@ -43,6 +43,7 @@ ast: 1 program, 1 different
 - Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
 - 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
 - 2 つ目のコンパイラが `is not supported yet` で終わるエラーを出したプログラムは、「未対応」（`unsupported`）と数え、一致に含めない。基準のコンパイラがそのプログラムの誤りを見つけたときは、`UNSUPPORTED:` の行と、見つけたエラーを表示する。まだ移していないエラーが、これで分かる。
+- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーを出し、2 つ目がエラーを出さないプログラムも「未対応」と数える。Dorothy 版では、`spec` の照合（#319）を移すまで、`--missing "error[[]spec[.]"` を付ける。
 - `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
 
 ### 時間とメモリ
@@ -59,13 +60,14 @@ ast: 1 program, 1 different
 
 ## 2. 工程
 
-Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-c-functions`、`--emit-conditions`、`--prove-conditions`、`--emit-smt`、`--ask-z3` は開発用で、`--help` には載せない。
+Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-code-facts`、`--emit-c-functions`、`--emit-conditions`、`--prove-conditions`、`--emit-smt`、`--ask-z3` は開発用で、`--help` には載せない。
 
 | `--stage` | 渡すオプション | 比べるもの | 主に使う issue |
 |---|---|---|---|
 | `tokens` | `--emit-tokens` | トークン、字句のエラー | #309 |
 | `ast` | `--emit-ast` | 構文木と型の表、構文のエラー | #310、#311 |
 | `errors` | `--no-verify --no-contracts --emit-llvm` | 標準エラーと終了コードだけ | #312、#313、#319 |
+| `code-facts` | `--no-verify --no-contracts --emit-code-facts` | 型、関数、フィールドの使い方の記録（8 章）と、`errors` で比べるもの | #313、#319、#320 |
 | `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
 | `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
 | `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #321、#323、#324 |
@@ -78,7 +80,7 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 - `proofs`、`smt`、`z3` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
 - `smt` に Z3 は要らない。`z3` では、両方が同じ Z3 を探して使う（[Z3 の仕様書](z3.md) の 2 章）。見つからなくても失敗にはせず、どちらも内蔵の証明器だけの答えになるので、最後の行を確かめる。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
-- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。#315 までは、誤りのないプログラムがすべて「未対応」になる。
+- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
 
 ## 3. 共通の決まり
@@ -341,8 +343,36 @@ Dorothy 版は 7.3 のプログラムを使う。Windows では `selfhost/prover
 
 `sh tests/z3_process_test.sh dist/dorothy` は、Z3 の探し方と動かし方を C++ 版と比べる。Z3 のふりをするプログラム（`tests/fake_z3.c`）が、異常終了する、途中で止まる、終わらない、といった動作をする。時間切れの後にプロセスやファイルが残らないことも調べる。本物の Z3 があれば、それでも比べる。CI では Linux（一番古い版も）、macOS、Windows で動く。
 
-## 8. 変えるとき
+## 8. コードがすることの記録
 
-- 出力の形を変えるときは、`src/syntax_dump.cpp`（C ヘッダーの関数は `src/llvm_gen.cpp` の `print_c_functions`、検証条件は `src/condition_text.cpp`）、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
+`--emit-code-facts` は、`spec` の検査に使う記録を、1 行に 1 つ、バイト順に出力する。同じ行は 1 度だけ出る。`example` の中は入らない。エラーがあれば、記録は出力しない。警告も出さない。
+
+```
+call-method Box.move box.dorothy:8:9 Point.clear
+change-field Box.move box.dorothy:8:9 Box.at this Point.clear
+use-type main box.dorothy:17:5 Box
+write-field Box.move box.dorothy:7:9 Point.x nested
+```
+
+1 行は `種類 場所 位置 もの [this] [nested] [メソッド]` である。
+
+| 種類 | もの |
+|---|---|
+| `use-type` | 使った `class`、`struct`、trait。`Array<Box>` は `Box` を使う |
+| `use-function` | 呼び出した関数。C 関数も入る |
+| `call-method` | 呼び出したメソッド（`型.名前`） |
+| `use-field` | 読むか書いたフィールド（`型.名前`） |
+| `write-field` | 書き換えたフィールド。中の配列や `struct` の値を変えたときも入る |
+| `change-field` | フィールドの中の `struct` の値に、メソッドを呼び出した。最後にそのメソッドが付く |
+| `impure` | 契約の中でしてはいけないこと。`creates an object` などの説明 |
+
+- 場所は、関数の名前か `型.メソッド` である。コンストラクターとフィールドの宣言は `型.constructor` になる。
+- 位置は、文の始まりである。引数、戻り値、フィールドの型では、宣言の位置になる。
+- `this` は、`this` のフィールドかメソッドであることを表す。
+- `nested` は、ほかのフィールドに入っている `struct` の値のフィールドであることを表す。外側のフィールドの行が別にある。
+
+## 9. 変えるとき
+
+- 出力の形を変えるときは、`src/syntax_dump.cpp`（C ヘッダーの関数は `src/llvm_gen.cpp` の `print_c_functions`、検証条件は `src/condition_text.cpp`、コードがすることの記録は `src/spec.cpp` の `write_code_facts`）、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
 - 工程を加えるときは、`selfhost/compare.sh` の `run` にオプションを書く。たとえば #320 では、`--no-contracts` を外した `--no-verify --emit-llvm` が使える。`--no-verify` ではすべての契約を実行時に検査するので、検証器を移す前でも比べられる。
 - 道具と出力の形のテストは `sh tests/compare_test.sh dist/dorothy` で、CI でも動く。コンパイラを指定しなければ、道具だけを短い時間で調べる。

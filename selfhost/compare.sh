@@ -18,7 +18,9 @@ Options:
                       tokens   the tokens; the only stage that reads .spec.dorothy files
                       ast      the syntax tree
                       errors   the errors and warnings of a build, without the LLVM IR
-                      ir       the same with the LLVM IR
+                      code-facts
+                               what the code of each program does, for the checks of its specs
+                      ir       the same as errors with the LLVM IR
                       c-functions
                                the functions of each C header that the programs import, for
                                this computer and for each target of -t; needs clang
@@ -29,6 +31,8 @@ Options:
                                with .dorothy holds the conditions themselves
                       smt      what Z3 would be asked about the same conditions; Z3 is not run
                       z3       the answers to the same conditions with the help of Z3
+  --missing <regex> Count a program as unsupported if the reference reports an error that matches this
+                    extended regular expression and the other compiler reports none
   --keep <folder>   Keep all output in this folder, and the time and peak memory of each
                     program in times.txt
   --help            Show this help
@@ -48,14 +52,19 @@ fail() {
 }
 
 stages=
+missing=
 keep=
 while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | ir | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors, ir, c-functions, conditions, proofs, smt or z3" ;;
+                tokens | ast | errors | code-facts | ir | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, code-facts, ir, c-functions, conditions, proofs, smt or z3" ;;
             esac
+            shift 2 ;;
+        --missing)
+            [ -n "${2-}" ] || fail "--missing needs a regular expression"
+            missing=$2
             shift 2 ;;
         --keep)
             [ -n "${2-}" ] || fail "--keep needs a folder"
@@ -135,6 +144,7 @@ run() {
                 *' -t '*) set -- --emit-c-functions -t "${program##* }" "${program% -t *}" ;;
                 *) set -- --emit-c-functions "$program" ;;
             esac ;;
+        code-facts) set -- --no-verify --no-contracts --emit-code-facts "$program" ;;
         conditions) set -- --emit-conditions "$program" ;;
         proofs) set -- --prove-conditions "$conditions" ;;
         smt) set -- --emit-smt "$conditions" ;;
@@ -204,7 +214,7 @@ is_unsupported() {
 }
 
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
-echo 'func main() -> int { return 0; }' >"$work/probe.dorothy"
+echo 'func main() -> int { let n = 1; let p = &n; return 0; }' >"$work/probe.dorothy"
 echo 'func main() -> int { var n: int = 3; while (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_loop.dorothy"
 printf 'condition\nagainst-le 1\n' >"$work/probe.txt"
 conditions=$work/probe.txt
@@ -254,6 +264,9 @@ for stage in $stages; do
         run "$other" "$work/$stage/other/$name"
         echo "$stage$tab$program$tab$times$tab$seconds$tab$memory" >>"$work/times.txt"
         ! is_unsupported || code=unsupported
+        # A mistake that the other compiler does not look for yet.
+        if [ -n "$missing" ] && [ "$code" = 0 ] && [ "$code_a" -ne 0 ] &&
+            grep -qE "$missing" "$work/$stage/reference/$name.err"; then code=unsupported; fi
         echo "$code_a$tab$code$tab$name$tab$program" >>"$work/codes.txt"
     done <"$list"
 

@@ -1,0 +1,144 @@
+// The part of the generator for values that are not calculated: literals, variables, assignments, and
+// what is at an address. See generator.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "value.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "literals.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: expressions ---
+
+    // A constant or a register with the value, as it is computed. See generate_types.dorothy.
+    func value(node: any Expression) -> string {
+        let name: Name? = node as Name;
+        if (name != null) { return this.variable(name); }
+        let number: IntLiteral? = node as IntLiteral;
+        if (number != null) { return fromLong(number.value); }
+        let binary: Binary? = node as Binary;
+        if (binary != null) { return this.binary(binary); }
+        let call: Call? = node as Call;
+        if (call != null) { return this.call(call); }
+        let text: StringLiteral? = node as StringLiteral;
+        if (text != null) { return this.addressValue(this.code.value("str.ptr", this.literals.address(text), []), "str.i64"); }
+        let assign: Assign? = node as Assign;
+        if (assign != null) { return this.assign(assign); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.element(element); }
+        let unary: Unary? = node as Unary;
+        if (unary != null) { return this.unary(unary); }
+        let real: RealLiteral? = node as RealLiteral;
+        // All bits of the number, as the decimal digits may not give the same one.
+        if (real != null) { return this.code.value("flit", "fadd double 0.0, $", [hexOf(real.value)]); }
+        let state: State? = node as State;
+        if (state != null) { return fromLong(state.value); }
+        if ((node as NullLiteral) == null) { this.refuse(node); }
+        return "0";
+    }
+    func refuse(node: any Expression) {
+        if ((node as ArrayLiteral) != null) { this.fail("an array"); }
+        if ((node as Member) != null || (node as NewStruct) != null) { this.fail("a struct"); }
+        this.fail("a class");
+    }
+    // An address in a `ptr` as a value.
+    func addressValue(address: string, name: string) -> string { return this.code.value(name, "ptrtoint ptr $ to i64", [address]); }
+    func truth(node: any Expression) -> string {
+        let value: string = this.value(node);
+        if (computedKind(node) == kwDouble()) { return this.code.value("truth", "fcmp une double $, 0.0", [value]); }
+        return this.code.value("truth", "icmp ne i64 $, 0", [value]);
+    }
+    func variable(node: Name) -> string {
+        let place: string = this.placeOf(node);
+        let kind: int = variableKind(node.variable);
+        let type: string = llvmType(kind);
+        if (type != "ptr") {
+            return this.toComputed(this.code.value(node.name, "load $, ptr $", [type, place]), kind);
+        }
+        return this.addressValue(this.code.value(node.name + ".ptr", "load ptr, ptr $", [place]), node.name + ".i64");
+    }
+    func unary(node: Unary) -> string {
+        if (node.operator == '&') { return this.addressValue(this.place(node.operand), "t"); }
+        if (node.operator == '*') {
+            let kind: int = storedKind(node);
+            let address: string = this.value(node.operand);
+            let place: string = this.code.register("ptr");
+            let value: string = this.code.register("t");
+            this.code.set(place, "inttoptr i64 $ to ptr", [address]);
+            this.code.set(value, "load $, ptr $", [llvmType(kind), place]);
+            return this.toComputed(value, kind);
+        }
+        let truth: string = this.truth(node.operand);
+        let result: string = this.code.register("logical");
+        let inverted: string = this.code.value("not", "xor i1 $, true", [truth]);
+        this.code.set(result, "zext i1 $ to i64", [inverted]);
+        return result;
+    }
+    // What `p[i]` or `s[i]` reads.
+    func element(node: Index) -> string {
+        let kind: int = storedKind(node);
+        let base: string = this.value(node.object);
+        this.hold(node.object, base, node.index);
+        let value: string = this.code.value("t", "load $, ptr $", [llvmType(kind), this.elementAt(node, base)]);
+        // A byte of a string is 0 to 255, and not a `char` with a sign.
+        if (isPointer(node.object) == 0) { return this.code.value("zext", "zext i8 $ to i64", [value]); }
+        return this.toComputed(value, kind);
+    }
+
+    // --- Internal: places ---
+
+    // A `ptr` register with the address of a variable, of `*p` or of `p[i]`.
+    func place(node: any Expression) -> string {
+        let name: Name? = node as Name;
+        if (name != null) { return this.placeOf(name); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.elementAt(element, this.value(element.object)); }
+        let access: Unary? = node as Unary;
+        if (access == null) { this.refuse(node); return ""; }
+        return this.code.value("ptr", "inttoptr i64 $ to ptr", [this.value(access.operand)]);
+    }
+    func placeOf(node: Name) -> string {
+        let variable: Variable? = node.variable;
+        if (variable != null) {
+            let places: Array<string>? = this.frame.find(variable);
+            if (places != null) { return places[0]; }
+        }
+        // Its declaration is after a `return`, so it has no place.
+        this.errors.fail("", "", "undefined variable: " + node.name);
+        return "";
+    }
+    func elementAt(node: Index, base: string) -> string {
+        this.demandSupported(typeOf(node.object));
+        let array: string = this.code.value("arr.ptr", "inttoptr i64 $ to ptr", [base]);
+        let index: string = this.value(node.index);
+        return this.code.value("elem.ptr", "getelementptr $, ptr $, i64 $", [llvmType(storedKind(node)), array, index]);
+    }
+    // The result is the value that the left side has then.
+    func assign(node: Assign) -> string {
+        let kind: int = storedKind(node.target);
+        this.demandSupported(typeOf(node.target));
+        let place: string = this.place(node.target);
+        let value: string = this.value(node.value);
+        if (kind == kwString()) { this.replace(value, place); return value; }
+        this.pin(node.value, value, kind);
+        let stored: string = this.toStored(value, computedKind(node.value), kind);
+        this.code.line("store $ $, ptr $", [llvmType(kind), stored, place]);
+        if (kind == kwPointer()) { return value; }
+        return this.toComputed(stored, kind);
+    }
+    // The place owns its string. It keeps the new one before it releases the old one, as they can be
+    // the same.
+    func replace(value: string, place: string) {
+        let text: string = this.code.value("assign.str", "inttoptr i64 $ to ptr", [value]);
+        this.retain(kwString(), text);
+        let old: string = this.code.value("old.str", "load ptr, ptr $", [place]);
+        this.code.line("store ptr $, ptr $", [text, place]);
+        this.release(kwString(), old);
+    }
+}
+
+// Whether the types say that the value is an address, so that `+` counts in elements.
+func isPointer(node: any Expression) -> int { return typeOf(node).kind == kwPointer(); }

@@ -397,36 +397,99 @@ design trait_array 'spec trait T { } spec class A { }' 'trait T { } class A { } 
 design trait_c_argument 'spec trait T { } spec class A { }' 'import "string.h"; trait T { } class A { } impl T for A { } func main() -> int { let t: any T = A(); strlen(t); return 0; }'
 design method_order 'spec class A { func b(); func a(); }' 'class A { } impl A { func b() { let x: int = "b"; } func a() { let x: int = "a"; } } func main() -> int { return "m"; }'
 
+# What is null, and which fields a constructor has set. Each has a mistake here, too.
+nodes='struct Q { var deep: N?; var k: int; } struct P { var ref: N; var maybe: N?; var q: Q; constructor(a: N) { this.ref = a; this.q = Q(); } } class N { var next: N?; var own: N; var items: Array<N?>; var p: P; var k: int; constructor(a: N) { this.own = a; this.items = []; this.p = P(a); this.k = 0; } } impl N { func go() -> N? { return this.next; } func num() -> int { return this.k; } } impl P { func zip() -> int { return 1; } } func make() -> N? { return null; } func num(a: N) -> int { return 1; } func zero() -> int { return 0; } '
+null_in() { design "null_$1" 'spec class N { } spec struct P { } spec struct Q { } spec func make() -> N?; spec func num(a: N) -> int; spec func zero() -> int; spec func f(a: N, b: N?, c: N?, i: int) -> int;' "$nodes""func f(a: N, b: N?, c: N?, i: int) -> int { $2 return 0; } func main() -> int { return 0; }"; }
+null_in field 'b.k;'
+null_in method 'b.go();'
+null_in argument 'num(b);'
+null_in result 'return b.k;'
+null_in target 'b.k = 1;'
+null_in element 'a.items[0].k;'
+null_in element_guarded 'if (a.items[0] != null) { a.items[0].k; }'
+null_in and 'if (b != null && b.k) { b.k; } b.k;'
+null_in and_left 'if (b.k && b != null) { }'
+null_in or 'if (b == null || b.k) { b.k; }'
+null_in or_else 'if (b == null || c == null) { } else { b.k; c.k; } c.k;'
+null_in implies 'if (b != null ==> b.k) { b.k; }'
+null_in not 'if (!(b != null)) { b.k; }'
+null_in not_else 'if (!(b == null)) { b.k; } else { b.k; }'
+null_in return 'if (b == null) { return 0; } b.k; c.k;'
+null_in both_branches 'if (i) { b = a; } else { b = a.own; } b.k; if (i) { b = a; } else { b = c; } b.k;'
+null_in join 'if (i) { b = a; } b.k;'
+null_in assigned 'if (b != null) { b.k; b = c; b.k; }'
+null_in assigned_in_condition 'if (b != null && (b = c) == a) { b.k; }'
+null_in assigned_value '(b = a).k; b.k; (b = c).k;'
+null_in loop 'b = a; while (i) { b.k; b = b.next; }'
+null_in loop_after 'while (b != null) { b.k; b = b.next; } b.k;'
+null_in loop_twice 'b = a; c = a; while (i) { b.k; b = c; c = null; }'
+null_in for_next 'b = a; for (i = 0; i < 3; b = null) { b.k; }'
+null_in field_path 'if (a.next != null) { a.next.k; num(a); a.next.k; }'
+null_in field_path_call 'if (a.next != null) { a.next.num(); a.next.k; }'
+null_in field_path_assigned 'if (a.next != null) { a.own.next = null; a.next.k; }'
+null_in field_path_variable 'if (b != null && b.next != null) { b = a; b.next.k; }'
+null_in field_path_struct 'if (a.p.q.deep != null) { a.p.q.deep.k; a.p.zip(); a.p.q.deep.k; }'
+null_in field_path_push 'if (a.next != null) { a.items.push(null); a.next.k; }'
+null_in shadow 'if (b != null) { { var b: N? = c; b.k; } }'
+null_in shadow_after 'if (b != null) { { var b: N? = c; if (b == null) { } } b.k; } b.k;'
+null_in untyped 'var x = b; x.k;'
+null_in untyped_loop 'var x = a; while (i) { x.k; x = x.next; }'
+null_in array_elements 'var x: Array<N> = [a, b];'
+null_in array_push 'var x: Array<N> = [a]; x.push(b);'
+null_in array_types 'var x: Array<N> = a.items;'
+null_in changed_index 'if (a.next != null) { a.next.own.items[zero()] = null; }'
+null_in after_return 'if (i) { return 0; b.k; } c.k; return 1;'
+null_in nested 'make().next.k;'
+made_in() { design "made_$1" 'spec class N { } spec struct P { } spec struct Q { } spec func make() -> N?; spec func num(a: N) -> int; spec func zero() -> int; spec class K { }' "$nodes""class K { var own: N; var p: P; var v: N?; constructor(a: N, i: int) { $2 } } func main() -> int { return 0; }"; }
+made_in nothing ''
+made_in one_field 'this.own = a;'
+made_in one_branch 'this.p = P(a); if (i) { this.own = a; }'
+made_in returned 'this.p = P(a); if (i) { return 0; } this.own = a;'
+made_in loop 'this.p = P(a); while (i) { this.own = a; }'
+made_in struct_part 'this.own = a; this.p.ref = a; this.p.ref.k; this.p.q.deep.k;'
+made_in struct_missing 'this.own = a; this.p.maybe = a;'
+made_in struct_copied 'this.own = a; let p = this.p;'
+made_in read_early 'this.own.k; this.own = a;'
+made_in null_value 'this.p = P(a); this.own = this.v;'
+made_in nullable_field 'this.own = a; this.p = P(a); this.v = a; this.v.k; this.v = null; this.v.k;'
+made_in method 'this.own = a; this.p = P(a); this.m();'
+
 # The same file by other paths, and one that is not below the current folder.
 outside=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp" "$outside"' EXIT
 printf 'import "lib/first.dorothy"; import "example/primes.dorothy"; func f() { + }' >"$outside/outside.dorothy"
 mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
 
+# The mistakes that the version in Dorothy does not find yet (#319).
+missing='error[[]spec[.]'
+
 # compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
 compare() {
     stage=$1
     shift
-    sh selfhost/compare.sh --stage "$stage" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
+    sh selfhost/compare.sh --stage "$stage" --missing "$missing" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
         "$root/$tmp/programs/import_folders.dorothy" "./$tmp/programs/lib/../import_wrong.dorothy" \
         "$outside/outside.dorothy" "$outside/lib/first.dorothy"
 }
 
 # The tests of the language, as far as this version goes: all of them, also in a job of the CI. They
-# take about as long as the rest together. The stage 'errors' also covers the syntax, but not in the
+# take about as long as the rest together. The stage 'run' also covers the syntax, but not in the
 # programs for the verifier.
 language() {
     unset GTEST_TOTAL_SHARDS
     sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" $(grep -l '^--- verify' tests/language/*.txt) || return 1
-    sh tests/language_test.sh --stage errors --jobs 1 "$tmp/dorothy.exe"
+    sh tests/language_test.sh --stage run --missing "$missing" --jobs 1 "$tmp/dorothy.exe"
 }
 language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
-# A program without a mistake is 'not supported yet' (3) until this version makes LLVM IR.
-compare errors
+# Arrays, structs and classes are 'not supported yet' (3). See #316 and #317. This also compares the
+# errors.
+compare ir
 [ $? -eq 3 ] || failed=1
+# What the check finds out about the programs of the repository, where almost none has a mistake.
+sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1
 sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1

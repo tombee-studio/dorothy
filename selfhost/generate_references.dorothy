@@ -1,0 +1,93 @@
+// The part of the generator for who owns a reference. See generator.dorothy.
+//
+// A variable that is a string owns a reference to it. An expression that creates a string, such as
+// `a + b` or a call, gives its reference to the statement, which releases it at its end. All others
+// only borrow. A string that is stored as a number is never released, as nothing follows it there.
+import "token.dorothy";
+import "ast.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: references ---
+
+    func retain(kind: int, register: string) { this.code.line("call void @_dorothy_$retain(ptr $)", [counterOf(kind), register]); }
+    func release(kind: int, register: string) { this.code.line("call void @_dorothy_$release(ptr $)", [counterOf(kind), register]); }
+    // The value of an expression becomes a reference that the statement owns.
+    func own(value: string, kind: int) {
+        var name: string = "ref.temp";
+        if (kind == kwString()) { name = "str.temp"; }
+        this.frame.temporaries.add(this.code.value(name, "inttoptr i64 $ to ptr", [value]), kind);
+    }
+    // The value is going to be stored with this kind. If nothing will release it there, it stays alive.
+    func pin(node: any Expression, value: string, kind: int) {
+        if (kind == kwString() || isString(node) == 0) { return 0; }
+        this.retain(kwString(), this.code.value("ref.retain", "inttoptr i64 $ to ptr", [value]));
+    }
+    // The value is used after `next` has run, which may release what it was read from.
+    func hold(node: any Expression, value: string, next: any Expression) {
+        if (isString(node) == 0 || this.canRelease(next) == 0) { return 0; }
+        let held: string = this.code.value("held.ref", "inttoptr i64 $ to ptr", [value]);
+        this.retain(kwString(), held);
+        this.frame.temporaries.add(held, kwString());
+    }
+    func holdArgument(arguments: Array<any Expression>, number: int, value: string) {
+        var i: int = number + 1;
+        while (i < arguments.length) {
+            if (this.canRelease(arguments[i])) { this.hold(arguments[number], value, arguments[i]); return 0; }
+            i = i + 1;
+        }
+    }
+    // Whether the expression may run code that releases a reference held elsewhere. C functions do not.
+    func canRelease(node: any Expression) -> int {
+        let call: Call? = node as Call;
+        if (call != null && this.calledC(call) == null) { return 1; }
+        if ((node as Assign) != null) { return 1; }
+        let parts: Array<any Expression> = node.parts();
+        var i: int = 0;
+        while (i < parts.length) {
+            if (this.canRelease(parts[i])) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // --- Internal: the ends of blocks and statements ---
+
+    // Releases what the variables own, back to the first `count` of them, and the last one first.
+    func releaseOwned(count: int) {
+        let owned: References = this.frame.owned;
+        var i: int = owned.count - 1;
+        while (i >= count) {
+            var name: string = "rel.var";
+            if (owned.kinds[i] == kwString()) { name = "rel.str"; }
+            this.release(owned.kinds[i], this.code.value(name, "load ptr, ptr $", [owned.registers[i]]));
+            i = i - 1;
+        }
+    }
+    func releaseTemporaries(count: int) {
+        let temporaries: References = this.frame.temporaries;
+        var i: int = temporaries.count - 1;
+        while (i >= count) {
+            this.release(temporaries.kinds[i], temporaries.registers[i]);
+            i = i - 1;
+        }
+    }
+    // After a `return`, which has released everything, only the lists change.
+    func endStatement(temporaries: int) {
+        if (this.code.isOpen) { this.releaseTemporaries(temporaries); }
+        this.frame.temporaries.cut(temporaries);
+    }
+    func endScope(owned: int) {
+        if (this.code.isOpen) { this.releaseOwned(owned); }
+        this.frame.owned.cut(owned);
+    }
+}
+
+// The start of the names of the functions in runtime.dorothy that count references.
+func counterOf(kind: int) -> string {
+    if (kind == kwString()) { return "str_"; }
+    if (kind == tyArray()) { return "array_"; }
+    return "";
+}

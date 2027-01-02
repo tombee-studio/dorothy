@@ -95,6 +95,19 @@ func fromDouble(value: double, digits: int) -> string {
     snprintf(text, 32, "%.*g", digits, value);
     return "" + text;
 }
+// The 64 bits of the number.
+func bitsOf(value: double) -> long {
+    var number: double = value;
+    var bits: long = 0;
+    memcpy(&bits, &number, 8);
+    return bits;
+}
+// The bits as LLVM IR writes them, such as "0x3FF8000000000000" for 1.5.
+func hexOf(value: double) -> string {
+    var digits: char[24];
+    snprintf(digits, 24, "0x%016llX", bitsOf(value));
+    return "" + digits;
+}
 
 // --- From a text ---
 

@@ -536,6 +536,7 @@ int main(int argc, char **argv) {
     void (*emit_syntax)(const string &, std::ostream &) = nullptr;
     bool emit_c_functions = false; // the input is a C header, such as stdio.h
     bool emit_conditions = false;  // what the verifier asks the prover
+    bool emit_code_facts = false;  // what the code does, for the checks of the specs
     enum { NOTHING, PROVE, WRITE_SMT, ASK_Z3 } conditions = NOTHING; // the input is what `--emit-conditions` prints
     double z3_seconds = 60;        // `--z3-seconds` is for the tests of ASK_Z3
     bool require_spec = true;      // `--no-spec` is for the short programs of tests/language
@@ -574,6 +575,8 @@ int main(int argc, char **argv) {
             emit_syntax = print_syntax_tree;
         } else if (arg == "--emit-c-functions") {
             emit_c_functions = true;
+        } else if (arg == "--emit-code-facts") {
+            emit_code_facts = true;
         } else if (arg == "--emit-conditions") {
             emit_conditions = true;
         } else if (arg == "--prove-conditions") {
@@ -643,9 +646,11 @@ int main(int argc, char **argv) {
     parser.setEmitRuntimeChecks(emit_runtime_checks);
     parser.setVerify(verify);
     parser.setRequireSpec(require_spec);
+    if (emit_code_facts) parser.setCodeFactOutput(&cout);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);
+        if (emit_code_facts) return 0; // the warnings are about the specs
         for (auto &warning : parser.getWarnings()) cerr << warning << endl;
     } catch (const std::exception &e) {
         return compile_error(e);

@@ -1,0 +1,60 @@
+// The design of what is known about the code of a program. See #313.
+
+spec func usesType() -> int;
+spec func usesFunction() -> int;
+spec func callsMethod() -> int;
+spec func writesField() -> int;
+spec func isImpure() -> int;
+spec func changesField() -> int;
+spec func usesField() -> int;
+
+spec class CodeFact {
+    var kind: int;
+    var owner: string;
+    var unit: string;
+    var at: Token;
+    var type: string;
+    var name: string;
+    var onThis: int;
+    var isNested: int;
+    var callee: string;
+
+    func setField(onThis: int, isNested: int, callee: string);
+    func text() -> string;
+}
+spec func kindText(kind: int) -> string;
+
+spec class SelfCall {
+    var owner: string;
+    var call: CallMethod;
+}
+
+spec class CodeRecord {
+    var facts: Array<CodeFact>;
+    var selfCalls: Array<SelfCall>;
+
+    exposes only {
+        add
+        addSelfCall
+        write
+    }
+
+    func add(fact: CodeFact);
+    func addSelfCall(call: SelfCall);
+    func write(out: Buffer);
+}
+spec func codeRecord(program: Program) -> CodeRecord;
+
+spec class CodeFacts {
+    var record: CodeRecord;
+
+    exposes only {
+        addClass
+        addMaker
+        addFunction
+    }
+
+    func addClass(type: Definition);
+    func addMaker(type: Definition);
+    func addFunction(function: Function);
+}

@@ -14,7 +14,7 @@ sh tests/language_test.sh dist/dorothy tests/language/string.txt        # ファ
 sh tests/language_test.sh --stage errors dist/dorothy-selfhost          # 工程を選ぶ
 ```
 
-最初の引数が、試すコンパイラである。C++ 版では、`make test` と CI で動く。Dorothy 版では、`tests/selfhost_test.sh` がビルドした後に `--stage errors` で動かす。この工程に入らない、検証のプログラム（`--- verify`）のあるファイルは、`--stage syntax` でも動かす。工程を移したら、そこの `--stage` を変える。
+最初の引数が、試すコンパイラである。C++ 版では、`make test` と CI で動く。Dorothy 版では、`tests/selfhost_test.sh` がビルドした後に `--stage run` で動かす。この工程に入らない、検証のプログラム（`--- verify`）のあるファイルは、`--stage syntax` でも動かす。工程を移したら、そこの `--stage` を変える。
 
 | 工程（`--stage`） | 確かめること | コンパイラに渡すオプション |
 |---|---|---|
@@ -26,6 +26,7 @@ sh tests/language_test.sh --stage errors dist/dorothy-selfhost          # 工程
 
 - `--stage` は何度も書ける。省くと `syntax`、`run`、`verify`、`commands` を続けて動かす。
 - Z3 は使わない（`DOROTHY_Z3=off` にする）。Z3 の有無で結果が変わらないようにするためである。
+- `--missing <正規表現>` は、それに合うエラーを期待するテストで、コンパイラがエラーを出さなかったとき、失敗ではなく未対応と数える。Dorothy 版では、`spec` を照合するまで（#319）`error[[]spec[.]` を渡す。
 - `--jobs` は同時に動かすプロセスの数で、省くと 2。
 - `--keep <フォルダー>` は、プログラムとすべての出力を残す。失敗の原因を調べるときに使う。フォルダーの中の番号は `plan` にある。
 - 終了コードは、すべて成功なら 0、失敗があれば 1、呼び出しやファイルの誤りなら 2、失敗はないが未対応があれば 3。
@@ -45,7 +46,7 @@ run: 1981 programs, 1980 passed, 1 failed
 
 **まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。C++ 版にこの文のエラーはない。エラーを期待するテストが未対応になったときは、`UNSUPPORTED:` の行と、期待するエラーを表示する。
 
-Dorothy 版では、構文（`--stage syntax`）に未対応のものはない（#311）。`--stage errors` では、名前と型のエラーが出る（#312）。null の状態によるエラー（#313）と、エラーのないプログラム（#315）が未対応である。
+Dorothy 版では、構文（`--stage syntax`）に未対応のものはない（#311）。`--stage run` では、名前、型、null 安全性のエラーが出て（#312、#313）、関数、数、文字列、ポインタのプログラムが動く（#315）。配列と `struct`（#316）、`class` と `trait`（#317）、`example` の中のエラー（#319）、契約の実行時の検査（#320）が未対応である。Dorothy 版は VM を持たないので、`--- vm` の結果は確かめない。
 
 工程のオプションを受け取れないコンパイラでは、始める前に確かめて、終了コード 2 で終わる。エラーを期待するテストが、オプションの誤りで成功することはない。
 

@@ -280,6 +280,7 @@ void Parser::check_program() {
     checked.insert(checked.end(), _examples.begin(), _examples.end());
     CodeRecord record;
     check_null_safety(checked, &record);
+    if (_code_facts) write_code_facts(record.code, *_code_facts);
     checker.check_code(record, _invariant_fields);
     try {
         if (_verify)

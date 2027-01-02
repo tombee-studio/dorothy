@@ -16,6 +16,8 @@ spec class Buffer {
         add
         addByte
         addBytes
+        addBuffer
+        addFilled
         addEscaped
         at
         part
@@ -27,6 +29,8 @@ spec class Buffer {
     func add(text: string);
     func addByte(byte: int);
     func addBytes(from: pointer<char>, count: long) { requires count >= 0; }
+    func addBuffer(from: Buffer);
+    func addFilled(template: string, values: Array<string>);
     func addEscaped(from: Buffer);
     func at(i: long) -> int { writes none; }
     func part(at: long, count: long) -> string { writes none; }
@@ -52,6 +56,23 @@ spec class Buffer {
         expect out.length == 3;
         expect out.at(1) == 0;
         expect out.at(2) == 'b';
+        out.release();
+    }
+    example "a buffer is added to another one" {
+        let out: Buffer = Buffer();
+        let other: Buffer = Buffer();
+        other.add("ab");
+        out.addBuffer(other);
+        out.addByte('c');
+        out.addBuffer(other);
+        expect out.text() == "abcab";
+        out.release();
+        other.release();
+    }
+    example "values take the places in a template" {
+        let out: Buffer = Buffer();
+        out.addFilled("add $, $ // $", ["%a", "1"]);
+        expect out.text() == "add %a, 1 // $";
         out.release();
     }
     example "a cleared buffer is empty" {

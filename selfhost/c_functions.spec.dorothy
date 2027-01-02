@@ -5,10 +5,12 @@ spec class CFunctions {
 
     exposes only {
         find
+        header
         areAllKnown
     }
 
     func find(name: string) -> CFunction?;
+    func header(path: string) -> CHeader;
     func areAllKnown() -> int { ensures result == 0 || result == 1; }
 
     example "the functions of the runtime need no header" {

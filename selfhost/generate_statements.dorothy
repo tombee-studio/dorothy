@@ -1,0 +1,175 @@
+// The part of the generator for statements. See generator.dorothy.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: statements ---
+
+    func statement(node: any Statement) {
+        let evaluated: Evaluate? = node as Evaluate;
+        if (evaluated != null) { this.evaluate(evaluated.value); return 0; }
+        let declaration: Declare? = node as Declare;
+        if (declaration != null) { this.declaration(declaration); return 0; }
+        let chosen: If? = node as If;
+        if (chosen != null) { this.choose(chosen); return 0; }
+        let returned: Return? = node as Return;
+        if (returned != null) { this.returned(returned.value); return 0; }
+        let block: Block? = node as Block;
+        if (block != null) { this.scope(block.statements); return 0; }
+        let repeated: While? = node as While;
+        if (repeated != null) { this.repeat(repeated); return 0; }
+        let counted: For? = node as For;
+        if (counted != null) { this.count(counted); }
+    }
+    func scope(statements: Array<any Statement>) {
+        let owned: int = this.frame.owned.count;
+        var i: int = 0;
+        // Nothing runs after a `return`.
+        while (i < statements.length && this.code.isOpen) {
+            this.statement(statements[i]);
+            i = i + 1;
+        }
+        this.endScope(owned);
+    }
+    // The code of a branch or a loop is a block, also without braces.
+    func body(node: any Statement) {
+        if ((node as Block) != null) { this.statement(node); } else { this.scope([node]); }
+    }
+    func evaluate(node: any Expression) {
+        let temporaries: int = this.frame.temporaries.count;
+        this.value(node);
+        this.endStatement(temporaries);
+    }
+    func declaration(node: Declare) {
+        let variable: Variable = node.variable;
+        let kind: int = variable.type.kind;
+        let type: string = llvmType(kind);
+        let value: any Expression? = node.value;
+        let temporaries: int = this.frame.temporaries.count;
+        this.demandSupported(variable.type);
+        let place: string = this.code.variable(variable.name, type);
+        this.code.line("store $ $, ptr $", [type, llvmZero(kind), place]);
+        if (kind == kwString()) { this.frame.owned.add(place, kind); }
+        if (value != null) { this.initialize(value, kind, place); }
+        // The value does not know the new variable yet: in `let x = x;`, it is an outer one.
+        this.frame.bind(variable, [place]);
+        this.endStatement(temporaries);
+    }
+    func initialize(node: any Expression, kind: int, place: string) {
+        var value: string = this.value(node);
+        if (kind == kwString()) {
+            value = this.code.value("init.str", "inttoptr i64 $ to ptr", [value]);
+            this.retain(kind, value);
+        } else {
+            this.pin(node, value, kind);
+            value = this.toStored(value, computedKind(node), kind);
+        }
+        this.code.line("store $ $, ptr $", [llvmType(kind), value, place]);
+    }
+
+    // --- Internal: branches and loops ---
+
+    // An i1 that says whether the value is not 0. The statement ends with it.
+    func condition(node: any Expression) -> string {
+        let temporaries: int = this.frame.temporaries.count;
+        let truth: string = this.truth(node);
+        this.endStatement(temporaries);
+        return truth;
+    }
+    func choose(node: If) {
+        let otherwise: any Statement? = node.otherwise;
+        let yes: string = this.code.block("if.then");
+        var no: string = "";
+        if (otherwise != null) { no = this.code.block("if.else"); }
+        let end: string = this.code.block("if.end");
+        if (otherwise == null) { no = end; }
+        this.code.branch(this.condition(node.condition), yes, no);
+        this.code.start(yes);
+        this.body(node.body);
+        // Whether a way through the function goes on after this statement.
+        var isReached: int = otherwise == null || this.code.isOpen;
+        if (this.code.isOpen) { this.code.jump(end); }
+        if (otherwise != null) {
+            this.code.start(no);
+            this.body(otherwise);
+            isReached = isReached || this.code.isOpen;
+            if (this.code.isOpen) { this.code.jump(end); }
+        }
+        if (isReached) { this.code.start(end); }
+    }
+    func repeat(node: While) {
+        let condition: string = this.code.block("while.cond");
+        let body: string = this.code.block("while.body");
+        let end: string = this.code.block("while.end");
+        this.code.jump(condition);
+        this.code.start(condition);
+        this.code.branch(this.condition(node.condition), body, end);
+        this.code.start(body);
+        this.body(node.body);
+        if (this.code.isOpen) { this.code.jump(condition); }
+        this.code.start(end);
+    }
+    func count(node: For) {
+        let condition: string = this.code.block("for.cond");
+        let body: string = this.code.block("for.body");
+        let step: string = this.code.block("for.step");
+        let end: string = this.code.block("for.end");
+        this.evaluate(node.first);
+        this.code.jump(condition);
+        this.code.start(condition);
+        this.code.branch(this.condition(node.condition), body, end);
+        this.code.start(body);
+        this.body(node.body);
+        if (this.code.isOpen) { this.code.jump(step); }
+        this.code.start(step);
+        this.evaluate(node.next);
+        this.code.jump(condition);
+        this.code.start(end);
+    }
+
+    // --- Internal: return ---
+
+    func returned(node: any Expression) {
+        let temporaries: int = this.frame.temporaries.count;
+        let kind: int = this.frame.result.kind;
+        var value: string = this.value(node);
+        let computed: int = computedKind(node);
+        // The caller gets a reference of its own, before the variables release theirs.
+        if (kind == kwString()) { this.retain(kind, this.code.value("ref.retain", "inttoptr i64 $ to ptr", [value])); }
+        this.pin(node, value, kind);
+        if (kind == kwPointer() || kind == kwFloat() || kind == kwDouble()) {
+            value = this.toStored(value, computed, kind);
+            if (kind != kwPointer()) { value = this.toComputed(value, kind); }
+            this.releaseAll();
+            this.code.end("ret $ $", [llvmType(resultKind(kind)), value]);
+        } else {
+            this.releaseAll();
+            this.returnInteger(node, value, computed);
+        }
+        this.endStatement(temporaries);
+    }
+    func releaseAll() {
+        this.releaseOwned(0);
+        this.releaseTemporaries(0);
+    }
+    // Every integer, string and object is returned in an i64, except by main().
+    func returnInteger(node: any Expression, value: string, computed: int) {
+        let kind: int = this.frame.result.kind;
+        let stored: int = storedKind(node);
+        var result: string = value;
+        if (computed == kwDouble()) { result = this.code.value("ret.i64", "fptosi double $ to i64", [value]); }
+        // The result has the size of the declared type, unless it is an address.
+        if ((kind == kwInt() || kind == kwChar()) && isNumber(simpleType(stored))) {
+            result = this.toComputed(this.toStored(result, kwLong(), kind), kind);
+        }
+        if (this.frame.name == "main") {
+            this.code.end("ret i32 $", [this.code.value("ret.i32", "trunc i64 $ to i32", [result])]);
+        } else {
+            this.code.end("ret i64 $", [result]);
+        }
+    }
+}

@@ -162,6 +162,7 @@ impl Checker {
         let object: Value = this.value(node.object, null);
         this.demand(object, "receiver of method ", node.at.text);
         this.demandStored(node.object, object);
+        if (object.type.kind == kwStruct()) { this.changeInside(node.object); }
         if (object.type.kind == tyArray()) { return this.callArray(node, object); }
         let method: Function? = this.methodOf(object.type, node.name);
         if (method == null) { this.failMethod(object.type, node.at.text); return object; }

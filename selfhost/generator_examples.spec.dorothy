@@ -1,0 +1,70 @@
+// The examples for writing LLVM IR. See #315. tests/selfhost_test.sh compares whole programs with the
+// C++ version.
+
+spec func generated(text: string) -> string;
+spec func instructionsOf(text: string) -> string;
+
+example "a number is stored with the size of its type, and computed with 64 bits" {
+    expect instructionsOf("func f(n: char) -> int { return n * 2; }") ==
+        "  %n.addr.0 = alloca i8\n" +
+        "  store i8 %param.0, ptr %n.addr.0\n" +
+        "  %n.1 = load i8, ptr %n.addr.0\n" +
+        "  %sext.2 = sext i8 %n.1 to i64\n" +
+        "  %t.3 = mul i64 %sext.2, 2\n" +
+        "  %conv.4 = trunc i64 %t.3 to i32\n" +
+        "  %sext.5 = sext i32 %conv.4 to i64\n" +
+        "  ret i64 %sext.5\n";
+}
+
+example "a statement releases the string that it creates" {
+    expect instructionsOf("func g() -> string { return \"a\"; } func f() { g(); }") ==
+        "  %call.3 = call i64 @g()\n" +
+        "  %str.temp.4 = inttoptr i64 %call.3 to ptr\n" +
+        "  call void @_dorothy_str_release(ptr %str.temp.4)\n" +
+        "  ret i64 0\n";
+}
+
+example "a return releases the variables" {
+    expect instructionsOf("func f(text: string) -> int { return 1; }") ==
+        "  %text.addr.0 = alloca ptr\n" +
+        "  store ptr %param.0, ptr %text.addr.0\n" +
+        "  call void @_dorothy_str_retain(ptr %param.0)\n" +
+        "  %rel.str.1 = load ptr, ptr %text.addr.0\n" +
+        "  call void @_dorothy_str_release(ptr %rel.str.1)\n" +
+        "  %conv.2 = trunc i64 1 to i32\n" +
+        "  %sext.3 = sext i32 %conv.2 to i64\n" +
+        "  ret i64 %sext.3\n";
+}
+
+example "only a divisor that may be 0 is checked" {
+    expect find(instructionsOf("func f(n: int) -> int { return n / 2; }"), "panic", 0) < 0;
+    expect find(instructionsOf("func f(n: int) -> int { return 2 / n; }"), "panic", 0) > 0;
+}
+
+example "an initial value does not see the variable that it is for" {
+    expect instructionsOf("func f() { var n: long = 1; { var n: long = n; } }") ==
+        "  %n.addr.0 = alloca i64\n" +
+        "  %n.addr.1 = alloca i64\n" +
+        "  store i64 0, ptr %n.addr.0\n" +
+        "  store i64 1, ptr %n.addr.0\n" +
+        "  store i64 0, ptr %n.addr.1\n" +
+        "  %n.2 = load i64, ptr %n.addr.0\n" +
+        "  store i64 %n.2, ptr %n.addr.1\n" +
+        "  ret i64 0\n";
+}
+
+example "the same literal is one constant" {
+    let text: string = generated("func f() -> string { return \"a\" + \"a\"; } func g() -> string { return \"b\" + \"a\"; }");
+    expect find(text, "@.str.1 = private unnamed_addr constant [2 x i8] c\"b\\00\"", 0) > 0;
+    expect find(text, "@.str.2 = ", 0) < 0;
+}
+
+example "an element of a string is a byte without a sign" {
+    expect find(instructionsOf("func f(text: string) -> int { return text[1]; }"), " = zext i8 ", 0) > 0;
+    expect find(instructionsOf("func f(list: pointer<char>) -> int { if (list == null) { return 0; } return list[1]; }"), " = sext i8 ", 0) > 0;
+}
+
+example "the minus of a real number also changes the sign of 0.0" {
+    expect find(instructionsOf("func f(x: double) -> double { return -x; }"), " = fneg double ", 0) > 0;
+    expect find(instructionsOf("func f(x: long) -> long { return -x; }"), " = sub i64 0, ", 0) > 0;
+}

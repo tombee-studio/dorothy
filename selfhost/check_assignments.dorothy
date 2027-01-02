@@ -80,6 +80,7 @@ impl Checker {
         } else {
             type = this.value(target, null).type;
         }
+        if (member != null) { this.changeInside(member); }
         let value: Value = this.value(node.value, type);
         this.convert(value, type, "assignment target", "");
         this.demandRange(node.value, type, "assignment target", null);
@@ -96,6 +97,7 @@ impl Checker {
         this.index(element.index);
         var type: Type = array.type.element();
         if (array.type.kind == kwPointer() && this.isFixed(element.object) == 0) { type = this.pointee(array); }
+        this.changeInside(element);
         let value: Value = this.value(node.value, type);
         element.setType(type);
         if (array.type.kind == kwString()) {

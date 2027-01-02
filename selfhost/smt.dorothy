@@ -390,16 +390,6 @@ func smtReal(value: double) -> string {
     snprintf(text, 40, "((_ to_fp 11 53) #x%016llx)", bitsOf(value));
     return "" + text;
 }
-func bitsOf(value: double) -> long {
-    var number: pointer<double> = malloc(8);
-    let bits: pointer<long> = number;
-    var result: long = 0;
-    if (number == null || bits == null) { outOfMemory(); return 0; }
-    number[0] = value;
-    result = bits[0];
-    free(number);
-    return result;
-}
 // The nearest floating-point number, also if it is rounded to float.
 func toReal(value: long, isSingle: int) -> double {
     if (isSingle == 0) { return value; }
