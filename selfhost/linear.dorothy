@@ -220,7 +220,7 @@ func addRows(to: Array<Lin>, rows: Array<Lin>) {
     var i: int = 0;
     while (i < rows.length) { to.push(rows[i]); i = i + 1; }
 }
-func joined(a: Array<Lin>, b: Array<Lin>) -> Array<Lin> {
+func joinedRows(a: Array<Lin>, b: Array<Lin>) -> Array<Lin> {
     let result: Array<Lin> = [];
     addRows(result, a);
     addRows(result, b);
@@ -252,8 +252,8 @@ func solve(work: Work, rows: Array<Lin>, different: Array<Lin>, example: IdMap, 
 }
 // With l < 0, or else with l > 0.
 func solveAround(work: Work, rows: Array<Lin>, different: Array<Lin>, l: Lin, example: IdMap, depth: int) -> int {
-    let below: Array<Lin> = joined(rows, [plusLong(work, l, 1)]);
-    let above: Array<Lin> = joined(rows, [oneMinus(work, l)]);
+    let below: Array<Lin> = joinedRows(rows, [plusLong(work, l, 1)]);
+    let above: Array<Lin> = joinedRows(rows, [oneMinus(work, l)]);
     if (work.isTooComplex) { return unsure(); }
     let first: int = solve(work, below, different, example, depth);
     if (work.isTooComplex || first == possible()) { return first; }

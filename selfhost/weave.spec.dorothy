@@ -1,0 +1,37 @@
+// The design of the code that checks contracts while the program runs. See #320.
+
+spec class Contract {
+    var design: Design;
+    var method: DesignMethod;
+}
+spec class TypeBefore {
+    var type: Definition;
+    var methods: Array<Function>;
+    var maker: Function?;
+}
+spec class BodyBefore {
+    var function: Function;
+    var body: any Statement?;
+}
+spec class Weaver {
+    exposes only {
+        weave
+        finish
+        undo
+    }
+
+    func weave();
+    func finish(record: CodeRecord, invariants: StringMap);
+    func undo();
+}
+spec func contractsOf(method: Function, designs: Array<Design>) -> Array<Contract>;
+spec func addContract(contracts: Array<Contract>, design: Design, name: string);
+spec func countMakerClauses(design: Design) -> int;
+spec func countClauses(design: Design) -> int;
+spec func hiddenToken(text: string) -> Token;
+spec func copyOf(function: Function, name: string) -> Function;
+spec func wideResultOf(function: Function) -> Type;
+spec func innerCall(function: Function, inner: string) -> any Expression;
+spec func redirect(call: CallMethod, type: Definition);
+spec func addOlds(out: Array<any Statement>, olds: Array<Old>);
+spec func addAll(out: Array<any Statement>, statements: Array<any Statement>);

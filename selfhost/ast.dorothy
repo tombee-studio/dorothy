@@ -198,6 +198,9 @@ class CallMethod {
         this.at = at; this.object = object; this.name = name; this.arguments = arguments; this.type = null;
     }
 }
+impl CallMethod {
+    func setName(name: string) { this.name = name; }
+}
 impl Expression for CallMethod {
     func parts() -> Array<any Expression> {
         let parts: Array<any Expression> = [this.object];

@@ -4,6 +4,7 @@
 //     let declared: StringMap = StringMap();   // the C functions that the module has so far
 //     addStringRuntime(out, declared);         // in this order, before all functions
 //     addArrayRuntime(out, declared);
+//     addContractRuntime(out, declared, null); // only to check contracts
 //     addObjectRuntime(out);
 //
 // They call C functions, which are declared here unless a C header of the program already did it.
@@ -46,6 +47,15 @@ func addArrayRuntime(out: Buffer, declared: StringMap) {
     addArrayRemoval(out);
     addArrayShift(out);
 }
+// `write` is that of a C header of the program, or null.
+func addContractRuntime(out: Buffer, declared: StringMap, write: CFunction?) {
+    if (!declared.has("write")) { out.add("declare i64 @write(i32, ptr, i64)\n"); }
+    if (!declared.has("snprintf")) { out.add("declare i32 @snprintf(ptr, i64, ptr, ...)\n"); }
+    declared.set("write", 1);
+    declared.set("snprintf", 1);
+    addContractState(out);
+    addReports(out, write);
+}
 func addObjectRuntime(out: Buffer) {
     addWeakCounting(out);
     addObjectCounting(out);
@@ -55,6 +65,51 @@ func declareOnce(name: string, result: string, parameters: string, out: Buffer, 
     if (declared.has(name)) { return 0; }
     declared.set(name, 1);
     out.add("declare " + result + " @" + name + "(" + parameters + ")\n\n");
+}
+
+// --- Contracts ---
+
+// Nothing that a clause calls checks its contract or changes the place of the last call.
+func addContractState(out: Buffer) {
+    out.add("\n@.diag.none = private unnamed_addr constant [1 x i8] zeroinitializer\n");
+    out.add("@.diag.null = private unnamed_addr constant [5 x i8] c\"null\\00\"\n");
+    out.add("@.diag.int = private unnamed_addr constant [5 x i8] c\"%lld\\00\"\n");
+    out.add("@.diag.float = private unnamed_addr constant [6 x i8] c\"%.17g\\00\"\n");
+    out.add("@_dorothy_in_contract = internal global i64 0\n");
+    out.add("@_dorothy_call_site = internal global ptr @.diag.none\n");
+    out.add("define internal void @_dorothy_set_call_site(ptr %site) {\nentry:\n");
+    out.add("  %busy = load i64, ptr @_dorothy_in_contract\n");
+    out.add("  %free = icmp eq i64 %busy, 0\n");
+    out.add("  br i1 %free, label %set, label %end\nset:\n");
+    out.add("  store ptr %site, ptr @_dorothy_call_site\n");
+    out.add("  br label %end\nend:\n  ret void\n}\n");
+}
+// They write the parts of a report to stderr. The program could have a C header with another `write`.
+func addReports(out: Buffer, write: CFunction?) {
+    var result: string = "i64";
+    var type: string = "i64"; // of the number of bytes
+    var count: string = "%n";
+    var start: string = "%r = ";
+    if (write != null) {
+        result = write.result;
+        if (write.parameters.length == 3) { type = write.parameters[2]; }
+    }
+    if (result == "void") { start = ""; }
+    out.add("define internal void @_dorothy_diag_str(ptr %s) {\nentry:\n");
+    out.add("  %null = icmp eq ptr %s, null\n");
+    out.add("  %text = select i1 %null, ptr @.diag.null, ptr %s\n");
+    out.add("  %n = call i64 @strlen(ptr %text)\n");
+    if (type != "i64") { out.add("  %n.arg = trunc i64 %n to " + type + "\n"); count = "%n.arg"; }
+    out.add("  " + start + "call " + result + " @write(i32 2, ptr %text, " + type + " " + count + ")\n  ret void\n}\n");
+    addNumberReport(out, "int", "i64");
+    addNumberReport(out, "float", "double");
+    out.add("\n");
+}
+func addNumberReport(out: Buffer, name: string, type: string) {
+    out.add("define internal void @_dorothy_diag_" + name + "(" + type + " %v) {\nentry:\n");
+    out.add("  %b = alloca [64 x i8]\n");
+    out.add("  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %b, i64 64, ptr @.diag." + name + ", " + type + " %v)\n");
+    out.add("  call void @_dorothy_diag_str(ptr %b)\n  ret void\n}\n");
 }
 
 // --- Strings ---

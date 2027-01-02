@@ -21,7 +21,7 @@ clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
 
-`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。Dorothy 版は、契約の節の型と、場合分けの矛盾や漏れ（#320）、`spec flow` と `spec relation` の照合（#321）をまだ調べない。
+`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。Dorothy 版は、`spec flow` と `spec relation` の照合（#321）をまだ調べない。
 
 `sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
@@ -45,7 +45,7 @@ ast: 1 program, 1 different
 - Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
 - 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
 - 2 つ目のコンパイラが `is not supported yet` で終わるエラーを出したプログラムは、「未対応」（`unsupported`）と数え、一致に含めない。基準のコンパイラがそのプログラムの誤りを見つけたときは、`UNSUPPORTED:` の行と、見つけたエラーを表示する。まだ移していないエラーが、これで分かる。
-- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーや警告を出し、2 つ目が残りだけを出すプログラムも「未対応」と数える。Dorothy 版では、契約の検査（#320）と、フローと関係の照合（#321）を移すまで、`--missing "[[](contract|flow|relation)[.]"` を付ける。
+- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーや警告を出し、2 つ目が残りだけを出すプログラムも「未対応」と数える。Dorothy 版では、フローと関係の照合（#321）を移すまで、`--missing "[[](flow|relation)[.]"` を付ける。
 - `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
 
 ### 時間とメモリ
@@ -71,6 +71,7 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 | `errors` | `--no-verify --no-contracts --emit-llvm` | 標準エラーと終了コードだけ | #312、#313、#319 |
 | `code-facts` | `--no-verify --no-contracts --emit-code-facts` | 型、関数、フィールドの使い方の記録（8 章）と、`errors` で比べるもの | #313、#319、#320 |
 | `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
+| `contracts` | `--no-verify --emit-llvm` | `ir` に加えて、契約の実行時の検査。検証をしないので、すべての節を検査する | #320 |
 | `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
 | `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #321、#323、#324 |
 | `proofs` | `--prove-conditions` | 検証条件に対する、内蔵の証明器の答え | #322 |
@@ -368,5 +369,5 @@ write-field Box.move box.dorothy:7:9 Point.x nested
 ## 9. 変えるとき
 
 - 出力の形を変えるときは、`src/syntax_dump.cpp`（C ヘッダーの関数は `src/llvm_gen.cpp` の `print_c_functions`、検証条件は `src/condition_text.cpp`、コードがすることの記録は `src/spec.cpp` の `write_code_facts`）、この文書、`tests/compare_test.sh` と、Dorothy 版を一緒に変える。
-- 工程を加えるときは、`selfhost/compare.sh` の `run` にオプションを書く。たとえば #320 では、`--no-contracts` を外した `--no-verify --emit-llvm` が使える。`--no-verify` ではすべての契約を実行時に検査するので、検証器を移す前でも比べられる。
+- 工程を加えるときは、`selfhost/compare.sh` の `run` にオプションを書く。
 - 道具と出力の形のテストは `sh tests/compare_test.sh dist/dorothy` で、CI でも動く。コンパイラを指定しなければ、道具だけを短い時間で調べる。

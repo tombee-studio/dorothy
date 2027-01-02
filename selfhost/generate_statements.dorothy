@@ -23,7 +23,8 @@ impl Generator {
         let repeated: While? = node as While;
         if (repeated != null) { this.repeat(repeated); return 0; }
         let counted: For? = node as For;
-        if (counted != null) { this.count(counted); }
+        if (counted != null) { this.count(counted); return 0; }
+        this.contractStatement(node);
     }
     func scope(statements: Array<any Statement>) {
         let owned: int = this.frame.owned.count;

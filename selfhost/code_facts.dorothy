@@ -13,6 +13,7 @@ import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
 import "designs.dorothy";
+import "checks.dorothy";
 import "names.dorothy";
 import "checker.dorothy";
 import "code_facts.spec.dorothy";
@@ -86,9 +87,16 @@ class SelfCall {
 class CodeRecord {
     var facts: Array<CodeFact>; // in the order of the program; no two are the same
     var selfCalls: Array<SelfCall>;
+    // The same for the clauses of the contracts, which are not a part of what the program does. The unit
+    // of each is "contract".
+    var contracts: Array<CodeFact>;
     var texts: StringMap;
+    var contractTexts: StringMap;
 
-    constructor() { this.facts = []; this.selfCalls = []; this.texts = StringMap(); }
+    constructor() {
+        this.facts = []; this.selfCalls = []; this.contracts = [];
+        this.texts = StringMap(); this.contractTexts = StringMap();
+    }
 }
 impl CodeRecord {
     func add(fact: CodeFact) {
@@ -96,6 +104,12 @@ impl CodeRecord {
         if (this.texts.has(text)) { return 0; }
         this.texts.set(text, this.facts.length);
         this.facts.push(fact);
+    }
+    func addContract(fact: CodeFact) {
+        let text: string = fact.text();
+        if (this.contractTexts.has(text)) { return 0; }
+        this.contractTexts.set(text, 1);
+        this.contracts.push(fact);
     }
     func addSelfCall(call: SelfCall) { this.selfCalls.push(call); }
     // One line for each fact, sorted.
@@ -133,9 +147,13 @@ class CodeFacts {
     var owner: string;
     var unit: string;
     var at: Token;
+    // Whether this is in a clause, or in other code that the user did not write.
+    var isInContract: int;
+    var isHidden: int;
 
     constructor(program: Program, at: Token) {
         this.program = program; this.record = CodeRecord(); this.owner = ""; this.unit = ""; this.at = at;
+        this.isInContract = 0; this.isHidden = 0;
     }
 }
 
@@ -158,9 +176,11 @@ impl CodeFacts {
     }
     func addFunction(function: Function) {
         if (function.body == null) { return 0; }
-        this.owner = function.owner; this.unit = function.name; this.at = function.at;
+        this.owner = function.owner; this.unit = sourceName(function.name); this.at = function.at;
+        this.isHidden = function.isGenerated;
         this.use(resultType(function));
         this.addBody(function);
+        this.isHidden = 0;
     }
 
     // --- Internal: facts ---
@@ -172,12 +192,15 @@ impl CodeFacts {
         if (body != null) { this.statement(body); }
     }
     func add(kind: int, type: string, name: string) {
-        this.record.add(CodeFact(kind, this.owner, this.unit, this.at, type, name));
+        this.addFact(CodeFact(kind, this.owner, this.unit, this.at, type, name));
+    }
+    func addFact(fact: CodeFact) {
+        if (this.isInContract) { this.record.addContract(fact); } else if (!this.isHidden) { this.record.add(fact); }
     }
     func addField(kind: int, type: string, name: string, onThis: int, isNested: int, callee: string) {
         let fact: CodeFact = CodeFact(kind, this.owner, this.unit, this.at, type, name);
         fact.setField(onThis, isNested, callee);
-        this.record.add(fact);
+        this.addFact(fact);
     }
     // A type is used, with everything between its '<' and '>'.
     func use(type: Type) {
@@ -214,7 +237,10 @@ impl CodeFacts {
         let evaluate: Evaluate? = node as Evaluate;
         if (evaluate != null) { this.expression(evaluate.value); return 1; }
         let declaration: Declare? = node as Declare;
-        if (declaration != null) { this.declaration(declaration); return 1; }
+        if (declaration != null) {
+            if (isOldName(declaration.variable.name)) { this.clause(declaration.value); } else { this.declaration(declaration); }
+            return 1;
+        }
         let condition: If? = node as If;
         if (condition != null) { return this.choice(condition); }
         let result: Return? = node as Return;
@@ -224,7 +250,7 @@ impl CodeFacts {
         let expect: Expect? = node as Expect;
         if (expect != null) { this.expression(expect.value); return 1; }
         let counted: For? = node as For;
-        if (counted == null) { return 1; }
+        if (counted == null) { this.contract(node); return 1; }
         this.expression(counted.first);
         this.expression(counted.condition);
         if (this.statement(counted.body)) {
@@ -232,6 +258,19 @@ impl CodeFacts {
             this.expression(counted.next);
         }
         return 1;
+    }
+    func contract(node: any Statement) {
+        let check: Check? = node as Check;
+        let checks: Checks? = node as Checks;
+        var i: int = 0;
+        if (check != null) { this.clause(check.value); }
+        while (checks != null && i < checks.checks.length) { this.statement(checks.checks[i]); i = i + 1; }
+    }
+    func clause(value: any Expression?) {
+        let unit: string = this.unit;
+        this.unit = "contract"; this.isInContract = 1;
+        if (value != null) { this.expression(value); }
+        this.unit = unit; this.isInContract = 0;
     }
     func block(block: Block) -> int {
         var i: int = 0;
@@ -300,7 +339,7 @@ impl CodeFacts {
         var i: int = 0;
         this.add(usesType(), node.name, "");
         this.addCreation();
-        if (type == null || type.maker != null) { this.expressions(node.arguments); return 0; }
+        if (type == null || type.hasLabels() == 0) { this.expressions(node.arguments); return 0; }
         // Point(x=1)
         while (i < node.arguments.length) {
             let assign: Assign? = node.arguments[i] as Assign;
@@ -320,6 +359,6 @@ impl CodeFacts {
         }
         this.addField(callsMethod(), type.name, node.name, onThis, 0, "");
         if (type.kind == kwStruct()) { this.change(node.object, type.name + "." + node.name); }
-        if (onThis) { this.record.addSelfCall(SelfCall(this.owner, node)); }
+        if (onThis && (this.isInContract || !this.isHidden)) { this.record.addSelfCall(SelfCall(this.owner, node)); }
     }
 }

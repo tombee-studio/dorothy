@@ -9,11 +9,12 @@ import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
 import "designs.dorothy";
+import "parser.dorothy";
 import "check_invariants.spec.dorothy";
 
 // The "Type.field" of each. Nothing may be wrong with the declarations.
-func invariantFields(program: Program, errors: Diagnostics) -> StringMap {
-    let fields: InvariantFields = InvariantFields(program, errors);
+func invariantFields(program: Program, parser: Parser, errors: Diagnostics) -> StringMap {
+    let fields: InvariantFields = InvariantFields(program, parser, errors);
     var i: int = 0;
     while (i < program.designs.length) {
         let design: Design = program.designs[i];
@@ -26,21 +27,23 @@ func invariantFields(program: Program, errors: Diagnostics) -> StringMap {
 
 class InvariantFields {
     var program: Program;
+    var parser: Parser;
     var errors: Diagnostics;
     var names: StringMap;
     // The clause that is being read.
     var type: string;
     var at: string;
 
-    constructor(program: Program, errors: Diagnostics) {
-        this.program = program; this.errors = errors; this.names = StringMap(); this.type = ""; this.at = "";
+    constructor(program: Program, parser: Parser, errors: Diagnostics) {
+        this.program = program; this.parser = parser; this.errors = errors; this.names = StringMap(); this.type = ""; this.at = "";
     }
 }
 impl InvariantFields {
     func addClause(design: Design, clause: Clause) {
         this.type = design.name;
         this.at = clause.at.location();
-        this.expression(clause.value);
+        // With its own tree, so that the variables have the names of the C++ version.
+        this.expression(this.parser.parseClause(clause.slice, ClauseScope(forInvariant(), design.name)));
     }
 
     // --- Internal ---

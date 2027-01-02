@@ -471,15 +471,38 @@ order type_code 'uses only B;' '' 'let a: int = "a";'
 order code 'uses only B; writes A.x; exposes only none;' 'spec func f() { uses only C; }' 'A().m(); A().n = 2;'
 order code_twice 'invariant this.n > 0;' 'stereotype S { used only by T; }' 'A().n = 2; A().n = 3; A().m();'
 
+# What the language tests leave out of the checks at run time, and of the check of cases.
+clause() { design "contract_$1" "spec func f($2) -> $3 { $4 }" "func f($2) -> $3 { return $5; } func main() -> int { return 0; }"; }
+clause value_null 'a: string?' int 'requires a != null; ensures a == null ==> result == 1; ensures a == "b";' 1
+clause value_twice 'a: int, b: double, c: char' double 'ensures a > a && b < result && c != a;' b
+clause value_index 'a: int[], i: int' int 'requires i < a.length; ensures a[i] == result;' 1
+clause quantifiers 'a: int[], n: int' int 'requires forall i in 0..n : exists j in i..a.length : a[j] > i; ensures forall i in 0..2 : forall j in i..n : i * j < result;' n
+clause old 'a: int, b: string' string 'ensures old(a) == a && old(b + "c") == old(b); ensures result == old(b);' b
+clause type_string 'a: string' int 'requires a;' 1
+clause type_real 'a: double' int 'requires a * 2;' 1
+clause type_range 'a: double' int 'requires forall i in 0..a : i > 1;' 1
+clause type_body 'a: string' int 'requires forall i in 0..1 : a;' 1
+clause old_array 'a: int[]' int 'ensures old(a).length == 1;' 1
+clause cases_gap 'a: int, b: string' string 'ensures a < 0 ==> result == "a"; ensures a > 0 && b != "x" ==> result == "b"; ensures a == 0 ==> result == b;' b
+clause cases_conflict 'a: long, b: char' long 'requires a + b > 2; ensures a > 1 ==> result == 2 * a; ensures b >= 1 ==> result == a + b; ensures result != a;' a
+clause cases_together 'a: int, b: int' int 'ensures a > 0 ==> result > b; ensures a > 1 ==> result < b + 2; ensures a > 2 ==> result != b + 1;' a
+clause cases_division 'a: int' int 'ensures a / 3 == 1 ==> result == a %% 3; ensures a / 3 != 1 ==> result == 7; ensures a == 4 ==> result == 2;' a
+clause cases_real 'a: double' double 'ensures a < 0.5 ==> result == 1.0; ensures a >= 0.5 ==> result == 2.0; ensures a * a > 1.0 ==> result == 1.0;' a
+clause cases_impossible 'a: int' int 'ensures result < a && result > a;' a
+design contract_struct 'spec struct P { var n: int; invariant this.n > 0; constructor(n: int) { requires n > 0; ensures this.n == n; } func next(by: int) -> int { writes { this.n } requires by > 0; ensures this.n == old(this.n) + by; ensures result == old(this.n); } } spec func f(p: P) -> P { requires p.n < 9; ensures result.n == old(p.n); }' \
+    'struct P { var n: int; constructor(n: int) { this.n = n; } } impl P { func next(by: int) -> int { let n: int = this.n; this.n = n + by; return n; } } func f(p: P) -> P { return p; } func main() -> int { var p: P = P(2); p.next(1); let q: P = f(p); return q.n; }'
+# The methods of a class call each other without the vtable and without the invariants.
+design contract_class 'spec trait Sized { func size(by: int) -> int { requires by > 0; ensures result >= by; } } spec class Box { var n: int; var name: string; weak var owner: Box?; invariant this.n > 0; constructor(n: int) { requires n > 0; ensures this.n == n; } func next(by: int) -> int { writes { this.n } requires by > 0; ensures this.n == old(this.n) + by; ensures result == old(this.n); } func twice(by: int) -> Box { writes { this.n } ensures result.n > by; } func plain(); func down(k: int) -> int { requires k >= 0; ensures result == 0; } } spec impl Sized for Box { func size(by: int) -> int { ensures result == this.n + by; } } spec class Empty { var n: int; invariant this.n == 0; } spec func f(b: Box) -> Box { requires b.n < 9; ensures result.n == old(b.n); } spec func g(s: any Sized) -> int { ensures result > 2; }' \
+    'trait Sized { func size(by: int) -> int; } class Empty { var n: int; } class Box { var n: int; var name: string; weak var owner: Box?; constructor(n: int) { this.n = n; this.name = "b"; } } impl Box { func next(by: int) -> int { let n: int = this.n; this.n = n + by; return n; } func twice(by: int) -> Box { this.next(by); this.next(by); this.plain(); return this; } func plain() { this.down(1); } func down(k: int) -> int { if (k == 0) { return 0; } return this.down(k - 1); } } impl Sized for Box { func size(by: int) -> int { return this.n + by; } } func f(b: Box) -> Box { return b; } func g(s: any Sized) -> int { return s.size(1); } func main() -> int { let e: Empty = Empty(); let b: Box = Box(2); b.next(1); let c: Box = f(b.twice(2)); return c.size(1) + g(c) + Box(1).next(3) + e.n; }'
+
 # The same file by other paths, and one that is not below the current folder.
 outside=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp" "$outside"' EXIT
 printf 'import "lib/first.dorothy"; import "example/primes.dorothy"; func f() { + }' >"$outside/outside.dorothy"
 mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
 
-# The mistakes that the version in Dorothy does not find yet: about contracts (#320), flows and
-# relations (#321).
-missing='[[](contract|flow|relation)[.]|: contract refers to '
+# The mistakes that the version in Dorothy does not find yet: about flows and relations (#321).
+missing='[[](flow|relation)[.]'
 
 # compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
 compare() {
@@ -509,15 +532,15 @@ compare ir
 sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1
 sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
 # The same for the tests of designs, settings and contracts. The other files of a program are not
-# programs.
+# programs. This also compares the errors.
 sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/dorothy.exe" \
-    tests/language/spec.txt tests/language/spec_settings.txt tests/language/contract.txt || failed=1
-sh selfhost/compare.sh --stage errors --missing "$missing" "$dorothy" "$tmp/dorothy.exe" "$tmp"/designs/*/main.dorothy
+    tests/language/spec.txt tests/language/spec_settings.txt tests/language/contract*.txt || failed=1
+sh selfhost/compare.sh --stage contracts --missing "$missing" "$dorothy" "$tmp/dorothy.exe" \
+    example/class_demo.dorothy example/trait_demo.dorothy "$tmp"/designs/*/main.dorothy "$tmp/types"
 [ $? -eq 3 ] || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1
-wait "$language"
-[ $? -eq 3 ] || failed=1
+wait "$language" || failed=1
 cat "$tmp/language.log"
 
 for stage in tokens ast; do

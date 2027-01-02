@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、契約の検査を除く LLVM IR の生成（#315、#316、#317）を移した。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）を移した。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -308,7 +308,7 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 | 1 | `checkNames`（`names.dorothy`） | 未定義の名前、定数への代入、未対応の文（`break`、`continue`） | 全部をまとめて出す |
 | 2 | `checkTypes`（`checker.dorothy`） | 式の型、型のエラー、整数の範囲、null 安全性、コンストラクターでのフィールドの初期化 | 最初の 1 つで終わる |
 
-1 の前に設計とプログラムの宣言を照合し、1 と 2 の間に `invariant` のフィールドを調べる（5.12）。C++ 版では、1 と 2 の間に契約も組み込む（#320）。
+1 の前に設計とプログラムの宣言を照合し、1 と 2 の間に `invariant` のフィールドを調べて（5.12）、契約を組み込む（5.13）。
 
 `src/typechecker.cpp` は、C++ 版のコンパイラでは使われず、GoogleTest だけが使うので、移さない。コンパイラの型の検査は `src/null_safety.cpp` にある。
 
@@ -371,17 +371,17 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 
 - 検査はループをくり返したどるが、この工程は 1 度だけたどる。型は、検査が木に書いた `type()` を読む。
 - `record.facts` は `CodeFact` の列で、同じものは 1 つだけ入る。種類は `usesType()` から `usesField()` までの 7 つで、C++ 版の `CodeFact::Kind` と 1 対 1 に対応する。
-- `record.selfCalls` は、`this` のメソッドの呼び出しである。`invariant` を確かめない呼び出しを決めるために、#320 が使う。
+- `record.selfCalls` は、`this` のメソッドの呼び出しである。`invariant` を確かめない呼び出しを決めるために、`Weaver` が使う（5.13）。
 - `return` の後の、実行されない文は入らない。
 - trait の default のメソッドは、採用した型ごとに、その型のメソッドとして入る。
-- `example` の中も入る。場所は `example "名前"` である。契約の節の中は入らない（#320）。
+- `example` の中も入る。場所は `example "名前"` である。契約の節の中は、`record.contracts` に分けて入る。設計の検査だけが使い、`--emit-code-facts` には出ない。
 - C++ 版は、型を書かない配列の宣言がループの中にあるときだけ、要素の型も使ったことにする（#394）。Dorothy 版は、書いてある型だけを入れる。
 
 `--emit-code-facts` で C++ 版と比べられる（[比べ方](selfhost-compare.md) の 8 章）。
 
 ### 5.11 LLVM IR の生成（#315、#316、#317）
 
-`checkTypes` の後に、`generate`（`generator.dorothy`）が IR を書く。C++ 版と、番号も順序も同じ文字列にする。言語の全体を書ける。契約の実行時の検査（#320）だけは、まだ書かないので、`--no-contracts` が要る。
+`checkTypes` の後に、`generate`（`generator.dorothy`）が IR を書く。C++ 版と、番号も順序も同じ文字列にする。言語の全体を書ける。契約の実行時の検査は 5.13 に書く。
 
 `Generator` は 1 つの `class` で、`Checker` と同じようにメソッドをファイルに分けた。
 
@@ -459,8 +459,8 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 
 1. C ヘッダーの関数の宣言。`import` の順で、1 つのヘッダーの中は名前の順
 2. 文字列と配列の実行時関数
-3. `class` のコンストラクタとメソッドの中の、文字列リテラル。型の名前の順に、コンストラクタ、vtable の順のメソッド
-4. オブジェクトの実行時関数（参照カウントと `weak`）
+3. `class` のコンストラクタとメソッドの中の、文字列リテラル。型の名前の順に、コンストラクタ、vtable の順のメソッド、契約が加えたメソッド
+4. 契約の実行時関数（検査する節があるときだけ）と、オブジェクトの実行時関数（参照カウントと `weak`）
 5. `class` と `trait` の定義。すべてのオブジェクトの形、すべての vtable、型ごとのデストラクタ、コンストラクタ、メソッド（名前の順）
 6. `struct` のコンストラクタ。名前の順に、`P.constructor` という名前の関数として書く
 7. `program.items` の順に、関数。前に、その関数の文字列リテラルを、後に、その関数が最初に使った箱の解放を置く
@@ -492,15 +492,16 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 | 1 | `loadProgram`（`load.dorothy`） | すべてのファイルの構文。`spec` は範囲だけを残す | 最初の 1 つで終わる |
 | 2 | `checkSettings`（`settings.dorothy`） | 読んだファイルの設定の誤り。ファイルの絶対パスの順 | 同じ |
 | 3 | `parser.addMethods()`、`parser.parseDesigns()` | `impl`、`spec`、契約の節、`example` の構文 | 同じ |
-| 4 | `DesignChecker.checkDeclarations()`（`check_designs.dorothy`） | 設計とプログラムの宣言が同じか、`stereotype`、`spec.required` | まとめて出す |
-| 5 | `checkNames` | 名前。関数の後に `example` | まとめて出す |
-| 6 | `invariantFields`（`check_invariants.dorothy`） | `invariant` が使ってよい式か。使うフィールドを集める | 最初の 1 つで終わる |
-| 7 | `checkTypes` | 型と null 安全性。関数の後に `example` | 同じ |
-| 8 | `DesignChecker.checkCode()`（`check_design_code.dorothy`） | `uses only`、`writes`、`exposes only`、`used only by`、設計にないプロパティ、`invariant` のフィールドの書き換え | まとめて出す |
+| 4 | `checkCases`（`cases.dorothy`） | 契約の節どうしの矛盾と、場合分けの漏れ（5.14） | 5 と一緒に出す |
+| 5 | `DesignChecker.checkDeclarations()`（`check_designs.dorothy`） | 設計とプログラムの宣言が同じか、`stereotype`、`spec.required` | まとめて出す |
+| 6 | `checkNames` | 名前。関数の後に `example` | まとめて出す |
+| 7 | `invariantFields`（`check_invariants.dorothy`） | `invariant` が使ってよい式か。使うフィールドを集める | 最初の 1 つで終わる |
+| 8 | `checkTypes` | 契約を組み込んだ関数（5.13）の型と null 安全性。関数の後に `example` | 同じ |
+| 9 | `DesignChecker.checkCode()`（`check_design_code.dorothy`） | 節の中の副作用（`contract.impure`）と、節が読むプロパティ（`property.access`）、`uses only`、`writes`、`exposes only`、`used only by`、設計にないプロパティ、`invariant` のフィールドの書き換え | まとめて出す |
 
 - `--emit-ast` は、2 と、3 の `addMethods()` 以外を行わない。
 - `--no-spec` が省くのは `spec.required` だけで、書いてある設計は調べる。
-- 警告は、エラーがなければ 8 の後に、標準エラーへまとめて出す。
+- 警告は、エラーがなければ 9 の後に、標準エラーへまとめて出す。
 
 **設計（`designs.dorothy`）**
 
@@ -510,7 +511,8 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 | `DesignField`、`DesignMethod` | プロパティと、メソッドか関数の宣言。`DesignMethod` は `writes` と契約も持つ |
 | `Clause` | 契約の節。位置、元の文字列、読んだ式（`value`） |
 | `ClauseScope` | 節を読む間だけ持つもの。使える名前と、`old`、`result` を書けるか |
-| `Old`、`ResultValue`、`Quantifier` | 節の中だけの式。`Expression` の実装で、`parts()` が使える |
+| `Quantifier` | 節の中だけの式。`Expression` の実装で、`parts()` が使える |
+| `Old` | `old(e)` の 1 つ。呼び出しの前に値を入れる変数を持つ。式ではない（5.13） |
 | `Expect` | `example` の中だけの文 |
 
 - `Program.designs` に、ファイルを読んだ順で入る。`example` は `Program.tests` に、`example "名前"` という名前の関数として入る。プログラムの関数ではないので、`items` には入れない。
@@ -521,7 +523,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 **コードの検査**
 
 - 構文木ではなく、5.10 の `CodeRecord` を見る。エラーの順番は記録の順番で決まるので、`sortedFacts()` が C++ 版の `std::set<CodeFact>` と同じ順に並べる。
-- `DesignChecker.effectsOf(type, name)` は、呼び出しが契約の中でしてはいけないことをする理由を返す。`checkCode()` の後で使える。
+- `DesignChecker.effectsOf(type, name)` は、呼び出しが契約の中でしてはいけないことをする理由を返す。`contract.impure` の検査が使う。
 
 **設定と診断**
 
@@ -530,33 +532,76 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - `Diagnostic` は、`dorothy check --json` に要るもの（`target`、`clause`、`blame`、`values`、`example`、`related`）も持つ。`json()` が 1 行を作る。
 - C++ 版の正規表現 2 つは、`parseDiagnostics()` が手で読む。例外の文から、`Diagnostic` の列に戻すものである。
 
-**#320 で加えるもの**
-
-- 契約の節は、構文だけを調べてある。式の名前は、構文解析のときに引数か、`this`、`result`、フローの状態、`forall` の変数に決まる。次の検査が残っている。
-
-| 残っている検査 | C++ 版で調べるとき |
-|---|---|
-| `contract.type`: 節の条件と、`forall`、`exists` の範囲と条件が整数か。`expect` は移してある | 7 の中（`null_safety.cpp`） |
-| `contract.old`: `old` の式が数か文字列か | 同じ |
-| 節の中の式の型と null 安全性（知らないフィールド、`null` かもしれない値など） | 同じ |
-| `contract.impure`: 節から呼ぶ関数やメソッドに副作用があるか。節の中でオブジェクトを作る誤りは、構文解析で見つけてある | 8 の中（`spec.cpp`） |
-| `property.access`: 節の中から、設計にないプロパティを読んでいないか | 同じ |
-
-- 7 の検査は、契約を組み込んだ（`weave_contracts`）関数を、本体と一緒にたどる。最初のエラーで終わるので、関数のエラーと節のエラーの順番に注意する。コンストラクターの節は、そのコンストラクターの本体の前後で調べる。
-- 8 の検査には、節の中のコードの記録が要る。場所は `contract` で、`checkCode()` の中の、ほかのエラーの前に調べる。加える場所にコメントがある。
-- `Checker` と `CodeFacts` は `Old`、`ResultValue`、`Quantifier` を知らない。
-- 契約どうしの矛盾（`contract.conflict`）と、場合分けの漏れ（`contract.incomplete`）は、4 の直前に調べ、4 のエラーと一緒に出す。
-- `demandSupported()` は、`--no-verify` と `--no-contracts` がなければ未対応のエラーにする。
-
 **#321 で加えるもの**
 
-- フローと関係の検査も 4 の直前で、順番はフロー、関係、契約の場合分け、4 である。`DesignChecker` と同じ `Diagnostics` に加えれば、一緒に出る。
+- フローと関係の検査も 4 の直前で、順番はフロー、関係、契約の場合分け（4）、宣言（5）である。`DesignChecker` と同じ `Diagnostics` に加えれば、一緒に出る。
 - フローの状態は、契約の節の中で `State` になっている。型の分からない状態は、比べる相手の型で決まる（`resolveStates()`）。
 - `spec relation` と、ほかの `spec` の名前の重複（`spec.duplicate`）も、まだ報告しない。
 
 **C++ 版と違うところ**
 
 - 節の中に、どのフローのものか分からない状態が 2 つ以上あれば、最初に書いたものを報告する。C++ 版が報告するものは、メモリの割り当て方で変わる（#407）。
+
+### 5.13 契約の実行時の検査（#320）
+
+検証器（#323、#324）を移すまでは、`--no-verify` を付けたときに、すべての節を実行時に検査する。`compiler.dorothy` は、次の順に `Weaver`（`weave.dorothy`）を使う。
+
+| 順 | 呼ぶもの | すること |
+|---|---|---|
+| 1 | `weaver.weave()` | 名前の検査の後に、契約を関数に組み込む |
+| 2 | `checkTypes` | 本体と一緒に、節の型と null 安全性を調べる（`check_contracts.dorothy`）。エラーの順番も C++ 版と同じになる |
+| 3 | `weaver.finish()`、または `weaver.undo()` | 実行時に検査する形に仕上げる。`--no-contracts` のときと、節が 1 つもないときは、元の関数に戻す |
+| 4 | `generate` | `Check`、`Checks`、`SetContract`、`InContract` の IR を書く（`generate_contracts.dorothy`） |
+
+**組み込んだ後の関数**
+
+書いた関数 `f` の本体は `f$body` に移り、`f` は次の形になる。
+
+```
+if (節を調べている途中) { let inner$ = f$body(...); return inner$; }
+invariant; requires; let old$0 = ...;
+let result$ = f$body(...);
+ensures; invariant; return result$;
+```
+
+- `invariant` のある型の、契約のあるメソッドには、`invariant` を調べない `m$self` も作る。型が自分で呼ぶのはこれである。`invariant` は、外からの呼び出しが終わるときに成り立てばよい。呼ぶ場所は `record.selfCalls` で分かり、`CallMethod.setName()` で書き換える。
+- コンストラクターは関数を分けず、本体の前後に節を置く。
+- 作った関数は `Function.isGenerated` が 1 になる。エラーに出す名前は `sourceName()` で、`$` の前を使う。
+
+**節の中の式**
+
+- `old(e)` は変数 `old$N` を読む `Name` に、`result` は `result$` に、`forall`、`exists` の変数は `i$qN` になる。元の文字列は `at.text` に残る。
+- **`N` は、節を構文解析するたびに増える。** 条件の表の検査（5.14）と `invariantFields` も節を読み直すので、その回数も C++ 版と同じにする。同じ節を 1 度だけ読んで使い回すと、IR の名前が変わる。
+
+**成り立たないとき**
+
+- `Check.values` は、節の中の変数とフィールドのうち、表示してよいものである。型の検査が集める。`null` かもしれない文字列は入らない。
+- **表示してよいかは、節を評価した後の状態で決める。** C++ 版がそうなっているためである。`a == null ==> ...` の後では、`requires a != null` があっても `a` を表示しない（#412）。
+- 文の並びは `Check.report()` が作る `ReportPart` の列で、文字列は `Literals.declareReport()` が `@.diag.N` に置く。
+
+**`class` と `trait`**
+
+- 組み込みと節の IR は `struct` と共通である。違うのは、メソッドを vtable で呼ぶことだけである。
+- `m$body` と `m$self` は、`Definition.methods` にだけ加わり、`slots` には入らない。vtable の `m` は検査つきになるので、`any T` から呼んでも検査する。
+- `callObject()` は、`CallMethod.name` が `at.text` と違えば、vtable を使わずに、その関数を直接呼ぶ。
+- `markCall()` は、メソッドとコンストラクターの `call` の直前に置く。失敗の報告に、呼び出した場所を出すためである。
+
+### 5.14 条件の表の検査（#320）
+
+`checkCases`（`cases.dorothy`）が、設計の照合の直前に、契約を 1 つずつ調べる。C++ 版の `cases.cpp` に当たる。何を報告するかは [spec ブロック](spec-block.md) の 4.10 に書いてある。
+
+| ファイル | 内容 |
+|---|---|
+| `cases.dorothy` | 入口、`CaseChecker`、呼び出しが決める場所（`PlaceUse`）、見つけた入力の表示（`Witness`） |
+| `case_contract.dorothy` | 契約の読み方。節の一覧、場所、条件が決める対象（`Decision`） |
+| `case_conditions.dorothy` | 分からない値（`CaseAtom`）と、条件が成り立つ道（`CasePath`） |
+| `case_conflicts.dorothy` | 矛盾（`contract.conflict`）。出力を消去して、入力の条件だけを残す |
+| `case_gaps.dorothy` | 漏れ（`contract.incomplete`） |
+
+- 1 次式の計算と解き方は、証明器の `linear.dorothy` を使う。
+- C++ 版は、複雑すぎると例外（`TooComplex`）で終わる。Dorothy 版は `work.giveUp()` を呼び、その後の計算は何も変えない。`work.recovers()` で受け止めた場所が、`contract.undecided` を報告する。
+- C++ 版が `Path` をコピーする場所では、`path.copy()` を呼ぶ。一覧の中の `CasePath` は共有しているので、書き換えない。
+- アトムの番号と、表示する値の順番は、最初に読んだ順で決まる。`std::map` と `std::set` を順にたどる場所は、`sorted()` と `RowSet` が同じ順にする。
 
 ## 6. 検討事項の推奨案
 
@@ -682,7 +727,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
 - `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。検証器を Dorothy に移したら、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
-- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317）。2,171 個のうち 2,164 個が期待どおりに動き、失敗はない。残りの 7 個は、契約の実行時の検査（#320）を使うので未対応である。
+- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。2,171 個のすべてが期待どおりに動く。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法
@@ -703,10 +748,10 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
 - C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
 
-Dorothy 版の使い方は、C++ 版と同じ名前のオプションで IR を出力する形だけである。まだ対応していない検証（#323）と契約の実行時の検査（#320）のために、2 つのオプションが要る。
+Dorothy 版の使い方は、C++ 版と同じ名前のオプションで IR を出力する形だけである。まだ対応していない検証（#323）のために、`--no-verify` が要る。
 
 ```sh
-dist/dorothy-selfhost --no-verify --no-contracts --emit-llvm main.dorothy > main.ll
+dist/dorothy-selfhost --no-verify --emit-llvm main.dorothy > main.ll
 ```
 
 ## 7. 段階と依存関係

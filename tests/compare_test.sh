@@ -67,6 +67,8 @@ if grep -q -e '--emit-ast .*[.]spec[.]dorothy' "$same.calls"; then fail 'the sta
 
 compares 0 --stage errors "$same" "$same" "$programs/good.dorothy"
 shows 'errors: 1 program, 0 different'
+compares 0 --stage contracts "$same" "$same" "$programs/good.dorothy"
+shows 'contracts: 1 program, 0 different'
 compares 0 --stage code-facts "$same" "$same" "$programs"
 shows 'code-facts: 2 programs, 0 different'
 if grep -qxF -e "--no-verify --no-contracts --emit-code-facts $programs/good.dorothy" "$same.calls"; then pass; else

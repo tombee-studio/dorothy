@@ -63,7 +63,7 @@ spec func plusLong(work: Work, a: Lin, value: long) -> Lin;
 spec func oneMinus(work: Work, l: Lin) -> Lin;
 spec func valueIn(work: Work, l: Lin, numbers: IdMap) -> long;
 spec func addRows(to: Array<Lin>, rows: Array<Lin>);
-spec func joined(a: Array<Lin>, b: Array<Lin>) -> Array<Lin>;
+spec func joinedRows(a: Array<Lin>, b: Array<Lin>) -> Array<Lin>;
 
 spec func impossible() -> int { uses only none; }
 spec func possible() -> int { uses only none; }

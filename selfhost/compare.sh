@@ -21,6 +21,8 @@ Options:
                       code-facts
                                what the code of each program does, for the checks of its specs
                       ir       the same as errors with the LLVM IR
+                      contracts
+                               the same as ir with the checks of contracts at run time
                       c-functions
                                the functions of each C header that the programs import, for
                                this computer and for each target of -t; needs clang
@@ -58,8 +60,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | code-facts | ir | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors, code-facts, ir, c-functions, conditions, proofs, smt or z3" ;;
+                tokens | ast | errors | code-facts | ir | contracts | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, code-facts, ir, contracts, c-functions, conditions, proofs, smt or z3" ;;
             esac
             shift 2 ;;
         --missing)
@@ -149,6 +151,8 @@ run() {
         proofs) set -- --prove-conditions "$conditions" ;;
         smt) set -- --emit-smt "$conditions" ;;
         z3) set -- --ask-z3 "$conditions" ;;
+        # Every clause is checked at run time, because nothing is proved.
+        contracts) set -- --no-verify --emit-llvm "$program" ;;
         # Without the verifier, and without the checks that depend on what it proves.
         *) set -- --no-verify --no-contracts --emit-llvm "$program" ;;
     esac

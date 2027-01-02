@@ -204,6 +204,6 @@ impl Checker {
     // Whether the struct has no constructor, so that its values are written as `Point(x=1)`.
     func hasLabels(name: string) -> int {
         let type: Definition? = this.program.definition(name);
-        return type != null && type.maker == null;
+        return type != null && type.hasLabels();
     }
 }

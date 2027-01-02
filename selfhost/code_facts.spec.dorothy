@@ -32,14 +32,17 @@ spec class SelfCall {
 spec class CodeRecord {
     var facts: Array<CodeFact>;
     var selfCalls: Array<SelfCall>;
+    var contracts: Array<CodeFact>;
 
     exposes only {
         add
+        addContract
         addSelfCall
         write
     }
 
     func add(fact: CodeFact);
+    func addContract(fact: CodeFact);
     func addSelfCall(call: SelfCall);
     func write(out: Buffer);
 }

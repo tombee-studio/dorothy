@@ -45,7 +45,11 @@ impl Checker {
         let type: Definition? = this.program.definition(node.name);
         if (type != null) {
             let maker: Function? = type.maker;
-            if (maker != null) { this.arguments(node.arguments, maker.parameters, node.name); } else { this.fieldArguments(node, type); }
+            if (maker != null && type.hasLabels() == 0) {
+                this.arguments(node.arguments, maker.parameters, node.name);
+            } else {
+                this.fieldArguments(node, type);
+            }
         }
         this.forgetFields();
         return Value(Type(kwStruct(), node.name, 0, 0, null));
@@ -58,7 +62,7 @@ impl Checker {
             let assign: Assign? = node.arguments[i] as Assign;
             var name: string = "";
             // Only the code of the type may set what an invariant uses.
-            if (this.program.isMakerChecked(node.name)) {
+            if (type.maker != null) {
                 this.failType("struct.field", "struct " + node.name + " has an invariant; give it a constructor to set its fields");
             }
             if (assign != null) { name = labelOf(assign); }

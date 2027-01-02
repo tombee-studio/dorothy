@@ -56,14 +56,14 @@ func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options 
 
 func helpText() -> string {
     return "Usage:\n" +
-        "  dorothy --no-verify --no-contracts --emit-llvm <file>\n\n" +
+        "  dorothy --no-verify [--no-contracts] --emit-llvm <file>\n\n" +
         "Options:\n" +
         "  -h, --help      Show this help\n" +
         "  --emit-llvm     Print LLVM IR\n" +
         "  --no-contracts  Leave out the contract checks made at run time\n" +
         "  --no-verify     Prove nothing at compile time\n\n" +
-        "This version, which is written in Dorothy, cannot do the rest yet, so it needs all\n" +
-        "three options.\n";
+        "This version, which is written in Dorothy, cannot do the rest yet, so it needs\n" +
+        "--emit-llvm and --no-verify.\n";
 }
 func failUsage(message: string) {
     Diagnostics().fail("", "", message + "\nRun 'dorothy --help' for usage.");

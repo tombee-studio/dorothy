@@ -3,6 +3,8 @@
 //
 //     literals.declare(literal, out);   // before the function: @.str.0 = ... c"abc\00", align 1
 //     literals.address(literal);        // in it: getelementptr [4 x i8], ptr @.str.0, i64 0, i64 0
+//     literals.declareReport("x = ", out);  // a part of what a failed contract writes
+//     literals.report("x = ");              // @.diag.0
 import "text.dorothy";
 import "string_map.dorothy";
 import "buffer.dorothy";
@@ -11,11 +13,14 @@ import "literals.spec.dorothy";
 
 class Literals {
     var numbers: StringMap; // the text as LLVM IR writes it -> the number of its constant
+    var reports: StringMap; // the same for the texts of contracts, as they are
     // The bytes of the literal that was read last, and how LLVM IR writes them.
     var bytes: Buffer;
     var written: Buffer;
 
-    constructor() { this.numbers = StringMap(); this.bytes = Buffer(); this.written = Buffer(); }
+    constructor() {
+        this.numbers = StringMap(); this.reports = StringMap(); this.bytes = Buffer(); this.written = Buffer();
+    }
 }
 impl Literals {
     func declare(literal: StringLiteral, out: Buffer) {
@@ -31,6 +36,17 @@ impl Literals {
         let number: long = this.numbers.get(this.read(literal), -1);
         return "getelementptr " + this.type() + ", ptr @.str." + fromLong(number) + ", i64 0, i64 0";
     }
+    func declareReport(text: string, out: Buffer) {
+        let number: long = this.reports.size();
+        if (this.reports.has(text)) { return 0; }
+        this.reports.set(text, number);
+        this.bytes.clear();
+        this.bytes.add(text);
+        out.addFilled("@.diag.$ = private unnamed_addr constant $ c\"", [fromLong(number), this.type()]);
+        out.addEscaped(this.bytes);
+        out.add("\\00\", align 1\n");
+    }
+    func report(text: string) -> string { return "@.diag." + fromLong(this.reports.get(text, -1)); }
 
     // --- Internal ---
 

@@ -16,6 +16,7 @@
 //     check_arrays.dorothy        arrays, strings and pointers
 //     check_conversions.dorothy   whether a value can be used as another type
 //     check_null.dorothy          what depends on null
+//     check_contracts.dorothy     the clauses of contracts
 //     names.dorothy, value.dorothy, constants.dorothy
 import "text.dorothy";
 import "diagnostics.dorothy";
@@ -34,6 +35,7 @@ import "check_calls.dorothy";
 import "check_arrays.dorothy";
 import "check_conversions.dorothy";
 import "check_null.dorothy";
+import "check_contracts.dorothy";
 import "checker.spec.dorothy";
 
 class Checker {
@@ -110,9 +112,9 @@ impl Checker {
         let owner: Definition? = this.program.definition(function.owner);
         if (function.body == null) { return 0; }
         this.at = function.at;
-        this.context = function.name;
+        this.context = sourceName(function.name);
         this.self = Type(kwClass(), "", 0, 0, null);
-        if (owner != null) { this.context = function.owner + "." + function.name; this.self = this.typeOf(owner); }
+        if (owner != null) { this.context = function.owner + "." + sourceName(function.name); this.self = this.typeOf(owner); }
         this.result = resultType(function);
         this.checkBody(function);
         if (isReference(this.result) && !this.result.isNullable && this.facts.isLive) {

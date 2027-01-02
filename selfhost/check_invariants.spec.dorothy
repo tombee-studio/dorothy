@@ -1,6 +1,6 @@
 // The design of what an invariant can use. See #319.
 
-spec func invariantFields(program: Program, errors: Diagnostics) -> StringMap;
+spec func invariantFields(program: Program, parser: Parser, errors: Diagnostics) -> StringMap;
 spec class InvariantFields {
     var names: StringMap;
 

@@ -317,7 +317,7 @@ impl Order {
     }
     // Whether l <= 0 follows from the rows. 0 if that is too complex.
     func isAlways(l: Lin, rows: Array<Lin>, different: Array<Lin>) -> int {
-        let more: Array<Lin> = joined(rows, [oneMinus(this.work, l)]);
+        let more: Array<Lin> = joinedRows(rows, [oneMinus(this.work, l)]);
         if (this.work.recovers()) { return 0; }
         let answer: int = solve(this.work, more, different, IdMap(), 0);
         return this.work.recovers() == 0 && answer == impossible();

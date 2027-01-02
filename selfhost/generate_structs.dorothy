@@ -119,11 +119,18 @@ impl Generator {
             this.callObject(method, places);
         } else if (call != null) {
             let function: Function? = this.called(call);
-            if (function != null) { this.callInto(places, "void", this.symbol(call.name), call.arguments, function); }
+            if (function == null) { return 0; }
+            let all: Array<string> = this.argumentsInto(places, call.arguments, function);
+            this.markCall(call.name, call.at);
+            this.code.line("call void @$($)", [this.symbol(call.name), joined(all)]);
         } else if (made != null) {
             let maker: Function? = this.makerOf(type);
-            if (maker == null) { this.setFields(made, type, places); return 0; }
-            this.callInto(places, "i64", type + ".constructor", made.arguments, maker);
+            var arguments: Array<any Expression> = made.arguments;
+            if (this.hasLabels(type)) { this.setFields(made, type, places); arguments = []; }
+            if (maker == null) { return 0; }
+            let all: Array<string> = this.argumentsInto(places, arguments, maker);
+            this.markCall(type, made.at);
+            this.code.line("call i64 @$.constructor($)", [type, joined(all)]);
         } else {
             this.copyStruct(type, this.structPlaces(node, null), places);
         }
@@ -133,10 +140,14 @@ impl Generator {
         if (definition == null) { return null; }
         return definition.maker;
     }
-    func callInto(places: Array<string>, type: string, symbol: string, arguments: Array<any Expression>, function: Function) {
+    func hasLabels(type: string) -> int {
+        let definition: Definition? = this.program.definition(type);
+        return definition != null && definition.hasLabels();
+    }
+    func argumentsInto(places: Array<string>, arguments: Array<any Expression>, function: Function) -> Array<string> {
         let all: Array<string> = addresses(places);
         this.addArguments(all, arguments, function.parameters, "arg.ptr");
-        this.code.line("call $ @$($)", [type, symbol, joined(all)]);
+        return all;
     }
     // `Point(x=1)` for a struct without a constructor.
     func setFields(node: NewStruct, type: string, places: Array<string>) {
@@ -265,6 +276,7 @@ impl Generator {
         let owners: Array<string> = [];
         let all: Array<string> = addresses(this.structPlaces(node.object, owners));
         this.addArguments(all, node.arguments, method.parameters, "arg.ptr");
+        this.markCall(node.at.text, node.at);
         let values: Array<string> = [returnType(kind), type.name, node.name, joined(all)];
         let result: string = this.code.value("struct.method", "call $ @$.$($)", values);
         this.releaseOwners(owners);

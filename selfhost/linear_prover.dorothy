@@ -81,7 +81,7 @@ impl LinearProver {
     // Whether the rows are impossible together with the others. 0 if that is too complex.
     func areImpossible(rows: Array<Lin>, others: Array<Lin>) -> int {
         if (this.work.isTooComplex) { return 0; }
-        let answer: int = solve(this.work, joined(rows, others), [], IdMap(), 0);
+        let answer: int = solve(this.work, joinedRows(rows, others), [], IdMap(), 0);
         return this.work.recovers() == 0 && answer == impossible();
     }
     // The limits of each factor, by the place that `places` has for it.
@@ -234,7 +234,7 @@ impl LinearProver {
     // The rows, and those that give all factors but one a number: the one in the example, or the
     // same one for all.
     func fixFactors(question: Condition, products: Array<int>, rows: Array<Lin>, example: IdMap, attempt: int) -> Array<Lin> {
-        let fixed: Array<Lin> = joined(rows, []);
+        let fixed: Array<Lin> = joinedRows(rows, []);
         let numbers: IdMap = IdMap();
         let same: Array<long> = [0, 1, -1, 2];
         var i: int = 0;
@@ -374,7 +374,7 @@ impl LinearProver {
     }
     func isPossible(split: Split, rows: Array<Lin>, different: Array<Lin>) -> int {
         if (this.work.isTooComplex) { return 0; }
-        let answer: int = this.solveWith(split.question, split.products, split.accesses, joined(split.rows, rows), joined(split.different, different), split.example, split.never);
+        let answer: int = this.solveWith(split.question, split.products, split.accesses, joinedRows(split.rows, rows), joinedRows(split.different, different), split.example, split.never);
         if (answer == unsure()) { split.beUnsure(); }
         return answer == possible() && this.work.isTooComplex == 0;
     }
@@ -606,7 +606,7 @@ impl LinearProver {
         let compact: Condition = Condition(grounded.atoms, Facts());
         let products: Array<int> = [];
         let questions: Array<Array<Lin>> = this.questionsOf(question, grounded.range);
-        let rows: Array<Lin> = joined(grounded.rows, []);
+        let rows: Array<Lin> = joinedRows(grounded.rows, []);
         var reason: string = plain.reason;
         var i: int = 0;
         if (this.work.isTooComplex) { return plain; }
@@ -623,7 +623,7 @@ impl LinearProver {
             while (i < questions.length && isProved) {
                 // These have more facts.
                 this.cases = mostCases(question) / 2;
-                let answer: int = this.solveWith(compact, products, grounded.elements, joined(grounded.rows, questions[i]), grounded.different, IdMap(), grounded.never);
+                let answer: int = this.solveWith(compact, products, grounded.elements, joinedRows(grounded.rows, questions[i]), grounded.different, IdMap(), grounded.never);
                 if (this.work.isTooComplex) { return plain; }
                 if (answer != impossible()) { isProved = 0; }
                 i = i + 1;
@@ -633,7 +633,7 @@ impl LinearProver {
         if (question.wantsExample && plain.kind == violated()) {
             i = 0;
             while (i < questions.length) {
-                let found: Verdict? = this.exampleWithoutRanges(question, compact, products, grounded, joined(rows, questions[i]));
+                let found: Verdict? = this.exampleWithoutRanges(question, compact, products, grounded, joinedRows(rows, questions[i]));
                 if (this.work.isTooComplex) { return plain; }
                 if (found != null) { return found; }
                 i = i + 1;
@@ -647,7 +647,7 @@ impl LinearProver {
         let numbers: IdMap = IdMap();
         var i: int = 0;
         this.cases = mostCases(question);
-        let answer: int = this.solveWith(compact, products, grounded.elements, joined(rows, grounded.empty), grounded.different, example, []);
+        let answer: int = this.solveWith(compact, products, grounded.elements, joinedRows(rows, grounded.empty), grounded.different, example, []);
         if (this.work.isTooComplex || answer != possible()) { return null; }
         while (i < grounded.original.length) {
             if (grounded.original[i] >= 0 && grounded.atoms[i].isProduct() == 0) { numbers.append(grounded.original[i], example.get(i, 0)); }

@@ -4,7 +4,7 @@
 //     dorothy-selfhost --emit-ast main.dorothy     // the syntax tree of a program
 //     dorothy-selfhost --emit-code-facts main.dorothy  // what the code of a program does
 //     dorothy-selfhost --emit-c-functions stdio.h  // the functions of a C header
-//     dorothy-selfhost --no-spec --no-verify --no-contracts --emit-llvm main.dorothy
+//     dorothy-selfhost --no-verify --emit-llvm main.dorothy
 //
 // The last one writes LLVM IR, or says what is not supported yet.
 import "stdio.h";
@@ -27,6 +27,8 @@ import "checker.dorothy";
 import "code_facts.dorothy";
 import "check_designs.dorothy";
 import "check_invariants.dorothy";
+import "cases.dorothy";
+import "weave.dorothy";
 import "generator.dorothy";
 import "compiler.spec.dorothy";
 
@@ -63,10 +65,13 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     let functions: CFunctions = CFunctions(headersOf(program), "");
     let warnings: Diagnostics = Diagnostics();
     let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
+    checkCases(program, parser, errors, warnings);
     designs.checkDeclarations(given.has("--no-spec") == 0);
     errors.failIfAny();
     checkNames(program, functions, errors);
-    let invariants: StringMap = invariantFields(program, errors);
+    let invariants: StringMap = invariantFields(program, parser, errors);
+    let weaver: Weaver = Weaver(program, parser);
+    weaver.weave();
     checkTypes(program, functions, errors);
     let record: CodeRecord = codeRecord(program);
     if (option == "--emit-code-facts") { record.write(out); }
@@ -79,12 +84,12 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     errors.failIfAny();
     if (warnings.found.length > 0) { printError(warnings.text() + "\n"); }
     demandSupported(given, errors);
+    if (given.has("--no-contracts")) { weaver.undo(); } else { weaver.finish(record, invariants); }
     generate(program, functions, out, errors);
 }
-// The parts that prove contracts. tests/language_test.sh looks for the end of these messages.
+// The part that proves contracts. tests/language_test.sh looks for the end of this message.
 func demandSupported(given: StringMap, errors: Diagnostics) {
     if (given.has("--no-verify") == 0) { errors.fail("", "", "proving contracts is not supported yet"); }
-    if (given.has("--no-contracts") == 0) { errors.fail("", "", "checking contracts while the program runs is not supported yet"); }
 }
 func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let full: string = paths.full(path);
