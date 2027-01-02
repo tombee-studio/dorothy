@@ -21,7 +21,7 @@ clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
 
-`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。Dorothy 版は、`spec flow` と `spec relation` の照合（#321）をまだ調べない。
+`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。`spec flow` と `spec relation` の照合（#321）の結果は、`errors` から `contracts` までのどの工程にも出る。図は `tests/language_test.sh --stage commands` で比べる。
 
 `sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
@@ -45,7 +45,7 @@ ast: 1 program, 1 different
 - Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
 - 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
 - 2 つ目のコンパイラが `is not supported yet` で終わるエラーを出したプログラムは、「未対応」（`unsupported`）と数え、一致に含めない。基準のコンパイラがそのプログラムの誤りを見つけたときは、`UNSUPPORTED:` の行と、見つけたエラーを表示する。まだ移していないエラーが、これで分かる。
-- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーや警告を出し、2 つ目が残りだけを出すプログラムも「未対応」と数える。Dorothy 版では、フローと関係の照合（#321）を移すまで、`--missing "[[](flow|relation)[.]"` を付ける。
+- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーや警告を出し、2 つ目が残りだけを出すプログラムも「未対応」と数える。たとえば、ある名前のエラーをまだ移していないときは、`--missing "[[](flow|relation)[.]"` のように付ける。
 - `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
 
 ### 時間とメモリ
@@ -73,7 +73,7 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 | `ir` | `--no-verify --no-contracts --emit-llvm` | 上に加えて LLVM IR | #315 から #318 |
 | `contracts` | `--no-verify --emit-llvm` | `ir` に加えて、契約の実行時の検査。検証をしないので、すべての節を検査する | #320 |
 | `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
-| `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #321、#323、#324 |
+| `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #323、#324 |
 | `proofs` | `--prove-conditions` | 検証条件に対する、内蔵の証明器の答え | #322 |
 | `smt` | `--emit-smt` | 検証条件について、Z3 に渡す文 | #325 |
 | `z3` | `--ask-z3` | 検証条件に対する、Z3 も使った答え | #325 |

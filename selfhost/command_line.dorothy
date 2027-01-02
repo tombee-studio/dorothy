@@ -2,6 +2,7 @@
 //
 //     let options: Options = readOptions(argc, argv, paths);
 //     if (options.option == "--emit-llvm") { ... options.path ... }
+//     if (options.command == "graph") { ... options.flow ... }
 //
 // The options have the names of the version in C++ (cli/main.cpp), and so have the errors.
 import "string.h";
@@ -12,16 +13,32 @@ import "paths.dorothy";
 import "command_line.spec.dorothy";
 
 class Options {
+    var command: string; // "graph", or "" for a program to compile
     var option: string; // what to write, such as "--emit-llvm", or "--help"
     var path: string;   // the file, or the name of a C header
     var target: string; // the system of a C header as clang names it, or "" for this computer
     var given: StringMap; // has the other options, such as "--no-spec"
+    // Only of `graph`.
+    var focus: StringMap; // has the names of the types and functions to draw, if there are some
+    var flow: string;
+    var relation: string;
 
-    constructor() { this.option = ""; this.path = ""; this.target = ""; this.given = StringMap(); }
+    constructor(command: string) {
+        this.command = command; this.option = ""; this.path = ""; this.target = ""; this.given = StringMap();
+        this.focus = StringMap(); this.flow = ""; this.relation = "";
+    }
 }
 impl Options {
     func setOption(option: string) { this.option = option; }
     func setTarget(target: string) { this.target = target; }
+    func setFlow(name: string) {
+        if (this.flow != "") { failUsage("--flow can only be used once"); }
+        this.flow = name;
+    }
+    func setRelation(name: string) {
+        if (this.relation != "") { failUsage("--relation can only be used once"); }
+        this.relation = name;
+    }
     func addPath(path: string) {
         if (this.path != "") { failUsage("more than one input file: '" + this.path + "' and '" + path + "'"); }
         this.path = path;
@@ -30,7 +47,11 @@ impl Options {
 
 // The arguments are those of main().
 func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options {
-    let options: Options = Options();
+    if (argv != null && argc > 1 && (argv[1] == "check" || argv[1] == "lint")) {
+        Diagnostics().fail("", "", "'" + argv[1] + "' is not supported yet");
+    }
+    if (argv != null && argc > 1 && argv[1] == "graph") { return readGraphOptions(argc, argv, paths); }
+    let options: Options = Options("");
     var i: int = 1;
     while (argv != null && i < argc) {
         let word: string = argv[i];
@@ -54,9 +75,47 @@ func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options 
     return options;
 }
 
+// Those after `graph`.
+func readGraphOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options {
+    let options: Options = Options("graph");
+    var i: int = 2;
+    while (argv != null && i < argc) {
+        let word: string = argv[i];
+        let next: int = i + 1;
+        if (word == "--help" || word == "-h") { options.setOption("--help"); return options; }
+        if (word == "--focus") {
+            if (next >= argc) { failUsage("--focus requires the name of a type or function"); }
+            options.focus.set(argv[next], 1);
+            i = next;
+        } else if (word == "--flow") {
+            if (next >= argc) { failUsage("--flow requires the name of a flow"); }
+            options.setFlow(argv[next]);
+            i = next;
+        } else if (word == "--relation") {
+            if (next >= argc) { failUsage("--relation requires the name of a relation"); }
+            options.setRelation(argv[next]);
+            i = next;
+        } else if (startsWith(word, "-")) {
+            failUsage("unknown option '" + word + "' for graph");
+        } else {
+            options.addPath(paths.argument(word));
+        }
+        i = i + 1;
+    }
+    if (options.path == "") { failUsage("graph requires a file"); }
+    if (options.flow != "" && options.focus.size() > 0) { failUsage("--flow and --focus cannot be used together"); }
+    if (options.relation != "" && (options.flow != "" || options.focus.size() > 0)) {
+        failUsage("--relation cannot be used together with --flow or --focus");
+    }
+    return options;
+}
+
 func helpText() -> string {
     return "Usage:\n" +
-        "  dorothy --no-verify [--no-contracts] --emit-llvm <file>\n\n" +
+        "  dorothy --no-verify [--no-contracts] --emit-llvm <file>\n" +
+        "  dorothy graph [--focus <name>]... <file>  Print the specs as a Mermaid flowchart\n" +
+        "  dorothy graph --flow <name> <file>        Print a flow as a Mermaid state diagram\n" +
+        "  dorothy graph --relation <name> <file>    Print a relation as a Mermaid ER diagram\n\n" +
         "Options:\n" +
         "  -h, --help      Show this help\n" +
         "  --emit-llvm     Print LLVM IR\n" +

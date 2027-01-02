@@ -1,7 +1,8 @@
 // The part of the parser for the designs in a .spec.dorothy file. See parser.dorothy.
 //
-// The program itself only needs the flows, since their states are values. Everything else is kept in
-// Program.specs and Program.examples for parse_designs.dorothy.
+// The program itself only needs the flows, since their states are values. Relations are read in
+// parse_relations.dorothy. Everything else is kept in Program.specs and Program.examples for
+// parse_designs.dorothy.
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
@@ -19,6 +20,10 @@ impl Parser {
         }
         if (word.text != "spec" && word.text != "stereotype") { return 0; }
         this.requireSpecFile(word);
+        if (this.kindAfter(1) == tkId() && this.tokens[this.at + 1].text == "relation" && word.text == "spec") {
+            this.parseRelations();
+            return 1;
+        }
         let spec: Slice = this.takeSlice();
         // declareNames() has read the flows.
         if (!this.isSpecOf(spec, "flow")) { this.program.addSpec(spec); }

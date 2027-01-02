@@ -1,7 +1,7 @@
 // The part of the parser for `spec`, `stereotype` and `example`. See parser.dorothy.
 //
 // What a design says can use every type of the program, so parseSpec() only keeps the tokens, and
-// parseDesigns() reads them when all files are loaded.
+// parseDesigns() and parseExamples() read them when all files are loaded.
 import "text.dorothy";
 import "string_map.dorothy";
 import "token.dorothy";
@@ -20,14 +20,15 @@ impl Parser {
         while (i < designs.length) { this.parserOf(designs[i]).collectFields(); i = i + 1; }
         i = 0;
         while (i < designs.length) {
-            // Relations are read in #321.
-            if (!this.isSpecOf(designs[i], "relation")) { this.program.addDesign(this.parserOf(designs[i]).parseDesign()); }
+            this.program.addDesign(this.parserOf(designs[i]).parseDesign());
             i = i + 1;
         }
-        // Those in a design come last.
+    }
+    // After parseDesigns(), because a design can have some too.
+    func parseExamples() {
         let examples: Array<Slice> = this.program.examples;
         let names: StringMap = StringMap();
-        i = 0;
+        var i: int = 0;
         while (i < examples.length) {
             let name: Token = examples[i].file.tokens[examples[i].first + 1];
             let key: string = name.file + "\n" + name.text;

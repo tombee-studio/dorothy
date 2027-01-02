@@ -501,14 +501,11 @@ trap 'rm -rf "$tmp" "$outside"' EXIT
 printf 'import "lib/first.dorothy"; import "example/primes.dorothy"; func f() { + }' >"$outside/outside.dorothy"
 mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
 
-# The mistakes that the version in Dorothy does not find yet: about flows and relations (#321).
-missing='[[](flow|relation)[.]'
-
 # compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
 compare() {
     stage=$1
     shift
-    sh selfhost/compare.sh --stage "$stage" --missing "$missing" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
+    sh selfhost/compare.sh --stage "$stage" "$dorothy" "$tmp/dorothy.exe" example frameworks selfhost "$@" \
         "$root/$tmp/programs/import_folders.dorothy" "./$tmp/programs/lib/../import_wrong.dorothy" \
         "$outside/outside.dorothy" "$outside/lib/first.dorothy"
 }
@@ -525,18 +522,21 @@ language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
-# This also compares the errors. Only the warnings about a relation are missing (3). See #321.
-compare ir
-[ $? -eq 3 ] || failed=1
+# This also compares the errors.
+compare ir || failed=1
 # What the check finds out about the programs of the repository, where almost none has a mistake.
 sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1
 sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
-# The same for the tests of designs, settings and contracts. The other files of a program are not
+# The same for the tests of designs, settings, flows, relations and contracts. The other files of a program are not
 # programs. This also compares the errors.
 sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/dorothy.exe" \
-    tests/language/spec.txt tests/language/spec_settings.txt tests/language/contract*.txt || failed=1
-sh selfhost/compare.sh --stage contracts --missing "$missing" "$dorothy" "$tmp/dorothy.exe" \
-    example/class_demo.dorothy example/trait_demo.dorothy "$tmp"/designs/*/main.dorothy "$tmp/types"
+    tests/language/spec.txt tests/language/spec_settings.txt tests/language/contract*.txt \
+    tests/language/flow.txt tests/language/relation.txt || failed=1
+sh selfhost/compare.sh --stage contracts "$dorothy" "$tmp/dorothy.exe" \
+    example/class_demo.dorothy example/trait_demo.dorothy example/spec_demo "$tmp"/designs/*/main.dorothy "$tmp/types" || failed=1
+# The diagrams. The other commands are not supported yet (3).
+sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe" tests/language/graph.txt || failed=1
+sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe" tests/language/flow.txt tests/language/relation.txt
 [ $? -eq 3 ] || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1

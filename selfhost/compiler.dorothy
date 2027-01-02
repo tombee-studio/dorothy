@@ -5,8 +5,9 @@
 //     dorothy-selfhost --emit-code-facts main.dorothy  // what the code of a program does
 //     dorothy-selfhost --emit-c-functions stdio.h  // the functions of a C header
 //     dorothy-selfhost --no-verify --emit-llvm main.dorothy
+//     dorothy-selfhost graph main.dorothy  // a diagram of the designs
 //
-// The last one writes LLVM IR, or says what is not supported yet.
+// --emit-llvm writes LLVM IR, or says what is not supported yet.
 import "stdio.h";
 import "string.h";
 import "text.dorothy";
@@ -27,8 +28,12 @@ import "checker.dorothy";
 import "code_facts.dorothy";
 import "check_designs.dorothy";
 import "check_invariants.dorothy";
+import "check_flows.dorothy";
+import "check_relations.dorothy";
+import "strict.dorothy";
 import "cases.dorothy";
 import "weave.dorothy";
+import "graph.dorothy";
 import "generator.dorothy";
 import "compiler.spec.dorothy";
 
@@ -39,6 +44,8 @@ func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
     let out: Buffer = Buffer();
     if (options.option == "--help") {
         out.add(helpText());
+    } else if (options.command == "graph") {
+        draw(options, paths, out, errors);
     } else if (options.option == "--emit-c-functions") {
         addFunctions(CHeaders().open(options.path, options.target), out);
     } else {
@@ -62,9 +69,14 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     checkSettings(program, settings, errors);
     parser.addMethods();
     parser.parseDesigns();
+    parser.parseExamples();
     let functions: CFunctions = CFunctions(headersOf(program), "");
     let warnings: Diagnostics = Diagnostics();
     let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
+    // A design can be compared with its flows and relations before it is implemented.
+    checkFlows(program, parser, errors, warnings);
+    StrictContracts(settings, path, 0, errors).judgeFlows(warnings);
+    checkRelations(program, parser, errors, warnings);
     checkCases(program, parser, errors, warnings);
     designs.checkDeclarations(given.has("--no-spec") == 0);
     errors.failIfAny();
@@ -86,6 +98,35 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     demandSupported(given, errors);
     if (given.has("--no-contracts")) { weaver.undo(); } else { weaver.finish(record, invariants); }
     generate(program, functions, out, errors);
+}
+// `dorothy graph`. It only reads the designs, and does not check the program or the settings.
+func draw(options: Options, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let program: Program = Program();
+    loadProgram(options.path, paths, program, errors);
+    let parser: Parser = Parser(program.files[0], paths, program, errors);
+    parser.addMethods();
+    parser.parseDesigns();
+    if (options.flow != "") {
+        let flow: Flow? = program.flow(options.flow);
+        if (flow == null) { errors.fail("", "", "'" + options.flow + "' is not a flow"); return 0; }
+        writeFlow(flow, out);
+        return 0;
+    }
+    if (options.relation != "") {
+        let design: RelationDesign? = program.relation(options.relation);
+        if (design == null) { errors.fail("", "", "'" + options.relation + "' is not a relation"); return 0; }
+        writeRelations(design, program, out);
+        return 0;
+    }
+    let graph: Graph = graphOf(program);
+    let focus: Array<string> = options.focus.sorted();
+    var i: int = 0;
+    while (i < focus.length) {
+        if (!graph.has(focus[i])) { errors.fail("", "", "'" + focus[i] + "' is not a type or function in the graph"); }
+        i = i + 1;
+    }
+    if (focus.length > 0) { graph.keepAround(options.focus); }
+    graph.write(out);
 }
 // The part that proves contracts. tests/language_test.sh looks for the end of this message.
 func demandSupported(given: StringMap, errors: Diagnostics) {

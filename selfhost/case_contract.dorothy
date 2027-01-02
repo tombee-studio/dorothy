@@ -122,13 +122,13 @@ impl CaseContract {
     }
     // The implementation may not exist yet, so the designs come first.
     func field(owner: string, name: string) -> Field? {
-        let design: Design? = this.designOf(dsType(), owner);
+        let design: Design? = this.program.design(dsType(), owner);
         if (design != null) {
             let own: Field? = fieldIn(design, name);
             let role: Token? = design.stereotype;
             if (own != null) { return own; }
             if (role != null) {
-                let stereotype: Design? = this.designOf(dsStereotype(), role.text);
+                let stereotype: Design? = this.program.design(dsStereotype(), role.text);
                 if (stereotype != null) {
                     let required: Field? = fieldIn(stereotype, name);
                     if (required != null) { return required; }
@@ -231,16 +231,6 @@ impl CaseContract {
         return null;
     }
 
-    func designOf(kind: int, name: string) -> Design? {
-        let designs: Array<Design> = this.program.designs;
-        var i: int = 0;
-        while (i < designs.length) {
-            if (designs[i].kind == kind && designs[i].name == name) { return designs[i]; }
-            i = i + 1;
-        }
-        return null;
-    }
-
     // --- Internal: clauses ---
 
     func parse(parser: Parser, out: Array<CaseClause>, clauses: Array<Clause>, scope: ClauseScope, isInherited: int) {
@@ -292,7 +282,7 @@ impl CaseContract {
         return resultType(method);
     }
     func typeOfCall(name: string) -> Type {
-        let design: Design? = this.designOf(dsFunction(), name);
+        let design: Design? = this.program.design(dsFunction(), name);
         let number: int = this.program.functions.get(name, -1);
         if (design != null) { return resultType(design.methods[0].signature); }
         if (number < 0) { return simpleType(kwLong()); }
@@ -378,7 +368,7 @@ impl CaseContract {
         var isListed: int = writes == null || writes.has(owner, node.name);
         if (owner == this.self && owner != "") { return isListed || (writes != null && writes.has("this", node.name)); }
         var type: Design? = this.design;
-        if (this.self != "") { type = this.designOf(dsType(), this.self); }
+        if (this.self != "") { type = this.program.design(dsType(), this.self); }
         if (type == null) { return 0; }
         let all: NameList? = type.writes;
         return all != null && all.has(owner, node.name) && isListed;

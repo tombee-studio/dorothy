@@ -1,0 +1,90 @@
+// The part of the parser for `spec relation`. See parser.dorothy.
+//
+// It only needs names, so it reads the relation at once, and not after all files like other designs.
+import "token.dorothy";
+import "program.dorothy";
+import "relations.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // spec relation Name { A 1 -> 0..* B by B.a; invariant unique A.key in C.list; }
+    func parseRelations() {
+        let start: Token = this.take();
+        this.advance();
+        let name: Token = this.takeKind(tkId(), "expected relation name");
+        let other: RelationDesign? = this.program.relation(name.text);
+        if (other != null) {
+            this.failWithCode(start, "spec.duplicate", "'" + name.text + "' already has a spec at " + other.location());
+        }
+        if (this.program.defined.has(name.text)) { this.failRedefined(name); }
+        let design: RelationDesign = RelationDesign(start, name.text);
+        this.program.addRelation(design);
+        this.expect('{', "expected '{'");
+        while (this.kind != '}') {
+            if (this.atWord("invariant") && this.kindAfter(1) == tkId()) {
+                design.addUnique(this.parseUnique());
+            } else {
+                design.addRelation(this.parseRelation());
+            }
+            this.expect(';', "expected ';'");
+        }
+        if (design.relations.length == 0 && design.uniques.length == 0) { this.failAt(name, "'" + name.text + "' has no relation"); }
+        this.advance();
+    }
+
+    // --- Internal: relations ---
+
+    func parseUnique() -> UniqueProperty {
+        let at: Token = this.take();
+        if (!this.atWord("unique")) { this.fail("expected 'unique'; a relation has no other invariant"); }
+        this.advance();
+        let key: PropertyName = this.parsePropertyName();
+        var set: PropertyName? = null;
+        if (this.atWord("in")) { this.advance(); set = this.parsePropertyName(); }
+        return UniqueProperty(at, key, set);
+    }
+    func parsePropertyName() -> PropertyName {
+        let type: Token = this.takeKind(tkId(), "expected 'Type.property'");
+        this.expect('.', "expected '.' and the name of a property");
+        return PropertyName(type, this.takeKind(tkId(), "expected the name of a property").text);
+    }
+    func parseRelation() -> Relation {
+        let left: Token = this.takeKind(tkId(), "expected a relation 'A 1 -> 0..* B;' or 'invariant unique Type.property;'");
+        let first: RelationEnd = RelationEnd(left, this.parseMultiplicity());
+        this.expect(tkArrow(), "expected '->'");
+        let count: Multiplicity = this.parseMultiplicity();
+        let relation: Relation = Relation(first, RelationEnd(this.takeKind(tkId(), "expected the name of a type"), count));
+        if (this.atWord("by")) { this.parseProperties(relation); }
+        return relation;
+    }
+    func parseMultiplicity() -> Multiplicity {
+        let low: long = this.takeKind(tkInt(), "expected a multiplicity such as '1', '0..1' or '0..*'").number;
+        if (this.kind == '.') { this.fail("expected '..'"); }
+        if (!this.accept(tkRange())) { return Multiplicity(low, low, 0); }
+        if (this.accept('*')) { return Multiplicity(low, low, 1); }
+        return Multiplicity(low, this.takeKind(tkInt(), "expected a number or '*' after '..'").number, 0);
+    }
+    // After `by`: one property for each end that has one.
+    func parseProperties(relation: Relation) {
+        let left: string = relation.left.name();
+        let right: string = relation.right.name();
+        var isLast: int = 0;
+        while (!isLast) {
+            this.advance();
+            let added: PropertyName = this.parsePropertyName();
+            var types: string = left;
+            var i: int = 0;
+            if (left != right) { types = left + " or " + right; }
+            if (added.type() != left && added.type() != right) { this.failAt(added.at, "expected a property of " + types); }
+            while (i < relation.by.length) {
+                let other: PropertyName = relation.by[i];
+                if (added.text() == other.text() || relation.by.length == 2 || (left != right && added.type() == other.type())) {
+                    this.failAt(added.at, "expected at most one property for each end of the relation");
+                }
+                i = i + 1;
+            }
+            relation.addProperty(added);
+            isLast = this.kind != ',';
+        }
+    }
+}

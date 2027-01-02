@@ -2,7 +2,7 @@
 // the nodes of the syntax tree that only they and an `example` have.
 //
 //     parser.parseDesigns();  // in parse_designs.dorothy
-//     program.designs;        // in the order of the source, without the flows and relations
+//     program.designs;        // in the order of the source; Program has the flows and relations by themselves
 //     program.tests;          // the examples
 //
 // Chapter 5.12 of docs/spec/selfhost.md describes them.
@@ -332,5 +332,17 @@ impl DesignFields {
         let number: int = this.numbers.get(owner + "." + field, -1);
         if (number < 0) { return ""; }
         return this.types[number];
+    }
+    // The names of those that have a type here, sorted.
+    func fieldsOf(owner: string) -> Array<string> {
+        let all: Array<string> = this.numbers.sorted();
+        let start: string = owner + ".";
+        let fields: Array<string> = [];
+        var i: int = 0;
+        while (i < all.length) {
+            if (startsWith(all[i], start)) { fields.push(rest(all[i], strlen(start))); }
+            i = i + 1;
+        }
+        return fields;
     }
 }

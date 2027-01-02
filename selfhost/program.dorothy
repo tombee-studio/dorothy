@@ -8,6 +8,7 @@ import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "designs.dorothy";
+import "relations.dorothy";
 import "program.spec.dorothy";
 
 // --- Files ---
@@ -286,6 +287,7 @@ class Program {
     var definitions: Array<Definition>;
     var defined: StringMap; // the name -> its number in definitions, or -1 for a flow
     var flows: Array<Flow>;
+    var relations: Array<RelationDesign>;
     var implementations: Array<Implementation>;
     // The files in the order in which they were read, with the specs.
     var files: Array<SourceFile>;
@@ -293,7 +295,7 @@ class Program {
     // The tokens of every `spec` and `stereotype`, and of every `example`.
     var specs: Array<Slice>;
     var examples: Array<Slice>;
-    // What Parser.parseDesigns() makes of them. A relation is not among the designs.
+    // What Parser.parseDesigns() makes of them.
     var designs: Array<Design>;
     var designFields: DesignFields;
     var tests: Array<Function>; // each example
@@ -308,7 +310,8 @@ class Program {
     constructor() {
         this.items = []; this.functions = StringMap();
         this.types = StringMap(); this.onlySpecs = StringMap();
-        this.definitions = []; this.defined = StringMap(); this.flows = []; this.implementations = [];
+        this.definitions = []; this.defined = StringMap(); this.flows = []; this.relations = [];
+        this.implementations = [];
         this.files = []; this.loaded = StringMap(); this.specs = []; this.examples = [];
         this.designs = []; this.designFields = DesignFields(); this.tests = [];
         this.oldCount = 0; this.quantifierCount = 0; this.isChecked = 0; this.required = StringMap();
@@ -352,6 +355,38 @@ impl Program {
         this.types.set(flow.name, tyFlow());
         this.defined.set(flow.name, -1);
         this.flows.push(flow);
+    }
+    // Its name is not a type, but no type can have it.
+    func addRelation(relation: RelationDesign) {
+        this.defined.set(relation.name, -1);
+        this.relations.push(relation);
+    }
+    func relation(name: string) -> RelationDesign? {
+        var i: int = 0;
+        while (i < this.relations.length) {
+            if (this.relations[i].name == name) { return this.relations[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // The first design of this kind with the name, or null.
+    func design(kind: int, name: string) -> Design? {
+        var i: int = 0;
+        while (i < this.designs.length) {
+            if (this.designs[i].kind == kind && this.designs[i].name == name) { return this.designs[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // The name of the type of a property, or "". The designs come first, because the program may not
+    // have the type yet.
+    func typeNameOf(owner: string, field: string) -> string {
+        let type: string = this.designFields.get(owner, field);
+        let definition: Definition? = this.definition(owner);
+        if (type != "" || definition == null) { return type; }
+        let found: Field? = definition.field(field);
+        if (found == null) { return ""; }
+        return found.type.name;
     }
     func define(type: Definition) {
         this.defined.set(type.name(), this.definitions.length);

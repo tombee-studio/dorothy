@@ -1,0 +1,120 @@
+// The design of what the contracts say about the numbers of objects. See #321.
+
+spec class NumberSet {
+    exposes only {
+        size
+        at
+        has
+        add
+        addAll
+        around
+    }
+
+    func size() -> int { writes none; }
+    func at(i: int) -> long;
+    func has(number: long) -> int { writes none; }
+    func add(number: long);
+    func addAll(others: NumberSet);
+    func around(distance: long) -> NumberSet { writes none; }
+
+    example "each number once, in order" {
+        let set: NumberSet = NumberSet();
+        set.add(3);
+        set.add(0);
+        set.add(3);
+        expect set.size() == 2 && set.at(0) == 0 && set.has(3) && !set.has(1);
+        expect set.around(1).size() == 5 && set.around(1).at(0) == 0;
+    }
+}
+spec class RemainingNumbers {
+    exposes only narrow;
+
+    func narrow(operator: int, number: long) -> int;
+
+    example "nothing is left between two numbers" {
+        let left: RemainingNumbers = RemainingNumbers();
+        expect left.narrow(tkGe(), 1) && left.narrow('<', 3);
+        expect left.narrow(tkNe(), 2);
+        expect !left.narrow(tkNe(), 1);
+    }
+}
+spec class TypeProperties {
+    var design: Design;
+    var fields: Array<DesignField>;
+    var names: StringMap;
+
+    func addFields(design: Design);
+    func field(name: string) -> DesignField? { writes none; }
+}
+spec class TypeTable {
+    exposes only {
+        has
+        names
+        type
+        location
+        field
+        typeOf
+    }
+
+    func has(name: string) -> int { writes none; }
+    func names() -> Array<string> { writes none; }
+    func type(name: string) -> TypeProperties? { writes none; }
+    func location(name: string) -> string;
+    func field(owner: string, name: string) -> DesignField? { writes none; }
+    func typeOf(operation: Operation, node: any Expression) -> Type?;
+}
+spec func classOf(type: Type?) -> string;
+spec class CountedPlace {
+    var path: string;
+    var isArray: int;
+}
+spec class CountCondition {
+    var node: any Expression;
+    var isNegated: int;
+    var isOld: int;
+    var operator: int;
+    var left: any Expression;
+    var right: any Expression?;
+}
+spec class Outcome {
+    var conditions: Array<CountCondition>;
+
+    func addAll(other: Outcome);
+    func add(condition: CountCondition);
+}
+spec func maximalOutcomes() -> int;
+spec func negatedOperator(operator: int) -> int;
+spec func swappedOperator(operator: int) -> int;
+spec func outcomesOf(node: any Expression, isNegated: int, isOld: int) -> Array<Outcome>?;
+spec func bothOutcomes(first: Array<Outcome>, second: Array<Outcome>) -> Array<Outcome>?;
+spec func withClauses(before: Array<Outcome>, clauses: Array<any Expression>, isOld: int) -> Array<Outcome>?;
+spec class CountReader {
+    var types: TypeTable;
+    var operation: Operation;
+
+    exposes only {
+        outcomes
+        invariants
+        keyOf
+        value
+        isPossible
+        pathsTo
+        constants
+        requiresMore
+    }
+
+    func outcomes() -> Array<Outcome>;
+    func invariants() -> Array<Outcome>;
+    func keyOf(node: any Expression, isOld: int) -> string;
+    func value(node: any Expression, isOld: int, place: CountedPlace, before: long, after: long) -> KnownValue;
+    func isPossible(outcome: Outcome, place: CountedPlace, before: long, after: long) -> int;
+    func pathsTo(owner: string, field: string) -> Array<string>;
+    func constants(path: string, clauses: Array<any Expression>) -> NumberSet;
+    func requiresMore(path: string) -> int;
+}
+spec func objectPath(node: any Expression) -> string;
+
+example "an operator can be turned around" {
+    expect negatedOperator('<') == tkGe() && negatedOperator(tkEq()) == tkNe();
+    expect swappedOperator('<') == '>' && swappedOperator(tkEq()) == tkEq();
+}

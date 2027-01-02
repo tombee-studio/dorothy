@@ -220,13 +220,7 @@ impl Parser {
         }
         let member: Member? = node as Member;
         if (member == null) { return ""; }
-        let owner: string = this.typeInClause(scope, member.object);
-        let type: string = this.program.designFields.get(owner, member.name);
-        let definition: Definition? = this.program.definition(owner);
-        if (type != "" || definition == null) { return type; }
-        let field: Field? = definition.field(member.name);
-        if (field == null) { return ""; }
-        return field.type.name;
+        return this.program.typeNameOf(this.typeInClause(scope, member.object), member.name);
     }
 }
 

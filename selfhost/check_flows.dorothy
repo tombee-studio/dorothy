@@ -1,0 +1,600 @@
+// Compares each `spec flow` with the contracts, for the compiler written in Dorothy.
+//
+//     checkFlows(program, parser, errors, warnings);  // before the designs are compared with the program
+//
+// First the flow by itself: its initial and terminal states, and which states can be reached. Then, for
+// each property with a state, every step that the contract of an operation allows is tried. A step that
+// the flow does not have is an error; what the contract does not decide is a warning. Chapter 5.15 of
+// docs/spec/selfhost.md describes this, and docs/spec/spec-flow.md the rules.
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "parser.dorothy";
+import "value.dorothy";
+import "operations.dorothy";
+import "check_flows.spec.dorothy";
+
+func checkFlows(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics) {
+    var i: int = 0;
+    if (program.flows.length == 0) { return 0; }
+    let all: Array<Operation> = operations(program, parser);
+    while (i < program.flows.length) {
+        FlowChecker(program, program.flows[i], all, errors, warnings).run();
+        i = i + 1;
+    }
+}
+
+// Where an operation reads or changes the state of the flow.
+class FlowPlace {
+    var path: string; // as in the contract, such as "this.status"
+    var owner: string; // the type and the name of the property
+    var field: string;
+
+    constructor(path: string, owner: string, field: string) { this.path = path; this.owner = owner; this.field = field; }
+}
+impl FlowPlace {
+    func isOfThis() -> int { return startsWith(this.path, "this."); }
+}
+
+// What the contract says about one place.
+class FlowContract {
+    var requires: Array<any Expression>; // those that mention the place
+    var ensures: Array<any Expression>;
+    var isFromStated: int; // the state before the call
+    var isToStated: int;
+
+    constructor() { this.requires = []; this.ensures = []; this.isFromStated = 0; this.isToStated = 0; }
+}
+impl FlowContract {
+    func addRequires(clause: any Expression) { this.requires.push(clause); this.isFromStated = 1; }
+    func addEnsures(clause: any Expression, isBefore: int, isAfter: int) {
+        if (isBefore || isAfter) { this.ensures.push(clause); }
+        this.isFromStated = this.isFromStated || isBefore;
+        this.isToStated = this.isToStated || isAfter;
+    }
+    func setFromStated() { this.isFromStated = 1; }
+}
+
+// Whether a contract allows a step. It excludes the step, or says that it allows it. Otherwise it does
+// not name the state before or after the call, or that depends on something else.
+func flowNo() -> int { return 0; }
+func flowMaybe() -> int { return 1; }
+func flowYes() -> int { return 2; }
+func answerOf(value: KnownValue) -> int {
+    if (!value.isKnown) { return flowMaybe(); }
+    if (value.number) { return flowYes(); }
+    return flowNo();
+}
+
+// The operations that take each step.
+class StepUsers {
+    var numbers: StringMap; // the step -> its number in users
+    var users: Array<StringMap>;
+
+    constructor() { this.numbers = StringMap(); this.users = []; }
+}
+impl StepUsers {
+    func has(step: int) -> int { return this.numbers.has(fromLong(step)); }
+    func add(step: int, user: string) {
+        let key: string = fromLong(step);
+        if (!this.numbers.has(key)) { this.numbers.set(key, this.users.length); this.users.push(StringMap()); }
+        this.users[this.numbers.get(key, 0)].set(user, 1);
+    }
+    func text(step: int) -> string { return listed(this.users[this.numbers.get(fromLong(step), 0)]); }
+}
+// The names in their order, such as "Order.cancel, Order.pay".
+func listed(names: StringMap) -> string {
+    let sorted: Array<string> = names.sorted();
+    var text: string = "";
+    var i: int = 0;
+    while (i < sorted.length) {
+        if (i > 0) { text = text + ", "; }
+        text = text + sorted[i];
+        i = i + 1;
+    }
+    return text;
+}
+
+// A step from one state to another has the number `from * count + to`.
+class FlowChecker {
+    var program: Program;
+    var flow: Flow;
+    var operations: Array<Operation>;
+    var errors: Diagnostics;
+    var warnings: Diagnostics;
+    var count: int; // of the states
+    var allowed: Array<int>; // whether the flow has each step
+    var reachable: Array<int>; // whether one or more steps lead there
+    var carried: StepUsers; // the operations that take a step for sure
+    var possible: StepUsers; // those that may take it
+    var delegated: StepUsers; // those that promise it, although they must not change the state
+
+    constructor(program: Program, flow: Flow, operations: Array<Operation>, errors: Diagnostics, warnings: Diagnostics) {
+        var i: int = 0;
+        this.program = program; this.flow = flow; this.operations = operations; this.errors = errors; this.warnings = warnings;
+        this.count = flow.states.length; this.allowed = []; this.reachable = [];
+        this.carried = StepUsers(); this.possible = StepUsers(); this.delegated = StepUsers();
+        while (i < flow.states.length * flow.states.length) { this.allowed.push(0); this.reachable.push(0); i = i + 1; }
+    }
+}
+
+impl FlowChecker {
+    func run() {
+        let known: int = this.errors.found.length;
+        var i: int = 0;
+        this.checkFlow();
+        // The types are compared with a flow that makes sense.
+        if (this.errors.found.length > known) { return 0; }
+        if (!this.isUsed()) {
+            this.warnings.addFound(this.diagnostic("warning", this.flow.at, "flow.unused", "no spec has a property of type " +
+                this.flow.name + ", so no operation is compared with it"));
+            return 0;
+        }
+        while (i < this.count) {
+            var start: Array<int> = this.noStates();
+            start[i] = 1;
+            let found: Array<int> = this.reached(start, 0);
+            var to: int = 0;
+            while (to < this.count) { this.reachable[(i * this.count) + to] = found[to]; to = to + 1; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.operations.length) { this.checkOperation(this.operations[i]); i = i + 1; }
+        this.checkCoverage();
+    }
+
+    // --- Internal: messages ---
+
+    func diagnostic(severity: string, at: Token, code: string, message: string) -> Diagnostic {
+        let found: Diagnostic = Diagnostic(severity, at.location(), code, message);
+        found.setTarget(this.flow.name);
+        return found;
+    }
+    func error(at: Token, code: string, message: string) { this.errors.addFound(this.diagnostic("error", at, code, message)); }
+    func report(operation: Operation, isError: int, code: string, message: string) {
+        var list: Diagnostics = this.warnings;
+        var severity: string = "warning";
+        if (isError) { list = this.errors; severity = "error"; }
+        let found: Diagnostic = Diagnostic(severity, operation.location(), code, message);
+        found.setTarget(operation.target());
+        found.relate(this.flow.at.location());
+        list.addFound(found);
+    }
+    func name(state: int) -> string { return this.flow.states[state].text; }
+    func step(number: int) -> string { return this.name(number / this.count) + " -> " + this.name(number % this.count); }
+    func steps(numbers: Array<int>) -> string {
+        var text: string = "";
+        var i: int = 0;
+        while (i < numbers.length) {
+            if (i == 5) { return text + " and " + fromLong(numbers.length - 5) + " more"; }
+            if (i > 0) { text = text + ", "; }
+            text = text + this.step(numbers[i]);
+            i = i + 1;
+        }
+        return text;
+    }
+
+    // --- Internal: the flow by itself ---
+
+    func noStates() -> Array<int> {
+        let states: Array<int> = [];
+        while (states.length < this.count) { states.push(0); }
+        return states;
+    }
+    func states(names: Array<Token>) -> Array<int> {
+        var states: Array<int> = this.noStates();
+        var i: int = 0;
+        while (i < names.length) { states[numberOf(this.flow.states, names[i].text)] = 1; i = i + 1; }
+        return states;
+    }
+    // The states that steps lead to from those, or with `isBack` from which they lead to those.
+    func reached(start: Array<int>, isBack: int) -> Array<int> {
+        var found: Array<int> = copied(start);
+        var isNew: int = 1;
+        while (isNew) {
+            var step: int = 0;
+            isNew = 0;
+            while (step < this.allowed.length) {
+                var from: int = step / this.count;
+                var to: int = step % this.count;
+                if (isBack) { from = to; to = step / this.count; }
+                if (this.allowed[step] && found[from] && !found[to]) { found[to] = 1; isNew = 1; }
+                step = step + 1;
+            }
+        }
+        return found;
+    }
+    func stepOf(transition: Transition) -> int {
+        let states: Array<Token> = this.flow.states;
+        return (numberOf(states, transition.from.text) * this.count) + numberOf(states, transition.to.text);
+    }
+    func checkFlow() {
+        let flow: Flow = this.flow;
+        let terminals: Array<int> = this.states(flow.terminals);
+        var i: int = 0;
+        while (i < flow.transitions.length) { this.allowed[this.stepOf(flow.transitions[i])] = 1; i = i + 1; }
+        if (flow.initials.length == 0) { this.error(flow.at, "flow.initial", flow.name + " has no initial state; write 'initial State;'"); }
+        i = 1;
+        while (i < flow.initials.length) {
+            this.error(flow.initials[i], "flow.initial", flow.name + " already has the initial state " + flow.initials[0].text +
+                       " at " + flow.initials[0].location());
+            i = i + 1;
+        }
+        if (flow.terminals.length == 0) { this.error(flow.at, "flow.terminal", flow.name + " has no terminal state; write 'terminal State;'"); }
+        i = 0;
+        while (i < flow.transitions.length) {
+            let from: Token = flow.transitions[i].from;
+            if (terminals[numberOf(flow.states, from.text)]) {
+                this.error(from, "flow.terminal", "'" + from.text + " -> " + flow.transitions[i].to.text + "' leaves the terminal state " + from.text);
+            }
+            i = i + 1;
+        }
+        this.checkStates(this.reached(this.states(flow.initials), 0), this.reached(terminals, 1));
+    }
+    func checkStates(forward: Array<int>, backward: Array<int>) {
+        let flow: Flow = this.flow;
+        var i: int = 0;
+        while (i < this.count) {
+            if (flow.initials.length > 0 && !forward[i]) {
+                this.error(flow.states[i], "flow.unreachable", this.name(i) + " cannot be reached from the initial state of " + flow.name);
+            }
+            if (flow.terminals.length > 0 && !backward[i]) {
+                this.error(flow.states[i], "flow.dead_end", this.name(i) + " cannot reach a terminal state of " + flow.name);
+            }
+            i = i + 1;
+        }
+    }
+    // Whether the design of a type has a property with a state of the flow.
+    func isUsed() -> int {
+        let designs: Array<Design> = this.program.designs;
+        var i: int = 0;
+        while (i < designs.length) {
+            var j: int = 0;
+            while (designs[i].kind == dsType() && j < designs[i].fields.length) {
+                let type: Type = designs[i].fields[j].field.type;
+                if (type.kind == kwInt() && type.name == this.flow.name) { return 1; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // --- Internal: operations ---
+
+    func checkOperation(operation: Operation) {
+        let places: Array<FlowPlace> = this.placesIn(operation);
+        let mentioned: StringMap = StringMap(); // the paths, and the properties as "Type.field"
+        var i: int = 0;
+        while (i < places.length) {
+            mentioned.set(places[i].path, 1);
+            mentioned.set(" " + places[i].owner + "." + places[i].field, 1);
+            i = i + 1;
+        }
+        // The states that the operation may change without saying so.
+        this.checkOwn(operation, mentioned);
+        if (!operation.isMaker) { this.checkOthers(operation, mentioned); }
+        i = 0;
+        while (i < places.length) {
+            if (operation.isMaker && places[i].isOfThis()) {
+                this.checkStart(operation, places[i]);
+            } else {
+                this.checkSteps(operation, places[i]);
+            }
+            i = i + 1;
+        }
+    }
+    // Every place with a state that the contract mentions, sorted by its path.
+    func placesIn(operation: Operation) -> Array<FlowPlace> {
+        let found: StringMap = StringMap();
+        let places: Array<FlowPlace> = [];
+        let sorted: Array<FlowPlace> = [];
+        let clauses: Array<any Expression> = joinedClauses(operation.requires, operation.ensures);
+        var i: int = 0;
+        while (i < clauses.length) {
+            let visits: Array<Visit> = operation.visits(clauses[i], 0);
+            var j: int = 0;
+            while (j < visits.length) {
+                let member: Member? = visits[j].node as Member;
+                let path: string = pathOf(visits[j].node);
+                if (member != null && path != "" && !found.has(path)) {
+                    let owner: string = this.typeName(operation, member.object);
+                    if (this.isState(owner, member.name)) { found.set(path, places.length); places.push(FlowPlace(path, owner, member.name)); }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        let paths: Array<string> = found.sorted();
+        i = 0;
+        while (i < paths.length) { sorted.push(places[found.get(paths[i], 0)]); i = i + 1; }
+        return sorted;
+    }
+    func isState(owner: string, field: string) -> int {
+        return owner != "" && this.program.designFields.get(owner, field) == this.flow.name;
+    }
+    // Of `this`, a parameter or a property of one, or "". The designs come before the program, which may
+    // not have the type yet.
+    func typeName(operation: Operation, node: any Expression) -> string {
+        if ((node as This) != null) { return operation.self(); }
+        let name: Name? = node as Name;
+        if (name != null) {
+            let type: Type? = operation.typeOf(name.name);
+            if (type == null) { return ""; }
+            return type.name;
+        }
+        let member: Member? = node as Member;
+        if (member == null) { return ""; }
+        return this.program.typeNameOf(this.typeName(operation, member.object), member.name);
+    }
+    func checkOwn(operation: Operation, mentioned: StringMap) {
+        let self: string = operation.self();
+        let fields: Array<string> = this.program.designFields.fieldsOf(self);
+        var i: int = 0;
+        while (self != "" && i < fields.length) {
+            let place: FlowPlace = FlowPlace("this." + fields[i], self, fields[i]);
+            if (this.isState(self, fields[i]) && !mentioned.has(place.path)) {
+                if (operation.isMaker) {
+                    this.checkStart(operation, place);
+                } else if (mayWrite(operation, place)) {
+                    this.reportSilent(operation, place.path);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    func checkOthers(operation: Operation, mentioned: StringMap) {
+        let parameters: Array<Variable> = operation.parameters();
+        let writes: NameList? = writerOf(operation).writes;
+        var i: int = 0;
+        while (i < parameters.length) {
+            let type: string = parameters[i].type.name;
+            let fields: Array<string> = this.program.designFields.fieldsOf(type);
+            var j: int = 0;
+            while (j < fields.length) {
+                let place: FlowPlace = FlowPlace(parameters[i].name + "." + fields[j], type, fields[j]);
+                if (this.isState(type, fields[j]) && !mentioned.has(place.path) && mayWrite(operation, place)) {
+                    this.reportSilent(operation, place.path);
+                    mentioned.set(" " + type + "." + fields[j], 1);
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (writes != null && i < writes.names.length) {
+            let item: DesignName = writes.names[i];
+            let name: string = item.owner + "." + item.name;
+            if (item.owner != "this" && item.owner != operation.self() && this.isState(item.owner, item.name) &&
+                !mentioned.has(" " + name) && mayWrite(operation, FlowPlace("", item.owner, item.name))) {
+                this.reportSilent(operation, name);
+            }
+            i = i + 1;
+        }
+    }
+    func reportSilent(operation: Operation, state: string) {
+        this.report(operation, 0, "flow.unproved", "the contract of " + operation.target() + " does not say how it changes " + state +
+                    "; write its state in 'requires' and 'ensures', or leave it out of 'writes'");
+    }
+
+    // --- Internal: one place ---
+
+    // A constructor must start in the initial state, which is the number 0.
+    func checkStart(operation: Operation, place: FlowPlace) {
+        let contract: FlowContract = contractOf(operation, place);
+        let wrong: StringMap = StringMap();
+        let unknown: StringMap = StringMap();
+        var state: int = 1;
+        contract.setFromStated();
+        while (state < this.count) {
+            let answer: int = this.allows(operation, place, contract, -1, state);
+            if (answer == flowYes()) { wrong.set(this.name(state), 1); }
+            if (answer == flowMaybe()) { unknown.set(this.name(state), 1); }
+            state = state + 1;
+        }
+        if (wrong.size() > 0) {
+            this.report(operation, 1, "flow.start", operation.target() + " allows " + place.path + " to start in " + listed(wrong) +
+                        ", but the initial state of " + this.flow.name + " is " + this.name(0));
+        } else if (unknown.size() > 0) {
+            this.report(operation, 0, "flow.unproved", "the contract of " + operation.target() + " does not prove that " + place.path +
+                        " starts in " + this.name(0) + ", the initial state of " + this.flow.name);
+        }
+    }
+    func checkSteps(operation: Operation, place: FlowPlace) {
+        let contract: FlowContract = contractOf(operation, place);
+        let writes: int = mayWrite(operation, place);
+        let wrong: Array<int> = [];
+        let unknown: Array<int> = [];
+        var step: int = 0;
+        while (step < this.allowed.length) {
+            let answer: int = this.allows(operation, place, contract, step / this.count, step % this.count);
+            this.addStep(operation, step, answer, writes, wrong, unknown);
+            step = step + 1;
+        }
+        if (wrong.length > 0) {
+            this.report(operation, 1, "flow.transition", "the contract of " + operation.target() + " allows " + place.path + " to go " +
+                        this.steps(wrong) + ", which " + this.flow.name + " does not allow");
+        }
+        if (unknown.length == 0) { return 0; }
+        var why: string = "the contract depends on something other than the state";
+        if (!contract.isToStated) { why = "'ensures' does not say the state after the call"; }
+        if (!contract.isFromStated) { why = "'requires' does not say the state before the call"; }
+        this.report(operation, 0, "flow.unproved", "cannot decide how " + operation.target() + " changes " + place.path + ": " + why +
+                    "; it may go " + this.steps(unknown) + ", which " + this.flow.name + " does not allow");
+    }
+    func addStep(operation: Operation, step: int, answer: int, writes: int, wrong: Array<int>, unknown: Array<int>) {
+        let isSame: int = step / this.count == step % this.count;
+        if (answer == flowNo()) { return 0; }
+        if (!writes) {
+            // Other operations change the state, in one or more steps.
+            if (answer != flowYes()) { return 0; }
+            if (!this.reachable[step]) { wrong.push(step); } else if (!isSame) { this.delegated.add(step, operation.target()); }
+        } else if (isSame || this.allowed[step]) {
+            if (answer == flowYes()) { this.carried.add(step, operation.target()); } else { this.possible.add(step, operation.target()); }
+        } else if (answer == flowYes()) {
+            wrong.push(step);
+        } else {
+            unknown.push(step);
+        }
+    }
+    func allows(operation: Operation, place: FlowPlace, contract: FlowContract, from: int, to: int) -> int {
+        var isStated: int = contract.isFromStated && contract.isToStated;
+        var isLimited: int = 0;
+        var i: int = 0;
+        while (place.isOfThis() && i < operation.invariants.length) {
+            let clause: any Expression = operation.invariants[i];
+            if (from >= 0 && answerOf(evaluated(operation, clause, place, from, from, 0)) == flowNo()) { return flowNo(); }
+            if (to >= 0 && answerOf(evaluated(operation, clause, place, to, to, 0)) == flowNo()) { return flowNo(); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < contract.requires.length) {
+            let holds: int = answerOf(evaluated(operation, contract.requires[i], place, from, to, 1));
+            if (holds == flowNo()) { return flowNo(); }
+            // It excludes some state, so it names the others.
+            if (holds != flowYes()) { isStated = isStated && this.limits(operation, place, contract.requires[i], -1, 1); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < contract.ensures.length) {
+            let holds: int = answerOf(evaluated(operation, contract.ensures[i], place, from, to, 0));
+            if (holds == flowNo()) { return flowNo(); }
+            let limits: int = this.limits(operation, place, contract.ensures[i], from, 0);
+            isLimited = isLimited || limits;
+            isStated = isStated && (holds == flowYes() || limits);
+            i = i + 1;
+        }
+        if (isStated && isLimited) { return flowYes(); }
+        return flowMaybe();
+    }
+    // Whether the clause excludes some state. `count` stands for one that does not exist, as the flow may
+    // have only two. With `isOld`, the clause is a `requires`, which reads the state before the call.
+    func limits(operation: Operation, place: FlowPlace, clause: any Expression, from: int, isOld: int) -> int {
+        var state: int = 0;
+        while (state <= this.count) {
+            var before: int = from;
+            if (isOld) { before = state; }
+            if (answerOf(evaluated(operation, clause, place, before, state, isOld)) == flowNo()) { return 1; }
+            state = state + 1;
+        }
+        return 0;
+    }
+
+    // --- Internal: the whole flow ---
+
+    func checkCoverage() {
+        let flow: Flow = this.flow;
+        var i: int = 0;
+        while (i < flow.transitions.length) {
+            let at: Token = flow.transitions[i].from;
+            let step: int = this.stepOf(flow.transitions[i]);
+            if (!this.carried.has(step) && this.possible.has(step)) {
+                this.warnings.addFound(this.diagnostic("warning", at, "flow.unproved", "cannot decide whether an operation takes " +
+                    this.step(step) + "; the contract is not clear enough in " + this.possible.text(step)));
+            } else if (!this.carried.has(step)) {
+                var hint: string = "";
+                if (this.delegated.has(step)) {
+                    hint = "; " + this.delegated.text(step) + " promises it, but 'writes' does not allow it to change the state";
+                }
+                this.error(at, "flow.missing", "no operation takes " + this.step(step) + " of " + flow.name + hint);
+            }
+            i = i + 1;
+        }
+    }
+}
+
+func joinedClauses(first: Array<any Expression>, second: Array<any Expression>) -> Array<any Expression> {
+    let all: Array<any Expression> = [];
+    var i: int = 0;
+    while (i < first.length) { all.push(first[i]); i = i + 1; }
+    i = 0;
+    while (i < second.length) { all.push(second[i]); i = i + 1; }
+    return all;
+}
+
+// --- Contracts ---
+
+func contractOf(operation: Operation, place: FlowPlace) -> FlowContract {
+    let contract: FlowContract = FlowContract();
+    var i: int = 0;
+    while (i < operation.requires.length) {
+        let clause: any Expression = operation.requires[i];
+        if (mentionsPlace(operation, clause, place, 1, 1)) { contract.addRequires(clause); }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < operation.ensures.length) {
+        let clause: any Expression = operation.ensures[i];
+        contract.addEnsures(clause, mentionsPlace(operation, clause, place, 0, 1), mentionsPlace(operation, clause, place, 0, 0));
+        i = i + 1;
+    }
+    return contract;
+}
+// Whether the clause reads the place, before the call or after it.
+func mentionsPlace(operation: Operation, clause: any Expression, place: FlowPlace, isOld: int, isBefore: int) -> int {
+    let visits: Array<Visit> = operation.visits(clause, isOld);
+    var i: int = 0;
+    while (i < visits.length) {
+        if (visits[i].isOld == isBefore && pathOf(visits[i].node) == place.path) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+// The value if the place has these states before and after the call.
+func evaluated(operation: Operation, node: any Expression, place: FlowPlace, before: int, after: int, isOld: int) -> KnownValue {
+    let literal: KnownValue? = statedValue(node);
+    if (literal != null) { return literal; }
+    if (pathOf(node) == place.path) {
+        if (isOld) { return knownNumber(before); }
+        return knownNumber(after);
+    }
+    let saved: any Expression? = operation.old(node);
+    if (saved != null) { return evaluated(operation, saved, place, before, after, 1); }
+    let unary: Unary? = node as Unary;
+    if (unary != null && unary.operator == '!') {
+        let operand: KnownValue = evaluated(operation, unary.operand, place, before, after, isOld);
+        if (!operand.isKnown) { return operand; }
+        return knownNumber(!operand.number);
+    }
+    let binary: Binary? = node as Binary;
+    if (binary == null) { return unknownValue(); }
+    let isOr: int = binary.operator == tkOr() || binary.operator == tkImplies();
+    if (!isOr && binary.operator != tkAnd() && !isComparison(binary.operator)) { return unknownValue(); }
+    let a: KnownValue = evaluated(operation, binary.left, place, before, after, isOld);
+    let b: KnownValue = evaluated(operation, binary.right, place, before, after, isOld);
+    if (isOr || binary.operator == tkAnd()) {
+        // One side with this value is enough.
+        if ((a.isKnown && (a.number != 0) == isOr) || (b.isKnown && (b.number != 0) == isOr)) { return knownNumber(isOr); }
+        if (a.isKnown && b.isKnown) { return knownNumber(!isOr); }
+        return unknownValue();
+    }
+    if (!a.isKnown || !b.isKnown) { return unknownValue(); }
+    return knownNumber(holdsBetween(a.number, binary.operator, b.number));
+}
+
+// The design whose `writes` limits the operation.
+func writerOf(operation: Operation) -> Design {
+    let type: Design? = operation.type;
+    if (type == null) { return operation.design; }
+    return type;
+}
+// Whether `writes` lets the operation itself change the state.
+func mayWrite(operation: Operation, place: FlowPlace) -> int {
+    let isOwn: int = operation.type != null && operation.self() == place.owner;
+    let method: DesignMethod? = operation.method;
+    if (!isOwn && !lists(writerOf(operation).writes, place.owner, place.field)) { return 0; }
+    if (method == null || operation.design.kind == dsFunction()) { return 1; }
+    let writes: NameList? = method.writes;
+    if (writes == null) { return 1; }
+    if (writes.has(place.owner, place.field) || (isOwn && writes.has("this", place.field))) { return 1; }
+    if (!place.isOfThis()) { return 0; }
+    // A struct in a field is changed by writing to the field.
+    let end: long = find(place.path, ".", 5);
+    return end >= 0 && writes.has("this", substr(place.path, 5, end - 5));
+}
+func lists(list: NameList?, owner: string, name: string) -> int { return list != null && list.has(owner, name); }

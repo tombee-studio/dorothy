@@ -5,12 +5,14 @@ spec class Parser {
         parseFile
         addMethods
         parseDesigns
+        parseExamples
         parseClause
     }
 
     func parseFile();
     func addMethods();
     func parseDesigns();
+    func parseExamples();
     func parseClause(slice: Slice, scope: ClauseScope) -> any Expression;
 }
 

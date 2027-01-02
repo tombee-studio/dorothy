@@ -1,0 +1,458 @@
+// What the contracts say about the number of objects that a property refers to, for the compiler written
+// in Dorothy. check_relations.dorothy asks with each number that matters.
+//
+//     let reader: CountReader = CountReader(types, operation);
+//     let ways: Array<Outcome> = reader.outcomes();  // in which the contract can hold
+//     reader.isPossible(ways[0], place, 0, 1);       // 0 if it cannot become 1 when it was 0
+//
+// Nothing is proved here. What a contract does not decide is possible.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "relations.dorothy";
+import "value.dorothy";
+import "operations.dorothy";
+import "relation_contracts.spec.dorothy";
+
+// Numbers in ascending order, each of them once.
+class NumberSet {
+    var numbers: Array<long>;
+
+    constructor() { this.numbers = []; }
+}
+impl NumberSet {
+    func size() -> int { return this.numbers.length; }
+    func at(i: int) -> long { return this.numbers[i]; }
+    // -1 if it is not there.
+    func placeOf(number: long) -> int {
+        var low: int = 0;
+        var high: int = this.numbers.length;
+        while (low < high) {
+            let middle: int = low + ((high - low) / 2);
+            if (this.numbers[middle] < number) { low = middle + 1; } else { high = middle; }
+        }
+        if (low < this.numbers.length && this.numbers[low] == number) { return low; }
+        return -1;
+    }
+    func has(number: long) -> int { return this.placeOf(number) >= 0; }
+    func add(number: long) {
+        var i: int = this.numbers.length;
+        if (this.has(number)) { return 0; }
+        this.numbers.push(number);
+        while (i > 0 && this.numbers[i - 1] > number) { this.numbers[i] = this.numbers[i - 1]; i = i - 1; }
+        this.numbers[i] = number;
+    }
+    func addAll(others: NumberSet) {
+        var i: int = 0;
+        while (i < others.size()) { this.add(others.at(i)); i = i + 1; }
+    }
+    // Every number that is not negative and at most `distance` from one of these.
+    func around(distance: long) -> NumberSet {
+        let result: NumberSet = NumberSet();
+        var i: int = 0;
+        while (i < this.numbers.length) {
+            var number: long = this.numbers[i] - distance;
+            while (number <= this.numbers[i] + distance) {
+                if (number >= 0) { result.add(number); }
+                number = number + 1;
+            }
+            i = i + 1;
+        }
+        return result;
+    }
+}
+
+// The numbers that something other than the property can still have.
+class RemainingNumbers {
+    var low: long;
+    var high: long;
+    var excluded: NumberSet;
+
+    constructor() {
+        this.high = 9223372036854775807;
+        this.low = 0 - 9223372036854775807 - 1;
+        this.excluded = NumberSet();
+    }
+}
+impl RemainingNumbers {
+    // Returns 0 when nothing is left.
+    func narrow(operator: int, number: long) -> int {
+        if (operator == tkEq() || operator == tkGe()) { this.raise(number); }
+        if (operator == tkEq() || operator == tkLe()) { this.lower(number); }
+        if (operator == '>') { this.raise(number + 1); }
+        if (operator == '<') { this.lower(number - 1); }
+        if (operator == tkNe()) { this.excluded.add(number); }
+        while (this.low <= this.high && this.excluded.has(this.low)) { this.low = this.low + 1; }
+        while (this.low <= this.high && this.excluded.has(this.high)) { this.high = this.high - 1; }
+        return this.low <= this.high;
+    }
+
+    // --- Internal ---
+
+    func raise(number: long) { if (number > this.low) { this.low = number; } }
+    func lower(number: long) { if (number < this.high) { this.high = number; } }
+}
+
+// --- The designs of the types ---
+
+// A type, and its properties with those that its stereotype requires, sorted by name.
+class TypeProperties {
+    var design: Design;
+    var names: StringMap; // the name of a property -> its number in fields
+    var fields: Array<DesignField>;
+
+    constructor(design: Design) { this.design = design; this.names = StringMap(); this.fields = []; }
+}
+impl TypeProperties {
+    func addFields(design: Design) {
+        var i: int = 0;
+        while (i < design.fields.length) {
+            let name: string = design.fields[i].field.at.text;
+            if (!this.names.has(name)) { this.names.set(name, this.fields.length); this.fields.push(design.fields[i]); }
+            i = i + 1;
+        }
+    }
+    func field(name: string) -> DesignField? {
+        let number: int = this.names.get(name, -1);
+        if (number < 0) { return null; }
+        return this.fields[number];
+    }
+}
+class TypeTable {
+    var program: Program;
+    var numbers: StringMap; // the name of a type -> its number in types
+    var types: Array<TypeProperties>;
+
+    constructor(program: Program) {
+        var i: int = 0;
+        this.program = program; this.numbers = StringMap(); this.types = [];
+        while (i < program.designs.length) {
+            let design: Design = program.designs[i];
+            if (design.kind == dsType() && !this.numbers.has(design.name)) {
+                let type: TypeProperties = TypeProperties(design);
+                let role: Token? = design.stereotype;
+                type.addFields(design);
+                if (role != null) {
+                    let stereotype: Design? = program.design(dsStereotype(), role.text);
+                    if (stereotype != null) { type.addFields(stereotype); }
+                }
+                this.numbers.set(design.name, this.types.length);
+                this.types.push(type);
+            }
+            i = i + 1;
+        }
+    }
+}
+impl TypeTable {
+    func has(name: string) -> int { return this.numbers.has(name); }
+    func names() -> Array<string> { return this.numbers.sorted(); }
+    func type(name: string) -> TypeProperties? {
+        let number: int = this.numbers.get(name, -1);
+        if (number < 0) { return null; }
+        return this.types[number];
+    }
+    func location(name: string) -> string {
+        let type: TypeProperties? = this.type(name);
+        if (type == null) { return ""; }
+        return type.design.location();
+    }
+    func field(owner: string, name: string) -> DesignField? {
+        let type: TypeProperties? = this.type(owner);
+        if (type == null) { return null; }
+        return type.field(name);
+    }
+    // Of `this`, a parameter or a property, as the design says it. The program may not have the type yet.
+    func typeOf(operation: Operation, node: any Expression) -> Type? {
+        if ((node as This) != null) { return Type(kwClass(), operation.self(), 0, 0, null); }
+        let name: Name? = node as Name;
+        if (name != null) { return operation.typeOf(name.name); }
+        let member: Member? = node as Member;
+        if (member == null) { return null; }
+        let owner: string = classOf(this.typeOf(operation, member.object));
+        let designed: DesignField? = this.field(owner, member.name);
+        if (designed != null) { return designed.field.type; }
+        let definition: Definition? = this.program.definition(owner);
+        if (definition == null) { return null; }
+        let field: Field? = definition.field(member.name);
+        if (field == null) { return null; }
+        return field.type;
+    }
+}
+// The name of a class or a struct, or "".
+func classOf(type: Type?) -> string {
+    if (type == null || (type.kind != kwClass() && type.kind != kwStruct())) { return ""; }
+    return type.name;
+}
+
+// --- Contracts ---
+
+// A property as a contract writes it, such as "this.items". For an array, its number is the length.
+// Otherwise it is 0 for null and 1 for an object.
+class CountedPlace {
+    var path: string; // or "" for none
+    var isArray: int;
+
+    constructor(path: string, isArray: int) { this.path = path; this.isArray = isArray; }
+}
+
+// A part of a clause that is not made of `&&`, `||` and `!`.
+class CountCondition {
+    var node: any Expression;
+    var isNegated: int;
+    var isOld: int; // it has the values from before the call
+    // `left operator right`. Something without an operator is compared with 0, and has no right side.
+    var operator: int;
+    var left: any Expression;
+    var right: any Expression?;
+
+    constructor(node: any Expression, isNegated: int, isOld: int) {
+        let binary: Binary? = node as Binary;
+        this.node = node; this.isNegated = isNegated; this.isOld = isOld;
+        this.operator = tkNe(); this.left = node; this.right = null;
+        if (binary != null && isComparison(binary.operator)) {
+            this.operator = binary.operator; this.left = binary.left; this.right = binary.right;
+        }
+        if (isNegated) { this.operator = negatedOperator(this.operator); }
+    }
+}
+// One way in which clauses hold: all of its conditions do.
+class Outcome {
+    var conditions: Array<CountCondition>;
+
+    constructor() { this.conditions = []; }
+}
+impl Outcome {
+    func addAll(other: Outcome) {
+        var i: int = 0;
+        while (i < other.conditions.length) { this.conditions.push(other.conditions[i]); i = i + 1; }
+    }
+    func add(condition: CountCondition) { this.conditions.push(condition); }
+}
+
+func maximalOutcomes() -> int { return 64; }
+// `!(a operator b)`
+func negatedOperator(operator: int) -> int {
+    if (operator == tkEq()) { return tkNe(); }
+    if (operator == tkNe()) { return tkEq(); }
+    if (operator == '<') { return tkGe(); }
+    if (operator == tkLe()) { return '>'; }
+    if (operator == '>') { return tkLe(); }
+    return '<';
+}
+// `b operator a`
+func swappedOperator(operator: int) -> int {
+    if (operator == '<') { return '>'; }
+    if (operator == '>') { return '<'; }
+    if (operator == tkLe()) { return tkGe(); }
+    if (operator == tkGe()) { return tkLe(); }
+    return operator;
+}
+// The ways in which the clause holds, or null if there are too many.
+func outcomesOf(node: any Expression, isNegated: int, isOld: int) -> Array<Outcome>? {
+    let unary: Unary? = node as Unary;
+    let binary: Binary? = node as Binary;
+    if (unary != null && unary.operator == '!') { return outcomesOf(unary.operand, !isNegated, isOld); }
+    if (binary == null || (binary.operator != tkAnd() && binary.operator != tkOr() && binary.operator != tkImplies())) {
+        let only: Outcome = Outcome();
+        only.add(CountCondition(node, isNegated, isOld));
+        return [only];
+    }
+    let left: Array<Outcome>? = outcomesOf(binary.left, isNegated, isOld);
+    let right: Array<Outcome>? = outcomesOf(binary.right, isNegated, isOld);
+    if (left == null || right == null) { return null; }
+    if ((binary.operator == tkAnd()) == isNegated) {
+        var i: int = 0;
+        if (left.length + right.length > maximalOutcomes()) { return null; }
+        while (i < right.length) { left.push(right[i]); i = i + 1; }
+        return left;
+    }
+    return bothOutcomes(left, right);
+}
+// Null if there are too many.
+func bothOutcomes(first: Array<Outcome>, second: Array<Outcome>) -> Array<Outcome>? {
+    let all: Array<Outcome> = [];
+    var i: int = 0;
+    if (first.length * second.length > maximalOutcomes()) { return null; }
+    while (i < first.length) {
+        var j: int = 0;
+        while (j < second.length) {
+            let both: Outcome = Outcome();
+            both.addAll(first[i]);
+            both.addAll(second[j]);
+            all.push(both);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return all;
+}
+// Those of the clauses together with the outcomes from before, or null.
+func withClauses(before: Array<Outcome>, clauses: Array<any Expression>, isOld: int) -> Array<Outcome>? {
+    var all: Array<Outcome> = before;
+    var i: int = 0;
+    while (i < clauses.length) {
+        let next: Array<Outcome>? = outcomesOf(clauses[i], 0, isOld);
+        if (next == null) { return null; }
+        let both: Array<Outcome>? = bothOutcomes(all, next);
+        if (both == null) { return null; }
+        all = both;
+        i = i + 1;
+    }
+    return all;
+}
+
+class CountReader {
+    var types: TypeTable;
+    var operation: Operation;
+
+    constructor(types: TypeTable, operation: Operation) { this.types = types; this.operation = operation; }
+}
+impl CountReader {
+    // Every outcome that the contract describes, or none when there are too many.
+    func outcomes() -> Array<Outcome> {
+        let before: Array<Outcome>? = withClauses([Outcome()], this.operation.requires, 1);
+        if (before == null) { return []; }
+        let all: Array<Outcome>? = withClauses(before, this.operation.ensures, 0);
+        if (all == null) { return []; }
+        return all;
+    }
+    func invariants() -> Array<Outcome> {
+        let all: Array<Outcome>? = withClauses([Outcome()], this.operation.invariants, 0);
+        if (all == null) { return [Outcome()]; }
+        return all;
+    }
+    // Something with a value of its own, before or after the call, or "".
+    func keyOf(node: any Expression, isOld: int) -> string {
+        let saved: any Expression? = this.operation.old(node);
+        if (saved != null) { return this.keyOf(saved, 1); }
+        let path: string = pathOf(node);
+        if (isOld && find(path, ".", 0) >= 0) { return path + " before"; }
+        return path;
+    }
+    // The value if the place has these numbers before and after the call. Below 0, it is not known.
+    func value(node: any Expression, isOld: int, place: CountedPlace, before: long, after: long) -> KnownValue {
+        let stated: KnownValue? = statedValue(node);
+        if (stated != null) { return stated; }
+        if ((node as NullLiteral) != null) { return KnownValue(1, 0, 1); }
+        if ((node as This) != null) { return KnownValue(1, 1, 1); }
+        var number: long = after;
+        if (isOld) { number = before; }
+        if (place.path != "" && !place.isArray && pathOf(node) == place.path) { return KnownValue(number >= 0, number, 1); }
+        let saved: any Expression? = this.operation.old(node);
+        if (saved != null) { return this.value(saved, 1, place, before, after); }
+        // `length` is the only thing that an array tells.
+        if (place.path != "" && place.isArray && objectPath(node) == place.path) { return KnownValue(number >= 0, number, 0); }
+        let binary: Binary? = node as Binary;
+        if (binary != null && (binary.operator == '+' || binary.operator == '-')) {
+            let a: KnownValue = this.value(binary.left, isOld, place, before, after);
+            let b: KnownValue = this.value(binary.right, isOld, place, before, after);
+            if (!a.isKnown || !b.isKnown || a.isReference || b.isReference) { return unknownValue(); }
+            if (binary.operator == '+') { return knownNumber(a.number + b.number); }
+            return knownNumber(a.number - b.number);
+        }
+        let type: Type? = this.types.typeOf(this.operation, node);
+        if (type != null && !type.isNullable && this.types.has(classOf(type))) { return KnownValue(1, 1, 1); }
+        return unknownValue();
+    }
+    // 0 if the place cannot have these numbers in this outcome.
+    func isPossible(outcome: Outcome, place: CountedPlace, before: long, after: long) -> int {
+        let keys: StringMap = StringMap(); // of what the place is compared with -> its number in others
+        let others: Array<RemainingNumbers> = [];
+        var i: int = 0;
+        while (i < outcome.conditions.length) {
+            let condition: CountCondition = outcome.conditions[i];
+            let right: any Expression? = condition.right;
+            let a: KnownValue = this.value(condition.left, condition.isOld, place, before, after);
+            var b: KnownValue = knownNumber(0);
+            if (right != null) { b = this.value(right, condition.isOld, place, before, after); }
+            if (a.isKnown && b.isKnown) {
+                // Two objects may be the same one.
+                let areObjects: int = a.isReference && b.isReference && a.number && b.number;
+                if (!areObjects && !holdsBetween(a.number, condition.operator, b.number)) { return 0; }
+            } else if (a.isKnown || b.isKnown) {
+                var known: KnownValue = b;
+                var other: string = "";
+                var operator: int = condition.operator;
+                if (a.isKnown) { known = a; operator = swappedOperator(operator); }
+                if (!known.isReference || !known.number) {
+                    if (a.isKnown && right != null) { other = this.keyOf(right, condition.isOld); }
+                    if (!a.isKnown) { other = this.keyOf(condition.left, condition.isOld); }
+                }
+                if (other != "") {
+                    if (!keys.has(other)) { keys.set(other, others.length); others.push(RemainingNumbers()); }
+                    if (!others[keys.get(other, 0)].narrow(operator, known.number)) { return 0; }
+                }
+            }
+            i = i + 1;
+        }
+        return 1;
+    }
+    // The places in `ensures` that are the property of the type, sorted.
+    func pathsTo(owner: string, field: string) -> Array<string> {
+        let paths: StringMap = StringMap();
+        var i: int = 0;
+        while (i < this.operation.ensures.length) {
+            let visits: Array<Visit> = this.operation.visits(this.operation.ensures[i], 0);
+            var j: int = 0;
+            while (j < visits.length) {
+                let member: Member? = visits[j].node as Member;
+                if (!visits[j].isOld && member != null && member.name == field && pathOf(visits[j].node) != "" &&
+                    classOf(this.types.typeOf(this.operation, member.object)) == owner) {
+                    paths.set(pathOf(visits[j].node), 1);
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return paths.sorted();
+    }
+    // The numbers in the clauses that mention the place.
+    func constants(path: string, clauses: Array<any Expression>) -> NumberSet {
+        let all: NumberSet = NumberSet();
+        var i: int = 0;
+        while (i < clauses.length) {
+            let visits: Array<Visit> = this.operation.visits(clauses[i], 0);
+            let found: NumberSet = NumberSet();
+            var isMentioned: int = 0;
+            var j: int = 0;
+            while (j < visits.length) {
+                let stated: KnownValue? = statedValue(visits[j].node);
+                isMentioned = isMentioned || pathOf(visits[j].node) == path;
+                if (stated != null) { found.add(stated.number); }
+                j = j + 1;
+            }
+            if (isMentioned) { all.addAll(found); }
+            i = i + 1;
+        }
+        return all;
+    }
+    // Whether `requires` may limit the place through something else, such as another property or a method.
+    func requiresMore(path: string) -> int {
+        var i: int = 0;
+        while (i < this.operation.requires.length) {
+            let visits: Array<Visit> = this.operation.visits(this.operation.requires[i], 1);
+            var j: int = 0;
+            while (j < visits.length) {
+                let node: any Expression = visits[j].node;
+                let found: string = pathOf(node);
+                if ((node as Call) != null || (node as CallMethod) != null) { return 1; }
+                if ((node as Member) != null && found != path && found != path + ".length") { return 1; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+// The path of what a property or a method belongs to, or "".
+func objectPath(node: any Expression) -> string {
+    let member: Member? = node as Member;
+    let call: CallMethod? = node as CallMethod;
+    if (member != null) { return pathOf(member.object); }
+    if (call != null) { return pathOf(call.object); }
+    return "";
+}

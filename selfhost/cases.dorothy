@@ -49,7 +49,7 @@ func checkContract(program: Program, parser: Parser, design: Design, method: Des
     if (method.ensures.length == 0) { return 0; }
     // An impl also has the contract of its trait.
     if (design.kind == dsImpl()) {
-        let declared: Design? = contract.designOf(dsTrait(), design.fromTrait);
+        let declared: Design? = program.design(dsTrait(), design.fromTrait);
         while (declared != null && i < declared.methods.length) {
             if (declared.methods[i].name() == method.name()) { contract.addClauses(parser, declared, declared.methods[i], 1); }
             i = i + 1;
@@ -57,7 +57,7 @@ func checkContract(program: Program, parser: Parser, design: Design, method: Des
     }
     contract.addClauses(parser, design, method, 0);
     if (design.kind == dsType() || design.kind == dsImpl()) {
-        let type: Design? = contract.designOf(dsType(), design.name);
+        let type: Design? = program.design(dsType(), design.name);
         if (type != null) { contract.addInvariants(parser, type); }
     }
     CaseChecker(contract, errors, warnings).run();
