@@ -169,9 +169,58 @@ jobs:
       - name: Compare the generations
         run: sh selfhost/bootstrap.sh dist/dorothy
 
-      # Nothing releases this program yet (#331).
+      # The way to release it if the job below cannot start from a release.
       - name: Build the compiler as for a release
         run: sh selfhost/release.sh --version 0.0.0 dist/dorothy
+
+  # ------------------------------------------------------------------ #
+  # Building the compiler written in Dorothy as for a release, from the  #
+  # program of an earlier release. So selfhost/ can only use what that   #
+  # release has. The systems are those of release.yml: its programs may  #
+  # not start on older ones. Nothing releases the result yet (#331).     #
+  # ------------------------------------------------------------------ #
+  release-build:
+    name: Release build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+            shell: bash
+          - name: macOS
+            os: macos-latest
+            shell: bash
+          - name: Windows
+            os: windows-latest
+            shell: msys2 {0}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            diffutils
+
+      - name: Build
+        run: |
+          first=$(sh selfhost/first_compiler.sh) &&
+            sh selfhost/release.sh --version 0.0.0 "$first"
 
   # ------------------------------------------------------------------ #
   # The VS Code extension. Its tests need only Node.js, and also read    #
