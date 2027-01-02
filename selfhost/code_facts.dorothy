@@ -1,0 +1,326 @@
+// What the code of a program does, for the checks of its specs: which types and functions it uses,
+// and which fields it reads and writes.
+//
+//     checkTypes(program, functions, errors);  // first: this needs the types
+//     let record: CodeRecord = codeRecord(program);
+//
+// The C++ version collects this while it checks the types. Here it is a stage of its own, so that it
+// goes through a loop only once. Chapter 5.10 of docs/spec/selfhost.md describes it.
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "code_facts.spec.dorothy";
+
+// --- The kinds of facts ---
+
+func usesType() -> int { return 0; }
+func usesFunction() -> int { return 1; }
+func callsMethod() -> int { return 2; }
+func writesField() -> int { return 3; }
+func isImpure() -> int { return 4; }    // `name` describes something that a contract must not do
+func changesField() -> int { return 5; } // a method was called on a struct value inside of a field
+func usesField() -> int { return 6; }   // a field was read or written
+
+// Something that a function does.
+class CodeFact {
+    var kind: int;
+    // Where: a method, or "constructor", of the class or struct `owner`, or a function without one.
+    var owner: string;
+    var unit: string;
+    var at: Token; // the statement, or the function for the types of its parameters
+    var type: string; // that is used, or that has the method or field, or ""
+    var name: string; // of the function, method or field, or ""
+    var onThis: int; // whether the method or field is one of `this`
+    // Whether the field belongs to a struct value inside of another field. There is another fact for
+    // that field then.
+    var isNested: int;
+    var callee: string; // of a changesField(): "Struct.method"
+
+    constructor(kind: int, owner: string, unit: string, at: Token, type: string, name: string) {
+        this.kind = kind; this.owner = owner; this.unit = unit; this.at = at; this.type = type; this.name = name;
+        this.onThis = 0; this.isNested = 0; this.callee = "";
+    }
+}
+impl CodeFact {
+    func setField(onThis: int, isNested: int, callee: string) {
+        this.onThis = onThis; this.isNested = isNested; this.callee = callee;
+    }
+    // One line, as in docs/spec/selfhost-compare.md.
+    func text() -> string {
+        var text: string = kindText(this.kind) + " ";
+        if (this.owner != "") { text = text + this.owner + "."; }
+        text = text + this.unit + " " + this.at.location() + " " + this.type;
+        if (this.type != "" && this.name != "") { text = text + "."; }
+        text = text + this.name;
+        if (this.onThis) { text = text + " this"; }
+        if (this.isNested) { text = text + " nested"; }
+        if (this.callee != "") { text = text + " " + this.callee; }
+        return text;
+    }
+}
+func kindText(kind: int) -> string {
+    if (kind == usesType()) { return "use-type"; }
+    if (kind == usesFunction()) { return "use-function"; }
+    if (kind == callsMethod()) { return "call-method"; }
+    if (kind == writesField()) { return "write-field"; }
+    if (kind == isImpure()) { return "impure"; }
+    if (kind == changesField()) { return "change-field"; }
+    return "use-field";
+}
+
+// A call of a method of `this`. It does not have to check the invariants of the class.
+class SelfCall {
+    var owner: string;
+    var call: CallMethod;
+
+    constructor(owner: string, call: CallMethod) { this.owner = owner; this.call = call; }
+}
+
+class CodeRecord {
+    var facts: Array<CodeFact>; // in the order of the program; no two are the same
+    var selfCalls: Array<SelfCall>;
+    var texts: StringMap;
+
+    constructor() { this.facts = []; this.selfCalls = []; this.texts = StringMap(); }
+}
+impl CodeRecord {
+    func add(fact: CodeFact) {
+        let text: string = fact.text();
+        if (this.texts.has(text)) { return 0; }
+        this.texts.set(text, this.facts.length);
+        this.facts.push(fact);
+    }
+    func addSelfCall(call: SelfCall) { this.selfCalls.push(call); }
+    // One line for each fact, sorted.
+    func write(out: Buffer) {
+        let lines: Array<string> = this.texts.sorted();
+        var i: int = 0;
+        while (i < lines.length) { out.add(lines[i]); out.addByte(10); i = i + 1; }
+    }
+}
+
+// The types of the program have to be known, and it has no mistakes.
+func codeRecord(program: Program) -> CodeRecord {
+    let collector: CodeFacts = CodeFacts(program, program.files[0].tokens[0]);
+    let classes: Array<Definition> = sortedDefinitions(program, 0);
+    let structs: Array<Definition> = sortedDefinitions(program, 1);
+    var i: int = 0;
+    while (i < classes.length) { collector.addClass(classes[i]); i = i + 1; }
+    i = 0;
+    while (i < structs.length) { collector.addMaker(structs[i]); i = i + 1; }
+    i = 0;
+    while (i < program.items.length) {
+        let function: Function? = program.items[i] as Function;
+        if (function != null) { collector.addFunction(function); }
+        i = i + 1;
+    }
+    return collector.record;
+}
+
+class CodeFacts {
+    var program: Program;
+    var record: CodeRecord;
+    // Where the facts are from, as in CodeFact.
+    var owner: string;
+    var unit: string;
+    var at: Token;
+
+    constructor(program: Program, at: Token) {
+        this.program = program; this.record = CodeRecord(); this.owner = ""; this.unit = ""; this.at = at;
+    }
+}
+
+impl CodeFacts {
+    func addClass(type: Definition) {
+        let methods: Array<Function> = sortedMethods(type);
+        var i: int = 0;
+        this.addMaker(type);
+        // Each class has its own copy of the methods that it gets from a trait, so those in
+        // type.defaults do not count.
+        while (i < methods.length) { this.addFunction(methods[i]); i = i + 1; }
+    }
+    // The fields count as a part of the constructor.
+    func addMaker(type: Definition) {
+        let maker: Function? = type.maker;
+        var i: int = 0;
+        this.owner = type.name(); this.unit = "constructor"; this.at = type.at;
+        while (i < type.fields.length) { this.use(type.fields[i].type); i = i + 1; }
+        if (maker != null) { this.addBody(maker); }
+    }
+    func addFunction(function: Function) {
+        if (function.body == null) { return 0; }
+        this.owner = function.owner; this.unit = function.name; this.at = function.at;
+        this.use(resultType(function));
+        this.addBody(function);
+    }
+
+    // --- Internal: facts ---
+
+    func addBody(function: Function) {
+        let body: any Statement? = function.body;
+        var i: int = 0;
+        while (i < function.parameters.length) { this.use(function.parameters[i].type); i = i + 1; }
+        if (body != null) { this.statement(body); }
+    }
+    func add(kind: int, type: string, name: string) {
+        this.record.add(CodeFact(kind, this.owner, this.unit, this.at, type, name));
+    }
+    func addField(kind: int, type: string, name: string, onThis: int, isNested: int, callee: string) {
+        let fact: CodeFact = CodeFact(kind, this.owner, this.unit, this.at, type, name);
+        fact.setField(onThis, isNested, callee);
+        this.record.add(fact);
+    }
+    // A type is used, with everything between its '<' and '>'.
+    func use(type: Type) {
+        let arguments: Array<Type>? = type.arguments;
+        var i: int = 0;
+        if (type.kind == kwClass() || type.kind == kwStruct()) { this.add(usesType(), type.name, ""); }
+        if (arguments == null) { return 0; }
+        while (i < arguments.length) { this.use(arguments[i]); i = i + 1; }
+    }
+    // What the expression refers to changes, which is a write to the field that holds it: the field
+    // itself, or an array or a struct value in it. With a callee, this is a call of a method of the
+    // struct value instead.
+    func change(target: any Expression, callee: string) {
+        let element: Index? = target as Index;
+        let member: Member? = target as Member;
+        if (element != null) { this.change(element.object, callee); }
+        if (member == null) { return 0; }
+        let type: Type = typeOf(member.object);
+        let onThis: int = (member.object as This) != null;
+        let isNested: int = type.kind == kwStruct() && !onThis && (member.object as Name) == null;
+        var kind: int = writesField();
+        if (callee != "") { kind = changesField(); }
+        this.addField(kind, type.name, member.name, onThis, isNested, callee);
+        if (isNested) { this.change(member.object, callee); }
+    }
+
+    // --- Internal: statements ---
+
+    // Whether the program can go on after the statement. What follows a `return` does not count.
+    func statement(node: any Statement) -> int {
+        let block: Block? = node as Block;
+        if (block != null) { return this.block(block); }
+        this.at = node.start();
+        let evaluate: Evaluate? = node as Evaluate;
+        if (evaluate != null) { this.expression(evaluate.value); return 1; }
+        let declaration: Declare? = node as Declare;
+        if (declaration != null) { this.declaration(declaration); return 1; }
+        let condition: If? = node as If;
+        if (condition != null) { return this.choice(condition); }
+        let result: Return? = node as Return;
+        if (result != null) { this.expression(result.value); return 0; }
+        let loop: While? = node as While;
+        if (loop != null) { this.expression(loop.condition); this.statement(loop.body); return 1; }
+        let counted: For? = node as For;
+        if (counted == null) { return 1; }
+        this.expression(counted.first);
+        this.expression(counted.condition);
+        if (this.statement(counted.body)) {
+            this.at = counted.at;
+            this.expression(counted.next);
+        }
+        return 1;
+    }
+    func block(block: Block) -> int {
+        var i: int = 0;
+        while (i < block.statements.length) {
+            if (this.statement(block.statements[i]) == 0) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func choice(node: If) -> int {
+        let otherwise: any Statement? = node.otherwise;
+        this.expression(node.condition);
+        var isLive: int = this.statement(node.body);
+        if (otherwise == null) { return 1; }
+        if (this.statement(otherwise)) { isLive = 1; }
+        return isLive;
+    }
+    // Only a written type is used.
+    func declaration(node: Declare) {
+        let value: any Expression? = node.value;
+        let values: Array<any Expression>? = node.values;
+        this.use(node.variable.written);
+        if (value != null) { this.expression(value); }
+        if (values != null) { this.expressions(values); }
+    }
+
+    // --- Internal: expressions ---
+
+    func expressions(nodes: Array<any Expression>) {
+        var i: int = 0;
+        while (i < nodes.length) { this.expression(nodes[i]); i = i + 1; }
+    }
+    func expression(node: any Expression) {
+        let record: NewStruct? = node as NewStruct;
+        if (record != null) { this.newStruct(record); return 0; }
+        this.expressions(node.parts());
+        let member: Member? = node as Member;
+        if (member != null) { this.field(member); return 0; }
+        let call: Call? = node as Call;
+        if (call != null) { this.add(usesFunction(), "", call.name); return 0; }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { this.callMethod(method); return 0; }
+        let assign: Assign? = node as Assign;
+        if (assign != null) {
+            this.change(assign.target, "");
+            if ((assign.target as Name) == null) { this.addChange(); }
+            return 0;
+        }
+        let object: NewClass? = node as NewClass;
+        if (object != null) { this.add(usesType(), object.name, ""); this.addCreation(); return 0; }
+        let unary: Unary? = node as Unary;
+        if (unary != null && unary.operator != '!') { this.add(isImpure(), "", "uses a pointer"); return 0; }
+        let cast: As? = node as As;
+        if (cast != null) { this.add(usesType(), cast.name, ""); }
+    }
+    func addChange() { this.add(isImpure(), "", "changes a field or an array"); }
+    func addCreation() { this.add(isImpure(), "", "creates an object"); }
+    func field(node: Member) {
+        let type: Type = typeOf(node.object);
+        if (type.kind == tyArray()) { return 0; } // its length
+        this.add(usesType(), type.name, "");
+        this.add(usesField(), type.name, node.name);
+    }
+    func newStruct(node: NewStruct) {
+        let type: Definition? = this.program.definition(node.name);
+        var i: int = 0;
+        this.add(usesType(), node.name, "");
+        this.addCreation();
+        if (type == null || type.maker != null) { this.expressions(node.arguments); return 0; }
+        // Point(x=1)
+        while (i < node.arguments.length) {
+            let assign: Assign? = node.arguments[i] as Assign;
+            if (assign != null) {
+                this.add(usesField(), node.name, labelOf(assign));
+                this.expression(assign.value);
+            }
+            i = i + 1;
+        }
+    }
+    func callMethod(node: CallMethod) {
+        let type: Type = typeOf(node.object);
+        let onThis: int = (node.object as This) != null;
+        if (type.kind == tyArray()) {
+            if (node.name == "push" || node.name == "remove") { this.change(node.object, ""); this.addChange(); }
+            return 0;
+        }
+        this.addField(callsMethod(), type.name, node.name, onThis, 0, "");
+        if (type.kind == kwStruct()) { this.change(node.object, type.name + "." + node.name); }
+        if (onThis) { this.record.addSelfCall(SelfCall(this.owner, node)); }
+    }
+}
+
+// The checker found the type of each expression that can run.
+func typeOf(node: any Expression) -> Type {
+    let type: Type? = node.type();
+    if (type == null) { return simpleType(kwLong()); }
+    return type;
+}

@@ -20,8 +20,7 @@ func maybeAddress() -> int { return 2; }   // from one that returns an address, 
 class Value {
     var type: Type;
     var isNull: int; // the word `null`
-    // Whether it cannot be null. Until #313 follows what the program compares with null, this only
-    // says what its type says.
+    // Whether it cannot be null, because of its type or of what the program has compared with null.
     var isNonNull: int;
     var source: int; // maybeAddress(), or another of the functions above
     // Whether it is only a real number because a C function returns one.
@@ -73,55 +72,176 @@ func valueOf(type: Type) -> Value {
 
 // --- Variables ---
 
+// Some fields of variables, such as "player.weapon" or "this.name". A set does not change after it is
+// made, so several Facts can share one.
+class FieldSet {
+    var paths: Array<string>;
+
+    constructor(paths: Array<string>) { this.paths = paths; }
+}
+impl FieldSet {
+    func has(path: string) -> int {
+        var i: int = 0;
+        while (i < this.paths.length) {
+            if (this.paths[i] == path) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func with(path: string) -> FieldSet {
+        if (this.has(path)) { return this; }
+        let paths: Array<string> = [path];
+        var i: int = 0;
+        while (i < this.paths.length) { paths.push(this.paths[i]); i = i + 1; }
+        return FieldSet(paths);
+    }
+    func without(path: string) -> FieldSet {
+        let paths: Array<string> = [];
+        var i: int = 0;
+        if (this.has(path) == 0) { return this; }
+        while (i < this.paths.length) {
+            if (this.paths[i] != path) { paths.push(this.paths[i]); }
+            i = i + 1;
+        }
+        return FieldSet(paths);
+    }
+    // Without the fields of the variables with this name, which may be several.
+    func withoutVariable(name: string) -> FieldSet {
+        let paths: Array<string> = [];
+        var i: int = 0;
+        while (i < this.paths.length) {
+            if (this.paths[i] != name && startsWith(this.paths[i], name + ".") == 0) { paths.push(this.paths[i]); }
+            i = i + 1;
+        }
+        if (paths.length == this.paths.length) { return this; }
+        return FieldSet(paths);
+    }
+    // What is in both.
+    func common(other: FieldSet) -> FieldSet {
+        let paths: Array<string> = [];
+        var i: int = 0;
+        if (this == other) { return this; }
+        while (i < this.paths.length) {
+            if (other.has(this.paths[i])) { paths.push(this.paths[i]); }
+            i = i + 1;
+        }
+        if (paths.length == this.paths.length) { return this; }
+        return FieldSet(paths);
+    }
+    func matches(other: FieldSet) -> int {
+        return this == other || (this.paths.length == other.paths.length && this.common(other) == this);
+    }
+}
+
 // What is known at one place of a function about the values of its variables. Each way through the
 // function has its own copy; joined() is what is known where two of them meet.
+//
+// A copy shares the arrays until one of both changes: own() has to come before each change of an
+// array. Most parts of a program change little, so most copies cost the same for any number of
+// variables.
 class Facts {
     var isLive: int; // 0 after a `return`
-    // For each Variable.number, where its number comes from.
+    // For each Variable.number, where its number comes from, and whether the variable cannot be null.
     var sources: Array<int>;
+    var nonNull: Array<int>;
+    var isShared: int;
+    // The fields that the program has compared with null since something could change them.
+    var checked: FieldSet;
+    // In a constructor, the fields that it has set, without "this.", as in Checker.required.
+    var assigned: FieldSet;
 
-    constructor() { this.isLive = 1; this.sources = []; }
+    constructor(sources: Array<int>, nonNull: Array<int>, checked: FieldSet, assigned: FieldSet) {
+        this.isLive = 1; this.sources = sources; this.nonNull = nonNull; this.isShared = 0;
+        this.checked = checked; this.assigned = assigned;
+    }
 }
+func noFacts() -> Facts { return Facts([], [], FieldSet([]), FieldSet([])); }
+
 impl Facts {
     func copy() -> Facts {
-        let copy: Facts = Facts();
-        var i: int = 0;
-        while (i < this.sources.length) { copy.sources.push(this.sources[i]); i = i + 1; }
+        let copy: Facts = Facts(this.sources, this.nonNull, this.checked, this.assigned);
         copy.setLive(this.isLive);
+        copy.share();
+        this.share();
         return copy;
     }
+    func share() { this.isShared = 1; }
+    func own() {
+        if (this.isShared == 0) { return 0; }
+        this.sources = copied(this.sources);
+        this.nonNull = copied(this.nonNull);
+        this.isShared = 0;
+    }
     func setLive(isLive: int) { this.isLive = isLive; }
+
     func source(variable: Variable) -> int {
         return this.sources[variable.number];
     }
     func setSource(variable: Variable, source: int) {
-        while (this.sources.length <= variable.number) { this.sources.push(fromProgram()); }
+        if (variable.number < this.sources.length && this.source(variable) == source) { return 0; }
+        this.own();
+        while (this.sources.length <= variable.number) { this.sources.push(fromProgram()); this.nonNull.push(0); }
         this.sources[variable.number] = source;
     }
+    func isNonNull(variable: Variable) -> int {
+        return variable.number < this.nonNull.length && this.nonNull[variable.number];
+    }
+    // The variable already has a source.
+    func setNonNull(variable: Variable, isNonNull: int) {
+        if (variable.number >= this.nonNull.length || this.nonNull[variable.number] == isNonNull) { return 0; }
+        this.own();
+        this.nonNull[variable.number] = isNonNull;
+    }
+    func setChecked(fields: FieldSet) { this.checked = fields; }
+    func assign(field: string) { this.assigned = this.assigned.with(field); }
+
     // The variables are those of this one.
     func joined(other: Facts) -> Facts {
         if (this.isLive == 0) { return other; }
         if (other.isLive == 0) { return this; }
-        let result: Facts = Facts();
-        var i: int = 0;
-        while (i < this.sources.length) {
-            var source: int = this.sources[i];
-            if (i < other.sources.length) { source = maximum(source, other.sources[i]); }
-            result.sources.push(source);
-            i = i + 1;
-        }
+        let result: Facts = this.copy();
+        result.setChecked(this.checked.common(other.checked));
+        result.keepAssigned(other.assigned);
+        if (this.sources != other.sources) { result.joinVariables(other); }
         return result;
     }
     // Whether both say the same, so that a loop has been followed often enough.
     func matches(other: Facts) -> int {
+        if (!this.checked.matches(other.checked) || !this.assigned.matches(other.assigned)) { return 0; }
+        return this.sources == other.sources ||
+               (areEqual(this.sources, other.sources) && areEqual(this.nonNull, other.nonNull));
+    }
+
+    // --- Internal ---
+
+    func keepAssigned(other: FieldSet) { this.assigned = this.assigned.common(other); }
+    func joinVariables(other: Facts) {
         var i: int = 0;
-        if (this.sources.length != other.sources.length) { return 0; }
+        this.own();
         while (i < this.sources.length) {
-            if (this.sources[i] != other.sources[i]) { return 0; }
+            if (i < other.sources.length) {
+                this.sources[i] = maximum(this.sources[i], other.sources[i]);
+                this.nonNull[i] = this.nonNull[i] && other.nonNull[i];
+            }
             i = i + 1;
         }
-        return 1;
     }
+}
+
+func copied(list: Array<int>) -> Array<int> {
+    let copy: Array<int> = [];
+    var i: int = 0;
+    while (i < list.length) { copy.push(list[i]); i = i + 1; }
+    return copy;
+}
+func areEqual(a: Array<int>, b: Array<int>) -> int {
+    var i: int = 0;
+    if (a.length != b.length) { return 0; }
+    while (i < a.length) {
+        if (a[i] != b[i]) { return 0; }
+        i = i + 1;
+    }
+    return 1;
 }
 
 // The most that two places say. An address may be anything.
@@ -194,4 +314,16 @@ func isInElement(expression: any Expression) -> int {
     let assign: Assign? = expression as Assign;
     if (assign != null) { return isInElement(assign.target); }
     return (expression as Index) != null;
+}
+// A name for the value of a variable or of a field of one, such as "player" or "this.weapon.name".
+// "" for anything else, about which nothing can be remembered.
+func pathOf(expression: any Expression) -> string {
+    if ((expression as This) != null) { return "this"; }
+    let name: Name? = expression as Name;
+    if (name != null) { return name.name; }
+    let member: Member? = expression as Member;
+    if (member == null) { return ""; }
+    let object: string = pathOf(member.object);
+    if (object == "") { return ""; }
+    return object + "." + member.name;
 }

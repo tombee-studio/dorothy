@@ -88,6 +88,7 @@ class Parser {
   ClauseScope *_clause = nullptr;
   int _old_count = 0, _quantifier_count = 0;
   bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false, _verify = true;
+  std::ostream *_code_facts = nullptr;
   string _main_file;
   map<string, std::set<string>> _units; // type or function -> the functions in it
   map<string, Proof> _proofs;
@@ -137,6 +138,8 @@ public:
   // Every class, struct and function except `main` needs a spec. Only the tests
   // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }
+  // Writes what the code does here, for `--emit-code-facts`.
+  void setCodeFactOutput(std::ostream *out) { _code_facts = out; }
   // The file that an import in a file of the folder `base_dir` means.
   static string resolve_path(const string &path, const string &base_dir);
 

@@ -45,6 +45,18 @@ bool same_signature(const MethodInfo *a, const MethodInfo *b) {
 
 // ===== The program =====
 
+void write_code_facts(const std::set<CodeFact> &facts, std::ostream &out) {
+    static const char *const kinds[] = {"use-type", "use-function", "call-method", "write-field", "impure", "change-field", "use-field"};
+    std::set<string> lines;
+    for (auto &fact : facts) {
+        if (fact.unit.compare(0, 9, "example \"") == 0) continue;
+        lines.insert(string(kinds[fact.kind]) + " " + (fact.unit_type.empty() ? "" : fact.unit_type + ".") + fact.unit + " " + fact.location + " " +
+                     fact.type + (fact.type.empty() || fact.name.empty() ? "" : ".") + fact.name + (fact.on_this ? " this" : "") +
+                     (fact.nested ? " nested" : "") + (fact.callee.empty() ? "" : " " + fact.callee));
+    }
+    for (auto &line : lines) out << line << "\n";
+}
+
 static string unit_text(const CodeFact &fact) {
     return fact.unit_type.empty() ? fact.unit : fact.unit_type + "." + fact.unit;
 }

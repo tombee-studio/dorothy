@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -189,7 +189,7 @@ impl Evaluator {
 - 検索、追加、削除と、`std::map<string, ...>` と同じ順の取り出しができる。C++ 版と IR の順序をそろえるのに必要な性質である。
 - 4.1 の単語の処理は、この表を使って測った。C++ 版が使う `std::map` との差は小さい。
 - 値は `long` だけである。オブジェクトは `Array<T>` に置き、添字を表に入れる。
-- **表のコピーはない。** null 安全性の検査と検証器は、状態を値としてコピーする。検証器は Munchkin で約 130 万回コピーしていた。必要になる #313 と #323 で、コピーの操作か、変更した部分だけを持つ構造を加える。
+- **表のコピーはない。** null 安全性の検査と検証器は、状態を値としてコピーする。検証器は Munchkin で約 130 万回コピーしていた。null 安全性の検査（#313）の状態は、書き換えるときに初めてコピーする（5.9 の `Facts`）。検証器（#323）でも、コピーの操作か、変更した部分だけを持つ構造が要る。
 - 整数をキーにする表は、番号の順に並べた `Array` を二分探索する `IdMap` と `IdSet`（`selfhost/linear.dorothy`）を使う。式をキーにする表は、証明器の時間のほとんどを占める所では、係数のハッシュを `Array` で順に比べ、ほかでは式を文字列にして `StringMap` を使う（#322）。
 
 ### 5.4 `break`、`continue`、`enum` を加えない理由
@@ -304,9 +304,9 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 | 順 | 関数 | 調べること | エラー |
 |---|---|---|---|
 | 1 | `checkNames`（`names.dorothy`） | 未定義の名前、定数への代入、未対応の文（`break`、`continue`） | 全部をまとめて出す |
-| 2 | `checkTypes`（`checker.dorothy`） | 式の型、型のエラー、整数の範囲 | 最初の 1 つで終わる |
+| 2 | `checkTypes`（`checker.dorothy`） | 式の型、型のエラー、整数の範囲、null 安全性、コンストラクターでのフィールドの初期化 | 最初の 1 つで終わる |
 
-C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約の検査（#320）がある。今の Dorothy 版は、2 が終わると `the check of null is not supported yet` のエラーで終わる。
+C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約の検査（#320）がある。今の Dorothy 版は、2 が終わると `the LLVM IR is not supported yet` のエラーで終わる（#315）。
 
 `src/typechecker.cpp` は、C++ 版のコンパイラでは使われず、GoogleTest だけが使うので、移さない。コンパイラの型の検査は `src/null_safety.cpp` にある。
 
@@ -321,14 +321,24 @@ C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約
 | `check_assignments.dorothy`、`check_operators.dorothy` | 代入とフィールド、計算と比較 |
 | `check_calls.dorothy`、`check_arrays.dorothy` | 呼び出し、配列と文字列とポインタ |
 | `check_conversions.dorothy` | ほかの型として使えるか |
-| `check_null.dorothy` | null の状態で決まること（#313） |
-| `value.dorothy` | 式の結果（`Value`）と、変数について分かっていること（`Facts`） |
+| `check_null.dorothy` | null の状態と、フィールドの初期化（#313） |
+| `value.dorothy` | 式の結果（`Value`）と、プログラムのその場所で分かっていること（`Facts`） |
 | `constants.dorothy`、`c_functions.dorothy` | 定数の計算、呼べる C 関数 |
 
 - **式の型は `Checker.value()` だけが求める。** 求めた型は `setType()` で木に書く。ほかの工程は `type()` を読み、求め直さない。
 - **実行の順にたどり、変数について分かっていることを `Facts` に持つ。** `if` の両側では `copy()` したものを別々に使い、合流で `joined()` を使う。ループは、変わらなくなるまで（`matches()`）くり返す。`class` は参照なので、コピーを忘れると、片側の変更が反対側に見える。
-- `Facts` が今持つのは、`long` の値の由来だけである。C 関数はアドレスも数で返すので、`long` の変数がアドレスかもしれないかどうかを、代入をたどって決める。
-- **#313 は、`check_null.dorothy` のメソッドの中身と、`Facts` の状態だけを書けばよい。** C++ 版が null の状態を使う場所では、もうそのメソッドを呼んでいる。足りないことは、それぞれのコメントに `Missing:` で書いた。最初のエラーで終わるので、この場所がずれると、先に出るエラーが C++ 版と変わる。
+- **`Facts` は、書き換えるときに初めて中身をコピーする。** `copy()` は中身を共有するだけなので、`if` やループが多くても遅くならない。持つものは次の 4 つである。
+
+| `Facts` | 内容 |
+|---|---|
+| `sources` | `long` の値の由来。C 関数はアドレスも数で返すので、`long` の変数がアドレスかもしれないかどうかを、代入をたどって決める |
+| `nonNull` | 今は `null` でないと分かっている変数 |
+| `checked` | 今は `null` でないと分かっているフィールド。`a.next` のような道（`pathOf()`）で持つ。呼び出しや、フィールドと配列の変更で忘れる |
+| `assigned` | コンストラクターで、もう値が入ったフィールド。`struct` の中は `p.ref` のように持つ |
+
+- `checked` と `assigned` の `FieldSet` は、変わらない値である。`with()` や `without()` は新しい `FieldSet` を返す。
+- **最初のエラーで終わるので、調べる順番も C++ 版と同じにする。** 順番がずれると、先に出るエラーが変わる。
+- **C++ 版の不具合も、エラーが変わるものは同じにした。** `a.items[f()] = b` のように添字に呼び出しがある変更では、C++ 版が左辺を 2 度調べるので、正しいプログラムにエラーを出すことがある（#386）。Dorothy 版は `changeInside()` で同じエラーを出す。C++ 版を直すときに、一緒に直す。
 - **C ヘッダーは、1 回のコンパイルで 1 度しか読まない。** `CFunctions` を 1 つ作り、すべての工程に渡す。生成するコードが自分で宣言する関数（`malloc`、`strlen`、`printf` など）は、ヘッダーを読まずに分かる。
 - 定数は 128 ビット（`wide.dorothy`）で計算する。`long` に収まらない途中の値も、エラーの文に正しく出すためである。
 
@@ -341,12 +351,32 @@ C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約
 | 固定長配列の名前 | `Name.variable.type` は `tyFixedArray()`、式の型は要素への `pointer` |
 | C 関数の呼び出し | 使う場所が `pointer` なら `pointer`。ほかは、実数が `double`、整数とアドレスが `long` |
 | 型を書かない数の変数 | `long` か `double` |
-| 型を書かない参照の変数が `null` を持てるか | #313 までは正しくない |
+| 型を書かない参照の変数 | `null` を持てるかどうかも、`Variable.type` に入っている |
 | `Point(x=1)` の `x` | 変数ではないので、`Name.variable` は `null`。型はフィールドの型 |
 
 **C++ 版と違うところ**
 
+- `if` と `else` の両方に誤りがあれば、先に書いた方を報告する。C++ 版は、GCC でビルドすると `else` の方を報告する（#393）。
 - 本体が必ず `return` する `for` の、更新の式も調べる。C++ 版は調べず、不正な IR を作る（#382）。
+
+### 5.10 コードがすることの記録（#313）
+
+`spec` の検査（#319、#320）は、`uses only` や `writes` を確かめるために、コードが使う型、関数、フィールドを知る必要がある。C++ 版では、型の検査が `CodeRecord` に書き込む。Dorothy 版では、型の検査の後の、別の工程にした。
+
+```
+checkTypes(program, functions, errors);
+let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
+```
+
+- 検査はループをくり返したどるが、この工程は 1 度だけたどる。型は、検査が木に書いた `type()` を読む。
+- `record.facts` は `CodeFact` の列で、同じものは 1 つだけ入る。種類は `usesType()` から `usesField()` までの 7 つで、C++ 版の `CodeFact::Kind` と 1 対 1 に対応する。
+- `record.selfCalls` は、`this` のメソッドの呼び出しである。`invariant` を確かめない呼び出しを決めるために、#320 が使う。
+- `return` の後の、実行されない文は入らない。
+- trait の default のメソッドは、採用した型ごとに、その型のメソッドとして入る。
+- `example` の中は入らない。#319 で `example` を移すときに加える。
+- C++ 版は、型を書かない配列の宣言がループの中にあるときだけ、要素の型も使ったことにする（#394）。Dorothy 版は、書いてある型だけを入れる。
+
+`--emit-code-facts` で C++ 版と比べられる（[比べ方](selfhost-compare.md) の 8 章）。
 
 ## 6. 検討事項の推奨案
 
@@ -413,6 +443,15 @@ C++ 版は、予約語と記号を 1 つずつ順に試し、トークンごと�
 | Windows: 20 個 | 2.26 秒、262 MB | 0.65 秒、177 MB | 0.29 倍、0.67 倍 |
 
 Linux の Munchkin のメモリは、ヘッダーを読む clang の 102 MB が最大になるので、比べられない。
+
+null 安全性の検査（#313）を加えても、C++ 版より速い。両方を `--emit-code-facts` で動かし、3 回の最短を測った。Linux での値で、C ヘッダーを読む時間を含む。
+
+| 測ったもの | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
+|---|---|---|---|
+| 400 個の変数と、入れ子の `if` が並ぶ 1 つの関数 | 189 ミリ秒、11 MB | 13 ミリ秒、11 MB | 0.07 倍、1.00 倍 |
+| 小さな関数 2,000 個 | 1.61 秒、307 MB | 0.83 秒、187 MB | 0.52 倍、0.61 倍 |
+| `selfhost/main.dorothy` | 267 ミリ秒 | 129 ミリ秒 | 0.48 倍 |
+| `frameworks/munchkin/munchkin.dorothy` | 448 ミリ秒 | 380 ミリ秒 | 0.85 倍 |
 
 証明器（#322）は、プログラムの検証条件に答える時間で測った。条件の読み込みは比べるためだけの処理なので、読み込みだけをする版の時間を引いた。Linux での 5 回の最短である。
 

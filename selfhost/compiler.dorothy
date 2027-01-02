@@ -2,6 +2,7 @@
 //
 //     dorothy-selfhost --emit-tokens main.dorothy  // the tokens of a file
 //     dorothy-selfhost --emit-ast main.dorothy     // the syntax tree of a program
+//     dorothy-selfhost --emit-code-facts main.dorothy  // what the code of a program does
 //     dorothy-selfhost --no-spec --no-verify --no-contracts --emit-llvm main.dorothy
 //
 // The last one only looks for mistakes so far. Without one, it says what is not supported yet.
@@ -17,6 +18,7 @@ import "syntax_dump.dorothy";
 import "c_functions.dorothy";
 import "names.dorothy";
 import "checker.dorothy";
+import "code_facts.dorothy";
 import "compiler.spec.dorothy";
 
 // What main() returns. The arguments are those of main().
@@ -48,14 +50,15 @@ func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
 func emit(option: string, path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let program: Program = Program();
     if (option == "--emit-tokens") { printTokens(path, paths, out, errors); return 0; }
-    if (option != "--emit-ast" && option != "--emit-llvm") { errors.fail("", "", "unknown option '" + option + "'"); }
+    if (option != "--emit-ast" && option != "--emit-code-facts" && option != "--emit-llvm") { errors.fail("", "", "unknown option '" + option + "'"); }
     loadProgram(path, paths, program, errors);
     if (option == "--emit-ast") { addTree(program, out); return 0; }
     let functions: CFunctions = CFunctions(headersOf(program), "");
     checkNames(program, functions, errors);
     checkTypes(program, functions, errors);
+    if (option == "--emit-code-facts") { codeRecord(program).write(out); return 0; }
     // tests/language_test.sh looks for the end of this message.
-    errors.fail("", "", "the check of null is not supported yet");
+    errors.fail("", "", "the LLVM IR is not supported yet");
 }
 func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let full: string = paths.full(path);

@@ -157,6 +157,7 @@ impl Checker {
         let type: Type = array.type.element();
         let name: string = node.name;
         this.demandArrayMethod(node);
+        if (name == "push" || name == "remove") { this.changeInside(node.object); }
         if (name == "remove" && type.kind == kwStruct()) {
             this.failType("struct.element", "'remove' cannot compare structs; build a new array without the element");
         }

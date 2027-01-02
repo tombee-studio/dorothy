@@ -1,13 +1,17 @@
 // The part of the checker that depends on null. See checker.dorothy.
 //
-// So far this only rejects the word `null`. #313 has to fill in these methods, which are already
-// called where the C++ version needs them, in the same order; the comment of each says what is
-// missing. What is known about null belongs to Facts, next to the sources: copy(), joined() and
-// matches() have to treat it too.
+// A reference that can be null has to be compared with null before it is used. Facts remembers what
+// the program has compared: variables by their number, and fields by their path, such as
+// "player.weapon". What is known about fields ends with the next call or assignment, which could
+// change them through another reference.
+//
+// Nothing here is a mistake in code that is not reachable.
+import "text.dorothy";
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
+import "names.dorothy";
 import "value.dorothy";
 import "checker.dorothy";
 
@@ -15,45 +19,191 @@ impl Checker {
     // --- Internal: null ---
 
     // Something uses the value in a way that null does not allow.
-    // Missing: a reference for which value.isNonNull is 0 is an error too, except where the code is
-    // not reachable (facts.isLive is 0).
     func demand(value: Value, use: string, name: string) {
-        if (value.isNull) { this.fail("possibly null " + use + name + "; check against null first"); }
+        if (this.facts.isLive && (value.isNull || (isReference(value.type) && !value.isNonNull))) {
+            this.fail("possibly null " + use + name + "; check against null first");
+        }
     }
-    // A variable starts to exist, or gets another value.
-    // Missing: to remember this, and to forget what is known about its fields.
-    func startVariable(variable: Variable, isNonNull: int) { }
-    func changeVariable(variable: Variable, isNonNull: int) { }
-    // A variable is used.
-    // Missing: value.setNonNull() with what is known.
-    func readVariable(variable: Variable, value: Value) { }
-    // A field is used.
-    // Missing: the same, and that a constructor does not read a field before it has set it.
-    func readField(node: Member, value: Value) { }
-    // Missing: in a constructor, all fields of a struct are set before it is copied.
-    func copyField(node: Member, value: Value) { }
-    // A field was assigned.
-    // Missing: what is known about it, and that a constructor has set it.
-    func changeField(node: Member, target: Type, value: Value) { }
-    // Code ran that may have changed any field.
-    // Missing: to forget what is known about fields.
-    func forgetFields() { }
-    // A block that declares the variable ends.
-    // Missing: to forget what is known about its fields.
-    func endVariable(variable: Variable) { }
-    // The object of a constructor is complete here.
-    // Missing: each field in `required` has been set.
-    func demandFields() { }
-    // The constructor of a class uses `this` for something else than a field.
-    // Missing: this is always an error. Before demandFields() does its part, it is not known
-    // whether that one is the first.
-    func failExposed() {
-        if (this.required.length == 0) { this.fail("constructors cannot expose this or call virtual methods"); }
-    }
-    // The condition is true (or false) from here on.
-    // Missing: what a comparison with null says.
-    func refine(condition: any Expression, isTrue: int) { }
     // Arrays can be changed, so both must agree on whether an element can be null.
-    // Missing: the error. The type of a variable without a declared type has to be right first.
-    func demandSameNull(target: Type, source: Type, place: string) { }
+    func demandSameNull(target: Type, source: Type, place: string) {
+        if (this.facts.isLive && target.isNullable != source.isNullable) { this.fail("array element nullability differs in " + place); }
+    }
+
+    // --- Internal: variables ---
+
+    // A variable starts to exist, or gets another value.
+    func startVariable(variable: Variable, isNonNull: int) {
+        this.facts.setChecked(this.facts.checked.withoutVariable(variable.name));
+        this.facts.setNonNull(variable, isNonNull);
+    }
+    func changeVariable(variable: Variable, isNonNull: int) { this.facts.setNonNull(variable, isNonNull); }
+    func readVariable(variable: Variable, value: Value) { value.setNonNull(this.facts.isNonNull(variable)); }
+    // The block that declares the variable ends. A variable around it can have the same name, and then
+    // nothing is known about its fields either.
+    func endVariable(variable: Variable) {
+        this.facts.setChecked(this.facts.checked.withoutVariable(variable.name));
+        this.facts.setNonNull(variable, 0);
+    }
+
+    // --- Internal: fields ---
+
+    func readField(node: Member, value: Value) {
+        if (this.isMaker) { this.demandAssigned(pathOf(node)); }
+        if (!value.isNonNull && this.facts.checked.has(pathOf(node))) { value.setNonNull(1); }
+    }
+    // A constructor cannot read a field before it has set it.
+    func demandAssigned(path: string) {
+        if (this.facts.isLive == 0 || startsWith(path, "this.") == 0) { return 0; }
+        let field: string = rest(path, 5);
+        var i: int = 0;
+        while (i < this.required.length) {
+            if (this.required[i] == field && this.facts.assigned.has(field) == 0) {
+                this.fail("field '" + field + "' is read before initialization");
+            }
+            i = i + 1;
+        }
+    }
+    // A struct in a field is copied.
+    func copyField(node: Member, value: Value) {
+        if (this.isMaker == 0 || this.facts.isLive == 0 || value.type.kind != kwStruct()) { return 0; }
+        let path: string = pathOf(node) + ".";
+        var i: int = 0;
+        while (i < this.required.length) {
+            if (startsWith("this." + this.required[i], path) && this.facts.assigned.has(this.required[i]) == 0) {
+                this.fail("struct field is copied before initialization");
+            }
+            i = i + 1;
+        }
+    }
+    // A field was assigned.
+    func changeField(node: Member, target: Type, value: Value) {
+        let path: string = pathOf(node);
+        if (path == "") { return 0; }
+        if (this.isMaker && startsWith(path, "this.")) { this.assignField(rest(path, 5), target); }
+        if (value.isNonNull) { this.facts.setChecked(this.facts.checked.with(path)); }
+    }
+    // A struct value has all of its fields.
+    func assignField(field: string, type: Type) {
+        var i: int = 0;
+        while (i < this.required.length) {
+            let other: string = this.required[i];
+            if (other == field || (type.kind == kwStruct() && startsWith(other, field + "."))) { this.facts.assign(other); }
+            i = i + 1;
+        }
+    }
+    // Code ran that may have changed any field.
+    func forgetFields() { this.facts.setChecked(FieldSet([])); }
+    // The object of a constructor is complete here. The first name is the one in the message.
+    func demandFields() {
+        var missing: string = "";
+        var i: int = 0;
+        if (this.facts.isLive == 0) { return 0; }
+        while (i < this.required.length) {
+            let field: string = this.required[i];
+            if (this.facts.assigned.has(field) == 0 && (missing == "" || field < missing)) { missing = field; }
+            i = i + 1;
+        }
+        if (missing != "") { this.fail("non-null field '" + missing + "' is not initialized"); }
+    }
+    // The constructor of a class uses `this` for something else than a field.
+    func failExposed() {
+        if (this.facts.isLive) { this.fail("constructors cannot expose this or call virtual methods"); }
+    }
+    // Something inside of the target changes. The C++ version looks at the target a second time then,
+    // after the calls in its indices, and so it can find a null that is not there (#386).
+    func changeInside(target: any Expression) {
+        if (this.effects(target) == 0) { return 0; }
+        let known: Facts = this.facts.copy();
+        this.checkAgain(target);
+        this.facts = known;
+    }
+    func checkAgain(target: any Expression) {
+        let element: Index? = target as Index;
+        if (element != null) { this.checkAgain(element.object); return 0; }
+        let member: Member? = target as Member;
+        if (member == null || (member.object as This) != null) { return 0; }
+        let inner: Member? = member.object as Member;
+        var type: Type = simpleType(kwLong());
+        if (inner != null) { type = this.member(inner, 1).type; } else { type = this.value(member.object, null).type; }
+        // Then the struct is a part of something else that changes, unless it is a variable.
+        if (type.kind == kwStruct()) { this.checkAgain(member.object); }
+    }
+
+    // --- Internal: conditions ---
+
+    // The condition is true (or false) from here on.
+    func refine(condition: any Expression, isTrue: int) {
+        let not: Unary? = condition as Unary;
+        if (not != null) {
+            if (not.operator == '!') { this.refine(not.operand, !isTrue); }
+            return 0;
+        }
+        let binary: Binary? = condition as Binary;
+        if (binary == null) { return 0; }
+        if (isEquality(binary.operator)) { this.compared(binary, isTrue == (binary.operator == tkNe())); return 0; }
+        if (binary.operator != tkAnd() && binary.operator != tkOr() && binary.operator != tkImplies()) { return 0; }
+        // The value of the left side that skips the right one.
+        let deciding: int = binary.operator != tkAnd();
+        if (isTrue != deciding) { // both sides were evaluated, and have this value
+            this.refineLeft(binary, isTrue);
+            this.refine(binary.right, isTrue);
+            return 0;
+        }
+        let skipped: Facts = this.facts.copy();
+        this.refineLeft(binary, !deciding);
+        this.refine(binary.right, isTrue);
+        let evaluated: Facts = this.facts;
+        this.facts = skipped;
+        this.refine(binary.left, deciding);
+        this.facts = this.facts.joined(evaluated);
+    }
+    // The right side ran after the left one, and may have undone what that proved.
+    func refineLeft(node: Binary, isTrue: int) {
+        let effects: int = this.effects(node.right);
+        let checked: FieldSet = this.facts.checked;
+        if (effects == 2) { return 0; }
+        this.refine(node.left, isTrue);
+        if (effects == 1) { this.facts.setChecked(checked); }
+    }
+    // A comparison with null says whether the other side is null.
+    func compared(node: Binary, isNonNull: int) {
+        var other: any Expression = node.left;
+        if ((other as NullLiteral) != null) { other = node.right; } else if ((node.right as NullLiteral) == null) { return 0; }
+        let path: string = pathOf(other);
+        let name: Name? = other as Name;
+        if (path == "") { return 0; }
+        if (name != null) {
+            let variable: Variable? = name.variable;
+            if (variable != null) { this.facts.setNonNull(variable, isNonNull); }
+        } else if (isNonNull) {
+            this.facts.setChecked(this.facts.checked.with(path));
+        } else {
+            this.facts.setChecked(this.facts.checked.without(path));
+        }
+    }
+    // What running the expression can change: 0 for nothing, 1 for fields, 2 also for variables.
+    func effects(node: any Expression) -> int {
+        let record: NewStruct? = node as NewStruct;
+        var most: int = (node as Call) != null || (node as CallMethod) != null || (node as NewClass) != null || record != null;
+        let hasLabels: int = record != null && this.hasLabels(record.name);
+        let parts: Array<any Expression> = node.parts();
+        var i: int = 0;
+        if ((node as Assign) != null) { return 2; }
+        while (i < parts.length) {
+            let label: Assign? = parts[i] as Assign;
+            // The `x=1` of `Point(x=1)` changes no variable.
+            if (hasLabels && label != null) {
+                most = maximum(most, this.effects(label.value));
+            } else {
+                most = maximum(most, this.effects(parts[i]));
+            }
+            i = i + 1;
+        }
+        return most;
+    }
+    // Whether the struct has no constructor, so that its values are written as `Point(x=1)`.
+    func hasLabels(name: string) -> int {
+        let type: Definition? = this.program.definition(name);
+        return type != null && type.maker == null;
+    }
 }

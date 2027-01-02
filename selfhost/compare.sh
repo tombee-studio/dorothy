@@ -18,7 +18,9 @@ Options:
                       tokens   the tokens; the only stage that reads .spec.dorothy files
                       ast      the syntax tree
                       errors   the errors and warnings of a build, without the LLVM IR
-                      ir       the same with the LLVM IR
+                      code-facts
+                               what the code of each program does, for the checks of its specs
+                      ir       the same as errors with the LLVM IR
                       c-functions
                                the functions of each C header that the programs import, for
                                this computer and for each target of -t; needs clang
@@ -53,8 +55,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | ir | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors, ir, c-functions, conditions, proofs, smt or z3" ;;
+                tokens | ast | errors | code-facts | ir | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, code-facts, ir, c-functions, conditions, proofs, smt or z3" ;;
             esac
             shift 2 ;;
         --keep)
@@ -135,6 +137,7 @@ run() {
                 *' -t '*) set -- --emit-c-functions -t "${program##* }" "${program% -t *}" ;;
                 *) set -- --emit-c-functions "$program" ;;
             esac ;;
+        code-facts) set -- --no-verify --no-contracts --emit-code-facts "$program" ;;
         conditions) set -- --emit-conditions "$program" ;;
         proofs) set -- --prove-conditions "$conditions" ;;
         smt) set -- --emit-smt "$conditions" ;;
@@ -204,7 +207,7 @@ is_unsupported() {
 }
 
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
-echo 'func main() -> int { return 0; }' >"$work/probe.dorothy"
+echo 'func main() -> int { var a = [1]; a.push(2); return 0; }' >"$work/probe.dorothy"
 echo 'func main() -> int { var n: int = 3; while (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_loop.dorothy"
 printf 'condition\nagainst-le 1\n' >"$work/probe.txt"
 conditions=$work/probe.txt

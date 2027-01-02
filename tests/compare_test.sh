@@ -67,6 +67,11 @@ if grep -q -e '--emit-ast .*[.]spec[.]dorothy' "$same.calls"; then fail 'the sta
 
 compares 0 --stage errors "$same" "$same" "$programs/good.dorothy"
 shows 'errors: 1 program, 0 different'
+compares 0 --stage code-facts "$same" "$same" "$programs"
+shows 'code-facts: 2 programs, 0 different'
+if grep -qxF -e "--no-verify --no-contracts --emit-code-facts $programs/good.dorothy" "$same.calls"; then pass; else
+    fail 'the compiler was not called with --emit-code-facts' "$same.calls"
+fi
 
 # The headers of the programs, for each target
 printf 'import "stdio.h";\nimport "own.h"; import "a.dorothy";\n// import "no.h";\n' >"$programs/good.dorothy"
@@ -517,6 +522,66 @@ func a.dorothy:6:6 main int
       return 10:61
         int - 1
 END
+    # What the code does. The struct value in a field is a part of it, and an unused type is not there
+    cat >facts.dorothy <<'END'
+import "stdio.h";
+struct Point { var x: int; }
+impl Point { func clear() { this.x = 0; } }
+class Box { var at: Point; var items: Array<Box?>; constructor() { this.at = Point(x=1); this.items = []; } }
+impl Box {
+    func move() {
+        this.at.x = 2;
+        this.at.clear();
+        this.items.push(null);
+        this.move();
+        return 0;
+        puts("");
+    }
+}
+func main() -> int {
+    let n = 1; let p = &n;
+    let box: Box = Box();
+    return 0;
+}
+END
+    prints 'what the code does' --no-spec --emit-code-facts facts.dorothy <<'END'
+call-method Box.move facts.dorothy:10:9 Box.move this
+call-method Box.move facts.dorothy:8:9 Point.clear
+change-field Box.move facts.dorothy:8:9 Box.at this Point.clear
+impure Box.constructor facts.dorothy:4:68 changes a field or an array
+impure Box.constructor facts.dorothy:4:68 creates an object
+impure Box.constructor facts.dorothy:4:90 changes a field or an array
+impure Box.move facts.dorothy:7:9 changes a field or an array
+impure Box.move facts.dorothy:9:9 changes a field or an array
+impure Point.clear facts.dorothy:3:29 changes a field or an array
+impure main facts.dorothy:16:16 uses a pointer
+impure main facts.dorothy:17:5 creates an object
+use-field Box.constructor facts.dorothy:4:68 Box.at
+use-field Box.constructor facts.dorothy:4:68 Point.x
+use-field Box.constructor facts.dorothy:4:90 Box.items
+use-field Box.move facts.dorothy:7:9 Box.at
+use-field Box.move facts.dorothy:7:9 Point.x
+use-field Box.move facts.dorothy:8:9 Box.at
+use-field Box.move facts.dorothy:9:9 Box.items
+use-field Point.clear facts.dorothy:3:29 Point.x
+use-type Box.constructor facts.dorothy:4:68 Box
+use-type Box.constructor facts.dorothy:4:68 Point
+use-type Box.constructor facts.dorothy:4:7 Box
+use-type Box.constructor facts.dorothy:4:7 Point
+use-type Box.constructor facts.dorothy:4:90 Box
+use-type Box.move facts.dorothy:7:9 Box
+use-type Box.move facts.dorothy:7:9 Point
+use-type Box.move facts.dorothy:8:9 Box
+use-type Box.move facts.dorothy:9:9 Box
+use-type Point.clear facts.dorothy:3:29 Point
+use-type main facts.dorothy:17:5 Box
+write-field Box.constructor facts.dorothy:4:68 Box.at this
+write-field Box.constructor facts.dorothy:4:90 Box.items this
+write-field Box.move facts.dorothy:7:9 Box.at this
+write-field Box.move facts.dorothy:7:9 Point.x nested
+write-field Box.move facts.dorothy:9:9 Box.items this
+write-field Point.clear facts.dorothy:3:29 Point.x this
+END
     # An error leaves no output but the message
     printf 'func main() -> int { return 1; }\n#\n' >lexer.dorothy
     printf 'func main() -> int { return 1 }\n' >syntax.dorothy
@@ -676,7 +741,7 @@ END
     cd "$root" || exit 1
 
     "$dorothy" --help >"$tmp/log"
-    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-c-functions' -e '-conditions' -e '-smt' -e '-z3' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
+    if grep -q -e '--emit-tokens' -e '--emit-ast' -e '--emit-code-facts' -e '--emit-c-functions' -e '-conditions' -e '-smt' -e '-z3' "$tmp/log"; then fail 'the help shows an option for development'; else pass; fi
 
     # Each program of the repository has tokens and a tree
     find example frameworks selfhost/*.dorothy -type f -name '*.dorothy' >"$tmp/files"
