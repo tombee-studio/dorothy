@@ -859,7 +859,9 @@ END
         cd "$root" || exit 1
 
         # The mistakes in the call, which both versions describe in the same way. The words have no spaces.
-        for call in '' '--emit-llvm' 'a.dorothy b.dorothy' '--emit-llvm --unknown a.dorothy' '-t' '-t other a.dorothy'; do
+        for call in '' '--emit-llvm' 'a.dorothy b.dorothy' '--emit-llvm --unknown a.dorothy' '-t' '-t other a.dorothy' \
+            check lint graph 'check --no-verify a.dorothy' 'lint --strict a.dorothy' 'graph --json a.dorothy' 'graph --flow' \
+            'check a.dorothy b.dorothy' 'check -t win a.dorothy' 'graph --flow f --focus g a.dorothy' '--json a.dorothy'; do
             "$dorothy" $call >"$tmp/want" 2>&1 </dev/null
             "$tmp/main.exe" $call >"$tmp/log" 2>&1 </dev/null
             code=$?
