@@ -5,7 +5,8 @@
 dorothy=$1
 [ -n "$dorothy" ] || { echo "Usage: sh tests/selfhost_test.sh <dorothy>" >&2; exit 2; }
 . tests/shard.sh
-if ! in_this_shard 2; then only_in_shard 1; fi
+if ! in_this_shard 2 && ! in_this_shard 4; then only_in_shard 1; fi
+unset GTEST_TOTAL_SHARDS # the scripts that this one calls run as a whole
 mkdir -p dist
 # Not an absolute path, because the C++ version shows a file below the current folder without it.
 tmp=$(mktemp -d dist/selfhost.XXXXXX) || exit 1
@@ -30,8 +31,6 @@ checks() {
     for module in $modules; do
         case $module in *.spec.dorothy) continue ;; esac
         if grep -q "^import \"${module#selfhost/}\"" $modules; then continue; fi
-        # The prover takes longer than the rest of this test together.
-        case $module in */prover_main*) in_this_shard 2 ;; *) in_this_shard 1 ;; esac || continue
         if "$dorothy" check "$module" >"$tmp/check" 2>&1; then
             echo "check $module: $(tail -n 1 "$tmp/check")"
         else
@@ -42,14 +41,24 @@ checks() {
     done
     return $result
 }
-checks >"$tmp/checks.log" 2>&1 &
-checks=$!
-if ! in_this_shard 1; then
-    wait "$checks" || failed=1
-    cat "$tmp/checks.log"
-    [ "$failed" -ne 0 ] || echo "OK; the rest runs in shard $((1 % shards)) of $shards"
-    exit "$failed"
+checks=
+if in_this_shard 2; then
+    checks >"$tmp/checks.log" 2>&1 &
+    checks=$!
 fi
+# show_checks: waits for them. Without them in this job, it does nothing.
+show_checks() {
+    [ -n "$checks" ] || return 0
+    wait "$checks" || failed=1
+    checks=
+    cat "$tmp/checks.log"
+}
+finish() {
+    show_checks
+    [ "$failed" -ne 0 ] || echo "OK"
+    exit "$failed"
+}
+if ! in_this_shard 1 && ! in_this_shard 4; then finish; fi
 
 # ===== The output =====
 
@@ -514,24 +523,42 @@ compare() {
 }
 
 # The tests of the language, as far as this version goes: all of them, also in a job of the CI. They
-# take about as long as the rest together. The stage 'run' also covers the syntax, but not in the
+# take about as long as the rest of this part. The stage 'run' also covers the syntax, but not in the
 # programs for the verifier.
 language() {
-    unset GTEST_TOTAL_SHARDS
     sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" $(grep -l '^--- verify' tests/language/*.txt) || return 1
     sh tests/language_test.sh --stage run --jobs 1 "$tmp/dorothy.exe"
 }
-language >"$tmp/language.log" 2>&1 &
-language=$!
-wait "$checks" || failed=1
-cat "$tmp/checks.log"
-# This also compares the errors.
-compare ir || failed=1
-# What the check finds out about the programs of the repository, where almost none has a mistake.
-sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1
-sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
-# The same for the tests of designs, settings, flows, relations and contracts. The other files of a program are not
-# programs. This also compares the errors.
+if in_this_shard 1; then
+    language >"$tmp/language.log" 2>&1 &
+    language=$!
+    show_checks # before there is a third one at the same time
+    # This also compares the errors.
+    compare ir || failed=1
+    # What the check finds out about the programs of the repository, where almost none has a mistake.
+    sh selfhost/compare.sh --stage code-facts "$dorothy" "$tmp/dorothy.exe" || failed=1
+    sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
+    compare tokens "$tmp/characters" || failed=1
+    compare ast "$tmp/characters" "$tmp/programs" || failed=1
+    for stage in tokens ast; do
+        "$dorothy" --emit-$stage "$tmp/missing.dorothy" >"$tmp/want" 2>&1
+        "$tmp/dorothy.exe" --emit-$stage "$tmp/missing.dorothy" >"$tmp/log" 2>&1
+        code=$?
+        if [ "$code" -ne 1 ] || ! cmp -s "$tmp/want" "$tmp/log"; then
+            failed=1
+            echo "FAILED: --emit-$stage with a file that does not exist (exit code $code)"
+            cat "$tmp/want" "$tmp/log"
+        fi
+    done
+    wait "$language" || failed=1
+    cat "$tmp/language.log"
+fi
+in_this_shard 4 || finish
+
+# ===== Designs, contracts and commands =====
+
+# Most of the other tests of the language. The other files of a program are not programs. This also
+# compares the errors.
 sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/dorothy.exe" \
     tests/language/spec.txt tests/language/spec_settings.txt tests/language/contract*.txt \
     tests/language/flow.txt tests/language/relation.txt || failed=1
@@ -541,9 +568,7 @@ sh selfhost/compare.sh --stage contracts "$dorothy" "$tmp/dorothy.exe" \
 # counts as unsupported (3). See #324.
 sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe"
 [ $? -eq 3 ] || failed=1
-(unset GTEST_TOTAL_SHARDS; sh tests/cli_test.sh "$tmp/dorothy.exe") || failed=1
-compare tokens "$tmp/characters" || failed=1
-compare ast "$tmp/characters" "$tmp/programs" || failed=1
+sh tests/cli_test.sh "$tmp/dorothy.exe" || failed=1
 # What the verifier asks the prover, how much it proves, and what a build makes of that. Loops and
 # recursive functions are missing (3). See #324. Z3 would make the result depend on what is installed.
 # Not all stages have all programs, because it takes long on Windows to start that many processes.
@@ -557,19 +582,4 @@ case $entry in main_windows) built=$tmp/contracts ;; *) built=$tmp/designs ;; es
 DOROTHY_Z3=off sh selfhost/compare.sh --stage verify "$dorothy" "$tmp/dorothy.exe" \
     example "$built"/*/main.dorothy "$tmp/types"
 [ $? -eq 3 ] || failed=1
-wait "$language" || failed=1
-cat "$tmp/language.log"
-
-for stage in tokens ast; do
-    "$dorothy" --emit-$stage "$tmp/missing.dorothy" >"$tmp/want" 2>&1
-    "$tmp/dorothy.exe" --emit-$stage "$tmp/missing.dorothy" >"$tmp/log" 2>&1
-    code=$?
-    if [ "$code" -ne 1 ] || ! cmp -s "$tmp/want" "$tmp/log"; then
-        failed=1
-        echo "FAILED: --emit-$stage with a file that does not exist (exit code $code)"
-        cat "$tmp/want" "$tmp/log"
-    fi
-done
-
-[ "$failed" -ne 0 ] || echo "OK"
-exit "$failed"
+finish

@@ -4,9 +4,10 @@
 # cannot be split by test gets a number, and so runs in exactly one job. Without the variables,
 # everything runs. The first jobs get the short ones, as their part of GoogleTest takes longer.
 #   0  tests/cli_test.sh and tests/z3_process_test.sh
-#   1  tests/selfhost_test.sh, without:
-#   2  tests/selfhost_test.sh: `dorothy check` of the prover
+#   1  tests/selfhost_test.sh: the output for programs, without:
+#   2  tests/selfhost_test.sh: `dorothy check` of its modules
 #   3  tests/compare_test.sh
+#   4  tests/selfhost_test.sh: designs, contracts and commands
 shards=${GTEST_TOTAL_SHARDS:-1}
 shard=${GTEST_SHARD_INDEX:-0}
 if [ -z "${GTEST_TOTAL_SHARDS-}" ]; then shard=0; fi
