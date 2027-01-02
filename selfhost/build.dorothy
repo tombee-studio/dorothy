@@ -112,8 +112,8 @@ func librariesOf(ir: string, target: string, processes: any Processes) -> Array<
     var system: string = processes.system();
     if (target == windowsTarget()) { system = "win"; }
     else if (target != "") { system = "linux"; if (find(target, "macos", 0) >= 0) { system = "macos"; } }
-    if (find(ir, "@SDL_", 0) >= 0) { addSdl(options, target, processes); }
-    if (find(ir, "@TTF_", 0) >= 0) { options.push("-lSDL2_ttf"); }
+    if (usesNames(ir, "@SDL_")) { addSdl(options, target, processes); }
+    if (usesNames(ir, "@TTF_")) { options.push("-lSDL2_ttf"); }
     if (callsOpenGL(ir)) {
         if (system == "win") { options.push("-lopengl32"); }
         else if (system == "macos") { options.push("-framework"); options.push("OpenGL"); }
@@ -145,6 +145,17 @@ func addWords(words: Array<string>, text: string) {
         i = i + 1;
     }
     if (i > start) { words.push(substr(text, start, i - start)); }
+}
+
+// Whether the code uses a name that starts with this prefix. A header declares every function it has, and a text of
+// the program can have the prefix too; only the lines of instructions are indented.
+func usesNames(ir: string, prefix: string) -> int {
+    var at: long = find(ir, prefix, 0);
+    while (at >= 0) {
+        if (startsWith(lineBefore(ir, at), "  ")) { return 1; }
+        at = find(ir, prefix, at + 1);
+    }
+    return 0;
 }
 
 // Whether the program calls OpenGL: a function named like glClear that the program itself does not define. The name

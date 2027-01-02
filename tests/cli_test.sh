@@ -471,6 +471,9 @@ if command -v clang >/dev/null 2>&1; then
             'spec func glSetup() -> int;'
         links $target "$lib" 'import "sdl.h"; import "GL/gl.h"; func main() -> int { SDL_Init(0); glClear(0); return 0; }'
         links $target -lSDL2 'import "sdl.h"; import "GL/gl.h"; func main() -> int { SDL_Init(0); glClear(0); return 0; }'
+        # Not SDL: a header that is not used, and text
+        links $target '!SDL2' 'import "sdl.h"; func main() -> int { return 0; }'
+        links $target '!SDL2' 'func main() -> int { let s: string = "@SDL_Init @TTF_Init"; return s == ""; }'
         # Not OpenGL: nothing, a header that is not used, similar names, and text
         links $target "!$lib" 'func main() -> int { return 0; }'
         links $target "!$lib" 'import "GL/gl.h"; func main() -> int { return 0; }'
