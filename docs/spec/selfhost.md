@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、契約の検査を除く LLVM IR の生成（#315、#316、#317）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、契約の検査を除く LLVM IR の生成（#315、#316、#317）を移した。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -279,7 +279,7 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 |---|---|
 | `paths_posix.dorothy`（Linux、macOS） | `access` と `realpath` |
 | `paths_windows.dorothy` | `GetFullPathNameW` など。`windows.h` は大きいので、`import GetFullPathNameW;` のように名前で使う |
-| `main.dorothy`、`main_windows.dorothy` | 実装を選び、`compiler.dorothy` の `run()` を呼ぶ |
+| `main.dorothy`、`main_windows.dorothy` | 実装を選び、`compiler.dorothy` の `run()` を呼ぶ。引数は `command_line.dorothy` が読む |
 
 - 同じ名前の関数を OS ごとに書く方法もあるが、どちらか一方を `import` しないと、そのファイルだけの `dorothy check` ができない。trait なら、OS によらないモジュールを単独で調べられ、example では代わりの実装を使える。
 - ファイルは、正規化した絶対パスで区別する。同じファイルは、書き方が違っても 1 度しか読まない。
@@ -654,6 +654,13 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 | Windows（`clang -O1`） | 1.96 秒、429 MB | 2.12 秒、204 MB | 1.08 倍、0.48 倍 |
 | Linux: `selfhost/main.dorothy`（C ヘッダーを読む時間を含む） | 0.37 秒 | 0.31 秒 | 0.84 倍 |
 
+自分自身のコンパイル（#318）も目標を満たす。`selfhost/bootstrap.sh`（6.7）の値で、入力はコンパイラ本体である（IR は Linux で 8.6 MB、両方同じ）。Linux の値は、C ヘッダーを読む clang の時間とメモリを含まない。Windows の時間は含む。
+
+| 測ったもの | C++ 版（`-O2`） | 第 1 世代（`clang -O2`） | 比 |
+|---|---|---|---|
+| Linux: `selfhost/main.dorothy`、5 回の最短 | 0.32 秒、60 MB | 0.24 秒、40 MB | 0.75 倍、0.66 倍 |
+| Windows: `selfhost/main_windows.dorothy`、7 回の中央 | 0.77 秒、76 MB | 0.65 秒、52 MB | 0.85 倍、0.68 倍 |
+
 証明器（#322）は、プログラムの検証条件に答える時間で測った。条件の読み込みは比べるためだけの処理なので、読み込みだけをする版の時間を引いた。Linux での 5 回の最短である。
 
 | 検証条件 | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
@@ -682,6 +689,26 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 
 トークン、構文木、診断、IR を、工程ごとに `selfhost/compare.sh` で比べる（#308）。使い方と出力の形は [C++ 版と Dorothy 版の比べ方](selfhost-compare.md) に書く。IR は、一時的な名前の番号と出力の順序もそろえ、文字列として一致させる。検証器を移すまでは、`--no-contracts` の IR を比べる。契約の検査は、検証の結果に応じて省かれるためである。
 
+### 6.7 自分自身のコンパイル（#318）
+
+`sh selfhost/bootstrap.sh dist/dorothy` は、C++ 版で第 1 世代を、第 1 世代で第 2 世代をビルドし、次のことを確かめる。CI では、Linux、macOS、Windows の 3 つのジョブ（`Bootstrap`）で動く。
+
+| 確かめること | 方法 |
+|---|---|
+| C++ 版と第 1 世代が、コンパイラ本体から同じ IR を出力する | 第 1 世代と第 2 世代の、ビルドに使った IR を比べる |
+| 第 1 世代と第 2 世代が、同じ IR とエラーを出力する | `selfhost/` のすべてのプログラムを `compare.sh --stage ir` で比べる |
+| 第 1 世代の時間とメモリが、C++ 版の 2 倍以内である | コンパイラ本体で 5 回測り、最短を比べる |
+
+- **第 2 世代は、最適化せずに（`-O0`）ビルドする。** 2 つの世代を作る IR は同じなので、同じ設定では同じ実行ファイルになり、比べても何も分からない。設定を変えると、clang の最適化で動作が変わる誤りも見つかる。
+- **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
+- C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
+
+Dorothy 版の使い方は、C++ 版と同じ名前のオプションで IR を出力する形だけである。まだ対応していない検証（#323）と契約の実行時の検査（#320）のために、2 つのオプションが要る。
+
+```sh
+dist/dorothy-selfhost --no-verify --no-contracts --emit-llvm main.dorothy > main.ll
+```
+
 ## 7. 段階と依存関係
 
 ```mermaid
@@ -709,7 +736,7 @@ flowchart LR
 ```
 
 - 最初に始められるのは、#307、#308、#301 である。その後は、#314、#322、#327 を、字句解析や構文解析と並行して進められる。
-- #318 で、Dorothy 版が自分自身をコンパイルできる。ここまでが #293 の中心になる。
+- #318 で、Dorothy 版が自分自身をコンパイルできるようになった。ここまでが #293 の中心になる。
 - ユーザーの判断が必要だった #329（検証を省くオプション）と #330（VM と C++ 版）は、決定した。
 
 ## 8. 規模とリスク

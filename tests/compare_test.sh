@@ -797,21 +797,31 @@ END
     shows '    other:             ge -'
 
     # The Dorothy version of the C headers
-    if "$dorothy" --no-verify --emit-llvm selfhost/c_headers_main.dorothy >"$tmp/c_headers.ll" 2>"$tmp/log" &&
-        clang -O2 -Wno-override-module -o "$tmp/c_headers.exe" "$tmp/c_headers.ll" 2>"$tmp/log"; then
-        compares 0 --stage c-functions "$dorothy" "$tmp/c_headers.exe" selfhost frameworks/glinda
+    case $(uname) in MINGW* | MSYS* | CYGWIN*) main=main_windows ;; *) main=main ;; esac
+    if "$dorothy" --no-verify --emit-llvm selfhost/$main.dorothy >"$tmp/main.ll" 2>"$tmp/log" &&
+        clang -O1 -Wno-override-module -o "$tmp/main.exe" "$tmp/main.ll" 2>"$tmp/log"; then
+        compares 0 --stage c-functions "$dorothy" "$tmp/main.exe" selfhost frameworks/glinda
         cd "$tmp" || exit 1
         for target in linux win macos; do
             for header in own pointers blocks; do
                 [ $header$target != blockslinux ] && [ $header$target != blockswin ] || continue
                 "$dorothy" --emit-c-functions -t $target ./$header.h >"$tmp/want"
-                "$tmp/c_headers.exe" --emit-c-functions -t $target ./$header.h >"$tmp/log"
+                "$tmp/main.exe" --emit-c-functions -t $target ./$header.h >"$tmp/log"
                 if [ -s "$tmp/want" ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail "the Dorothy version reads $header.h for $target" "$tmp/log"; fi
             done
         done
         cd "$root" || exit 1
+
+        # The mistakes in the call, which both versions describe in the same way. The words have no spaces.
+        for call in '' '--emit-llvm' 'a.dorothy b.dorothy' '--emit-llvm --unknown a.dorothy' '-t' '-t other a.dorothy'; do
+            "$dorothy" $call >"$tmp/want" 2>&1 </dev/null
+            "$tmp/main.exe" $call >"$tmp/log" 2>&1 </dev/null
+            code=$?
+            if [ $code -eq 1 ] && cmp -s "$tmp/want" "$tmp/log"; then pass; else fail "the Dorothy version called with '$call' (exit code $code)" "$tmp/log"; fi
+        done
+        if "$tmp/main.exe" --help | grep -q '^  dorothy .*--emit-llvm <file>'; then pass; else fail 'the help of the Dorothy version'; fi
     else
-        fail 'building selfhost/c_headers_main.dorothy' "$tmp/log"
+        fail "building selfhost/$main.dorothy" "$tmp/log"
     fi
 
     # The Dorothy version of the prover

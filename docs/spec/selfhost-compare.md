@@ -13,7 +13,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315、#316、#317）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
+今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-c-functions`（#314）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315、#316、#317）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
@@ -24,6 +24,8 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 `spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。Dorothy 版は、契約の節の型と、場合分けの矛盾や漏れ（#320）、`spec flow` と `spec relation` の照合（#321）をまだ調べない。
 
 `sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
+
+2 つの世代の Dorothy 版を比べて、自分自身をコンパイルできることを確かめるのは、`selfhost/bootstrap.sh` である（[方針](selfhost.md) の 6.7）。
 
 1 つ目のコンパイラを基準に、プログラムごとの標準出力、標準エラー、終了コードを比べる。違えば、最初に違う行を示す。
 
@@ -234,14 +236,6 @@ strlen unsigned i64 ptr
 - 最後の `...` は、可変長引数である。
 - `_` で始まる名前は出力しない。
 - ヘッダーが読めなくても終了コードは 0 で、読めた分だけを出力する。`-t` を付けたときは、標準エラーに警告も書く。
-
-Dorothy 版の `selfhost/c_headers.dorothy` は、コンパイラ全体がそろうまでは（#318）、`selfhost/c_headers_main.dorothy` をビルドして比べる。
-
-```sh
-dist/dorothy --no-verify --emit-llvm selfhost/c_headers_main.dorothy > c_headers.ll
-clang -O2 -Wno-override-module -o dist/c_headers c_headers.ll
-sh selfhost/compare.sh --stage c-functions dist/dorothy dist/c_headers
-```
 
 ## 7. 検証条件
 

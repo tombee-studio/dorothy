@@ -115,6 +115,61 @@ jobs:
         run: sh tests/compare_test.sh
 
   # ------------------------------------------------------------------ #
+  # The compiler written in Dorothy compiles itself. It must write the   #
+  # same LLVM IR as the one that it builds, and not need much more time  #
+  # or memory than the version in C++.                                   #
+  # ------------------------------------------------------------------ #
+  bootstrap:
+    name: Bootstrap (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            shell: bash
+          - name: macOS
+            os: macos-15
+            shell: bash
+          - name: Windows
+            os: windows-latest
+            shell: msys2 {0}
+            flags: -static
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # GNU time measures the memory. macOS has its own, and clang.
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang time
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            diffutils
+
+      # Optimized, because the script compares the time of both versions.
+      - name: Build the version in C++
+        run: |
+          mkdir -p obj dist
+          ls cli/main.cpp src/*.cpp | xargs -P 4 -I {} sh -c 'g++ -c -w -O2 --std=c++17 {} -o obj/$(basename {} .cpp).o'
+          g++ ${{ matrix.flags }} obj/*.o -o dist/dorothy
+
+      - name: Compare the generations
+        run: sh selfhost/bootstrap.sh dist/dorothy
+
+  # ------------------------------------------------------------------ #
   # The VS Code extension. Its tests need only Node.js, and also read    #
   # the specs of example/ and frameworks/.                               #
   # ------------------------------------------------------------------ #
