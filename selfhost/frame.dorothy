@@ -14,7 +14,7 @@ import "frame.spec.dorothy";
 class Frame {
     var name: string; // of the function, such as "main" or "Point.length"
     var result: Type; // as it is declared, but `long` for main()
-    var returns: string; // how LLVM returns it, such as "i64", or "void" for a struct and a constructor of a class
+    var returns: string; // how LLVM returns it, such as "i64", or "void" for a struct and a constructor
     // For each Variable.number: the registers with the addresses of its parts. Only a struct has more
     // than one. None for a variable whose declaration has not been written.
     var places: Array<Array<string>>;
