@@ -135,6 +135,7 @@ impl Expression for Binary {
     func setType(type: Type) { this.type = type; }
 }
 
+func isEquality(operator: int) -> int { return operator == tkEq() || operator == tkNe(); }
 func isArithmetic(operator: int) -> int {
     return operator == '+' || operator == '-' || operator == '*' || operator == '/' || operator == '%';
 }
@@ -317,11 +318,16 @@ class State {
     var flow: string;
     var name: string;
     var value: int;
+    var isShort: int; // in a contract: only the name of the state
     var type: Type?;
 
     constructor(at: Token, flow: string, name: string, value: int) {
-        this.at = at; this.flow = flow; this.name = name; this.value = value; this.type = null;
+        this.at = at; this.flow = flow; this.name = name; this.value = value; this.isShort = 0; this.type = null;
     }
+}
+impl State {
+    func setShort() { this.isShort = 1; }
+    func resolve(flow: string, value: int) { this.flow = flow; this.value = value; }
 }
 impl Expression for State {
     func type() -> Type? { return this.type; }

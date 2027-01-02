@@ -31,8 +31,8 @@ Options:
                                with .dorothy holds the conditions themselves
                       smt      what Z3 would be asked about the same conditions; Z3 is not run
                       z3       the answers to the same conditions with the help of Z3
-  --missing <regex> Count a program as unsupported if the reference reports an error that matches this
-                    extended regular expression and the other compiler reports none
+  --missing <regex> Count a program as unsupported if the reference reports errors or warnings that match
+                    this extended regular expression and the other compiler reports only the rest
   --keep <folder>   Keep all output in this folder, and the time and peak memory of each
                     program in times.txt
   --help            Show this help
@@ -213,6 +213,13 @@ is_unsupported() {
     return 1
 }
 
+# lacks_only_missing: whether the output in $a.err and $b.err is the same without the lines of --missing.
+lacks_only_missing() {
+    grep -qE "$missing" "$a.err" || return 1
+    grep -vE "$missing" "$a.err" | sed '1s/^error: //' >"$work/rest"
+    sed '1s/^error: //' "$b.err" | cmp -s "$work/rest" -
+}
+
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
 echo 'func main() -> int { let n = 1; let p = &n; return 0; }' >"$work/probe.dorothy"
 echo 'func main() -> int { var n: int = 3; while (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_loop.dorothy"
@@ -265,8 +272,9 @@ for stage in $stages; do
         echo "$stage$tab$program$tab$times$tab$seconds$tab$memory" >>"$work/times.txt"
         ! is_unsupported || code=unsupported
         # A mistake that the other compiler does not look for yet.
-        if [ -n "$missing" ] && [ "$code" = 0 ] && [ "$code_a" -ne 0 ] &&
-            grep -qE "$missing" "$work/$stage/reference/$name.err"; then code=unsupported; fi
+        a=$work/$stage/reference/$name
+        b=$work/$stage/other/$name
+        if [ -n "$missing" ] && [ "$code" != unsupported ] && lacks_only_missing; then code=unsupported; fi
         echo "$code_a$tab$code$tab$name$tab$program" >>"$work/codes.txt"
     done <"$list"
 
@@ -329,5 +337,5 @@ for stage in $stages; do
             print "  other:     " usage(time_b, peak_b, missing[5], missing[6])
         }' "$work/times.txt"
 done
-rm -f "$work/time" "$work/codes.txt" "$work/conditions.txt" "$work/programs.txt" "$work/headers.txt"
+rm -f "$work/time" "$work/rest" "$work/codes.txt" "$work/conditions.txt" "$work/programs.txt" "$work/headers.txt"
 exit $result

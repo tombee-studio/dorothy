@@ -15,11 +15,15 @@ import "diagnostics.dorothy";
 import "paths.dorothy";
 import "program.dorothy";
 import "load.dorothy";
+import "parser.dorothy";
+import "settings.dorothy";
 import "syntax_dump.dorothy";
 import "c_functions.dorothy";
 import "names.dorothy";
 import "checker.dorothy";
 import "code_facts.dorothy";
+import "check_designs.dorothy";
+import "check_invariants.dorothy";
 import "generator.dorothy";
 import "compiler.spec.dorothy";
 
@@ -57,24 +61,37 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     if (option == "") { errors.fail("", "", "running a program is not supported yet"); }
     if (option != "--emit-ast" && option != "--emit-code-facts" && option != "--emit-llvm") { errors.fail("", "", "unknown option '" + option + "'"); }
     loadProgram(path, paths, program, errors);
-    if (option == "--emit-ast") { addTree(program, out); return 0; }
+    let parser: Parser = Parser(program.files[0], paths, program, errors);
+    if (option == "--emit-ast") { parser.addMethods(); addTree(program, out); return 0; }
+    let settings: SettingsFinder = SettingsFinder(paths, errors);
+    checkSettings(program, settings, errors);
+    parser.addMethods();
+    parser.parseDesigns();
     let functions: CFunctions = CFunctions(headersOf(program), "");
+    let warnings: Diagnostics = Diagnostics();
+    let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
+    designs.checkDeclarations(given.has("--no-spec") == 0);
+    errors.failIfAny();
     checkNames(program, functions, errors);
+    let invariants: StringMap = invariantFields(program, errors);
     checkTypes(program, functions, errors);
-    if (option == "--emit-code-facts") { codeRecord(program).write(out); return 0; }
-    demandSupported(program, given, errors);
+    let record: CodeRecord = codeRecord(program);
+    if (option == "--emit-code-facts") { record.write(out); }
+    designs.checkCode(record, invariants);
+    if (option == "--emit-code-facts") {
+        // The errors are about the record, so it comes first.
+        if (errors.found.length > 0) { printf("%s", out.bytes); errors.failIfAny(); }
+        return 0;
+    }
+    errors.failIfAny();
+    if (warnings.found.length > 0) { printError(warnings.text() + "\n"); }
+    demandSupported(given, errors);
     generate(program, functions, out, errors);
 }
-// The parts that look at designs. tests/language_test.sh looks for the end of these messages.
-func demandSupported(program: Program, given: StringMap, errors: Diagnostics) {
-    var i: int = 0;
+// The parts that prove contracts. tests/language_test.sh looks for the end of these messages.
+func demandSupported(given: StringMap, errors: Diagnostics) {
     if (given.has("--no-verify") == 0) { errors.fail("", "", "proving contracts is not supported yet"); }
     if (given.has("--no-contracts") == 0) { errors.fail("", "", "checking contracts while the program runs is not supported yet"); }
-    // Its mistakes are not found before #319. Nor are those in the designs, which the program does not need.
-    while (i < program.examples.length) {
-        if (program.examples[i].file.isSpec() == 0) { errors.fail("", "", "an example outside a design is not supported yet"); }
-        i = i + 1;
-    }
 }
 func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let full: string = paths.full(path);

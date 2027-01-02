@@ -233,7 +233,7 @@ impl Evaluator {
 
 **構文解析の分け方**
 
-`Parser` は 1 つの `class` で、メソッドを 7 つのファイルに分けた。
+`Parser` は 1 つの `class` で、メソッドをファイルに分けた。
 
 | ファイル | 内容 |
 |---|---|
@@ -242,6 +242,7 @@ impl Evaluator {
 | `parse_types.dorothy` | 型の書き方、`class`、`struct`、`trait` |
 | `parse_impls.dorothy` | `impl`。全ファイルを読んだ後に、メソッドを型に加え、vtable の順番を決める |
 | `parse_specs.dorothy` | `spec flow` と `Flow.State`。ほかの `spec` は範囲だけを残す |
+| `parse_designs.dorothy`、`parse_clauses.dorothy` | 残した範囲の `spec`、`stereotype`、`example` と、契約の節（5.12） |
 | `load.dorothy` | ファイルの読み込みと `import` |
 
 メソッドの本体は、C++ 版と同じく、後から別の `Parser` で読む。トークンはコピーせず、範囲（`Slice`）で持つ。default のメソッドは採用する型ごとに読み直すので、`Parser` はトークンの配列を書き換えない。`position: 12` の番号は、範囲の先頭から数える。
@@ -260,7 +261,8 @@ impl Evaluator {
 | `definitions`、`defined` | `class`、`struct`、`trait` の定義と、名前から番号を引く表。`definition(name)` で引く |
 | `flows` | `spec flow`。状態は値として式に書けるので、`spec` の中でこれだけを先に読む |
 | `files`、`loaded` | 読んだファイル（`.spec.dorothy` も含む、読んだ順）と、その絶対パス |
-| `specs`、`examples` | #319 と #321 が読む `spec`、`stereotype`、`example` の範囲。読んだ順 |
+| `specs`、`examples` | `spec`、`stereotype`、`example` の範囲。読んだ順 |
+| `designs`、`designFields`、`tests` | 上の範囲から読んだ設計、そのプロパティの型、`example`（5.12） |
 
 - **`class`、`struct`、`trait` は、同じ `Definition` で表す。** C++ 版は `struct` だけ別の表にしている。違いは `kind` で分ける。
 - **メソッドとコンストラクターも `Function` で表す。** `owner` が型、`fromTrait` が採用した trait の名前である。`trait` の宣言には本体がない（`body` が `null`）。
@@ -306,7 +308,7 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 | 1 | `checkNames`（`names.dorothy`） | 未定義の名前、定数への代入、未対応の文（`break`、`continue`） | 全部をまとめて出す |
 | 2 | `checkTypes`（`checker.dorothy`） | 式の型、型のエラー、整数の範囲、null 安全性、コンストラクターでのフィールドの初期化 | 最初の 1 つで終わる |
 
-C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約の検査（#320）がある。
+1 の前に設計とプログラムの宣言を照合し、1 と 2 の間に `invariant` のフィールドを調べる（5.12）。C++ 版では、1 と 2 の間に契約も組み込む（#320）。
 
 `src/typechecker.cpp` は、C++ 版のコンパイラでは使われず、GoogleTest だけが使うので、移さない。コンパイラの型の検査は `src/null_safety.cpp` にある。
 
@@ -360,7 +362,7 @@ C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約
 
 ### 5.10 コードがすることの記録（#313）
 
-`spec` の検査（#319、#320）は、`uses only` や `writes` を確かめるために、コードが使う型、関数、フィールドを知る必要がある。C++ 版では、型の検査が `CodeRecord` に書き込む。Dorothy 版では、型の検査の後の、別の工程にした。
+`spec` の検査（5.12）は、`uses only` や `writes` を確かめるために、コードが使う型、関数、フィールドを知る必要がある。C++ 版では、型の検査が `CodeRecord` に書き込む。Dorothy 版では、型の検査の後の、別の工程にした。
 
 ```
 checkTypes(program, functions, errors);
@@ -372,7 +374,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - `record.selfCalls` は、`this` のメソッドの呼び出しである。`invariant` を確かめない呼び出しを決めるために、#320 が使う。
 - `return` の後の、実行されない文は入らない。
 - trait の default のメソッドは、採用した型ごとに、その型のメソッドとして入る。
-- `example` の中は入らない。#319 で `example` を移すときに加える。
+- `example` の中も入る。場所は `example "名前"` である。契約の節の中は入らない（#320）。
 - C++ 版は、型を書かない配列の宣言がループの中にあるときだけ、要素の型も使ったことにする（#394）。Dorothy 版は、書いてある型だけを入れる。
 
 `--emit-code-facts` で C++ 版と比べられる（[比べ方](selfhost-compare.md) の 8 章）。
@@ -466,6 +468,71 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - `class` を値として使う式は、新しいファイル（`generate_classes.dorothy`）に書き、`value()`、`place()` から呼ぶ。今は `refuse()`、`demandSupported()`、`startModule()` がエラーにしている場所である。
 - `isCounted()`、`referenceKind()`、`ownedCode()` は、もうオブジェクトの種類を受け取る。箱の解放も、オブジェクトの実行時関数を使っている。
 - `class` の `struct` のフィールドは、末端のアドレスを `structPlaces()` が返せば、ほかの処理はそのまま使える。オブジェクトも箱と同じく `owners` に加える。
+
+### 5.12 設計と設定（#319）
+
+`spec`、`stereotype`、`example`、`.dorothy/settings.json` を読み、プログラムと照合する。`compiler.dorothy` の `emit()` が、次の順に行う。エラーが 2 つ以上あるときに同じものを報告するため、順番も C++ 版の `check_program()` と同じにする。
+
+| 順 | 呼ぶもの | 調べること | エラー |
+|---|---|---|---|
+| 1 | `loadProgram`（`load.dorothy`） | すべてのファイルの構文。`spec` は範囲だけを残す | 最初の 1 つで終わる |
+| 2 | `checkSettings`（`settings.dorothy`） | 読んだファイルの設定の誤り。ファイルの絶対パスの順 | 同じ |
+| 3 | `parser.addMethods()`、`parser.parseDesigns()` | `impl`、`spec`、契約の節、`example` の構文 | 同じ |
+| 4 | `DesignChecker.checkDeclarations()`（`check_designs.dorothy`） | 設計とプログラムの宣言が同じか、`stereotype`、`spec.required` | まとめて出す |
+| 5 | `checkNames` | 名前。関数の後に `example` | まとめて出す |
+| 6 | `invariantFields`（`check_invariants.dorothy`） | `invariant` が使ってよい式か。使うフィールドを集める | 最初の 1 つで終わる |
+| 7 | `checkTypes` | 型と null 安全性。関数の後に `example` | 同じ |
+| 8 | `DesignChecker.checkCode()`（`check_design_code.dorothy`） | `uses only`、`writes`、`exposes only`、`used only by`、設計にないプロパティ、`invariant` のフィールドの書き換え | まとめて出す |
+
+- `--emit-ast` は、2 と、3 の `addMethods()` 以外を行わない。
+- `--no-spec` が省くのは `spec.required` だけで、書いてある設計は調べる。
+- 警告は、エラーがなければ 8 の後に、標準エラーへまとめて出す。
+
+**設計（`designs.dorothy`）**
+
+| 型 | 内容 |
+|---|---|
+| `Design` | `spec` か `stereotype` 1 つ。`kind` で種類を分ける。`uses`、`writes`、`exposes`、`usedBy` は、書いていなければ `null`、`none` なら空の `NameList` |
+| `DesignField`、`DesignMethod` | プロパティと、メソッドか関数の宣言。`DesignMethod` は `writes` と契約も持つ |
+| `Clause` | 契約の節。位置、元の文字列、読んだ式（`value`） |
+| `ClauseScope` | 節を読む間だけ持つもの。使える名前と、`old`、`result` を書けるか |
+| `Old`、`ResultValue`、`Quantifier` | 節の中だけの式。`Expression` の実装で、`parts()` が使える |
+| `Expect` | `example` の中だけの文 |
+
+- `Program.designs` に、ファイルを読んだ順で入る。`example` は `Program.tests` に、`example "名前"` という名前の関数として入る。プログラムの関数ではないので、`items` には入れない。
+- 構文解析は `Parser` の続きで、`parse_designs.dorothy` と `parse_clauses.dorothy` にある。節の中だけの書き方は、`Parser.clause` が `null` でないときに読む。
+- `spec flow` は 1 のときに読み終えている。`spec relation` はまだ読まない（#321）。
+- 署名の比較は `Function.matches()`、表示は `signature()` を使う。
+
+**コードの検査**
+
+- 構文木ではなく、5.10 の `CodeRecord` を見る。エラーの順番は記録の順番で決まるので、`sortedFacts()` が C++ 版の `std::set<CodeFact>` と同じ順に並べる。
+- `DesignChecker.effectsOf(type, name)` は、呼び出しが契約の中でしてはいけないことをする理由を返す。`checkCode()` の後で使える。
+
+**設定と診断**
+
+- `settings.dorothy` の `SettingsFinder.find()` が、ファイルに使う設定を探す。結果はフォルダーごとに覚える。JSON は `json.dorothy` が読む。
+- `verifyRules()` と `strictSetting()` は、正しいかどうかだけを今は使う。警告の重さを決めるのは `severityOf()` で、検証器（#324）と `dorothy check`（#326）が使う。
+- `Diagnostic` は、`dorothy check --json` に要るもの（`target`、`clause`、`blame`、`values`、`example`、`related`）も持つ。`json()` が 1 行を作る。
+- C++ 版の正規表現 2 つは、`parseDiagnostics()` が手で読む。例外の文から、`Diagnostic` の列に戻すものである。
+
+**#320 で加えるもの**
+
+- 契約の節は、構文だけを調べてある。式の名前は、構文解析のときに引数か、`this`、`result`、フローの状態、`forall` の変数に決まる。型、null 安全性、副作用（`contract.type`、`contract.impure`）は調べていない。C++ 版は 7 の中で、契約を組み込んだ関数と一緒に調べる。そのため、関数のエラーと、節のエラーの順番に注意する。コンストラクターの節は、そのコンストラクターの本体の前後で調べる。
+- 節の中のコードの記録は、8 の前に `checkCode()` へ渡す。場所は `contract` になる。加える場所にコメントがある。今は、節の中から設計にないプロパティを読んでも、エラーにならない。
+- `Checker` と `CodeFacts` は `Old`、`ResultValue`、`Quantifier` を知らない。
+- 契約どうしの矛盾（`contract.conflict`）と、場合分けの漏れ（`contract.incomplete`）は、4 の直前に調べ、4 のエラーと一緒に出す。
+- `demandSupported()` は、`--no-verify` と `--no-contracts` がなければ未対応のエラーにする。
+
+**#321 で加えるもの**
+
+- フローと関係の検査も 4 の直前で、順番はフロー、関係、契約の場合分け、4 である。`DesignChecker` と同じ `Diagnostics` に加えれば、一緒に出る。
+- フローの状態は、契約の節の中で `State` になっている。型の分からない状態は、比べる相手の型で決まる（`resolveStates()`）。
+- `spec relation` と、ほかの `spec` の名前の重複（`spec.duplicate`）も、まだ報告しない。
+
+**C++ 版と違うところ**
+
+- 節の中に、どのフローのものか分からない状態が 2 つ以上あれば、最初に書いたものを報告する。C++ 版が報告するものは、メモリの割り当て方で変わる（#407）。
 
 ## 6. 検討事項の推奨案
 

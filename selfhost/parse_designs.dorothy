@@ -1,0 +1,353 @@
+// The part of the parser for `spec`, `stereotype` and `example`. See parser.dorothy.
+//
+// What a design says can use every type of the program, so parseSpec() only keeps the tokens, and
+// parseDesigns() reads them when all files are loaded.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // --- After addMethods() ---
+
+    func parseDesigns() {
+        let designs: Array<Slice> = this.program.specs;
+        var i: int = 0;
+        while (i < designs.length) { this.parserOf(designs[i]).collectFields(); i = i + 1; }
+        i = 0;
+        while (i < designs.length) {
+            // Relations are read in #321.
+            if (!this.isSpecOf(designs[i], "relation")) { this.program.addDesign(this.parserOf(designs[i]).parseDesign()); }
+            i = i + 1;
+        }
+        // Those in a design come last.
+        let examples: Array<Slice> = this.program.examples;
+        let names: StringMap = StringMap();
+        i = 0;
+        while (i < examples.length) {
+            let name: Token = examples[i].file.tokens[examples[i].first + 1];
+            let key: string = name.file + "\n" + name.text;
+            if (names.has(key)) {
+                this.failWithCode(name, "example.duplicate", "this file already has an example \"" + name.text + "\"");
+            }
+            names.set(key, 1);
+            this.program.addTest(this.parserOf(examples[i]).parseExample());
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: properties ---
+
+    // See DesignFields.
+    func collectFields() {
+        let type: int = this.kindAfter(1);
+        let name: Token = this.tokens[this.at + 2];
+        var depth: int = 0;
+        if (type != kwClass() && type != kwStruct()) { return 0; }
+        while (this.kind != tkEof()) {
+            if (this.kind == '{') { depth = depth + 1; }
+            if (this.kind == '}') { depth = depth - 1; }
+            if (depth == 1 && this.kind == kwVar() && this.kindAfter(3) == tkId()) {
+                let after: int = this.kindAfter(4);
+                if (after == ';' || (after == '?' && this.kindAfter(5) == ';')) {
+                    this.program.designFields.set(name.text, this.tokens[this.at + 1].text, this.tokens[this.at + 3].text);
+                }
+            }
+            this.advance();
+        }
+    }
+
+    // --- Internal: designs ---
+
+    func parseDesign() -> Design {
+        let start: Token = this.take();
+        var design: Design = Design(start, dsType());
+        if (start.text == "stereotype") {
+            design = this.parseStereotype(start);
+        } else if (this.kind == kwFunc()) {
+            design = this.parseFunctionDesign(start);
+        } else if (this.accept(kwTrait())) {
+            design = this.namedDesign(start, dsTrait(), "trait name");
+            this.openItems();
+            this.parseDesignItems(design, null, ["func", "requires", "ensures"]);
+        } else if (this.accept(kwImpl())) {
+            design = this.parseImplDesign(start);
+        } else {
+            design = this.parseTypeDesign(start);
+        }
+        if (this.kind != tkEof()) { this.fail("unexpected text after the declaration"); }
+        return design;
+    }
+    func namedDesign(start: Token, kind: int, what: string) -> Design {
+        let design: Design = Design(start, kind);
+        design.setName(this.takeKind(tkId(), "expected " + what).text);
+        return design;
+    }
+    func openItems() { this.expect('{', "expected '{'"); }
+    func parseStereotype(start: Token) -> Design {
+        let at: Token = this.token();
+        let design: Design = this.namedDesign(start, dsStereotype(), "stereotype name");
+        if (this.program.defined.has(design.name)) { this.failRedefined(at); }
+        if (this.accept(kwFor())) {
+            design.setStruct(this.accept(kwStruct()));
+            if (!design.isStruct && !this.accept(kwClass())) { this.fail("expected 'class' or 'struct' after 'for'"); }
+            if (design.isStruct) { design.setOnlyKind("struct"); } else { design.setOnlyKind("class"); }
+        }
+        this.openItems();
+        this.parseDesignItems(design, null, ["var", "weak", "func", "uses", "used", "writes", "exposes"]);
+        if (design.hasNoFields && design.fields.length > 0) {
+            this.failAt(at, "'var none' cannot be used together with a property");
+        }
+        return design;
+    }
+    func parseFunctionDesign(start: Token) -> Design {
+        let design: Design = Design(start, dsFunction());
+        let function: DesignMethod = DesignMethod(this.parseMethodSignature(""));
+        design.setName(function.name());
+        design.addMethod(function);
+        if (!this.accept(';')) {
+            this.openItems();
+            this.parseDesignItems(design, function, ["requires", "ensures", "uses", "writes"]);
+        }
+        return design;
+    }
+    func parseImplDesign(start: Token) -> Design {
+        let target: Token = this.takeKind(tkId(), "expected trait name");
+        this.expect(kwFor(), "expected 'for'; the methods of the type itself are written in 'spec class " + target.text +
+                    "' or 'spec struct " + target.text + "'");
+        let design: Design = this.namedDesign(start, dsImpl(), "type name");
+        design.setTrait(target.text);
+        this.openItems();
+        this.parseDesignItems(design, null, ["func", "ensures", "writes"]);
+        return design;
+    }
+    func parseTypeDesign(start: Token) -> Design {
+        let word: Token = this.token();
+        if (this.kind == tkId()) {
+            this.failWithCode(word, "spec.kind", "write 'spec class " + word.text + "' or 'spec struct " + word.text + "'");
+        }
+        if (this.kind != kwClass() && this.kind != kwStruct()) {
+            this.fail("expected 'class', 'struct', 'trait', 'impl' or 'func' after 'spec'");
+        }
+        this.advance();
+        let design: Design = this.namedDesign(start, dsType(), "type name");
+        design.setStruct(word.kind == kwStruct());
+        if (this.atWord("as")) {
+            this.advance();
+            design.setStereotype(this.takeKind(tkId(), "expected stereotype name"));
+        }
+        this.openItems();
+        this.parseDesignItems(design, null, ["var", "weak", "uses", "writes", "exposes", "invariant", "constructor", "func",
+                                       "requires", "ensures", "example"]);
+        return design;
+    }
+
+    // --- Internal: the items of a design, or of one of its methods, up to the '}' ---
+
+    func parseDesignItems(design: Design, method: DesignMethod?, allowed: Array<string>) {
+        while (!this.accept('}')) {
+            let at: Token = this.token();
+            let word: string = this.itemWord();
+            if (word == "") { this.fail("unexpected text in a spec"); }
+            if (!hasText(allowed, word)) { this.failMisplaced(word); }
+            if (word == "requires" || word == "ensures") {
+                // In a type, a trait or an impl, these only appear inside of a method.
+                if (method == null) { this.failMisplaced(word); return 0; }
+                this.parseContract(design, method, at);
+            } else if (word == "func") {
+                this.parseMethodDesign(design, at);
+            } else if (word == "constructor") {
+                this.parseMakerDesign(design, at);
+            } else if (word == "var" || word == "weak") {
+                this.parseProperty(design, at);
+            } else if (word == "invariant") {
+                design.addInvariant(this.takeClause(ClauseScope(forInvariant(), design.name)));
+            } else if (word == "example") {
+                if (this.kindAfter(1) != tkString()) { this.advance(); this.fail("expected the name of the example"); }
+                this.program.addExample(this.takeSlice());
+            } else {
+                this.parseNames(design, method, word, at);
+            }
+        }
+    }
+    // The word that an item starts with. Most are names everywhere else.
+    func itemWord() -> string {
+        let kind: int = this.kind;
+        if (kind == tkId()) { return this.token().text; }
+        if (kind == kwFunc() || kind == kwConstructor() || kind == kwVar() || kind == kwWeak()) { return spellingOf(kind); }
+        return "";
+    }
+    func failMisplaced(word: string) { this.fail("'" + word + "' cannot be used here"); }
+    func failSpecified(at: Token, name: string, location: string) {
+        this.failWithCode(at, "spec.duplicate", "'" + name + "' is already specified at " + location);
+    }
+    func parseProperty(design: Design, at: Token) {
+        if (design.kind == dsStereotype() && this.isNoProperty()) {
+            if (design.hasNoFields) { this.fail("'var none' can only be written once"); }
+            design.setNoFields();
+            this.moveTo(this.at + 3);
+            return 0;
+        }
+        let isWeak: int = this.accept(kwWeak());
+        if (isWeak && design.isStruct) { this.failAt(at, "'weak' cannot be used in a struct"); }
+        if (this.kind != kwVar()) { this.fail("expected 'var' after 'weak'"); }
+        let field: Field = this.parseField(isWeak);
+        var i: int = 0;
+        while (i < design.fields.length) {
+            let other: DesignField = design.fields[i];
+            if (other.field.at.text == field.at.text) { this.failSpecified(at, field.at.text, other.at.location()); }
+            i = i + 1;
+        }
+        design.addField(DesignField(at, field));
+    }
+    // var none;
+    func isNoProperty() -> int {
+        if (this.kind != kwVar() || this.kindAfter(1) != tkId() || this.kindAfter(2) != ';') { return 0; }
+        return this.tokens[this.at + 1].text == "none";
+    }
+    func parseContract(design: Design, method: DesignMethod, at: Token) {
+        if (at.text == "requires") {
+            method.addRequires(this.takeClause(scopeOf(forRequires(), design, method)));
+            return 0;
+        }
+        let scope: ClauseScope = scopeOf(forEnsures(), design, method);
+        this.demandFree(scope, "result", at);
+        this.demandFree(scope, "old", at);
+        method.addEnsures(this.takeClause(scope));
+    }
+    func demandFree(scope: ClauseScope, name: string, at: Token) {
+        if (scope.parameter(name) != null) {
+            this.failWithCode(at, "contract.name", "a method with 'ensures' cannot have a parameter named '" + name + "'");
+        }
+    }
+    func parseMakerDesign(design: Design, at: Token) {
+        if (design.maker != null) { this.fail("the constructor is already specified"); }
+        this.advance();
+        let maker: DesignMethod = DesignMethod(Function(at, "constructor", design.name, this.parseParameters(), null));
+        design.setMaker(maker);
+        this.openItems();
+        this.parseDesignItems(design, maker, ["requires", "ensures"]);
+    }
+    func parseMethodDesign(design: Design, at: Token) {
+        let method: DesignMethod = DesignMethod(this.parseMethodSignature(design.name));
+        var i: int = 0;
+        while (i < design.methods.length) {
+            if (design.methods[i].name() == method.name()) {
+                this.failSpecified(at, method.name(), design.methods[i].location());
+            }
+            i = i + 1;
+        }
+        if (design.kind == dsStereotype()) {
+            this.expect(';', "expected ';'; a stereotype only gives the signature of a method");
+        } else if (design.kind != dsType() || !this.accept(';')) {
+            this.openItems();
+            this.parseDesignItems(design, method, itemsOfMethod(design.kind));
+        }
+        design.addMethod(method);
+    }
+
+    // --- Internal: lists of names ---
+
+    // For a function, they restrict the whole design.
+    func parseNames(design: Design, method: DesignMethod?, word: string, at: Token) {
+        let isInMethod: int = method != null && design.kind != dsFunction();
+        var other: NameList? = design.list(word);
+        if (isInMethod && method != null) { other = method.writes; }
+        if (other != null) { this.failAt(at, "'" + word + "' can only be written once"); }
+        let list: NameList = this.parseNameList(word);
+        if (isInMethod && method != null) { method.setWrites(list); } else { design.setList(word, list); }
+    }
+    // uses only X;  |  writes X;  |  exposes only X;  |  used only by X;
+    // Two or more names are in a block, one on each line: uses only { ... }
+    func parseNameList(word: string) -> NameList {
+        let list: NameList = NameList();
+        this.advance();
+        if (word != "writes") { this.expectWord("only", "expected 'only' after '" + word + "'"); }
+        if (word == "used") { this.expectWord("by", "expected 'by' after 'used only'"); }
+        if (this.atWord("none") && this.kindAfter(1) == ';') {
+            if (word == "used") { this.fail("'none' cannot be used here; nothing could use the types of this stereotype"); }
+            this.moveTo(this.at + 2);
+            return list;
+        }
+        if (this.accept('{')) { this.parseNameBlock(word, list); return list; }
+        this.parseDesignName(word, list);
+        this.expect(';', "expected ';'");
+        return list;
+    }
+    func expectWord(word: string, message: string) {
+        if (!this.atWord(word)) { this.fail(message); }
+        this.advance();
+    }
+    func parseNameBlock(word: string, list: NameList) {
+        if (this.kind == '}') {
+            if (word == "used") { this.fail("expected a name"); }
+            this.fail("expected a name; write 'none' to allow nothing");
+        }
+        while (!this.accept('}')) {
+            if (this.atWord("none")) { this.fail("'none' cannot be used in a block"); }
+            if (list.names.length > 0 && this.token().line == this.tokens[this.at - 1].line) {
+                this.fail("expected a new line; write one name on each line");
+            }
+            this.parseDesignName(word, list);
+            this.rejectSeparator(';');
+        }
+    }
+    func parseDesignName(word: string, list: NameList) {
+        let at: Token = this.token();
+        var owner: string = "";
+        let isImpl: int = word == "exposes" && this.accept(kwImpl());
+        if (word == "writes") {
+            owner = at.text;
+            if (this.kind == kwThis()) { owner = "this"; }
+            if (this.kind != kwThis() && this.kind != tkId()) { this.fail("expected 'this.field' or 'Type.field'"); }
+            this.advance();
+            this.expect('.', "expected 'this.field' or 'Type.field'");
+        }
+        let name: Token = this.takeKind(tkId(), "expected a name");
+        list.add(DesignName(at, owner, name.text, isImpl));
+        this.rejectSeparator(',');
+    }
+    func rejectSeparator(kind: int) {
+        if (this.kind == kind) {
+            this.fail("'" + spellingOf(kind) + "' cannot be used here; write the names in '{ }', one on each line");
+        }
+    }
+
+    // --- Internal: examples ---
+
+    // example "name" { ... }
+    func parseExample() -> Function {
+        let start: Token = this.take();
+        let name: Token = this.takeKind(tkString(), "expected the name of the example");
+        let example: Function = Function(start, "example \"" + name.text + "\"", "", [], null);
+        this.expects = 0;
+        let body: any Statement? = this.parseBlock();
+        if (body == null) { this.fail("expected '{'"); }
+        if (this.expects == 0) {
+            this.failWithCode(start, "example.no_expect", "example \"" + name.text + "\" has no 'expect'");
+        }
+        example.setBody(body);
+        return example;
+    }
+    func parseExpect() -> any Statement {
+        let at: Token = this.take();
+        let first: int = this.at;
+        let value: any Expression? = this.parseExpression();
+        if (value == null) { this.fail("expected an expression after 'expect'"); return Block(at, []); }
+        let text: string = sourceText(this.tokens, first, this.at);
+        this.expect(';', "expected ';'");
+        this.expects = this.expects + 1;
+        return Expect(at, value, text);
+    }
+}
+
+// What the '{ }' of a method can have.
+func itemsOfMethod(kind: int) -> Array<string> {
+    if (kind == dsTrait()) { return ["requires", "ensures"]; }
+    if (kind == dsImpl()) { return ["ensures", "writes"]; }
+    return ["requires", "ensures", "writes"];
+}

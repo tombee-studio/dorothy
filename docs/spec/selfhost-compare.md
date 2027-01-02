@@ -21,7 +21,7 @@ clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
 
-`.spec.dorothy` の中は、`spec flow` だけを読む。ほかの `spec` と `example` は読み飛ばすので、その中の誤りは Dorothy 版では出ない（#319、#321）。
+`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。Dorothy 版は、契約の節の型と、場合分けの矛盾や漏れ（#320）、`spec flow` と `spec relation` の照合（#321）をまだ調べない。
 
 `sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
@@ -43,7 +43,7 @@ ast: 1 program, 1 different
 - Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
 - 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
 - 2 つ目のコンパイラが `is not supported yet` で終わるエラーを出したプログラムは、「未対応」（`unsupported`）と数え、一致に含めない。基準のコンパイラがそのプログラムの誤りを見つけたときは、`UNSUPPORTED:` の行と、見つけたエラーを表示する。まだ移していないエラーが、これで分かる。
-- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーを出し、2 つ目がエラーを出さないプログラムも「未対応」と数える。Dorothy 版では、`spec` の照合（#319）を移すまで、`--missing "error[[]spec[.]"` を付ける。
+- `--missing <正規表現>` を付けると、基準のコンパイラがそれに合うエラーや警告を出し、2 つ目が残りだけを出すプログラムも「未対応」と数える。Dorothy 版では、契約の検査（#320）と、フローと関係の照合（#321）を移すまで、`--missing "[[](contract|flow|relation)[.]"` を付ける。
 - `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
 
 ### 時間とメモリ
@@ -345,7 +345,7 @@ Dorothy 版は 7.3 のプログラムを使う。Windows では `selfhost/prover
 
 ## 8. コードがすることの記録
 
-`--emit-code-facts` は、`spec` の検査に使う記録を、1 行に 1 つ、バイト順に出力する。同じ行は 1 度だけ出る。`example` の中は入らない。エラーがあれば、記録は出力しない。警告も出さない。
+`--emit-code-facts` は、`spec` の検査に使う記録を、1 行に 1 つ、バイト順に出力する。同じ行は 1 度だけ出る。`example` の中も入り、場所は `example "名前"` になる。エラーがあれば、記録は出力しない。ただし、この記録を使う検査（`uses only` など）のエラーは、記録の後に出る。警告も出さない。
 
 ```
 call-method Box.move box.dorothy:8:9 Point.clear

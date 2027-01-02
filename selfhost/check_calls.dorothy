@@ -57,6 +57,10 @@ impl Checker {
         while (i < node.arguments.length) {
             let assign: Assign? = node.arguments[i] as Assign;
             var name: string = "";
+            // Only the code of the type may set what an invariant uses.
+            if (this.program.isMakerChecked(node.name)) {
+                this.failType("struct.field", "struct " + node.name + " has an invariant; give it a constructor to set its fields");
+            }
             if (assign != null) { name = labelOf(assign); }
             if (assign == null || name == "") {
                 this.failType("struct.field", "struct " + node.name + " has no constructor; write its values as 'field=value'");

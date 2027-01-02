@@ -10,6 +10,7 @@
 import "string_map.dorothy";
 import "text.dorothy";
 import "buffer.dorothy";
+import "diagnostics.dorothy";
 import "condition.dorothy";
 import "linear_prover.dorothy";
 import "real_prover.dorothy";
@@ -242,24 +243,4 @@ impl ProverPair {
         other.setSecond();
         return other;
     }
-}
-
-// In double quotes, as JSON.
-func jsonText(text: string) -> string {
-    let result: Buffer = Buffer();
-    var part: char[8];
-    var i: long = 0;
-    result.addByte('"');
-    while (text[i] != 0) {
-        let byte: int = text[i];
-        if (byte == '"' || byte == '\') { result.addByte('\'); result.addByte(byte); }
-        else if (byte == 10) { result.add("\\n"); }
-        else if (byte < 32) { snprintf(part, 8, "\\u%04x", byte); result.add("" + part); }
-        else { result.addByte(byte); }
-        i = i + 1;
-    }
-    result.addByte('"');
-    let all: string = result.text();
-    result.release();
-    return all;
 }

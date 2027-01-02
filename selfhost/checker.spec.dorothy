@@ -22,7 +22,6 @@ spec func isUntypedArray(variable: Variable) -> int;
 spec func assigned(value: Value, type: Type) -> Value;
 
 // check_operators.dorothy
-spec func isEquality(operator: int) -> int;
 spec func isOwnReal(value: Value) -> int;
 spec func isConstant(expression: any Expression) -> int;
 spec func canKeepAddress(expression: any Expression) -> int;

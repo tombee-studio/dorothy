@@ -1,0 +1,313 @@
+// JSON with positions, for the compiler written in Dorothy. It is used for the settings.
+//
+//     let root: JsonValue = JsonReader(source, "settings.json", errors).read();
+//     let name: JsonValue? = root.member("name", jsonString(), "name", errors);
+//
+// Each mistake ends the program: settings.syntax when the text is not JSON, and settings.value
+// when a value is not what the code that uses it needs.
+import "stdlib.h";
+import "string.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "json.spec.dorothy";
+
+// --- Kinds ---
+
+func jsonNull() -> int { return 0; }
+func jsonBoolean() -> int { return 1; }
+func jsonNumber() -> int { return 2; }
+func jsonString() -> int { return 3; }
+func jsonArray() -> int { return 4; }
+func jsonObject() -> int { return 5; }
+
+func nameOfJson(kind: int) -> string {
+    if (kind == jsonBoolean()) { return "true or false"; }
+    if (kind == jsonNumber()) { return "a number"; }
+    if (kind == jsonString()) { return "a string"; }
+    if (kind == jsonArray()) { return "an array"; }
+    if (kind == jsonObject()) { return "an object"; }
+    return "null";
+}
+
+// --- Values ---
+
+class JsonValue {
+    var kind: int;
+    var location: string;
+    var isTrue: int;
+    var number: double;
+    var text: string; // of a string
+    var items: Array<JsonValue>; // of an array, or the members of an object
+    var key: string; // for a member of an object
+    var keyLocation: string;
+
+    constructor(kind: int, location: string) {
+        this.kind = kind; this.location = location; this.isTrue = 0; this.number = 0.0;
+        this.text = ""; this.items = []; this.key = ""; this.keyLocation = "";
+    }
+}
+impl JsonValue {
+    // The member of an object, or null if there is none. `path` is its name in the message when it
+    // is not of this kind, such as "architecture.requireStereotype".
+    func member(key: string, kind: int, path: string, errors: Diagnostics) -> JsonValue? {
+        var i: int = 0;
+        while (this.kind == jsonObject() && i < this.items.length) {
+            let item: JsonValue = this.items[i];
+            if (item.key == key) {
+                if (item.kind != kind) {
+                    errors.fail(item.location, "settings.value",
+                                "'" + path + "' must be " + nameOfJson(kind) + ", not " + item.shown());
+                }
+                return item;
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+    // A misspelled key is an error, so that it does not turn a rule off.
+    func allowOnly(keys: Array<string>, path: string, errors: Diagnostics) {
+        var known: string = "";
+        var i: int = 0;
+        while (i < keys.length) {
+            if (i > 0) { known = known + ", "; }
+            known = known + "'" + keys[i] + "'";
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.items.length) {
+            let item: JsonValue = this.items[i];
+            if (!hasText(keys, item.key)) {
+                errors.fail(item.keyLocation, "settings.value",
+                            "'" + path + "' has no key '" + item.key + "'; it can have " + known);
+            }
+            i = i + 1;
+        }
+    }
+    func setKey(key: string, location: string) { this.key = key; this.keyLocation = location; }
+    func setText(text: string) { this.text = text; }
+    func setNumber(number: double) { this.number = number; }
+    func setTrue() { this.isTrue = 1; }
+    func add(item: JsonValue) { this.items.push(item); }
+    // --- Internal ---
+    func shown() -> string {
+        if (this.kind != jsonBoolean()) { return nameOfJson(this.kind); }
+        if (this.isTrue) { return "true"; }
+        return "false";
+    }
+}
+
+// --- The reader ---
+
+class JsonReader {
+    var source: Buffer;
+    var start: long; // the first byte, for the positions
+    var at: long;
+    var file: string;
+    var errors: Diagnostics;
+
+    constructor(source: Buffer, file: string, errors: Diagnostics) {
+        this.source = source; this.start = 0; this.at = 0; this.file = file; this.errors = errors;
+    }
+}
+impl JsonReader {
+    func read() -> JsonValue {
+        // Some editors on Windows add this mark.
+        if (this.source.at(0) == 239 && this.source.at(1) == 187 && this.source.at(2) == 191) { this.start = 3; }
+        this.at = this.start;
+        let value: JsonValue = this.value(0);
+        this.skipSpaces();
+        if (this.at < this.source.length) { this.failExpected("the end of the file"); }
+        return value;
+    }
+
+    // --- Internal: errors ---
+
+    func location(at: long) -> string {
+        var line: int = 1;
+        var column: int = 1;
+        var i: long = this.start;
+        while (i < at) {
+            if (this.source.at(i) == 10) { line = line + 1; column = 1; } else { column = column + 1; }
+            i = i + 1;
+        }
+        return locationOf(this.file, line, column);
+    }
+    func fail(message: string, at: long) { this.errors.fail(this.location(at), "settings.syntax", message); }
+    func failExpected(what: string) {
+        let byte: int = this.byte();
+        if (this.at >= this.source.length) { this.fail("expected " + what + ", but the file ends", this.at); }
+        if (byte > 32 && byte < 127) { this.fail("expected " + what + ", not '" + fromByte(byte) + "'", this.at); }
+        this.fail("expected " + what, this.at);
+    }
+
+    // --- Internal: the text ---
+
+    // 0 at the end.
+    func byte() -> int { return this.source.at(this.at); }
+    func skip(count: int) { this.at = this.at + count; }
+    func skipSpaces() {
+        var byte: int = this.byte();
+        while (byte == ' ' || byte == 9 || byte == 13 || byte == 10) { this.skip(1); byte = this.byte(); }
+    }
+    func takes(word: string) -> int {
+        if (this.source.part(this.at, strlen(word)) != word) { return 0; }
+        this.skip(strlen(word));
+        return 1;
+    }
+
+    // --- Internal: values ---
+
+    func value(depth: int) -> JsonValue {
+        this.skipSpaces();
+        let byte: int = this.byte();
+        let location: string = this.location(this.at);
+        if (depth > 100) { this.fail("too many nested values", this.at); }
+        if (byte == '{') { return this.items(JsonValue(jsonObject(), location), '}', depth + 1); }
+        if (byte == '[') { return this.items(JsonValue(jsonArray(), location), ']', depth + 1); }
+        if (byte == '"') {
+            let text: JsonValue = JsonValue(jsonString(), location);
+            text.setText(this.quoted());
+            return text;
+        }
+        if (byte == '-' || (byte >= '0' && byte <= '9')) {
+            let number: JsonValue = JsonValue(jsonNumber(), location);
+            number.setNumber(this.number());
+            return number;
+        }
+        if (this.takes("null")) { return JsonValue(jsonNull(), location); }
+        let truth: JsonValue = JsonValue(jsonBoolean(), location);
+        if (this.takes("true")) { truth.setTrue(); } else if (!this.takes("false")) { this.failExpected("a value"); }
+        return truth;
+    }
+    // Adds the items of an array or an object, which is at its first character, to the list.
+    func items(list: JsonValue, close: int, depth: int) -> JsonValue {
+        this.skip(1);
+        this.skipSpaces();
+        if (this.byte() == close) { this.skip(1); return list; }
+        while (1) {
+            this.skipSpaces();
+            var key: string = "";
+            var location: string = "";
+            if (close == '}') {
+                location = this.location(this.at);
+                key = this.key(list);
+            }
+            let item: JsonValue = this.value(depth);
+            item.setKey(key, location);
+            list.add(item);
+            this.skipSpaces();
+            if (this.byte() == close) { this.skip(1); return list; }
+            if (this.byte() != ',') { this.failExpected("',' or '" + fromByte(close) + "'"); }
+            this.skip(1);
+        }
+        return list;
+    }
+    // With the ':' after it.
+    func key(object: JsonValue) -> string {
+        let start: long = this.at;
+        if (this.byte() != '"') { this.failExpected("a key in double quotes"); }
+        let key: string = this.quoted();
+        var i: int = 0;
+        while (i < object.items.length) {
+            if (object.items[i].key == key) {
+                this.fail("'" + key + "' is already given at " + object.items[i].keyLocation, start);
+            }
+            i = i + 1;
+        }
+        this.skipSpaces();
+        if (this.byte() != ':') { this.failExpected("':' after the key"); }
+        this.skip(1);
+        return key;
+    }
+    func number() -> double {
+        let start: long = this.at;
+        if (this.byte() == '-') { this.skip(1); }
+        if (this.byte() == '0') { this.skip(1); } else { this.digits(); }
+        if (this.byte() == '.') { this.skip(1); this.digits(); }
+        if (this.byte() == 'e' || this.byte() == 'E') {
+            this.skip(1);
+            if (this.byte() == '+' || this.byte() == '-') { this.skip(1); }
+            this.digits();
+        }
+        return strtod(this.source.part(start, this.at - start), null);
+    }
+    func digits() {
+        if (this.byte() < '0' || this.byte() > '9') { this.failExpected("a digit"); }
+        while (this.byte() >= '0' && this.byte() <= '9') { this.skip(1); }
+    }
+
+    // --- Internal: strings ---
+
+    func quoted() -> string {
+        let out: Buffer = Buffer();
+        let start: long = this.at;
+        this.skip(1);
+        while (this.byte() != '"') {
+            let byte: int = this.byte();
+            if (this.at >= this.source.length || byte == 10) { this.fail("this string has no closing '\"'", start); }
+            if (byte < 32) { this.fail("a control character in a string must be written as '\\u'", this.at); }
+            if (byte == '\') { this.escape(out); } else { out.addByte(byte); this.skip(1); }
+        }
+        this.skip(1);
+        let text: string = out.text();
+        out.release();
+        return text;
+    }
+    // At a '\'.
+    func escape(out: Buffer) {
+        let start: long = this.at;
+        this.skip(1);
+        let byte: int = this.byte();
+        this.skip(1);
+        if (byte == '"' || byte == '\' || byte == '/') { out.addByte(byte); return 0; }
+        if (byte == 'b') { out.addByte(8); return 0; }
+        if (byte == 'f') { out.addByte(12); return 0; }
+        if (byte == 'n') { out.addByte(10); return 0; }
+        if (byte == 'r') { out.addByte(13); return 0; }
+        if (byte == 't') { out.addByte(9); return 0; }
+        if (byte != 'u') { this.fail("unknown escape in a string", start); }
+        let code: int = this.hex();
+        if (code < 55296 || code > 57343) { addUtf8(out, code); return 0; }
+        // 0xD800 to 0xDBFF and then 0xDC00 to 0xDFFF are one character.
+        if (code >= 56320 || !this.takes("\\u")) { this.fail("invalid surrogate pair in a string", start); }
+        let low: int = this.hex();
+        if (low < 56320 || low > 57343) { this.fail("invalid surrogate pair in a string", start); }
+        addUtf8(out, 65536 + ((code - 55296) * 1024) + (low - 56320));
+    }
+    func hex() -> int {
+        var value: int = 0;
+        var i: int = 0;
+        while (i < 4) {
+            let byte: int = this.byte();
+            if (byte >= '0' && byte <= '9') {
+                value = value * 16 + (byte - '0');
+            } else if (byte >= 'a' && byte <= 'f') {
+                value = value * 16 + (byte - 'a') + 10;
+            } else if (byte >= 'A' && byte <= 'F') {
+                value = value * 16 + (byte - 'A') + 10;
+            } else {
+                this.failExpected("four hexadecimal digits after '\\u'");
+            }
+            this.skip(1);
+            i = i + 1;
+        }
+        return value;
+    }
+}
+// A string cannot hold the character 0, so it becomes two bytes that no other character has.
+func addUtf8(out: Buffer, code: int) {
+    if (code > 0 && code < 128) { out.addByte(code); return 0; }
+    if (code < 2048) {
+        out.addByte(192 + code / 64);
+    } else {
+        if (code < 65536) {
+            out.addByte(224 + code / 4096);
+        } else {
+            out.addByte(240 + code / 262144);
+            out.addByte(128 + (code / 4096) % 64);
+        }
+        out.addByte(128 + (code / 64) % 64);
+    }
+    out.addByte(128 + code % 64);
+}

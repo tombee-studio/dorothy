@@ -1,0 +1,172 @@
+// The settings of a project, in .dorothy/settings.json. See docs/spec/settings.md.
+//
+// What the keys mean is up to the code that uses them. Keys at the top that nobody asks for are
+// ignored.
+import "text.dorothy";
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "files.dorothy";
+import "paths.dorothy";
+import "json.dorothy";
+import "program.dorothy";
+import "settings.spec.dorothy";
+
+class Settings {
+    var file: string; // as the errors show it
+    var root: JsonValue; // an object
+
+    constructor(file: string, root: JsonValue) { this.file = file; this.root = root; }
+}
+
+// Finds the settings of source files. They only depend on where a source file is, not on the
+// current folder or on the file that imports it.
+class SettingsFinder {
+    var paths: any Paths;
+    var errors: Diagnostics;
+    var found: Array<Settings>;
+    var numbers: StringMap; // the full path of a folder -> its number in found, or -1 for none
+
+    constructor(paths: any Paths, errors: Diagnostics) {
+        this.paths = paths; this.errors = errors; this.found = []; this.numbers = StringMap();
+    }
+}
+impl SettingsFinder {
+    // The file in the folder of the source or in the nearest folder above it, up to the one that has
+    // `.git`. Null if there is none.
+    func find(source: string) -> Settings? {
+        let passed: Array<string> = []; // the folders that share the result
+        var folder: string = folderOf(this.paths.full(source), this.paths);
+        var number: long = -1;
+        var isDone: int = folder == "";
+        while (!isDone) {
+            if (this.numbers.has(folder)) {
+                number = this.numbers.get(folder, -1);
+                isDone = 1;
+            } else {
+                passed.push(folder);
+                number = this.numberIn(folder);
+                let parent: string = folderOf(folder, this.paths);
+                // `.git` is a file in a worktree or submodule.
+                isDone = number >= 0 || this.paths.full(this.join(folder, ".git")) != "" || parent == folder || parent == "";
+                folder = parent;
+            }
+        }
+        var i: int = 0;
+        while (i < passed.length) { this.numbers.set(passed[i], number); i = i + 1; }
+        if (number < 0) { return null; }
+        return this.found[number];
+    }
+
+    // --- Internal ---
+
+    func join(folder: string, name: string) -> string {
+        let separator: string = fromByte(this.paths.separator());
+        if (endsWith(folder, separator)) { return folder + name; }
+        return folder + separator + name;
+    }
+    // Reads the settings in exactly this folder. -1 if there are none.
+    func numberIn(folder: string) -> int {
+        let path: string = this.join(this.join(folder, ".dorothy"), "settings.json");
+        if (this.paths.full(path) == "") { return -1; }
+        let source: Buffer = Buffer();
+        let name: string = shownPath(path, this.paths);
+        if (readFile(path, source) < 0) { this.errors.fail("", "settings.read", "cannot read " + name); }
+        let root: JsonValue = JsonReader(source, name, this.errors).read();
+        source.release();
+        if (root.kind != jsonObject()) {
+            this.errors.fail(root.location, "settings.value", "the settings must be an object, not " + nameOfJson(root.kind));
+        }
+        this.found.push(Settings(name, root));
+        return this.found.length - 1;
+    }
+}
+
+// --- What the keys mean ---
+
+// Reports a mistake in the settings of each file, even if nothing depends on them.
+func checkSettings(program: Program, finder: SettingsFinder, errors: Diagnostics) {
+    let files: Array<string> = program.loaded.sorted();
+    var i: int = 0;
+    while (i < files.length) {
+        let settings: Settings? = finder.find(files[i]);
+        if (settings != null) {
+            stereotypeRule(settings, errors);
+            verifyRules(settings, errors);
+            strictSetting(settings, errors);
+        }
+        i = i + 1;
+    }
+}
+
+// `architecture.requireStereotype`: where the settings say that each spec of a class or a struct
+// needs a stereotype, or "".
+class StereotypeRule {
+    var forClass: string;
+    var forStruct: string;
+
+    constructor(forClass: string, forStruct: string) { this.forClass = forClass; this.forStruct = forStruct; }
+}
+func stereotypeRule(settings: Settings, errors: Diagnostics) -> StereotypeRule {
+    let path: string = "architecture.requireStereotype";
+    let architecture: JsonValue? = settings.root.member("architecture", jsonObject(), "architecture", errors);
+    if (architecture == null) { return StereotypeRule("", ""); }
+    architecture.allowOnly(["requireStereotype"], "architecture", errors);
+    let required: JsonValue? = architecture.member("requireStereotype", jsonObject(), path, errors);
+    if (required == null) { return StereotypeRule("", ""); }
+    required.allowOnly(["class", "struct"], path, errors);
+    let forClass: string = whereTrue(required, "class", path, errors);
+    return StereotypeRule(forClass, whereTrue(required, "struct", path, errors));
+}
+// The location of the member if it is true, or "".
+func whereTrue(object: JsonValue, key: string, path: string, errors: Diagnostics) -> string {
+    let value: JsonValue? = object.member(key, jsonBoolean(), path + "." + key, errors);
+    if (value == null || value.isTrue == 0) { return ""; }
+    return value.location;
+}
+
+// `verify.strict`: whether each contract must be proved or be checked while the program runs.
+func strictSetting(settings: Settings, errors: Diagnostics) -> int {
+    let verify: JsonValue? = settings.root.member("verify", jsonObject(), "verify", errors);
+    if (verify == null) { return 0; }
+    return whereTrue(verify, "strict", "verify", errors) != "";
+}
+
+// `verify.rules`: how serious each mistake is that the verifier finds in code without contracts.
+func severityOff() -> int { return 0; }
+func severityWarning() -> int { return 1; }
+func severityError() -> int { return 2; }
+// The code of each mistake -> its severity.
+func verifyRules(settings: Settings, errors: Diagnostics) -> StringMap {
+    let codes: Array<string> = ["array.bounds", "array.unproved", "division.unproved", "division.zero",
+                                "overflow.range", "overflow.unproved", "termination.never", "termination.unproved"];
+    let rules: StringMap = StringMap();
+    var i: int = 0;
+    while (i < codes.length) { rules.set(codes[i], severityWarning()); i = i + 1; }
+    let verify: JsonValue? = settings.root.member("verify", jsonObject(), "verify", errors);
+    if (verify == null) { return rules; }
+    verify.allowOnly(["rules", "strict"], "verify", errors);
+    let given: JsonValue? = verify.member("rules", jsonObject(), "verify.rules", errors);
+    if (given == null) { return rules; }
+    given.allowOnly(codes, "verify.rules", errors);
+    i = 0;
+    while (i < given.items.length) {
+        let item: JsonValue = given.items[i];
+        let severity: int = severityOf(item);
+        if (severity < 0) {
+            errors.fail(item.location, "settings.value", "the severity of 'verify.rules." + item.key +
+                        "' must be \"off\", \"warning\" or \"error\"");
+        }
+        rules.set(item.key, severity);
+        i = i + 1;
+    }
+    return rules;
+}
+// -1 if the value is not a severity.
+func severityOf(value: JsonValue) -> int {
+    if (value.kind != jsonString()) { return -1; }
+    if (value.text == "off") { return severityOff(); }
+    if (value.text == "warning") { return severityWarning(); }
+    if (value.text == "error") { return severityError(); }
+    return -1;
+}

@@ -1,0 +1,131 @@
+// The design of the designs of a program. See #319.
+
+spec func dsType() -> int;
+spec func dsTrait() -> int;
+spec func dsImpl() -> int;
+spec func dsFunction() -> int;
+spec func dsStereotype() -> int;
+
+spec class Design {
+    var at: Token;
+    var kind: int;
+    var isStruct: int;
+    var name: string;
+    var fromTrait: string;
+    var stereotype: Token?;
+    var uses: NameList?;
+    var writes: NameList?;
+    var exposes: NameList?;
+    var usedBy: NameList?;
+    var maker: DesignMethod?;
+    var fields: Array<DesignField>;
+    var invariants: Array<Clause>;
+    var methods: Array<DesignMethod>;
+    var onlyKind: string;
+    var hasNoFields: int;
+
+    func setName(name: string);
+    func setTrait(name: string);
+    func setStruct(isStruct: int);
+    func setStereotype(name: Token);
+    func setOnlyKind(kind: string);
+    func setNoFields();
+    func setMaker(maker: DesignMethod);
+    func addField(field: DesignField);
+    func addInvariant(clause: Clause);
+    func addMethod(method: DesignMethod);
+    func list(word: string) -> NameList? { writes none; }
+    func setList(word: string, list: NameList);
+    func location() -> string { writes none; }
+}
+spec class DesignField {
+    var at: Token;
+    var field: Field;
+}
+spec class DesignMethod {
+    var signature: Function;
+    var writes: NameList?;
+    var requires: Array<Clause>;
+    var ensures: Array<Clause>;
+
+    func name() -> string { writes none; }
+    func location() -> string { writes none; }
+    func isMaker() -> int { writes none; }
+    func setWrites(writes: NameList);
+    func addRequires(clause: Clause);
+    func addEnsures(clause: Clause);
+}
+spec class DesignName {
+    var at: Token;
+    var owner: string;
+    var name: string;
+    var isImpl: int;
+}
+spec class NameList {
+    var names: Array<DesignName>;
+
+    func add(name: DesignName);
+    func has(owner: string, name: string) -> int { writes none; }
+    func hasTrait(name: string) -> int { writes none; }
+}
+
+spec func forRequires() -> int;
+spec func forEnsures() -> int;
+spec func forInvariant() -> int;
+spec class Clause {
+    var at: Token;
+    var slice: Slice;
+    var text: string;
+    var value: any Expression;
+}
+spec class ClauseScope {
+    var kind: int;
+    var self: string;
+    var isTrait: int;
+    var hasOld: int;
+    var parameters: Array<Variable>;
+    var result: Type?;
+    var isInOld: int;
+    var bound: Array<string>;
+    var states: Array<State>;
+
+    func setMethod(parameters: Array<Variable>, isTrait: int);
+    func setResult(result: Type?);
+    func setInOld(isInOld: int);
+    func bind(name: string);
+    func unbind(name: string);
+    func addState(state: State);
+    func parameter(name: string) -> Variable? { writes none; }
+}
+spec func scopeOf(kind: int, design: Design, method: DesignMethod) -> ClauseScope;
+
+spec class Old {
+    var at: Token;
+    var value: any Expression;
+    var text: string;
+}
+spec class ResultValue {
+    var at: Token;
+}
+spec class Quantifier {
+    var at: Token;
+    var isAll: int;
+    var variable: Variable;
+    var low: any Expression;
+    var high: any Expression;
+    var body: any Expression;
+}
+spec class Expect {
+    var at: Token;
+    var value: any Expression;
+    var text: string;
+}
+spec class DesignFields {
+    exposes only {
+        set
+        get
+    }
+
+    func set(owner: string, field: string, type: string);
+    func get(owner: string, field: string) -> string { writes none; }
+}

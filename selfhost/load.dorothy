@@ -12,16 +12,14 @@ import "program.dorothy";
 import "parser.dorothy";
 import "load.spec.dorothy";
 
-// Adds the file and everything that it imports to the program.
+// Adds the file and everything that it imports to the program. Parser.addMethods() has to follow.
 func loadProgram(path: string, paths: any Paths, program: Program, errors: Diagnostics) {
     let full: string = paths.full(path);
     if (full == "") { errors.fail("", "", "file not found: " + path); }
     let file: SourceFile? = readSource(full, folderOf(path, paths), paths, errors);
     if (file == null) { errors.fail("", "", "cannot open file: " + path); return 0; }
     program.addFile(file, full);
-    let parser: Parser = Parser(file, paths, program, errors);
-    parser.parseFile();
-    parser.addMethods();
+    Parser(file, paths, program, errors).parseFile();
 }
 
 // The tokens of a file, or null if it cannot be read.

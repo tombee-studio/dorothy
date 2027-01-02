@@ -1,7 +1,7 @@
 // The part of the parser for the designs in a .spec.dorothy file. See parser.dorothy.
 //
-// The program only needs the flows, since their states are values. Everything else is kept in
-// Program.specs and Program.examples for #319, and a `spec relation` is read in #321.
+// The program itself only needs the flows, since their states are values. Everything else is kept in
+// Program.specs and Program.examples for parse_designs.dorothy.
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
@@ -21,12 +21,13 @@ impl Parser {
         this.requireSpecFile(word);
         let spec: Slice = this.takeSlice();
         // declareNames() has read the flows.
-        if (word.text == "stereotype" || !this.isFlow(spec)) { this.program.addSpec(spec); }
+        if (!this.isSpecOf(spec, "flow")) { this.program.addSpec(spec); }
         return 1;
     }
-    func isFlow(spec: Slice) -> int {
-        let word: Token = this.tokens[spec.first + 1];
-        return word.kind == tkId() && word.text == "flow";
+    // Whether it starts with `spec` and this word.
+    func isSpecOf(spec: Slice, name: string) -> int {
+        let word: Token = spec.file.tokens[spec.first + 1];
+        return spec.start().text == "spec" && word.kind == tkId() && word.text == name;
     }
     func requireSpecFile(at: Token) {
         if (!this.file.isSpec()) {
@@ -104,8 +105,11 @@ impl Parser {
         this.advance();
         let state: Token = this.takeKind(tkId(), "expected the name of a state");
         let value: int = numberOf(flow.states, state.text);
-        if (value < 0) { this.failWithCode(state, "flow.state", "'" + state.text + "' is not a state of " + flow.name); }
+        if (value < 0) { this.rejectState(state, flow); }
         return State(state, flow.name, state.text, value);
+    }
+    func rejectState(state: Token, flow: Flow) {
+        this.failWithCode(state, "flow.state", "'" + state.text + "' is not a state of " + flow.name);
     }
 }
 

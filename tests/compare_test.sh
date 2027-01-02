@@ -212,12 +212,31 @@ compares 1 --stage tokens "$same" "$tmp/success" "$programs"
 shows '  exit code: reference 1, other 0'
 
 # A mistake that the other compiler does not look for yet
-compares 3 --stage ir --missing 'null safety in|wro[n]g' "$same" "$tmp/success" "$programs"
+compiler silent <<'END'
+"${0%/*}/same" "$@" 2>/dev/null
+exit 0
+END
+compares 3 --stage ir --missing 'null safety in|wro[n]g' "$same" "$tmp/silent" "$programs"
 shows 'ir: 2 programs, 0 different, 1 unsupported'
 shows "UNSUPPORTED: ir $programs/sub folder/bad.dorothy"
-compares 1 --stage ir --missing 'null safety in' "$same" "$tmp/success" "$programs"
+compares 1 --stage ir --missing 'null safety in' "$same" "$tmp/silent" "$programs"
 shows 'ir: 2 programs, 1 different'
 compares 1 --stage ir --missing 'wrong' "$same" "$tmp/message" "$programs"
+# The other mistakes of the same program have to be there
+for name in both rest other; do
+    compiler $name <<'END'
+grep -q one "$file" || exit 0
+case $0 in
+    *both) printf 'error: one: later\ntwo: now\n' >&2 ;;
+    *rest) echo 'error: two: now' >&2 ;;
+    *) echo 'error: three: now' >&2 ;;
+esac
+exit 1
+END
+done
+compares 3 --stage errors --missing ': later' "$tmp/both" "$tmp/rest" "$programs/good.dorothy"
+compares 1 --stage errors --missing ': later' "$tmp/both" "$tmp/other" "$programs/good.dorothy"
+compares 1 --stage errors --missing ': later' "$tmp/rest" "$tmp/other" "$programs/good.dorothy"
 
 compiler crash <<'END'
 "${0%/*}/same" "$@" || exit 139
@@ -551,6 +570,7 @@ func main() -> int {
     let box: Box = Box();
     return 0;
 }
+example "a box" { let box: Box = Box(); expect box.items.length == 0; }
 END
     prints 'what the code does' --no-spec --emit-code-facts facts.dorothy <<'END'
 call-method Box.move facts.dorothy:10:9 Box.move this
@@ -562,6 +582,7 @@ impure Box.constructor facts.dorothy:4:90 changes a field or an array
 impure Box.move facts.dorothy:7:9 changes a field or an array
 impure Box.move facts.dorothy:9:9 changes a field or an array
 impure Point.clear facts.dorothy:3:29 changes a field or an array
+impure example "a box" facts.dorothy:20:19 creates an object
 impure main facts.dorothy:16:16 uses a pointer
 impure main facts.dorothy:17:5 creates an object
 use-field Box.constructor facts.dorothy:4:68 Box.at
@@ -572,6 +593,7 @@ use-field Box.move facts.dorothy:7:9 Point.x
 use-field Box.move facts.dorothy:8:9 Box.at
 use-field Box.move facts.dorothy:9:9 Box.items
 use-field Point.clear facts.dorothy:3:29 Point.x
+use-field example "a box" facts.dorothy:20:41 Box.items
 use-type Box.constructor facts.dorothy:4:68 Box
 use-type Box.constructor facts.dorothy:4:68 Point
 use-type Box.constructor facts.dorothy:4:7 Box
@@ -582,6 +604,8 @@ use-type Box.move facts.dorothy:7:9 Point
 use-type Box.move facts.dorothy:8:9 Box
 use-type Box.move facts.dorothy:9:9 Box
 use-type Point.clear facts.dorothy:3:29 Point
+use-type example "a box" facts.dorothy:20:19 Box
+use-type example "a box" facts.dorothy:20:41 Box
 use-type main facts.dorothy:17:5 Box
 write-field Box.constructor facts.dorothy:4:68 Box.at this
 write-field Box.constructor facts.dorothy:4:90 Box.items this

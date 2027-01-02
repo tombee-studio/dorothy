@@ -12,6 +12,7 @@ import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
+import "designs.dorothy";
 import "names.dorothy";
 import "checker.dorothy";
 import "code_facts.spec.dorothy";
@@ -29,7 +30,8 @@ func usesField() -> int { return 6; }   // a field was read or written
 // Something that a function does.
 class CodeFact {
     var kind: int;
-    // Where: a method, or "constructor", of the class or struct `owner`, or a function without one.
+    // Where: a method, or "constructor", of the class or struct `owner`, or a function without one. That
+    // of an example is such as `example "two items"`.
     var owner: string;
     var unit: string;
     var at: Token; // the statement, or the function for the types of its parameters
@@ -119,6 +121,8 @@ func codeRecord(program: Program) -> CodeRecord {
         if (function != null) { collector.addFunction(function); }
         i = i + 1;
     }
+    i = 0;
+    while (i < program.tests.length) { collector.addFunction(program.tests[i]); i = i + 1; }
     return collector.record;
 }
 
@@ -217,6 +221,8 @@ impl CodeFacts {
         if (result != null) { this.expression(result.value); return 0; }
         let loop: While? = node as While;
         if (loop != null) { this.expression(loop.condition); this.statement(loop.body); return 1; }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.expression(expect.value); return 1; }
         let counted: For? = node as For;
         if (counted == null) { return 1; }
         this.expression(counted.first);

@@ -7,6 +7,7 @@ import "string_map.dorothy";
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
+import "designs.dorothy";
 import "program.spec.dorothy";
 
 // --- Files ---
@@ -70,7 +71,11 @@ impl Function {
     func setTrait(name: string) { this.fromTrait = name; }
     // For messages, such as "func add(a: int, b: pointer) -> long".
     func signature() -> string {
-        var text: string = "func " + this.name + "(";
+        return "func " + this.name + this.parametersText() + " -> " + this.resultText();
+    }
+    // Such as "(a: int, b: pointer)".
+    func parametersText() -> string {
+        var text: string = "(";
         var i: int = 0;
         while (i < this.parameters.length) {
             let parameter: Variable = this.parameters[i];
@@ -78,7 +83,7 @@ impl Function {
             text = text + parameter.name + ": " + parameter.type.shortText();
             i = i + 1;
         }
-        return text + ") -> " + this.resultText();
+        return text + ")";
     }
     // Whether both have the same types. The names of the parameters can differ.
     func matches(other: Function) -> int {
@@ -261,15 +266,20 @@ class Program {
     // The files in the order in which they were read, with the specs.
     var files: Array<SourceFile>;
     var loaded: StringMap; // the full path of each of them
-    // For #319: every `spec` and `stereotype`, and every `example` that is not in one of them.
+    // The tokens of every `spec` and `stereotype`, and of every `example`.
     var specs: Array<Slice>;
     var examples: Array<Slice>;
+    // What Parser.parseDesigns() makes of them. A relation is not among the designs.
+    var designs: Array<Design>;
+    var designFields: DesignFields;
+    var tests: Array<Function>; // each example
 
     constructor() {
         this.items = []; this.functions = StringMap();
         this.types = StringMap(); this.onlySpecs = StringMap();
         this.definitions = []; this.defined = StringMap(); this.flows = []; this.implementations = [];
         this.files = []; this.loaded = StringMap(); this.specs = []; this.examples = [];
+        this.designs = []; this.designFields = DesignFields(); this.tests = [];
     }
 }
 impl Program {
@@ -290,6 +300,22 @@ impl Program {
     func addImplementation(implementation: Implementation) { this.implementations.push(implementation); }
     func addSpec(spec: Slice) { this.specs.push(spec); }
     func addExample(example: Slice) { this.examples.push(example); }
+    func addDesign(design: Design) { this.designs.push(design); }
+    // Whether something in the design of a type has to hold after its constructor or before it.
+    func isMakerChecked(type: string) -> int {
+        var i: int = 0;
+        while (i < this.designs.length) {
+            let design: Design = this.designs[i];
+            let maker: DesignMethod? = design.maker;
+            if (design.kind == dsType() && design.name == type) {
+                if (design.invariants.length > 0) { return 1; }
+                if (maker != null && maker.requires.length + maker.ensures.length > 0) { return 1; }
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func addTest(example: Function) { this.tests.push(example); }
     func addFlow(flow: Flow) {
         this.types.set(flow.name, tyFlow());
         this.defined.set(flow.name, -1);

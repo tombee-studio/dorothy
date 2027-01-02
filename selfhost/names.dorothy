@@ -12,6 +12,7 @@ import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
+import "designs.dorothy";
 import "c_functions.dorothy";
 import "names.spec.dorothy";
 
@@ -50,6 +51,7 @@ func checkNames(program: Program, functions: CFunctions, errors: Diagnostics) {
         if (function != null) { names.checkFunction(function); }
         i = i + 1;
     }
+    names.checkAll(program.tests);
     errors.failIfAny();
 }
 
@@ -143,6 +145,8 @@ impl Names {
             this.expression(counted.next);
             this.statement(counted.body);
         }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.expression(expect.value); }
     }
     func declaration(node: Declare) {
         let value: any Expression? = node.value;

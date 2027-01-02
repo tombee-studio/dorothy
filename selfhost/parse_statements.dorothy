@@ -23,6 +23,7 @@ impl Parser {
     }
     func parseStatement() -> any Statement? {
         let at: Token = this.token();
+        if (this.expects >= 0 && this.atWord("expect")) { return this.parseExpect(); }
         if (this.kind == kwVar() || this.kind == kwLet()) { return this.parseDeclaration(at); }
         if (this.kind == '{') { return this.parseBlock(); }
         if (this.kind == kwIf()) { return this.parseIf(at); }
