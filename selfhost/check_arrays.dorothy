@@ -195,10 +195,10 @@ impl Checker {
         this.demandNoStruct(node, value, "argument to remove");
         if (value.type.kind == kwString() || type.kind == kwString()) {
             this.convert(value, withNullable(type, 1), "argument to remove", "");
-        } else if (element.isObject() && !value.isNull) {
+        } else {
             // It is compared with the elements, as by `==`.
             this.demandSameTrait(element, value);
-            this.demandSameObject(element, value, node);
+            this.demandEquality(element, value, null, node);
         }
         this.demandRange(node, type, "argument to remove", untyped);
     }

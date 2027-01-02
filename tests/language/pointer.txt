@@ -768,6 +768,111 @@ func main() -> int {
 --- @ as.remove(address)
 --- exit 27
 
+### #429: an array of numbers or pointers accepted an object, and `remove(null)` removed 0.0
+=== remove takes a value that can be compared with a number
+import "stdlib.h";
+import "math.h";
+trait T { }
+class K { var x: int; }
+impl T for K { }
+func main() -> int {
+    var n: int = 2;
+    let k = K();
+    let t: any T = k;
+    let address: pointer = malloc(4);
+    let ks = [k];
+    let is = [1, 2]; let cs: char[] = ['a']; let ds = [1.5, 0.0]; let fs: float[] = [1.5];
+    let ls: long[] = [1]; let ps = [address];
+    let us: Array = [];
+    @
+    return 0;
+}
+--- @ is.remove(k);
+--- @ is.remove(K());
+--- @ cs.remove(k);
+--- @ n = is.remove(ks[0]);
+--- error
+15:5: error[operand.type]: an instance of class 'K' cannot be compared with an integer (in main)
+--- @ is.remove(t);
+--- error
+15:5: error[operand.type]: 'any T' cannot be compared with an integer (in main)
+--- @ is.remove(is);
+--- @ cs.remove([1]);
+--- error
+15:5: error[operand.type]: a dynamic array cannot be compared with an integer (in main)
+--- @ ls.remove(ls);
+--- @ ls.remove([1]);
+--- @ us.remove(ks);
+--- error
+15:5: error[operand.type]: a dynamic array cannot be compared with an integer; use its length or an element. If it is an address from C, declare it as 'pointer' (in main)
+--- @ ds.remove(k);
+--- @ fs.remove(k);
+--- error
+15:5: error[operand.type]: an instance of class 'K' cannot be compared with a real number (in main)
+--- @ ds.remove(t);
+--- error
+15:5: error[operand.type]: 'any T' cannot be compared with a real number (in main)
+--- @ ds.remove(ds);
+--- error
+15:5: error[operand.type]: a dynamic array cannot be compared with a real number (in main)
+--- @ ds.remove(address);
+--- @ ds.remove(&n);
+--- @ ps.remove(1.5);
+--- @ ps.remove(ds[0]);
+--- @ ps.remove(sqrt(4));
+--- error
+15:5: error[operand.type]: a pointer cannot be compared with a real number (in main)
+--- @ ds.remove(null);
+--- @ fs.remove(null);
+--- @ ds.remove(pointer.null);
+--- error
+15:5: error[operand.type]: a real number cannot be compared with null (in main)
+
+=== a long can be the address of an object that is removed
+import "stdlib.h";
+trait T { }
+class K { var x: int; }
+impl T for K { }
+func drop(a: Array, k: K) -> int { return a.remove(k); }
+func main() -> int {
+    let k = K(); let t: any T = k; let z: K? = k;
+    let address: pointer = malloc(4);
+    if (address == null) { return 1; }
+    var h: long = 0; var g: long = 0;
+    h = k; g = address;
+    let ls: long[] = [5, h, g, 0]; let us: Array = [5, h, g, 0]; let ps = [address, pointer.null]; let is = [1, 2, 0];
+    let found: int = @;
+    free(address);
+    return (found * 100) + (ls.length * 10) + us.length + ps.length + is.length;
+}
+--- @ ls.remove(k)
+--- @ ls.remove(t)
+--- @ ls.remove(z)
+--- @ ls.remove(address)
+--- @ ls.remove(null)
+--- exit 139
+--- @ us.remove(k)
+--- @ us.remove(t)
+--- @ us.remove(z)
+--- @ us.remove(address)
+--- @ us.remove(5)
+--- @ drop(us, k)
+--- @ ps.remove(address)
+--- @ ps.remove(g)
+--- @ ps.remove(null)
+--- @ is.remove(2)
+--- @ is.remove(2.0)
+--- @ is.remove(null)
+--- exit 148
+--- @ ls.remove(K())
+--- @ us.remove(K())
+--- @ ps.remove(k)
+--- @ is.remove(h)
+--- @ [1, 2].remove(3)
+--- exit 49
+--- @ [h].remove(k)
+--- exit 149
+
 === values of the same kind are compared
 import "stdlib.h";
 trait T { }

@@ -535,36 +535,43 @@ class NullChecker {
     // The operands of a comparison (`order` is for all but `==` and `!=`) without a string. Arrays and
     // objects are compared by their addresses, which says nothing about their order, or about another value.
     void comparable(const Expression *e, Value left, Value right, bool order) const {
-        if (left.null_literal || right.null_literal) return;
-        const bool first = is_object(left);
-        if (!first && !is_object(right)) {
-            if (left.type.base_type != VarType::POINTER && right.type.base_type != VarType::POINTER) return;
-            settle(left); settle(right);
-            if (is_float(left.type.base_type) || is_float(right.type.base_type))
-                type_error("operand.type", "a pointer cannot be compared with a real number");
+        if (order && !left.null_literal && !right.null_literal && (is_object(left) || is_object(right))) {
+            auto &type = is_object(left) ? left.type : right.type;
+            type_error("operand.type", description(type) + " has no order; only '==' and '!=' can compare it. Compare " +
+                       (type.base_type == VarType::ARRAY ? "its length or its elements" : is_any(type) ? "the results of its methods" : "its fields") +
+                       " instead");
+        }
+        equality(left, right, e->children()[0], e->children()[1]);
+    }
+    // `first` and `second` are the expressions of the values, or null for an element of an array.
+    void equality(Value left, Value right, const Expression *first, const Expression *second) const {
+        if (left.null_literal || right.null_literal) {
+            auto &other = left.null_literal ? right : left;
+            settle(other);
+            if (is_float(other.type.base_type)) type_error("operand.type", "a real number cannot be compared with null");
             return;
         }
-        auto &object = first ? left : right;
-        if (order)
-            type_error("operand.type", description(object.type) + " has no order; only '==' and '!=' can compare it. Compare " +
-                       (object.type.base_type == VarType::ARRAY ? "its length or its elements" :
-                        is_any(object.type) ? "the results of its methods" : "its fields") + " instead");
-        same_object(object, first ? right : left, e->children()[first]);
+        if (is_object(left)) return same_object(left, right, second);
+        if (is_object(right)) return same_object(right, left, first);
+        if (left.type.base_type != VarType::POINTER && right.type.base_type != VarType::POINTER) return;
+        settle(left); settle(right);
+        if (is_float(left.type.base_type) || is_float(right.type.base_type))
+            type_error("operand.type", "a pointer cannot be compared with a real number");
     }
-    // `source` is the expression of the other value.
+    // `source` is the expression of the other value, as above.
     void same_object(const Value &object, Value other, const Expression *source) const {
         const bool array = object.type.base_type == VarType::ARRAY;
         if (same_kind(object.type, other.type) || is_address(other)) return;
         // Any `long` can keep the address of an object, but not the one of an array.
         if (!array && other.type.base_type == VarType::LONG && other.c_values.empty() &&
-            (has_place(source) || dynamic_cast<const CallFuncExp *>(source) || dynamic_cast<const CallMethodExp *>(source))) return;
+            (!source || has_place(source) || dynamic_cast<const CallFuncExp *>(source) || dynamic_cast<const CallMethodExp *>(source))) return;
         settle(other);
         if (array && other.type.base_type == VarType::ARRAY)
             type_error("operand.type", "two arrays with different types of elements cannot be compared; they are never the same array");
         Wide ignored;
         type_error("operand.type", description(object.type) + " cannot be compared with " +
                    (other.type.base_type == VarType::POINTER ? "a pointer to something else" : description(other.type)) +
-                   (array && other.type.base_type == VarType::LONG && !constant(source, ignored) ?
+                   (array && other.type.base_type == VarType::LONG && !(source && constant(source, ignored)) ?
                     "; use its length or an element. If it is an address from C, declare it as 'pointer'" : ""));
     }
     // A string would be true whenever it is not null, also when it is empty.
@@ -884,11 +891,11 @@ class NullChecker {
                             auto wanted = element;
                             wanted.is_nullable = true;
                             compatible(v, wanted, "argument to " + c->getMethodName());
-                        } else if (is_object({element}) && !v.null_literal) {
+                        } else {
                             // It is compared with the elements, as by `==`.
                             if (is_any(v.type)) check_any({element}, v.type, "comparison");
                             else if (is_any(element)) check_any(v, element, "comparison");
-                            same_object({element}, v, arg);
+                            equality({element}, v, nullptr, arg);
                         }
                         in_range(arg, element, "argument to " + c->getMethodName(), obj.untyped);
                     }
@@ -1019,11 +1026,6 @@ class NullChecker {
         }
         if (children.size() == 2) string_operands(e, left, right, dynamic_cast<const AddExp *>(e));
         if (comparison || order) comparable(e, left, right, order);
-        if (comparison && (left.null_literal || right.null_literal)) {
-            auto &other = left.null_literal ? right : left;
-            settle(other);
-            if (is_float(other.type.base_type)) type_error("operand.type", "a real number cannot be compared with null");
-        }
         if (dynamic_cast<const StringExp *>(e) || (dynamic_cast<const AddExp *>(e) &&
             (left.type.base_type == VarType::STRING || right.type.base_type == VarType::STRING))) return {type(VarType::STRING)};
         if (arithmetic(e) && (left.type.base_type == VarType::POINTER || right.type.base_type == VarType::POINTER)) {
