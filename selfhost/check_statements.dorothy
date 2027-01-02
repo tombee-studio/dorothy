@@ -16,7 +16,7 @@ impl Checker {
         if (block != null) { this.block(block); return 0; }
         this.at = node.start();
         let evaluate: Evaluate? = node as Evaluate;
-        if (evaluate != null) { this.evaluate(evaluate.value); return 0; }
+        if (evaluate != null) { this.unused(evaluate.value); return 0; }
         let declaration: Declare? = node as Declare;
         if (declaration != null) { this.declaration(declaration); return 0; }
         let condition: If? = node as If;
@@ -27,7 +27,7 @@ impl Checker {
         if (loop != null) { this.loop(loop.condition, loop.body, null, loop.at); return 0; }
         let counted: For? = node as For;
         if (counted == null) { return 0; }
-        this.value(counted.first, null);
+        this.unused(counted.first);
         this.loop(counted.condition, counted.body, counted.next, counted.at);
     }
     func block(block: Block) {
@@ -42,9 +42,10 @@ impl Checker {
         i = 0;
         while (i < declared.length) { this.endVariable(declared[i]); i = i + 1; }
     }
-    func evaluate(node: any Expression) {
+    // An expression whose value nothing uses: a statement, or a part of `for`.
+    func unused(node: any Expression) {
         let value: Value = this.value(node, null);
-        if ((node as Assign) != null || (node as NewStruct) != null || (node as CallMethod) != null) { return 0; }
+        if ((node as Assign) != null || (node as CallMethod) != null) { return 0; }
         this.demandNoStruct(node, value, "a statement");
     }
     func choice(node: If) {
@@ -73,7 +74,7 @@ impl Checker {
             this.statement(body);
             this.at = at;
             // Code is generated for this also when the body always returns.
-            if (next != null) { this.value(next, null); }
+            if (next != null) { this.unused(next); }
             let again: Facts = entry.joined(this.facts);
             isComplete = known.matches(again);
             known = again;
