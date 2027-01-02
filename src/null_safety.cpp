@@ -373,7 +373,9 @@ class NullChecker {
         const bool address = wanted == "ptr", real = !address && wanted[0] != 'i';
         if (address || real) settle(v);
         const auto t = v.type.base_type;
-        if (v.null_literal) {
+        if (real && (t == VarType::POINTER || v.null_literal)) {
+            type_error("operand.type", where + " is a real number, not an address");
+        } else if (v.null_literal) {
         } else if (address) {
             if (is_float(t)) type_error("operand.type", where + " is an address, not a real number");
             // Only for a text, as other parameters take numbers too, such as an offset in OpenGL or -1 for a handle.
@@ -383,8 +385,6 @@ class NullChecker {
                 type_error("operand.type", where + " is the address of a text, not " + (t == VarType::CHAR ? "one character"
                            "; write the character to a 'char[2]', with a 0 after it" : fixed ? "an integer" :
                            "an 'int'; keep an address in a 'pointer' or a 'long', which have room for it"));
-        } else if (real && t == VarType::POINTER) {
-            type_error("operand.type", where + " is a real number, not an address");
         } else if (t != VarType::POINTER && reference(t)) {
             compatible(v, type(real ? VarType::DOUBLE : VarType::INT), where);
         }

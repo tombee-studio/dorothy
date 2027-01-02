@@ -822,9 +822,13 @@ func main() -> int {
 --- @ @F(a)
 --- error
 6:9: error[array.type]: a dynamic array cannot be used as argument 1 of the C function '@F', which is a number (in main)
---- @ sqrt(p)
+--- @N p null pointer.null
+--- @ sqrt(@N)
 --- error
 6:9: error[operand.type]: argument 1 of the C function 'sqrt' is a real number, not an address (in main)
+--- @ pow(1, null)
+--- error
+6:9: error[operand.type]: argument 2 of the C function 'pow' is a real number, not an address (in main)
 --- @ strlen(5)
 --- @ strlen(1 + 1)
 --- error
