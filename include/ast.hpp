@@ -185,6 +185,8 @@ public:
 
 class InitializedDeclVar : public DeclVar {
   Expression *_init;
+  void initialize(LLVMGenCtx &, const string &id);
+  void initialize(vector<Code> &, map<string, int> &, map<string, int> &, int, const string &id);
 
 public:
   InitializedDeclVar(string id, VarType type, bool is_const, Expression *init,
@@ -223,6 +225,8 @@ public:
 
 class InitializedDeclArrayVar : public DeclArrayVar {
   vector<Expression *> _values;
+  void initialize(LLVMGenCtx &, const string &id);
+  void initialize(vector<Code> &, map<string, int> &, map<string, int> &, int, const string &id);
 
 public:
   const vector<Expression *> &getValues() const { return _values; }
@@ -920,10 +924,9 @@ public:
   void lcompile(vector<Code> &, map<string, int> &, map<string, int> &,
                 int) override;
   string llvm_rval(LLVMGenCtx &) override;
-  // Integer literals are int-sized (matching C's default type for integer
-  // constants)
+  // As in C, an integer literal is an `int` if it fits.
   VarType llvm_declared_type(LLVMGenCtx &) const override {
-    return VarType::INT;
+    return _int_val == (int)_int_val ? VarType::INT : VarType::LONG;
   }
 };
 

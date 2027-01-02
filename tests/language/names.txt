@@ -115,6 +115,64 @@ func main() -> int {
 --- exit 4
 --- memory
 
+### #388: the value of a variable is computed before the variable hides another one.
+=== the value of a variable can use the one that it hides (1)
+struct P { var x: int; var y: int; }
+struct Q { var p: P; var k: int; }
+struct R { var n: int; constructor(n: int) { this.n = n; } }
+func next(x: int) -> int { { let x: int = x + 1; return x; } }
+func main() -> int {
+    var x: int = 5;
+    let p = P(x=3, y=4);
+    var a: int[2] = {1, 7};
+    @
+}
+--- @ { var x: int = x + 1; x = x + 1; if (x != 7) { return 1; } } return x;
+--- @ { var x = x + 0.5; { var x = x * 2; if (x != 11) { return 1; } } } return x;
+--- @ if (1) var x: int = (x = 9); return x - 4;
+--- @ while (x < 6) { let y = x; var x: int = x * 10; return x / 10 + y - 5; }
+--- @ { var x: int[3] = {x, x + 1}; if (x[1] != 6 || x[2] != 0) { return 1; } return x[0]; }
+--- @ { var a: int[3] = {a[1], a[0]}; return a[0] - a[1] - 1; }
+--- @ { let a: int = a[1] - 2; return a; }
+--- @ { let p = p; { let p = P(x=p.y, y=p.x); return p.x * 2 - p.y; } }
+--- @ { let p = Q(p=P(x=p.y, y=p.x), k=p.y); { let p = p.p; return p.x * 2 - p.y; } }
+--- @ { let x = R(x + 1); { let x = R(x.n - 1); { let x = x.n; return x; } } }
+--- @ { var x: pointer<int> = &x; *x = 8; } return x - 3;
+--- @ return next(4);
+--- exit 5
+--- vm
+
+=== the value of a variable can use the one that it hides (2)
+import "stdio.h";
+class Node { var n: int; constructor(n: int) { this.n = n; } }
+struct Pair { var a: Node; var s: string; constructor(a: Node, s: string) { this.a = a; this.s = s; } }
+func swap(p: Pair, n: int) -> Pair { { let p = Pair(Node(p.a.n + n), "<" + p.s); return p; } }
+func main() -> int {
+    let s: string = "a" + "b";
+    let n: Node = Node(4);
+    let a: string[] = ["c" + "d", s];
+    let p = Pair(n, s);
+    @
+    printf(" %s %d %s %s %d\n", s, n.n, a[0], p.s, p.a.n);
+    return 0;
+}
+--- @ { let s: string = s + "c"; let n: int = n.n + 1; printf("%s %d", s, n); }
+--- output
+abc 5 ab 4 cd ab 4
+--- @ { let n = Node(n.n + 1); let s = s; { let n = n; let s = s + "c"; printf("%s %d", s, n.n); } }
+--- output
+abc 5 ab 4 cd ab 4
+--- @ { let a = [a[1], a[0] + "x"]; { let a = a; let n = a.size(); printf("%s %s %d", a[0], a[1], n); } }
+--- output
+ab cdx 2 ab 4 cd ab 4
+--- @ { let p = swap(p, 3); { let p = p; let s = p.s; let n = p.a; printf("%s %d", s, n.n); } }
+--- output
+<ab 7 ab 4 cd ab 4
+--- @ { let p = Pair(Node(p.a.n + 1), p.s + "y"); { let p = p.s; printf("%s", p); } }
+--- output
+aby ab 4 cd ab 4
+--- memory
+
 === variables stay declared after their block (2)
 func f() -> int { var a: int = 1; return a; }
 func main() -> int { return a; }

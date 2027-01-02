@@ -125,12 +125,13 @@ impl Checker {
         let statement: Token = this.at;
         let wanted: string = function.parameters[number];
         let place: string = "argument " + fromLong(number + 1) + " of the C function '" + node.name + "'";
-        if (value.isNull) { return 0; }
+        let isAddress: int = value.isNull || value.type.kind == kwPointer();
+        if (value.isNull && isRealType(wanted) == 0) { return 0; }
         this.at = node.at;
         if (wanted == "ptr") {
             if (isReal(value.type)) { this.failType("operand.type", place + " is an address, not a real number"); }
             if (function.areTexts[number]) { this.demandTextC(node.arguments[number], value, place); }
-        } else if (isRealType(wanted) && value.type.kind == kwPointer()) {
+        } else if (isRealType(wanted) && isAddress) {
             this.failType("operand.type", place + " is a real number, not an address");
         } else if (isManaged(value.type)) {
             var type: Type = simpleType(kwInt());

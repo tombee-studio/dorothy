@@ -233,6 +233,21 @@ a
 declare i32 @puts(ptr)
 declare i32 @abs(i32)
 
+### #390: main() returns an int of C, unlike the other functions.
+=== main can be called
+import "stdio.h";
+func again() -> long { return main(3); }
+func main(count: int) -> int {
+    if (count == 3) { return -7; }
+    main(3);
+    let result: long = main(3);
+    printf("%lld %d %lld\n", result, result == -7, again());
+    return main(3) + 12;
+}
+--- exit 5
+--- output
+-7 1 -7
+
 ### #276: a function of the program comes before the C function with its name.
 === the program can define a function of a header (1)
 import "stdlib.h";
