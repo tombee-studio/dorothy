@@ -127,6 +127,7 @@ CastExpr     = PostfixExpr [ "as" ID ] ;
 
 ### 4.4 引き継ぐ現行の規則
 
+- 継承がないので、ある `class` の変数、フィールド、引数、戻り値、配列の要素に、別の `class` のインスタンスは入れられない（`class.type`）。`Array<A>` と `Array<B>` も互いに変換できない。いくつかの `class` をまとめて扱うときは、`any Trait` を使う。
 - ARC と `weak` の規則。`weak` フィールドの型は、null を許す `class` 型に限る。
 - null 安全性の規則。
 - `struct` の代入 `p = q;` は、すべてのフィールドの値をコピーする。両辺には、変数、フィールドにある `struct`、配列の要素を書ける。この代入は値を持たないため、`a = b = c;` とは書けない（`struct.type`）。
@@ -254,6 +255,7 @@ if (square != null) {
 | `any.struct` | `struct` を `any` に変換した |
 | `any.weak` | `weak var` の型に `any` を使った |
 | `any.c_argument` | `any` の値を C 関数に渡した |
+| `class.type` | `class` のインスタンスを、別の `class` の値として使った（#379） |
 | `struct.type` | `struct` の値を、別の型の値や演算の対象として使った |
 | `struct.field` | コンストラクタのない `struct` の初期化で、名前のない値、存在しないフィールド、重複したフィールド、`invariant` のある型への値を書いた |
 | `as.source` | `as` の左辺が `any` ではない |

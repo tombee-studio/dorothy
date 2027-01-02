@@ -500,6 +500,15 @@ func main() {
 
 There is no inheritance: `class A: B`, `abstract`, `override`, `super`, and methods inside a `class` or `struct` body are errors. To share data, hold it in a field and call its methods.
 
+A variable, field, parameter, result or array element of one class cannot hold an instance of another one
+(`class.type`). To keep instances of several classes in one place, give it the type `any Trait`, and write
+an `impl` of the trait for each class:
+
+```dorothy
+let pet: Dog = Cat();            // Compile Error: class Cat cannot be used as variable 'pet', which is class Dog
+let pets: Array<any Animal> = [Dog("Pochi"), Cat()];
+```
+
 #### Behaviour with `impl` and `trait`
 
 Methods are written outside the class or struct, in `impl` blocks. A `trait` lists methods that several types provide; a method with a body is a default that an `impl` may replace. Declarations can be in any order and in different files.
@@ -694,8 +703,8 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Type Annotations**: `int[]`, `string[]`, `Array<int>`, `Array<string>`, `Array<Player>`
 - **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
 - **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
-  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
-  are a compile error (`array.element`), and so is using an array as one of
+  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types,
+  such as instances of two classes, are a compile error (`array.element`), and so is using an array as one of
   other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`).
 - **Inferred Integers**: without a declared type, `[1, 2]` is an `int[]` if every element fits in an `int`, and a
   `long[]` otherwise. Calculations with literals only, such as `60 * 60`, count by their value, and comparisons

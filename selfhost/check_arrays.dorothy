@@ -134,7 +134,10 @@ impl Checker {
             if (isReal(a) || isReal(b)) { return simpleType(kwDouble()); }
             return simpleType(kwLong());
         }
-        if (a.kind != b.kind) { this.failType("array.element", "array elements have different types; declare the array type"); }
+        let areClasses: int = a.kind == kwClass() && b.kind == kwClass() && !a.isAny && !b.isAny;
+        if (a.kind != b.kind || (areClasses && a.name != b.name)) {
+            this.failType("array.element", "array elements have different types; declare the array type");
+        }
         if (a.kind != tyArray() || b.kind != tyArray()) { return a; }
         let inner: Type = this.common(a.element(), b.element());
         return withNullable(arrayOf(withNullable(inner, a.element().isNullable)), a.isNullable);

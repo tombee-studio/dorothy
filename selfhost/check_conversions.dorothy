@@ -15,7 +15,7 @@ impl Checker {
 
     // `brackets` has a "[]" for each array around the target.
     func convert(value: Value, target: Type, place: string, brackets: string) {
-        this.demandTrait(value, target, place);
+        this.demandClass(value, target, place);
         if (isReference(target) == 0) { this.toNumber(value, target, place); return 0; }
         if (!value.isNull && value.type.kind != target.kind) { this.failReference(value, target, place); }
         if (!target.isNullable) { this.demand(value, place, ""); }
@@ -80,8 +80,8 @@ impl Checker {
         this.failType("array.type", "an array of " + spellingOf(value.type.element().kind) + " cannot be converted to an array of " + name +
                       " in " + place + advice);
     }
-    // The conversions between classes and `any Trait`.
-    func demandTrait(value: Value, target: Type, place: string) {
+    // An object is only converted to its class and to a trait of that.
+    func demandClass(value: Value, target: Type, place: string) {
         let type: Type = value.type;
         if (value.isNull) { return 0; }
         let failure: string = "'" + nameOf(type) + "' cannot be converted to '" + nameOf(target) + "' in " + place;
@@ -94,6 +94,8 @@ impl Checker {
             }
         } else if (type.isAny && target.kind == kwClass()) {
             this.failType("any.not_implemented", failure + "; use 'as " + target.name + "'");
+        } else if (type.kind == kwClass() && target.kind == kwClass() && type.name != target.name) {
+            this.failType("class.type", "class " + type.name + " cannot be used as " + place + ", which is class " + target.name);
         }
     }
     // A string or an object is not a number. Its address would be stored instead.

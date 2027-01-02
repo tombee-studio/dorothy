@@ -257,6 +257,10 @@ class NullChecker {
             (target.base_type != VarType::STRUCT || v.type.type_name != target.type_name))
             type_error("struct.type", "struct " + v.type.type_name + " cannot be used as " + where +
                        (target.base_type == VarType::STRUCT ? ", which is struct " + target.type_name : ""));
+        // The fields of one class would be read as those of the other. check_any covers the traits.
+        if (v.type.base_type == VarType::CLASS && target.base_type == VarType::CLASS && !v.null_literal &&
+            !is_any(v.type) && !is_any(target) && v.type.type_name != target.type_name)
+            type_error("class.type", "class " + v.type.type_name + " cannot be used as " + where + ", which is class " + target.type_name);
         if (!reference(target.base_type)) {
             if (v.type.base_type == VarType::ARRAY && !v.null_literal)
                 type_error("array.type", "a dynamic array cannot be used as " + where + ", which is a number");
@@ -654,7 +658,8 @@ class NullChecker {
         if (a.base_type == b.base_type && is_number(a.base_type) && !is_float(a.base_type)) return a;
         if (is_number(a.base_type) && is_number(b.base_type))
             return type(is_float(a.base_type) || is_float(b.base_type) ? VarType::DOUBLE : VarType::LONG);
-        if (a.base_type != b.base_type)
+        if (a.base_type != b.base_type ||
+            (a.base_type == VarType::CLASS && !is_any(a) && !is_any(b) && a.type_name != b.type_name))
             type_error("array.element", "array elements have different types; declare the array type");
         if (a.base_type == VarType::ARRAY) {
             auto x = a.get_element_type(), y = b.get_element_type();
