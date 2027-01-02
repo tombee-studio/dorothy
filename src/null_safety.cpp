@@ -590,13 +590,18 @@ class NullChecker {
             error("a pointer to struct " + result.type_name + " cannot be dereferenced; point to one of its fields");
         return result;
     }
+    // A struct has no address, as its fields are stored apart from each other.
+    TypeInfo field_address(const Expression *target, const TypeInfo &t) const {
+        not_struct(target, {t}, in_element(target) ? "the operand of '&'" : "the operand of '&'; use the address of one of its fields");
+        return t;
+    }
     // The type of the storage whose address is `&target`.
     TypeInfo addressed(const Expression *target, Flow &f) {
         if (!has_place(target))
             type_error("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
-        if (auto m = dynamic_cast<const MemberAccess *>(target)) return member(m, f, true).type;
+        if (auto m = dynamic_cast<const MemberAccess *>(target)) return field_address(target, member(m, f, true).type);
         if (auto variable = binding(target, f))
-            return variable->fixed_array ? type(VarType::LONG) : variable->type;
+            return variable->fixed_array ? type(VarType::LONG) : field_address(target, variable->type);
         if (dynamic_cast<const Variable *>(target)) return type(VarType::LONG);
         auto value = expr(target, f);
         not_struct(target, value, "the operand of '&'");
