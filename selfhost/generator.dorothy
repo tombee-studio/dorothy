@@ -12,10 +12,10 @@
 //     generate_calls.dorothy         calls of functions of the program and of C
 //     generate_structs.dorothy       structs, and their constructors and methods
 //     generate_arrays.dorothy        arrays, and structs in them
+//     generate_classes.dorothy       classes: their vtables, objects, fields and methods, and `as`
 //     generate_references.dorothy    who owns a reference, and when it is released
 //     generate_types.dorothy         how values are stored and computed
 //     code.dorothy, frame.dorothy, layouts.dorothy, literals.dorothy, runtime.dorothy
-// Classes (#317) are not supported yet.
 import "string_map.dorothy";
 import "buffer.dorothy";
 import "diagnostics.dorothy";
@@ -39,6 +39,7 @@ import "generate_operators.dorothy";
 import "generate_calls.dorothy";
 import "generate_structs.dorothy";
 import "generate_arrays.dorothy";
+import "generate_classes.dorothy";
 import "generator.spec.dorothy";
 
 class Generator {
@@ -77,18 +78,15 @@ impl Generator {
             let item: any Item = this.program.items[i];
             if (hasRuntime == 0 && (item as ImportHeader) == null) { this.startModule(); hasRuntime = 1; }
             let function: Function? = item as Function;
-            if (function != null) { this.function(function); }
+            if (function != null) { this.function(function); this.writeBoxes(); }
             let imported: ImportFunction? = item as ImportFunction;
             if (imported != null) { this.declareImport(imported.at.text); }
             i = i + 1;
         }
         if (this.lookups.length > 0) { addOpenGLLookup(this.code.module, this.declared, this.lookups); }
     }
-    // What is not written yet. tests/language_test.sh looks for the end of this message.
-    func fail(what: string) { this.errors.fail("", "", "the LLVM IR of " + what + " is not supported yet"); }
-    func demandSupported(type: Type) {
-        if (type.kind == kwClass()) { this.fail("a class"); }
-    }
+    // For the expressions that only a contract can have (#320). tests/language_test.sh looks for the end of this message.
+    func refuse() { this.errors.fail("", "", "the LLVM IR of this expression is not supported yet"); }
 
     // --- Internal: declarations ---
 
@@ -97,16 +95,18 @@ impl Generator {
         let classes: Array<Definition> = sortedDefinitions(this.program, 0);
         let structs: Array<Definition> = sortedDefinitions(this.program, 1);
         var i: int = 0;
-        if (classes.length > 0) { this.fail("a class"); }
         addStringRuntime(this.code.module, this.declared);
         addArrayRuntime(this.code.module, this.declared);
+        this.declareClassLiterals(classes);
         addObjectRuntime(this.code.module);
+        this.writeClasses(classes);
         // Their constructors are functions, which come here.
         while (i < structs.length) {
             let maker: Function? = structs[i].maker;
-            if (maker != null) { this.function(maker); }
+            if (maker != null) { this.function(maker); this.writeBoxes(); }
             i = i + 1;
         }
+        this.writeBoxes();
     }
 
     func declareHeader(item: any Item) {
@@ -144,41 +144,46 @@ impl Generator {
         let body: any Statement? = node.body;
         if (body == null) { return 0; }
         this.frame = Frame(node);
-        this.demandSupported(this.frame.result);
+        this.frame.setReturns(this.resultOf(node));
         this.declareLiterals(body);
         this.code.startFunction(this.signature(node));
         this.bindParameters(node.parameters);
         this.statement(body);
         this.endScope(0);
         if (this.code.isOpen) {
-            let type: string = returnType(this.frame.result.kind);
-            if (this.frame.name == "main") {
-                this.code.end("ret i32 0", []);
-            } else if (type == "void") {
+            let type: string = this.frame.returns;
+            if (type == "void") {
                 this.code.end("ret void", []);
             } else {
                 this.code.end("ret $ $", [type, llvmZero(resultKind(this.frame.result.kind))]);
             }
         }
         this.code.endFunction();
-        this.writeBoxes();
+    }
+    // How LLVM returns the result. The constructor of a class has none.
+    func resultOf(node: Function) -> string {
+        if (this.frame.name == "main") { return "i32"; }
+        if (node.name == "constructor" && this.isClass(node.owner)) { return "void"; }
+        return returnType(this.frame.result.kind);
+    }
+    func isClass(name: string) -> int {
+        let type: Definition? = this.program.definition(name);
+        return type != null && type.kind != kwStruct();
     }
     // Such as "i64 @twice(i32 %param.0)".
     func signature(node: Function) -> string {
         let parameters: Array<string> = [];
         let result: Type = this.frame.result;
-        let owner: Definition? = this.program.definition(node.owner);
         let kinds: Array<int> = this.leafKinds(node.parameters);
-        var type: string = returnType(result.kind);
         var i: int = 0;
-        if (this.frame.name == "main") { type = "i32"; }
+        if (this.isClass(node.owner)) { parameters.push("ptr %this"); }
         if (result.kind == kwStruct()) { this.addPlaces(parameters, this.frame.results, "%sret.", result.name); }
-        if (owner != null && owner.kind == kwStruct()) { this.addPlaces(parameters, this.frame.self, "%receiver.", node.owner); }
+        if (node.owner != "" && this.isClass(node.owner) == 0) { this.addPlaces(parameters, this.frame.self, "%receiver.", node.owner); }
         while (i < kinds.length) {
             parameters.push(llvmType(kinds[i]) + " %param." + fromLong(i));
             i = i + 1;
         }
-        return type + " @" + this.symbol(this.frame.name) + "(" + joined(parameters) + ")";
+        return this.frame.returns + " @" + this.symbol(this.frame.name) + "(" + joined(parameters) + ")";
     }
     // Parameters with the addresses of the leaves of a struct. The function keeps them as its places.
     func addPlaces(parameters: Array<string>, places: Array<string>, name: string, type: string) {
@@ -225,7 +230,6 @@ impl Generator {
     }
     func bindParameter(variable: Variable, value: string) {
         let kind: int = variable.type.kind;
-        this.demandSupported(variable.type);
         let place: string = this.code.variable(variable.name, llvmType(kind));
         this.code.line("store $ $, ptr $", [llvmType(kind), value, place]);
         this.frame.bind(variable, [place]);

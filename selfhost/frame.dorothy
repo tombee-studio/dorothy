@@ -14,6 +14,7 @@ import "frame.spec.dorothy";
 class Frame {
     var name: string; // of the function, such as "main" or "Point.length"
     var result: Type; // as it is declared, but `long` for main()
+    var returns: string; // how LLVM returns it, such as "i64", or "void" for a struct and a constructor of a class
     // For each Variable.number: the registers with the addresses of its parts. Only a struct has more
     // than one. None for a variable whose declaration has not been written.
     var places: Array<Array<string>>;
@@ -28,13 +29,14 @@ class Frame {
     var temporaries: References;
 
     constructor(function: Function) {
-        this.name = function.name; this.result = resultType(function);
+        this.name = function.name; this.result = resultType(function); this.returns = "";
         this.places = []; this.self = []; this.results = []; this.owned = References(); this.temporaries = References();
         if (function.owner != "") { this.name = function.owner + "." + function.name; }
         if (this.name == "main") { this.result = simpleType(kwLong()); }
     }
 }
 impl Frame {
+    func setReturns(type: string) { this.returns = type; }
     func bind(variable: Variable, places: Array<string>) {
         while (this.places.length <= variable.number) { this.places.push([]); }
         this.places[variable.number] = places;

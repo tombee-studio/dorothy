@@ -83,6 +83,8 @@ impl Generator {
         all.push("i64 " + this.bitsOfElement(node, value, element, "elem.bitcast"));
         all.push("i64 " + ownedCode(owned));
         this.code.line("call void @_dorothy_array_$($)", [name, joined(all)]);
+        // The array has its own reference now.
+        if (owned == kwClass() && isNewObject(node)) { this.releaseValue(kwClass(), value); }
         return value;
     }
     // A number gets the size that the elements have.
@@ -108,7 +110,9 @@ impl Generator {
             return "0";
         }
         let kind: string = ownedCode(ownedKindIn(node.object, argument));
-        let value: string = this.toElement(argument, this.value(argument), element);
+        let wanted: string = this.value(argument);
+        this.ownNew(argument, wanted);
+        let value: string = this.toElement(argument, wanted, element);
         let bits: string = this.bitsOfElement(argument, value, element, "remove.bitcast");
         return this.code.value("arr.rm_res", "call i64 @_dorothy_array_remove(ptr $, i64 $, i64 $)", [array, bits, kind]);
     }
@@ -121,10 +125,8 @@ impl Generator {
     // Such as "{ ptr, i64, i64, i32 }": the three that every object starts with, and the leaves.
     func boxType(type: string) -> string {
         let kinds: Array<int> = this.layouts.get(type).kinds;
-        var text: string = "{ ptr, i64, i64";
-        var i: int = 0;
-        while (i < kinds.length) { text = text + ", " + llvmType(kinds[i]); i = i + 1; }
-        return text + " }";
+        if (kinds.length == 0) { return "{ ptr, i64, i64 }"; }
+        return "{ ptr, i64, i64, " + llvmTypes(kinds) + " }";
     }
     func boxField(name: string, type: string, box: string, number: int) -> string {
         return this.code.value(name, "getelementptr $, ptr $, i32 0, i32 $", [type, box, fromLong(number + 3)]);
@@ -135,7 +137,7 @@ impl Generator {
         all.push("i64 " + box);
         all.push("i64 " + ownedCode(kwClass()));
         this.code.line("call void @_dorothy_array_$($)", [name, joined(all)]);
-        this.release(kwClass(), this.code.value("ref.release", "inttoptr i64 $ to ptr", [box]));
+        this.releaseValue(kwClass(), box);
     }
     func box(node: any Expression, name: string) -> string {
         let kinds: Array<int> = this.layouts.get(name).kinds;

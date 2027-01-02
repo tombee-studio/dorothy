@@ -24,11 +24,11 @@ impl Generator {
         let all: Array<string> = [];
         // `import puts;` says nothing about the types.
         if (function == null) {
-            this.addArguments(all, node.arguments, null);
+            this.addArguments(all, node.arguments, null, "");
             return this.code.value("call", "call i64 (...) @$($)", [node.name, joined(all)]);
         }
         let kind: int = resultType(function).kind;
-        this.addArguments(all, node.arguments, function.parameters);
+        this.addArguments(all, node.arguments, function.parameters, "arg.ptr");
         let arguments: string = joined(all);
         if (function.name == "main") {
             return this.code.value("sext", "sext i32 $ to i64", [this.code.value("call", "call i32 @main($)", [arguments])]);
@@ -60,34 +60,36 @@ impl Generator {
         return name;
     }
     // Adds the arguments to those that the call has, such as "i32 %conv.1" and "ptr %arg.ptr.2". The
-    // parameters are null if they are not known.
-    func addArguments(all: Array<string>, arguments: Array<any Expression>, parameters: Array<Variable>?) {
+    // parameters are null if they are not known. The name is for the registers with references.
+    func addArguments(all: Array<string>, arguments: Array<any Expression>, parameters: Array<Variable>?, name: string) {
         var i: int = 0;
         while (i < arguments.length) {
             if (parameters == null) {
-                all.push(this.argument(arguments, i, 0));
+                all.push(this.argument(arguments, i, 0, name));
             } else if (parameters[i].type.kind == kwStruct()) {
                 this.addStruct(all, arguments, i);
             } else {
-                all.push(this.argument(arguments, i, parameters[i].type.kind));
+                all.push(this.argument(arguments, i, parameters[i].type.kind, name));
             }
             i = i + 1;
         }
     }
     // The kind is that of the parameter, or 0.
-    func argument(arguments: Array<any Expression>, number: int, kind: int) -> string {
+    func argument(arguments: Array<any Expression>, number: int, kind: int, name: string) -> string {
         let node: any Expression = arguments[number];
         let computed: int = computedKind(node);
         let value: string = this.value(node);
+        // C code may keep an object, so that one is never released.
+        if (kind != 0) { this.ownNew(node, value); }
         this.holdArgument(arguments, number, value);
-        if (kind != 0) { return llvmType(kind) + " " + this.toParameter(node, value, computed, kind); }
+        if (kind != 0) { return llvmType(kind) + " " + this.toParameter(node, value, computed, kind, name); }
         if (computed == kwDouble()) { return "double " + value; }
         return "i64 " + value;
     }
-    func toParameter(node: any Expression, value: string, computed: int, kind: int) -> string {
+    func toParameter(node: any Expression, value: string, computed: int, kind: int, name: string) -> string {
         this.pin(node, value, kind);
         if (llvmType(kind) != "ptr") { return this.toStored(value, computed, kind); }
-        return this.code.value("arg.ptr", "inttoptr i64 $ to ptr", [value]);
+        return this.code.value(name, "inttoptr i64 $ to ptr", [value]);
     }
 
     // --- Internal: C functions ---

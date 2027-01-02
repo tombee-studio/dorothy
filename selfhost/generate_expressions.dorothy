@@ -37,22 +37,31 @@ impl Generator {
         if (member != null) { return this.member(member); }
         let list: ArrayLiteral? = node as ArrayLiteral;
         if (list != null) { return this.arrayLiteral(list); }
+        let made: NewClass? = node as NewClass;
+        if (made != null) { return this.newObject(made); }
+        let cast: As? = node as As;
+        if (cast != null) { return this.cast(cast); }
+        if ((node as This) != null) { return this.valueOfThis(typeOf(node)); }
         let real: RealLiteral? = node as RealLiteral;
         // All bits of the number, as the decimal digits may not give the same one.
         if (real != null) { return this.code.value("flit", "fadd double 0.0, $", [hexOf(real.value)]); }
         let state: State? = node as State;
         if (state != null) { return fromLong(state.value); }
-        if ((node as NullLiteral) == null) { this.refuse(node); }
+        if ((node as NullLiteral) == null) { this.refuse(); }
         return "0";
     }
-    func refuse(node: any Expression) {
-        if (typeOf(node).kind == kwStruct()) { this.fail("a struct"); }
-        this.fail("a class");
+    // Outside of a type, `this` has a type without a name.
+    func valueOfThis(type: Type) -> string {
+        if (type.kind == kwStruct() || type.name == "") {
+            this.errors.fail("", "", "'this' cannot be used as a standalone rvalue in this context");
+        }
+        return this.addressValue("%this", "this.i64");
     }
     // An address in a `ptr` as a value.
     func addressValue(address: string, name: string) -> string { return this.code.value(name, "ptrtoint ptr $ to i64", [address]); }
     func truth(node: any Expression) -> string {
         let value: string = this.value(node);
+        this.ownNew(node, value);
         if (computedKind(node) == kwDouble()) { return this.code.value("truth", "fcmp une double $, 0.0", [value]); }
         return this.code.value("truth", "icmp ne i64 $, 0", [value]);
     }
@@ -104,7 +113,7 @@ impl Generator {
         let member: Member? = node as Member;
         if (member != null) { return this.placeOfMember(member); }
         let access: Unary? = node as Unary;
-        if (access == null) { this.refuse(node); return ""; }
+        if (access == null) { this.refuse(); return ""; }
         return this.code.value("ptr", "inttoptr i64 $ to ptr", [this.value(access.operand)]);
     }
     func placeOf(node: Name) -> string {
@@ -122,7 +131,7 @@ impl Generator {
         if (typeOf(node).kind == kwStruct()) {
             this.errors.fail("", "", "struct field '" + node.name + "' is a struct type; assign field-by-field");
         }
-        if (typeOf(node.object).kind != kwStruct()) { this.refuse(node); }
+        if (typeOf(node.object).kind == kwClass()) { return this.placeOfField(node); }
         return this.memberPlaces(node, null)[0];
     }
     func elementAt(node: Index, isRead: int) -> string {
@@ -150,12 +159,13 @@ impl Generator {
         if (member != null && typeOf(member.object).kind == kwStruct()) {
             return this.store(node.value, kind, this.memberPlaces(member, owners)[0], owners);
         }
+        if (member != null) { return this.assignField(member, node.value); }
         return this.store(node.value, kind, this.place(node.target), owners);
     }
     // Stores the value in the place, which is in these objects.
     func store(node: any Expression, kind: int, place: string, owners: Array<string>) -> string {
         let value: string = this.value(node);
-        if (isStringOrArray(kind)) { this.replace(value, kind, place); this.releaseOwners(owners); return value; }
+        if (isCounted(kind)) { this.replace(node, value, kind, place); this.releaseOwners(owners); return value; }
         this.pin(node, value, kind);
         let stored: string = this.toStored(value, computedKind(node), kind);
         this.code.line("store $ $, ptr $", [llvmType(kind), stored, place]);
@@ -163,13 +173,14 @@ impl Generator {
         if (kind == kwPointer()) { return value; }
         return this.toComputed(stored, kind);
     }
-    // The place owns its string or array. It keeps the new one before it releases the old one, as they
-    // can be the same.
-    func replace(value: string, kind: int, place: string) {
+    // The place owns its reference. It keeps the new one before it releases the old one, as they can be
+    // the same.
+    func replace(node: any Expression, value: string, kind: int, place: string) {
         var name: string = "str";
         if (kind == tyArray()) { name = "arr"; }
+        if (kind == kwClass()) { name = "ptr"; }
         let reference: string = this.code.value("assign." + name, "inttoptr i64 $ to ptr", [value]);
-        this.retain(kind, reference);
+        if (isNewObject(node) == 0) { this.retain(kind, reference); }
         let old: string = this.code.value("old." + name, "load ptr, ptr $", [place]);
         this.code.line("store ptr $, ptr $", [reference, place]);
         this.release(kind, old);

@@ -310,6 +310,8 @@ types_main assign_address 'let n = 1; *&n = 2;'
 types_main assign_number 'var n = 1; 1 = n;'
 types_main assign_sum 'var n = 1; n + 1 = n;'
 types_main assign_length 'var a = [1]; a.length = 3;'
+types_main this_condition 'if (this) { }'
+types_main this_argument 'printf("%d", this);' 'import "stdio.h"; '
 types_main address_of_sum 'var n = 1; var p = &n; p = &(n + 1);'
 types_main null_operand 'let a = *null;'
 types_main null_logical 'if (!null) { }'
@@ -477,7 +479,7 @@ mkdir "$outside/lib" && printf 'func first() { }' >"$outside/lib/first.dorothy"
 
 # The mistakes that the version in Dorothy does not find yet: about contracts (#320), flows and
 # relations (#321).
-missing='[[](contract|flow|relation)[.]'
+missing='[[](contract|flow|relation)[.]|: contract refers to '
 
 # compare <stage> <folder>...: these programs and those of the repository, and some by other paths.
 compare() {
@@ -500,7 +502,7 @@ language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
-# Classes are 'not supported yet' (3). See #317. This also compares the errors.
+# This also compares the errors. Only the warnings about a relation are missing (3). See #321.
 compare ir
 [ $? -eq 3 ] || failed=1
 # What the check finds out about the programs of the repository, where almost none has a mistake.

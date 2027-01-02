@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、`class` を使わないプログラムの LLVM IR の生成（#315、#316）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、契約の検査を除く LLVM IR の生成（#315、#316、#317）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -379,9 +379,9 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 
 `--emit-code-facts` で C++ 版と比べられる（[比べ方](selfhost-compare.md) の 8 章）。
 
-### 5.11 LLVM IR の生成（#315、#316）
+### 5.11 LLVM IR の生成（#315、#316、#317）
 
-`checkTypes` の後に、`generate`（`generator.dorothy`）が IR を書く。C++ 版と、番号も順序も同じ文字列にする。`class` と `trait`（#317）だけは、`the LLVM IR of a class is not supported yet` というエラーで終わる。
+`checkTypes` の後に、`generate`（`generator.dorothy`）が IR を書く。C++ 版と、番号も順序も同じ文字列にする。言語の全体を書ける。契約の実行時の検査（#320）だけは、まだ書かないので、`--no-contracts` が要る。
 
 `Generator` は 1 つの `class` で、`Checker` と同じようにメソッドをファイルに分けた。
 
@@ -394,6 +394,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 | `generate_calls.dorothy` | プログラムの関数と C 関数の呼び出し |
 | `generate_structs.dorothy` | `struct` の場所、コピー、コンストラクタ、メソッド |
 | `generate_arrays.dorothy` | `Array<T>`、配列の中の `struct`、固定長配列 |
+| `generate_classes.dorothy` | `class` の定義、vtable、デストラクタ、生成、フィールド、メソッドの呼び出し、`as` |
 | `generate_references.dorothy` | 参照の保持と解放 |
 | `generate_types.dorothy` | 値の置き方と、計算するときの形 |
 | `code.dorothy` | IR の文字列。Dorothy のことは何も知らない |
@@ -410,6 +411,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 | 今のブロックが続いているか | `Code.isOpen` | `end()`、`jump()`、`branch()` で 0、`start()` で 1 になる |
 | 変数の場所 | `Frame.places` | `Variable.number` で引く、アドレスのレジスタの一覧。名前では引かない |
 | `this` の場所、`struct` の結果を書く場所 | `Frame.self`、`Frame.results` | 末端のフィールドのアドレスの一覧 |
+| LLVM での戻り値の型 | `Frame.returns` | `i64` など。`struct` を返す関数と、`class` のコンストラクタは `void` |
 | 参照を持つ変数 | `Frame.owned` | 場所と種類のスタック。ブロックの終わりで解放する |
 | 文が持つ一時的な参照 | `Frame.temporaries` | 値のレジスタと種類のスタック。文の終わりで解放する |
 
@@ -457,17 +459,29 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 
 1. C ヘッダーの関数の宣言。`import` の順で、1 つのヘッダーの中は名前の順
 2. 文字列と配列の実行時関数
-3. （#317）`class` のコンストラクタとメソッドの中の、文字列リテラル
+3. `class` のコンストラクタとメソッドの中の、文字列リテラル。型の名前の順に、コンストラクタ、vtable の順のメソッド
 4. オブジェクトの実行時関数（参照カウントと `weak`）
-5. （#317）`class` の定義
+5. `class` と `trait` の定義。すべてのオブジェクトの形、すべての vtable、型ごとのデストラクタ、コンストラクタ、メソッド（名前の順）
 6. `struct` のコンストラクタ。名前の順に、`P.constructor` という名前の関数として書く
 7. `program.items` の順に、関数。前に、その関数の文字列リテラルを、後に、その関数が最初に使った箱の解放を置く
 
-**#317 で加えるもの**
+**`class` と `trait`（#317）**
 
-- `class` を値として使う式は、新しいファイル（`generate_classes.dorothy`）に書き、`value()`、`place()` から呼ぶ。今は `refuse()`、`demandSupported()`、`startModule()` がエラーにしている場所である。
-- `isCounted()`、`referenceKind()`、`ownedCode()` は、もうオブジェクトの種類を受け取る。箱の解放も、オブジェクトの実行時関数を使っている。
-- `class` の `struct` のフィールドは、末端のアドレスを `structPlaces()` が返せば、ほかの処理はそのまま使える。オブジェクトも箱と同じく `owners` に加える。
+- オブジェクトは `{ ptr, i64, i64, フィールド… }` で、先頭は vtable のアドレス、強い参照の数、弱い参照の数である。フィールドの `struct` は、別に確保した領域（`storageType()`）に入り、オブジェクトはそのアドレスを持つ。
+- vtable の先頭はデストラクタで、`Definition.slots` が続く。`any T` のメソッドの呼び出しも `class` のものと同じで、`slots` の位置だけで決まる。
+- **オブジェクトを作る式と返す呼び出しは、参照を 1 つ、受け取る側に渡す。** `isNewObject()` がその式かどうかを答える。変数やフィールドに置くときと `return` では、もう 1 つ保持せずにそのまま受け取る。配列は自分で保持するので、入れた後に 1 つ解放する（`releaseValue()`）。引数、レシーバー、比較、条件のように、だれも受け取らない場所では、`ownNew()` で文に渡す。
+- 文字列と配列は、作った式がすぐに文へ渡す（`own()`）。受け取る側が自分で保持するので、`isNewObject()` に当たる区別は要らない。
+- C の関数に直接渡した新しいオブジェクトは、解放しない。C の側が持ち続けるかもしれないためである。
+- フィールドへの代入とメソッドの呼び出しでは、途中で対象が解放されないように、対象を `owners` に入れて保持する（`keep()`）。配列の中の `struct` と同じ仕組みである。
+- `weak` のフィールドは弱い参照の数だけを増やし、読むときに、もう破棄されたものを `null` にする（`isWeakField()`）。
+- `as` は、vtable のアドレスを比べる。`class` ごとに vtable が 1 つなので、型が分かる。
+- `this` は、いつも `%this` である。型の外では使えない。その誤りは型の検査を通り、ここでエラーになる（C++ 版と同じ。#383）。
+- メソッドも `function()` が書く。違うのは、最初の引数の `%this` と、コンストラクタの `void` だけである。
+
+**C++ 版と違うところ**
+
+- `for` の最初の式と更新の式、条件、`&` の中で `class` を返す関数を呼んだときも、オブジェクトを解放する。C++ 版は解放しない（#410）。
+- `class` のコンストラクタの中の `return` は `ret void` にする。C++ 版は不正な IR を作る（#411）。
 
 ### 5.12 設計と設定（#319）
 
@@ -632,6 +646,14 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 | Linux | 4.41 秒、307 MB | 1.34 秒、189 MB | 0.30 倍、0.62 倍 |
 | Windows | 7.24 秒、431 MB | 2.80 秒、214 MB | 0.39 倍、0.50 倍 |
 
+`class` と `trait`（#317）を加えても目標を満たす。同じ方法で、それらも使うプログラムを乱数で 500 個作ってつなげた（1.8 MB、関数とメソッド 3,402 個、IR は 61.9 MB で、両方同じ）。時間は 5 回の中央の値である。
+
+| 測ったもの | C++ 版（`-O2`） | Dorothy 版 | 比 |
+|---|---|---|---|
+| Linux（`clang -O2`） | 1.60 秒、313 MB | 1.57 秒、196 MB | 0.98 倍、0.63 倍 |
+| Windows（`clang -O1`） | 1.96 秒、429 MB | 2.12 秒、204 MB | 1.08 倍、0.48 倍 |
+| Linux: `selfhost/main.dorothy`（C ヘッダーを読む時間を含む） | 0.37 秒 | 0.31 秒 | 0.84 倍 |
+
 証明器（#322）は、プログラムの検証条件に答える時間で測った。条件の読み込みは比べるためだけの処理なので、読み込みだけをする版の時間を引いた。Linux での 5 回の最短である。
 
 | 検証条件 | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
@@ -653,7 +675,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
 - `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。検証器を Dorothy に移したら、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
-- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316）。2,171 個のうち 1,815 個が期待どおりに動き、失敗はない。残りの 356 個は未対応である。
+- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317）。2,171 個のうち 2,164 個が期待どおりに動き、失敗はない。残りの 7 個は、契約の実行時の検査（#320）を使うので未対応である。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法
