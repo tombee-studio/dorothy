@@ -79,6 +79,12 @@ func resultKind(kind: int) -> int {
     if (kind == kwPointer() || kind == tyArray()) { return kind; }
     return kwLong();
 }
+// How LLVM returns it.
+func returnType(kind: int) -> string {
+    if (kind == kwStruct()) { return "void"; }
+    if (kind == tyArray()) { return "i64"; }
+    return llvmType(resultKind(kind));
+}
 func computedKind(node: any Expression) -> int {
     let binary: Binary? = node as Binary;
     if (binary != null) {
@@ -100,11 +106,19 @@ func commonKind(left: int, right: int) -> int {
     if (left == kwDouble() || right == kwDouble()) { return kwDouble(); }
     return kwLong();
 }
-// Whether the value is a string, and not only used as one.
-func isString(node: any Expression) -> int {
+
+// --- References ---
+
+// Whether the kind has a count of its references.
+func isCounted(kind: int) -> int { return isStringOrArray(kind) || kind == kwClass(); }
+func isStringOrArray(kind: int) -> int { return kind == kwString() || kind == tyArray(); }
+// The kind of string or array that the value is, and is not only used as, or 0.
+func referenceKind(node: any Expression) -> int {
     let assign: Assign? = node as Assign;
-    if (assign != null) { return isString(assign.value); }
-    return computedKind(node) == kwString();
+    if (assign != null) { return referenceKind(assign.value); }
+    if (computedKind(node) == kwString()) { return kwString(); }
+    if (storedKind(node) == tyArray()) { return tyArray(); }
+    return 0;
 }
 
 // --- LLVM IR ---

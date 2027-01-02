@@ -41,28 +41,40 @@ impl Generator {
     }
     func evaluate(node: any Expression) {
         let temporaries: int = this.frame.temporaries.count;
-        this.value(node);
+        let owned: int = this.frame.owned.count;
+        if (typeOf(node).kind == kwStruct() && isNewStruct(node)) { this.structValue(node); } else { this.value(node); }
+        this.endScope(owned);
         this.endStatement(temporaries);
     }
     func declaration(node: Declare) {
         let variable: Variable = node.variable;
         let kind: int = variable.type.kind;
-        let type: string = llvmType(kind);
-        let value: any Expression? = node.value;
         let temporaries: int = this.frame.temporaries.count;
-        this.demandSupported(variable.type);
-        let place: string = this.code.variable(variable.name, type);
-        this.code.line("store $ $, ptr $", [type, llvmZero(kind), place]);
-        if (kind == kwString()) { this.frame.owned.add(place, kind); }
-        if (value != null) { this.initialize(value, kind, place); }
         // The value does not know the new variable yet: in `let x = x;`, it is an outer one.
-        this.frame.bind(variable, [place]);
+        if (kind == kwStruct()) {
+            this.frame.bind(variable, this.createStruct(variable.name, variable.type.name, node.value));
+        } else if (kind == tyFixedArray()) {
+            this.frame.bind(variable, this.createFixedArray(variable, node.values));
+        } else {
+            this.demandSupported(variable.type);
+            this.frame.bind(variable, [this.create(variable.name, kind, node.value)]);
+        }
         this.endStatement(temporaries);
+    }
+    func create(name: string, kind: int, value: any Expression?) -> string {
+        let type: string = llvmType(kind);
+        let place: string = this.code.variable(name, type);
+        this.code.line("store $ $, ptr $", [type, llvmZero(kind), place]);
+        if (isCounted(kind)) { this.frame.owned.add(place, kind); }
+        if (value != null) { this.initialize(value, kind, place); }
+        return place;
     }
     func initialize(node: any Expression, kind: int, place: string) {
         var value: string = this.value(node);
-        if (kind == kwString()) {
-            value = this.code.value("init.str", "inttoptr i64 $ to ptr", [value]);
+        if (isStringOrArray(kind)) {
+            var name: string = "init.str";
+            if (kind == tyArray()) { name = "init.arr"; }
+            value = this.code.value(name, "inttoptr i64 $ to ptr", [value]);
             this.retain(kind, value);
         } else {
             this.pin(node, value, kind);
@@ -136,10 +148,11 @@ impl Generator {
     func returned(node: any Expression) {
         let temporaries: int = this.frame.temporaries.count;
         let kind: int = this.frame.result.kind;
+        if (kind == kwStruct()) { this.returnStruct(node); this.endStatement(temporaries); return 0; }
         var value: string = this.value(node);
         let computed: int = computedKind(node);
         // The caller gets a reference of its own, before the variables release theirs.
-        if (kind == kwString()) { this.retain(kind, this.code.value("ref.retain", "inttoptr i64 $ to ptr", [value])); }
+        if (isStringOrArray(kind)) { this.retain(kind, this.code.value("ref.retain", "inttoptr i64 $ to ptr", [value])); }
         this.pin(node, value, kind);
         if (kind == kwPointer() || kind == kwFloat() || kind == kwDouble()) {
             value = this.toStored(value, computed, kind);

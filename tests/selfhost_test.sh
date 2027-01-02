@@ -484,8 +484,7 @@ language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
-# Arrays, structs and classes are 'not supported yet' (3). See #316 and #317. This also compares the
-# errors.
+# Classes are 'not supported yet' (3). See #317. This also compares the errors.
 compare ir
 [ $? -eq 3 ] || failed=1
 # What the check finds out about the programs of the repository, where almost none has a mistake.

@@ -1,0 +1,15 @@
+spec struct Item { var name: string?; var count: int; var parts: Array<double>?; }
+spec struct Small { var letter: char; }
+spec func numbers(n: int) -> Array<int>;
+spec func words(a: string) -> Array<string>;
+spec func item(name: string) -> Item;
+spec func last(list: Array<Item>) -> Item;
+spec func fixed(n: int) -> int;
+spec func values();
+spec func items() -> int {
+    writes {
+        Item.count
+        Item.name
+        Item.parts
+    }
+}

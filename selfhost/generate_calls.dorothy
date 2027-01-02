@@ -21,19 +21,24 @@ impl Generator {
         let external: CFunction? = this.calledC(node);
         if (external != null) { return this.callC(node, external); }
         let function: Function? = this.called(node);
-        let arguments: string = this.arguments(node, function);
+        let all: Array<string> = [];
         // `import puts;` says nothing about the types.
-        if (function == null) { return this.code.value("call", "call i64 (...) @$($)", [node.name, arguments]); }
+        if (function == null) {
+            this.addArguments(all, node.arguments, null);
+            return this.code.value("call", "call i64 (...) @$($)", [node.name, joined(all)]);
+        }
         let kind: int = resultType(function).kind;
-        let type: string = llvmType(resultKind(kind));
-        this.demandSupported(resultType(function));
+        this.addArguments(all, node.arguments, function.parameters);
+        let arguments: string = joined(all);
         if (function.name == "main") {
             return this.code.value("sext", "sext i32 $ to i64", [this.code.value("call", "call i32 @main($)", [arguments])]);
         }
-        let result: string = this.code.value("call", "call $ @$($)", [type, this.symbol(node.name), arguments]);
+        return this.received(this.code.value("call", "call $ @$($)", [returnType(kind), this.symbol(node.name), arguments]), kind);
+    }
+    // What a function of the program returned.
+    func received(result: string, kind: int) -> string {
         if (kind == kwPointer()) { return this.toComputed(result, kind); }
-        // The caller owns the string.
-        if (kind == kwString()) { this.own(result, kind); }
+        if (isStringOrArray(kind)) { this.own(result, kind); }
         return result;
     }
     // null if the program only imports it.
@@ -54,24 +59,30 @@ impl Generator {
         if (this.functions.find(name) != null || name == "write" || name == "snprintf") { return "_dorothy_user." + name; }
         return name;
     }
-    // Such as "i32 %conv.1, ptr %arg.ptr.2".
-    func arguments(node: Call, function: Function?) -> string {
-        var text: string = "";
+    // Adds the arguments to those that the call has, such as "i32 %conv.1" and "ptr %arg.ptr.2". The
+    // parameters are null if they are not known.
+    func addArguments(all: Array<string>, arguments: Array<any Expression>, parameters: Array<Variable>?) {
         var i: int = 0;
-        while (i < node.arguments.length) {
-            let argument: any Expression = node.arguments[i];
-            let computed: int = computedKind(argument);
-            var kind: int = computed;
-            if (function != null) { kind = function.parameters[i].type.kind; }
-            if (kind == kwString() && function == null) { kind = kwLong(); }
-            var value: string = this.value(argument);
-            this.holdArgument(node.arguments, i, value);
-            if (function != null) { value = this.toParameter(argument, value, computed, kind); }
-            if (i > 0) { text = text + ", "; }
-            text = text + llvmType(kind) + " " + value;
+        while (i < arguments.length) {
+            if (parameters == null) {
+                all.push(this.argument(arguments, i, 0));
+            } else if (parameters[i].type.kind == kwStruct()) {
+                this.addStruct(all, arguments, i);
+            } else {
+                all.push(this.argument(arguments, i, parameters[i].type.kind));
+            }
             i = i + 1;
         }
-        return text;
+    }
+    // The kind is that of the parameter, or 0.
+    func argument(arguments: Array<any Expression>, number: int, kind: int) -> string {
+        let node: any Expression = arguments[number];
+        let computed: int = computedKind(node);
+        let value: string = this.value(node);
+        this.holdArgument(arguments, number, value);
+        if (kind != 0) { return llvmType(kind) + " " + this.toParameter(node, value, computed, kind); }
+        if (computed == kwDouble()) { return "double " + value; }
+        return "i64 " + value;
     }
     func toParameter(node: any Expression, value: string, computed: int, kind: int) -> string {
         this.pin(node, value, kind);
@@ -90,7 +101,7 @@ impl Generator {
             this.holdArgument(node.arguments, i, value);
             if (i > 0) { arguments = arguments + ", "; }
             if (i < function.parameters.length) {
-                arguments = arguments + this.toC(value, computedKind(node.arguments[i]), function.parameters[i]);
+                arguments = arguments + this.argumentC(node.arguments[i], value, function.parameters[i]);
             } else {
                 arguments = arguments + this.toVariadic(node.arguments[i], value);
             }
@@ -114,6 +125,12 @@ impl Generator {
         var name: string = "sext";
         if (function.isUnsigned || type == "i1") { name = "zext"; }
         return this.code.value(name, "$ $ $ to i64", [name, type, value]);
+    }
+    func argumentC(node: any Expression, value: string, type: string) -> string {
+        // The `ptr` itself says more to the optimizer than a number that is converted back.
+        let fixed: Variable? = fixedVariable(node);
+        if (fixed != null && type == "ptr") { return "ptr " + this.elementsOf(fixed); }
+        return this.toC(value, computedKind(node), type);
     }
     // An argument for a parameter with this LLVM type, such as "i32 %arg.i32.1".
     func toC(value: string, computed: int, type: string) -> string {
@@ -141,17 +158,28 @@ impl Generator {
         let address: Unary? = node as Unary;
         let kind: int = storedKind(node);
         if (computedKind(node) == kwDouble()) { return "double " + value; }
-        // The `ptr` itself says more to the optimizer than a number that is converted back.
+        // See argumentC().
         if (address != null && address.operator == '&') { return "ptr " + this.place(address.operand); }
         // A literal is an `int` if it fits.
         let number: IntLiteral? = node as IntLiteral;
         let isLong: int = number != null && (number.value < -2147483648 || number.value > 2147483647);
-        if (kind == kwLong() || isLong) { return "i64 " + value; }
+        let isArray: int = typeOf(node).kind == tyArray();
+        if ((kind == kwLong() && isArray == 0) || isLong) { return "i64 " + value; }
         if (kind == kwInt() || kind == kwChar()) { return "i32 " + this.code.value("va.i32", "trunc i64 $ to i32", [value]); }
         return "ptr " + this.code.value("va.ptr", "inttoptr i64 $ to ptr", [value]);
     }
 }
 
+func joined(arguments: Array<string>) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < arguments.length) {
+        if (i > 0) { text = text + ", "; }
+        text = text + arguments[i];
+        i = i + 1;
+    }
+    return text;
+}
 // Such as "ptr, i64, ...".
 func parametersOf(function: CFunction) -> string {
     var text: string = "";
