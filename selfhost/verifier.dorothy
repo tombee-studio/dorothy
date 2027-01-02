@@ -16,6 +16,7 @@
 //   verify_elements.dorothy      the elements of arrays
 //   verify_effects.dorothy       what a call may change
 //   verify_branches.dorothy      conditions, and the clauses that hold
+//   verify_quantifiers.dorothy   `forall` and `exists`
 //   verify_expressions.dorothy   expressions
 //   verify_calls.dorothy         calls and new objects
 //   verify_obligations.dorothy   clauses, indices and divisors that may be wrong
@@ -23,7 +24,7 @@
 //   verify_units.dorothy         functions, in the order in which they need each other
 //   verify_reports.dorothy       messages, and the result for the program
 //
-// It does not follow loops, quantifiers and recursive functions yet (#324): giveUp() says that the
+// It does not follow loops and recursive functions yet (#324): giveUp() says that the
 // function is too complex, as for other code that takes too long. `isUnsupported` remembers it.
 //
 // The C++ version leaves a function with an exception. Here, work.isTooComplex is set, no question is
@@ -52,6 +53,7 @@ import "verify_fields.dorothy";
 import "verify_elements.dorothy";
 import "verify_effects.dorothy";
 import "verify_branches.dorothy";
+import "verify_quantifiers.dorothy";
 import "verify_expressions.dorothy";
 import "verify_calls.dorothy";
 import "verify_statements.dorothy";
@@ -145,6 +147,9 @@ class Verifier {
     var depth: int; // of the calls that are followed
     var following: StringMap; // the methods that are
     var steps: long; // the work so far
+    var mostSteps: long; // the limit for it
+    var approximated: int; // how often a contract was used instead of what really happens
+    var describing: Universal?; // see universalOf() in verify_quantifiers.dorothy
     var isUnsupported: int; // something was met that only the C++ version follows, in any unit
     var found: Findings;
     var proofs: StringMap; // the location of a clause -> what is known about it, see verify_reports.dorothy
@@ -181,7 +186,8 @@ class Verifier {
         this.places = StringMap(); this.units = []; this.factPlaces = StringMap(); this.facts = []; this.classes = []; this.files = StringMap();
         this.mentionPlaces = StringMap(); this.mentions = []; this.writtenPlaces = StringMap(); this.written = [];
         this.unit = ""; this.unitType = ""; this.root = ""; this.statement = ""; this.ignored = null; this.evaluating = inCode();
-        this.quiet = 0; this.depth = 0; this.following = StringMap(); this.steps = 0; this.isUnsupported = 0;
+        this.quiet = 0; this.depth = 0; this.following = StringMap(); this.isUnsupported = 0;
+        this.steps = 0; this.mostSteps = mostWork(); this.approximated = 0; this.describing = null;
         this.found = Findings(); this.proofs = StringMap(); this.sameArrays = StringMap(); this.hasAsked = 0; this.sites = []; this.relied = 0; this.isDoubted = 0; this.hasDoubt = 0; this.isHelped = 0;
         this.isThorough = 0; this.wantsThorough = 0; this.isStrict = 0; this.isExact = 0;
         this.onThis = StringMap(); this.visited = StringMap(); this.open = StringMap(); this.callees = []; this.contractCalls = []; this.reached = [];

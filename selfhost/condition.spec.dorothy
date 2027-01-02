@@ -114,6 +114,7 @@ spec class Facts {
     func setLe(rows: Array<Lin>);
     func setNe(rows: Array<Lin>);
     func setElements(accesses: Array<ElementAccess>);
+    func setUniversals(universals: Array<Assumption>);
 
     example "a copy has its own changes" {
         let facts: Facts = someFacts();

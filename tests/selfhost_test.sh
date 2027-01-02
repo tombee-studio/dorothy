@@ -537,19 +537,19 @@ sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/do
     tests/language/flow.txt tests/language/relation.txt || failed=1
 sh selfhost/compare.sh --stage contracts "$dorothy" "$tmp/dorothy.exe" \
     example/class_demo.dorothy example/trait_demo.dorothy example/spec_demo "$tmp"/designs/*/main.dorothy "$tmp/types" || failed=1
-# The commands and the options. `dorothy check` cannot follow loops, quantifiers and recursive functions yet, which
+# The commands and the options. `dorothy check` cannot follow loops and recursive functions yet, which
 # counts as unsupported (3). See #324.
 sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe"
 [ $? -eq 3 ] || failed=1
 (unset GTEST_TOTAL_SHARDS; sh tests/cli_test.sh "$tmp/dorothy.exe") || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1
-# What the verifier asks the prover, how much it proves, and what a build makes of that. Loops, quantifiers
-# and recursive functions are missing (3). See #324. Z3 would make the result depend on what is installed.
+# What the verifier asks the prover, how much it proves, and what a build makes of that. Loops and
+# recursive functions are missing (3). See #324. Z3 would make the result depend on what is installed.
 # Not all stages have all programs, because it takes long on Windows to start that many processes.
 sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/contracts" "$tmp/dorothy.exe" \
     tests/language/contract_call.txt tests/language/contract_array.txt tests/language/contract_pointer.txt \
-    tests/language/contract_real.txt tests/language/contract_overflow.txt || failed=1
+    tests/language/contract_real.txt tests/language/contract_overflow.txt tests/language/contract_quantifier.txt || failed=1
 DOROTHY_Z3=off sh selfhost/compare.sh --stage conditions --stage summary \
     "$dorothy" "$tmp/dorothy.exe" example "$tmp"/contracts/*/main.dorothy
 [ $? -eq 3 ] || failed=1

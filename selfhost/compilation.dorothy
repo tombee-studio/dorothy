@@ -96,7 +96,7 @@ func compile(options: Options, paths: any Paths, processes: any Processes, out: 
     if (options.option == "--emit-summary") { out.add(proofs.summary.json() + "\n"); }
     // A build checks the rest while the program runs. For the others, it is not enough to be as careful.
     if (!proofs.isComplete && !isBuild(options)) {
-        errors.fail("", "", "proving the contracts of loops, quantifiers and recursive functions is not supported yet");
+        errors.fail("", "", "proving the contracts of loops and recursive functions is not supported yet");
     }
     result.setProofs(proofs);
     return result;

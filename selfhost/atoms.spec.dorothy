@@ -46,6 +46,7 @@ spec class Atoms {
     var list: Array<Atom>;
     var sizes: Array<int>;
     var sites: Array<int>;
+    var chosen: Array<int>;
     var products: StringMap;
     var reals: StringMap;
     var texts: StringMap;
@@ -55,6 +56,7 @@ spec class Atoms {
         add
         addInteger
         setSite
+        setChosen
         nextObject
         text
         tagOf
@@ -78,6 +80,7 @@ spec class Atoms {
     func add(atom: Atom) -> int;
     func addInteger(tag: string, low: long, high: long) -> int;
     func setSite(id: int, site: int);
+    func setChosen(id: int);
     func nextObject() -> Lin;
     func text(contents: string) -> Symbolic;
     func tagOf(value: Symbolic) -> string;

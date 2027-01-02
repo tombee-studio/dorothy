@@ -1,0 +1,318 @@
+// The part of the verifier for `forall` and `exists`. See verifier.dorothy.
+//
+// `forall` is false if its condition is for one number, which is a new atom like any other value. That it
+// is true is a fact about all numbers, which is kept in Facts.universals. `exists` is the same the other
+// way around. So below, `all` gets the paths where the condition has the same result for all numbers, and
+// `some` those where it does not for one of them.
+import "designs.dorothy";
+import "verifier.dorothy";
+import "verify_quantifiers.spec.dorothy";
+
+// Numbers of a range that are followed one by one, and how many paths that may have.
+func mostExpanded() -> int { return 8; }
+func mostExpandedPaths() -> int { return 16; }
+func quantifiedReason() -> string { return "it depends on a 'forall' or 'exists'"; }
+
+impl Verifier {
+    // Like branch().
+    func quantify(node: Quantifier, path: Path, yes: Array<Path>, no: Array<Path>) {
+        let ranges: Array<Both> = this.evalBoth(node.low, node.high, path);
+        let name: string = node.variable.name;
+        var i: int = 0;
+        while (i < ranges.length && !this.work.isTooComplex) {
+            let now: Path = ranges[i].path;
+            let low: Symbolic = this.whole(ranges[i].left);
+            let high: Symbolic = this.whole(ranges[i].right);
+            let all: Array<Path> = [];
+            let some: Array<Path> = [];
+            var j: int = 0;
+            now.rely(low);
+            now.rely(high);
+            if (!this.expand(node, now, low.e, high.e, all, some) && !this.decideOnce(node, now, low.e, high.e, all, some)) {
+                this.generalize(node, now, low.e, high.e, all, some);
+            }
+            while (j < all.length) { all[j].removeVariable(name); j = j + 1; } // the others show the number in the message
+            if (node.isAll) { addPaths(yes, all); addPaths(no, some); } else { addPaths(no, all); addPaths(yes, some); }
+            i = i + 1;
+        }
+        this.limit(yes.length + no.length);
+    }
+    // One number stands for all of them.
+    func generalize(node: Quantifier, given: Path, low: Lin, high: Lin, all: Array<Path>, some: Array<Path>) {
+        let path: Path = given.copy();
+        if (this.work.isTooComplex) { return 0; }
+        this.readOutside(node.body, path);
+        let one: Path = path.copy();
+        let chosen: int = this.atoms.addInteger("", noLow(), noHigh());
+        this.atoms.setChosen(chosen);
+        let isInside: int = this.assumeInside(one, chosen, low, high);
+        if (this.work.isTooComplex) { return 0; }
+        if (!isInside) { all.push(path); return 0; } // the range is empty
+        let outer: Universal? = this.describing;
+        let same: Array<Path> = [];
+        if (outer != null) { outer.bind(chosen, low, high); }
+        one.setVariable(node.variable.name, integerOf(atomOf(chosen)));
+        this.branchBody(node, one, same, some);
+        if (this.work.isTooComplex) { return 0; }
+        relyOnAll(path, same);
+        relyOnAll(path, some);
+        if (some.length == 0) { all.push(path); return 0; }
+        var i: int = 0;
+        while (i < some.length) { if (some[i].doubt == "") { some[i].setDoubt(quantifiedReason()); } i = i + 1; }
+        if (path.doubt == "") { path.setDoubt(quantifiedReason()); }
+        let position: int = path.facts.elements.length;
+        let fact: Universal = this.universalOf(node, path, low, high);
+        path.addUniversal(Assumption(fact, position, fact.never.length > 0 && hasOneWidth(fact, path)));
+        all.push(path);
+    }
+
+    // --- Internal ---
+
+    // `all` gets the paths where the body is like that for all numbers.
+    func branchBody(node: Quantifier, path: Path, all: Array<Path>, some: Array<Path>) {
+        if (node.isAll) { this.branch(node.body, path, all, some); } else { this.branch(node.body, path, some, all); }
+    }
+    func assumeInside(path: Path, id: int, low: Lin, high: Lin) -> int {
+        let least: Lin = combine(this.work, low, atomOf(id), -1);
+        return this.assumeLe(path, least) && this.assumeLe(path, plusLong(this.work, combine(this.work, atomOf(id), high, -1), 1));
+    }
+    // Follows each number of a short range. Returns 0 if it is not, or if there are too many cases.
+    func expand(node: Quantifier, path: Path, low: Lin, high: Lin, all: Array<Path>, some: Array<Path>) -> int {
+        let length: Lin = combine(this.work, high, low, -1);
+        let name: string = node.variable.name;
+        let decided: Array<Path> = [];
+        var now: Array<Path> = [path.copy()];
+        var i: long = 0;
+        if (this.work.isTooComplex || !length.isConstant() || length.constant > mostExpanded()) { return 0; }
+        now[0].setVariable(name, integerOf(low));
+        while (i < length.constant && !this.work.isTooComplex) {
+            let next: Array<Path> = [];
+            var j: int = 0;
+            while (j < now.length) { this.branchBody(node, now[j], next, decided); j = j + 1; }
+            if (next.length + decided.length > mostExpandedPaths() && !this.work.isTooComplex) { return 0; }
+            j = 0;
+            while (j < next.length) { this.countOn(next[j], name); j = j + 1; }
+            now = next;
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) {
+            if (this.steps <= this.mostSteps) { this.work.recovers(); }
+            return 0;
+        }
+        addPaths(all, now);
+        addPaths(some, decided);
+        return 1;
+    }
+    func countOn(path: Path, name: string) {
+        let value: Symbolic? = path.variable(name);
+        if (value != null) { path.setVariable(name, value.withLin(plusLong(this.work, value.e, 1))); }
+    }
+    // For a condition that is the same for all numbers. Then it only matters whether there is one.
+    func decideOnce(node: Quantifier, path: Path, low: Lin, high: Lin, all: Array<Path>, some: Array<Path>) -> int {
+        if (this.work.isTooComplex || usesBound(node.body)) { return 0; }
+        let none: Path = path.copy();
+        let any: Path = path.copy();
+        if (this.assumeLe(none, combine(this.work, high, low, -1))) { all.push(none); }
+        if (!this.assumeLe(any, plusLong(this.work, combine(this.work, low, high, -1), 1))) { return 1; }
+        any.setVariable(node.variable.name, integerOf(low));
+        this.branchBody(node, any, all, some);
+        return 1;
+    }
+    // Fields and lengths in the body that are the same for all numbers get their values here, so that the body
+    // only has to do with values that are there.
+    func readOutside(node: any Expression, path: Path) {
+        let parts: Array<any Expression> = operandsOf(node);
+        let evaluating: int = this.evaluating;
+        var i: int = 0;
+        if ((node as Member) == null || usesBound(node)) {
+            while (i < parts.length) { this.readOutside(parts[i], path); i = i + 1; }
+            return 0;
+        }
+        this.evaluating = inOtherClause();
+        this.quiet = this.quiet + 1;
+        let results: Array<Result> = this.eval(node, path.copy());
+        this.quiet = this.quiet - 1;
+        this.evaluating = evaluating;
+        // What else was assumed is only true if the body gets here.
+        if (this.work.recovers() || results.length != 1 || results[0].path.replaced.size() != path.replaced.size()) { return 0; }
+        let heap: Heap = results[0].path.heap;
+        let known: Heap = path.heap;
+        while (i < heap.size()) {
+            if (known.get(heap.slots[i]) == null) {
+                path.setField(heap.slots[i], heap.values[i]);
+                if (heap.slots[i].owner == "Array") { path.addLe(scaled(this.work, heap.values[i].e, -1)); }
+            }
+            i = i + 1;
+        }
+    }
+    // What is known if the body has the same result for all numbers. A case that cannot be written down without
+    // doubt is left out.
+    func universalOf(node: Quantifier, path: Path, low: Lin, high: Lin) -> Universal {
+        let fact: Universal = Universal(this.atoms.list.length);
+        let inner: Path = path.copy();
+        let variable: int = this.atoms.addInteger("", noLow(), noHigh());
+        let outer: Universal? = this.describing;
+        let approximated: int = this.approximated;
+        let evaluating: int = this.evaluating;
+        let other: Array<Path> = [];
+        var i: int = 0;
+        fact.bind(variable, low, high);
+        inner.forgetArrays();
+        inner.setVariable(node.variable.name, integerOf(atomOf(variable)));
+        this.evaluating = inOtherClause();
+        this.quiet = this.quiet + 1;
+        this.describing = fact;
+        if (this.assumeInside(inner, variable, low, high)) { this.branchBody(node, inner, [], other); }
+        this.describing = outer;
+        this.quiet = this.quiet - 1;
+        this.evaluating = evaluating;
+        let isLost: int = this.work.recovers();
+        while (i < fact.bound.length) { this.addOuter(fact, fact.lows[i]); this.addOuter(fact, fact.highs[i]); i = i + 1; }
+        if (isLost || approximated != this.approximated) { return fact; }
+        i = 0;
+        while (i < other.length) {
+            let one: Case? = this.writtenDown(path, other[i], fact);
+            if (one != null) { this.addCase(fact, one); }
+            i = i + 1;
+        }
+        return fact;
+    }
+    func addCase(fact: Universal, one: Case) {
+        var i: int = 0;
+        while (i < one.le.length) { this.addOuter(fact, one.le[i]); i = i + 1; }
+        i = 0;
+        while (i < one.ne.length) { this.addOuter(fact, one.ne[i]); i = i + 1; }
+        i = 0;
+        while (i < one.reads.length) { this.addOuter(fact, one.reads[i].array); this.addOuter(fact, one.reads[i].index); i = i + 1; }
+        fact.addCase(one);
+    }
+    // The atoms that do not belong to the fact, also as factors.
+    func addOuter(fact: Universal, l: Lin) {
+        var i: int = 0;
+        while (i < l.count()) {
+            let factors: Array<int> = this.atoms.list[l.id(i)].factors;
+            var j: int = 0;
+            if (!fact.owns(this.atoms.list, l.id(i))) { fact.outer.add(l.id(i)); }
+            while (j < factors.length) { if (factors[j] < fact.first) { fact.outer.add(factors[j]); } j = j + 1; }
+            i = i + 1;
+        }
+    }
+    // The atoms that belong to the fact, without products.
+    func addOwn(fact: Universal, l: Lin, to: IdSet) {
+        var i: int = 0;
+        while (i < l.count()) {
+            let id: int = l.id(i);
+            let factors: Array<int> = this.atoms.list[id].factors;
+            var j: int = 0;
+            if (factors.length == 0 && fact.owns(this.atoms.list, id)) { to.add(id); }
+            while (j < factors.length) { if (factors[j] >= fact.first) { to.add(factors[j]); } j = j + 1; }
+            i = i + 1;
+        }
+    }
+    // The facts of `path` that `before` does not have. Null if they may hold although the body does not have the
+    // other result. Nothing is written down about numbers with a fraction, as they may be others for each number.
+    func writtenDown(before: Path, path: Path, fact: Universal) -> Case? {
+        let known: Facts = before.facts;
+        let facts: Facts = path.facts;
+        let one: Case = Case();
+        let allowed: IdSet = IdSet();
+        let used: IdSet = IdSet();
+        var i: int = known.le.length;
+        if (path.vague != "" || facts.reals.length != known.reals.length || facts.universals.length > 0) { return null; }
+        if (facts.le.length < known.le.length || facts.ne.length < known.ne.length) { return null; }
+        // Path.substitute() keeps the order. The other facts are still true.
+        while (i < facts.le.length) { one.addLe(facts.le[i]); this.addOwn(fact, facts.le[i], used); i = i + 1; }
+        i = known.ne.length;
+        while (i < facts.ne.length) { one.addNe(facts.ne[i]); this.addOwn(fact, facts.ne[i], used); i = i + 1; }
+        i = fact.first;
+        while (i < this.atoms.list.length) { if (this.atoms.chosen[i]) { allowed.add(i); } i = i + 1; }
+        allowed.addList(fact.bound);
+        let seen: IdSet = allowed.copy(); // in the places of the elements up to this one
+        i = 0;
+        while (i < facts.elements.length) {
+            let read: ElementAccess = facts.elements[i];
+            if (read.kind != readElement()) { return null; }
+            this.addOwn(fact, read.array, seen);
+            this.addOwn(fact, read.index, seen);
+            this.addOwn(fact, read.array, used);
+            this.addOwn(fact, read.index, used);
+            let value: int = this.atomRead(read.value, one, before, path, fact, seen);
+            if (value < 0) { return null; }
+            seen.add(value);
+            allowed.add(value);
+            one.addRead(ElementAccess(read.kind, read.memory, read.array, read.index, atomOf(value)).from(read.width, read.overflow));
+            i = i + 1;
+        }
+        i = 0;
+        while (i < used.size()) { if (!allowed.has(used.at(i))) { return null; } i = i + 1; }
+        return one;
+    }
+    // The atom that stands for an element, or -1. It may be written as something else now. Then there is an
+    // equation for it.
+    func atomRead(value: Lin, one: Case, before: Path, path: Path, fact: Universal, seen: IdSet) -> int {
+        var i: int = 0;
+        if (value.isAtom() && this.isNewAtom(value.id(0), fact, seen)) { return value.id(0); }
+        while (i < path.replaced.size()) {
+            let id: int = path.replaced.at(i);
+            if (this.isNewAtom(id, fact, seen) && !before.replaced.has(id)) {
+                let same: Lin = combine(this.work, atomOf(id), value, -1);
+                if (hasLin(one.le, same) && hasLin(one.le, scaled(this.work, same, -1))) { return id; }
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+    func isNewAtom(id: int, fact: Universal, seen: IdSet) -> int { return id >= fact.first && !this.atoms.isProduct(id) && !seen.has(id); }
+}
+
+func relyOnAll(path: Path, others: Array<Path>) {
+    var i: int = 0;
+    while (i < others.length) { if (path.overflow == 0) { path.setOverflow(others[i].overflow); } i = i + 1; }
+}
+// All expressions directly inside of one, in the order in which the verifier looks at them.
+func operandsOf(node: any Expression) -> Array<any Expression> {
+    let call: CallMethod? = node as CallMethod;
+    let parts: Array<any Expression> = [];
+    var i: int = 0;
+    if (call == null) { return node.parts(); }
+    while (i < call.arguments.length) { parts.push(call.arguments[i]); i = i + 1; }
+    parts.push(call.object);
+    return parts;
+}
+// Whether the value may be another one for each number of a quantifier, as for all calls.
+func usesBound(node: any Expression) -> int {
+    let name: Name? = node as Name;
+    let parts: Array<any Expression> = node.parts();
+    var i: int = 0;
+    if (name != null) { return isQuantifierName(name.name); }
+    if ((node as IntLiteral) != null || (node as RealLiteral) != null || (node as StringLiteral) != null) { return 0; }
+    if ((node as NullLiteral) != null || (node as State) != null || (node as This) != null) { return 0; }
+    if ((node as Call) != null || (node as CallMethod) != null || (node as NewClass) != null || (node as NewStruct) != null) { return 1; }
+    while (i < parts.length) {
+        if (usesBound(parts[i])) { return 1; }
+        i = i + 1;
+    }
+    return parts.length == 0;
+}
+// Whether the facts about elements that are known on the path are about elements of the same size.
+func hasOneWidth(fact: Universal, path: Path) -> int {
+    let elements: Array<ElementAccess> = path.facts.elements;
+    let universals: Array<Assumption> = path.facts.universals;
+    var i: int = 0;
+    while (i < elements.length) {
+        if (elements[i].kind != loseAll() && !hasSameWidth(fact, elements[i])) { return 0; }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < universals.length) {
+        let cases: Array<Case> = universals[i].fact.never;
+        var j: int = 0;
+        while (j < cases.length) {
+            var k: int = 0;
+            while (k < cases[j].reads.length) { if (!hasSameWidth(fact, cases[j].reads[k])) { return 0; } k = k + 1; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 1;
+}

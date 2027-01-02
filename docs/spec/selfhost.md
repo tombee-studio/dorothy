@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、検証器のうち状態・式・呼び出し（#323）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは、検証器のうちループ、`forall`、停止性、桁あふれ、帰納法（#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、検証器のうち状態・式・呼び出し（#323）と `forall`・`exists`（#324）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは、検証器のうちループ、停止性、帰納法（#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -640,9 +640,9 @@ C++ 版と違うところは次のとおり。
 - `check` と `lint` は、名前に日本語を含むファイルも Windows で開ける（5.7）。
 - `dorothy --help` は、`dorothy <file>` を「ビルドして動かす」と書く。
 
-### 5.17 検証器（#323）
+### 5.17 検証器（#323、#324）
 
-`Verifier`（`verifier.dorothy`）が、関数を 1 つずつ記号的に実行して契約を証明する。C++ 版の `verify.cpp` に当たる。**ループ、`forall` と `exists`、再帰のある関数は、まだ調べない（#324）。** そのような関数は「複雑すぎる」とみなし、節を実行時の検査に残す。
+`Verifier`（`verifier.dorothy`）が、関数を 1 つずつ記号的に実行して契約を証明する。C++ 版の `verify.cpp` に当たる。**ループと再帰のある関数は、まだ調べない（#324）。** そのような関数は「複雑すぎる」とみなし、節を実行時の検査に残す。
 
 | ファイル | 内容 |
 |---|---|
@@ -655,6 +655,7 @@ C++ 版と違うところは次のとおり。
 | `findings.dorothy` | 見つけたことと、桁あふれに頼った節 |
 | `verify_sizes`、`verify_fields`、`verify_elements`、`verify_effects` | 型に収まらない整数、フィールド、配列の要素、呼び出しが変えるもの |
 | `verify_branches`、`verify_expressions`、`verify_calls`、`verify_statements` | 条件、式、呼び出し、文 |
+| `verify_quantifiers` | `forall` と `exists` |
 | `verify_obligations` | 節、添字、除数の検査と反例 |
 | `verify_units`、`verify_reports` | 関数の順番、強い仮定での調べ直し、警告とエラー |
 | `contract_summary.dorothy` | 契約の集計（`check` と `--emit-summary`） |
@@ -672,6 +673,12 @@ C++ 版と違うところは次のとおり。
 - **あきらめるまでの仕事の量（`mostWork()` など）は、C++ 版と同じ場所で数える。** 数え方が違うと、大きな関数で診断が変わる。
 - 移していないもの（ループなど）は `giveUpUnsupported()` を呼ぶ。普通のビルドでは複雑すぎる関数と同じ警告になる。`check`、`--emit-conditions`、`--emit-summary` は、C++ 版と同じ結果にならないので、`is not supported yet` のエラーで終わる。
 
+**`forall` と `exists`**
+
+- 範囲の長さが定数で 8 以下なら、要素ごとに調べる（`expand()`）。そうでないときは、範囲の中の 1 つの数で調べる（`generalize()`）。
+- すべての要素で成り立つと分かったことは、`Universal` として `Facts.universals` に入れる。証明器が、質問に現れる添字に当てはめる。
+- **`Universal` と仮定は、複数の道が共有する。** 配列に書いたときは、作り直したものと入れ替える（`universalsAfter()`、`universalsWithout()`）。
+
 **順番**
 
 - アトムの番号は、作った順で決まり、条件と反例に現れる。C++ 版と同じ順に式を評価し、`std::map` を順にたどる場所は `sorted()` を使う。
@@ -684,8 +691,7 @@ C++ 版と違うところは次のとおり。
 
 **#324 で加えるもの**
 
-- `execute()` の `While`、`For` と、`branch()` の `Quantifier`、`verify_units.dorothy` の再帰の組（`recursive`）が、`giveUpUnsupported()` を呼ぶ場所である。全部を移せば、`isUnsupported` とエラーは要らなくなる。
-- `Facts.universals` は、証明器がすでに使える。検証器はまだ何も入れない。
+- `execute()` の `While` と `For`、`verify_units.dorothy` の再帰の組（`recursive`）が、`giveUpUnsupported()` を呼ぶ場所である。全部を移せば、`isUnsupported` とエラーは要らなくなる。
 
 ## 6. 検討事項の推奨案
 
@@ -846,7 +852,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
 - C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
 
-Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、ループ、`forall` と `exists`、再帰のある関数の証明（#324）だけである。ビルドでは、そのような関数の契約を実行時に検査する。`check` は、`is not supported yet` のエラーで終わる（5.17）。
+Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、ループと再帰のある関数の証明（#324）だけである。ビルドでは、そのような関数の契約を実行時に検査する。`check` は、`is not supported yet` のエラーで終わる（5.17）。
 
 ```sh
 dist/dorothy-selfhost main.dorothy          # ビルドして動かす

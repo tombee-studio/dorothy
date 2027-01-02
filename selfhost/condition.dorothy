@@ -269,6 +269,7 @@ impl Facts {
     func setLe(rows: Array<Lin>) { this.le = rows; this.ownsLe = 1; }
     func setNe(rows: Array<Lin>) { this.ne = rows; this.ownsNe = 1; }
     func setElements(accesses: Array<ElementAccess>) { this.elements = accesses; this.ownsElements = 1; }
+    func setUniversals(universals: Array<Assumption>) { this.universals = universals; this.ownsUniversals = 1; }
 }
 func accessesFrom(list: Array<ElementAccess>, first: int) -> Array<ElementAccess> {
     let copy: Array<ElementAccess> = [];

@@ -97,24 +97,26 @@ class Atoms {
     // For each atom: the calculations in it, and the one that may have wrapped around to make it.
     var sizes: Array<int>;
     var sites: Array<int>;
+    var chosen: Array<int>; // whether it can be any number for which the facts about it hold, such as a quotient
     var products: StringMap; // the factors -> the atom
     var reals: StringMap; // how a floating-point number is made -> the atom
     var texts: StringMap; // the contents of a string -> its id
     var objects: long; // the id of the next object
 
     constructor(work: Work) {
-        this.work = work; this.list = []; this.sizes = []; this.sites = [];
+        this.work = work; this.list = []; this.sizes = []; this.sites = []; this.chosen = [];
         this.products = StringMap(); this.reals = StringMap(); this.texts = StringMap(); this.objects = firstObject();
     }
 }
 
 impl Atoms {
     func add(atom: Atom) -> int {
-        this.list.push(atom); this.sizes.push(0); this.sites.push(0);
+        this.list.push(atom); this.sizes.push(0); this.sites.push(0); this.chosen.push(0);
         return this.list.length - 1;
     }
     func addInteger(tag: string, low: long, high: long) -> int { return this.add(integerAtom(tag, low, high)); }
     func setSite(id: int, site: int) { this.sites[id] = site; }
+    func setChosen(id: int) { this.chosen[id] = 1; }
     func nextObject() -> Lin {
         if (this.work.isTooComplex) { return number(0); }
         this.objects = this.objects + 1;

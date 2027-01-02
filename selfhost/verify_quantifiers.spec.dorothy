@@ -1,0 +1,8 @@
+// The design of `forall` and `exists`, for the verifier. See #324.
+spec func mostExpanded() -> int;
+spec func mostExpandedPaths() -> int;
+spec func quantifiedReason() -> string;
+spec func relyOnAll(path: Path, others: Array<Path>);
+spec func operandsOf(node: any Expression) -> Array<any Expression>;
+spec func usesBound(node: any Expression) -> int;
+spec func hasOneWidth(fact: Universal, path: Path) -> int;

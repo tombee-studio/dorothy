@@ -307,6 +307,7 @@ impl Verifier {
         var saved: Array<Path> = [path];
         var tag: string = reason;
         var i: int = 0;
+        this.approximated = this.approximated + 1;
         if (tag == "") { tag = "the contract of " + text + " does not say enough about its result"; }
         this.evaluating = inOtherClause();
         this.enter(path, scope);
