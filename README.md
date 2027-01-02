@@ -1314,6 +1314,7 @@ The binaries of a release also contain parts of the runtime libraries of their c
 
 Structs get instance methods from `impl` blocks. Calls use runtime call frames,
 so direct and mutual recursion preserve each invocation's parameters and locals.
+The same is true of constructors, which can make other structs of their own type.
 The receiver is passed by reference: updates through `this` affect the original
 struct, while separate struct instances remain independent.
 

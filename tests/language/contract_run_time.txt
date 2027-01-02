@@ -335,3 +335,28 @@ spec func fact(n: int) -> int { requires n >= 0; ensures result >= 1; }
 --- @ var i: int = 0; while (i < 1) { i = i + 1; } let s: S = S(3); s.add(i);
 --- error
 7:69: error[contract.requires]: 'k * k > 1' of S.add does not hold when k = 1
+
+### #384. The checks are in the code of the constructor, so a call from inside needs them too.
+=== a constructor that makes a struct of its own type (1)
+import "main.spec.dorothy";
+struct Point { var x: int; constructor(x: int) { this.x = x; if (x > 0) { let next = Point(x - 1); } } }
+func main() -> int { let point = Point(3); return point.x; }
+--- file main.spec.dorothy
+spec struct Point { var x: int; constructor(x: int) { requires x >= 0; } invariant this.x >= 0; }
+--- verify
+--- exit 3
+--- vm
+
+=== a constructor that makes a struct of its own type (2)
+import "main.spec.dorothy";
+struct Point { var x: int; constructor(x: int) { this.x = x; if (x > 0) { let next = Point(x - 2); } } }
+func main() -> int { let point = Point(3); return point.x; }
+--- file main.spec.dorothy
+spec struct Point { var x: int; constructor(x: int) { requires x >= 0; } invariant this.x >= 0; }
+--- contracts
+--- exit 1
+--- output
+main.spec.dorothy:1:55: error[contract.requires]: Point.constructor: 'x >= 0' does not hold
+  called from: main.dorothy:2:86
+  x = -1
+--- vm
