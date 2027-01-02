@@ -924,10 +924,9 @@ public:
   void lcompile(vector<Code> &, map<string, int> &, map<string, int> &,
                 int) override;
   string llvm_rval(LLVMGenCtx &) override;
-  // Integer literals are int-sized (matching C's default type for integer
-  // constants)
+  // As in C, an integer literal is an `int` if it fits.
   VarType llvm_declared_type(LLVMGenCtx &) const override {
-    return VarType::INT;
+    return _int_val == (int)_int_val ? VarType::INT : VarType::LONG;
   }
 };
 

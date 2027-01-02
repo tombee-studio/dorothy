@@ -1020,18 +1020,16 @@ static string emitCImportedCall(LLVMGenCtx& ctx, const string& id,
                     }
                 } else {
                     VarType declared = args[i]->llvm_declared_type(ctx);
-                    if (declared == VarType::STRING || declared == VarType::POINTER || dynamic_cast<StringExp*>(args[i])) {
-                        string r = ctx.fresh("va.ptr");
-                        ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
-                        final_args.push_back({"ptr", r});
-                    } else if (declared == VarType::LONG) {
-                        // Explicitly long — keep as i64
+                    if (declared == VarType::LONG) {
                         final_args.push_back({"i64", val});
-                    } else {
-                        // char/int/literal integer → promote to i32
+                    } else if (declared == VarType::INT || declared == VarType::CHAR) {
                         string r = ctx.fresh("va.i32");
                         ctx.out << "  " << r << " = trunc i64 " << val << " to i32\n";
                         final_args.push_back({"i32", r});
+                    } else { // an address, such as null
+                        string r = ctx.fresh("va.ptr");
+                        ctx.out << "  " << r << " = inttoptr i64 " << val << " to ptr\n";
+                        final_args.push_back({"ptr", r});
                     }
                 }
             }

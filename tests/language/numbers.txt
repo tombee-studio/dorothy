@@ -747,6 +747,38 @@ func main() -> int {
 }
 --- exit 42
 
+### #389: as in C, a literal after the '...' is an 'int' only if it fits. An address keeps its size.
+=== C functions: arguments after the '...'
+import "stdio.h"; import "string.h";
+class C { var x: int; }
+func list() -> Array<int> { return [1]; }
+func main() -> int {
+    let c = C(); let a = [1]; var text: char[40];
+    @
+}
+--- @ printf("%lld %lld\n", 5000000000, -5000000000); return 0;
+--- output
+5000000000 -5000000000
+--- @ printf("%d %lld %lld\n", 2147483647, 2147483648, 9223372036854775807); return 0;
+--- output
+2147483647 2147483648 9223372036854775807
+--- @ printf("%d %lld %lld\n", -2147483648, -2147483649, -9223372036854775807); return 0;
+--- output
+-2147483648 -2147483649 -9223372036854775807
+--- @ printf("%d %c %d\n", 1, 'x', 'a'); return 0;
+--- output
+1 x 97
+--- @ snprintf(text, 40, "%lld", c); return strlen(text) > 10;
+--- @ snprintf(text, 40, "%lld", a); return strlen(text) > 10;
+--- @ snprintf(text, 40, "%lld", list()); return strlen(text) > 10;
+--- exit 1
+--- @N null pointer.null
+--- @ printf("%s%lld\n", "", @N); return strlen(text);
+--- output
+0
+--- not in ir
+trunc i64 0 to i32
+
 === C functions: what is not a number
 import "math.h";
 import "stdlib.h";
