@@ -56,6 +56,15 @@ class Holder {
     }
 }
 
+class Early {
+    var n: int;
+    constructor(n: int) {
+        this.n = n; let node = Node(n);
+        if (n > 1) { let text = node.name + "!"; puts(text); return node.copy(); }
+        this.n = 5; return 1;
+    }
+}
+
 func make(n: int) -> Node { return Node(n); }
 func maybe(n: int) -> Node? { if (n > 1) { return make(n); } return null; }
 func shape(n: int) -> any Shape { if (n == 1) { return Empty(); } return make(n); }
@@ -100,9 +109,22 @@ func holders(node: Node) -> int {
     printf("%d\n", node == one.node); printf("%p %p %p\n", node, node.list(), node.where());
     return two.shape.area() + two.node.n + two.mark.x;
 }
+func forever(node: Node, n: int) -> int {
+    var i: int = 0;
+    if (n == 1) { while (node.copy()) { i = i + 1; if (i > 5) { return i; } } }
+    for (i = 0; make(i); i = i + 1) { if (i > 2) { return i; } }
+    return 0;
+}
+func unused(node: Node) -> int {
+    var i: int = 0;
+    for (make(1); i < 2; node.copy()) { i = i + 1; } for (node.copy(); i < 4; shape(i)) { i = i + 1; }
+    if (make(1)) { i = i + 1; } if (maybe(1)) { i = i + 1; } if (Node(1)) { i = i + 1; } if (shape(2)) { i = i + 1; }
+    printf("%d %d %d\n", i, *&make(5).n + *&node.copy().n, forever(node, 1) + forever(node, 2));
+    return i + Early(2).n + Early(0).n;
+}
 func main() -> int {
     let node = Node(1); let child = make(2); node.add(child); node.add(make(3)); let none = maybe(1); let some = maybe(2);
     { let node = node; let child: Node? = child.parent; if (child != null) { child.add(node.copy()); } }
     printf("%d %d\n", fields(node), structs(node)); printf("%d %d\n", arrays(node), casts());
-    return holders(child) + (none == some);
+    return holders(child) + (none == some) + unused(child);
 }

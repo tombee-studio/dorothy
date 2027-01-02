@@ -152,7 +152,7 @@ impl CaseContract {
         let text: StringLiteral? = node as StringLiteral;
         if (text != null) { return "\"" + text.at.text + "\""; }
         let real: RealLiteral? = node as RealLiteral;
-        if (real != null) { return toDecimal(real.value); }
+        if (real != null) { return toExact(real.value); }
         let name: Name? = node as Name;
         if (name != null) {
             let old: Old? = this.old(name.name);

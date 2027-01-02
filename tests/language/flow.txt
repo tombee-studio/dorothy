@@ -276,6 +276,20 @@ main.spec.dorothy:21:37: error[flow.state]: several flows have a state 'A'; writ
 --- design
 main.spec.dorothy:21:43: error[flow.state]: 'A' is not a state of F
 
+### The error is always about the first one (#407).
+=== several states that could belong to two flows
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec flow F { initial S0; terminal S2; S0 -> S1; S1 -> S2; }
+spec flow G { initial S0; terminal S2; S0 -> S1; S1 -> S2; }
+@
+--- @ spec func f(a: F) -> int { requires S0 == S1 && S1 == S2; }
+--- design
+main.spec.dorothy:3:37: error[flow.state]: several flows have a state 'S0'; write 'F.S0' or 'G.S0'
+--- @ spec func f(a: F) -> int { requires a == S0 && S1 == S2; }
+--- design
+main.spec.dorothy:3:48: error[flow.state]: several flows have a state 'S1'; write 'F.S1' or 'G.S1'
+
 === rejects names that are not states (1)
 import "main.spec.dorothy";
 --- file main.spec.dorothy

@@ -165,6 +165,8 @@ impl Generator {
         if (kind == kwStruct()) { this.returnStruct(node); this.endStatement(temporaries); return 0; }
         var value: string = this.value(node);
         if (this.frame.returns == "void") {
+            // Nobody gets the value of a constructor.
+            this.ownNew(node, value);
             this.releaseAll();
             this.code.end("ret void", []);
             this.endStatement(temporaries);

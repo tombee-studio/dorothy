@@ -1387,9 +1387,12 @@ static string llvm_promote_to_double(LLVMGenCtx& ctx, const string& val,
     return val;
 }
 
+static void own_class_temporary(LLVMGenCtx &, Expression *, const string &);
+
 // An i1 that tells whether a condition is not zero.
 static string emit_truth(LLVMGenCtx& ctx, Expression* operand) {
     string value = operand->llvm_rval(ctx);
+    own_class_temporary(ctx, operand, value);
     string truth = ctx.fresh("truth");
     if (operand->llvm_etype(ctx) == VarType::DOUBLE)
         ctx.out << "  " << truth << " = fcmp une double " << value << ", 0.0\n";
@@ -1574,7 +1577,6 @@ static void register_struct_subfields(LLVMGenCtx &ctx, const string &root,
 
 static void pin_class_owner(LLVMGenCtx &, Expression *, const string &, vector<string> &);
 static void release_class_owners(LLVMGenCtx &, const vector<string> &);
-static void own_class_temporary(LLVMGenCtx &, Expression *, const string &);
 static void hold_across(LLVMGenCtx &, Expression *, const string &, const Expression *);
 static string struct_box_type(const string &);
 
@@ -2230,7 +2232,9 @@ static void emit_class_constructor(LLVMGenCtx& ctx, const string& cname, const C
     FunctionBodyBuffer body_buffer(ctx);
 
     bind_params(ctx, cdef.constructor->param_decls);
+    ctx.in_class_constructor = true;
     cdef.constructor->body->llvm_emit(ctx);
+    ctx.in_class_constructor = false;
 
     if (!ctx.terminated) {
         ctx.pop_scope();
@@ -3079,6 +3083,18 @@ void WhileSt::llvm_emit(LLVMGenCtx& ctx) {
     ctx.startBlock(end_label);
 }
 
+// Evaluates an expression whose value nobody uses. A new object ends here.
+static void emit_unused(LLVMGenCtx& ctx, Expression* expression) {
+    RefTempScope temps(ctx);
+    string value = expression->llvm_rval(ctx);
+    if (is_class_returning_call(ctx, expression)) {
+        string object = ctx.fresh(dynamic_cast<CallMethodExp*>(expression) ? "unused.method.ptr" : "unused.class.ptr");
+        ctx.out << "  " << object << " = inttoptr i64 " << value << " to ptr\n";
+        ctx.out << "  call void @_dorothy_release(ptr " << object << ")\n";
+    }
+    temps.flush();
+}
+
 // ===== ForSt =====
 
 void ForSt::llvm_emit(LLVMGenCtx& ctx) {
@@ -3087,11 +3103,7 @@ void ForSt::llvm_emit(LLVMGenCtx& ctx) {
     string step_label = ctx.freshLabel("for.step");
     string end_label = ctx.freshLabel("for.end");
 
-    {
-        RefTempScope temps(ctx);
-        _init->llvm_rval(ctx);
-        temps.flush();
-    }
+    emit_unused(ctx, _init);
     ctx.out << "  br label %" << cond_label << "\n";
 
     ctx.startBlock(cond_label);
@@ -3108,11 +3120,7 @@ void ForSt::llvm_emit(LLVMGenCtx& ctx) {
     }
 
     ctx.startBlock(step_label);
-    {
-        RefTempScope temps(ctx);
-        _proceed->llvm_rval(ctx);
-        temps.flush();
-    }
+    emit_unused(ctx, _proceed);
     ctx.out << "  br label %" << cond_label << "\n";
 
     ctx.startBlock(end_label);
@@ -3143,6 +3151,14 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
     }
 
     string val = _exp->llvm_rval(ctx);
+    if (ctx.in_class_constructor) { // nobody gets the value
+        own_class_temporary(ctx, _exp, val);
+        ctx.emit_release_all_scopes();
+        release_pending_ref_temps(ctx);
+        ctx.out << "  ret void\n";
+        ctx.terminated = true;
+        return;
+    }
     VarType etype = _exp->llvm_etype(ctx);
 
     // A string-returning function hands the caller a reference of its own,
@@ -3296,14 +3312,7 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
 // ===== ExpressionSt =====
 
 void ExpressionSt::llvm_emit(LLVMGenCtx& ctx) {
-    RefTempScope temps(ctx);
-    string val = _exp->llvm_rval(ctx);
-    if (is_class_returning_call(ctx, _exp)) {
-        string ret_ptr = ctx.fresh("unused.class.ptr");
-        ctx.out << "  " << ret_ptr << " = inttoptr i64 " << val << " to ptr\n";
-        ctx.out << "  call void @_dorothy_release(ptr " << ret_ptr << ")\n";
-    }
-    temps.flush();
+    emit_unused(ctx, _exp);
 }
 
 // ===== Function =====
@@ -4032,6 +4041,7 @@ string MemberAccess::llvm_lval(LLVMGenCtx& ctx) {
             obj_ptr = loaded;
         } else {
             string obj_i64 = _object->llvm_rval(ctx);
+            own_class_temporary(ctx, _object, obj_i64);
             obj_ptr = ctx.fresh("obj.ptr");
             ctx.out << "  " << obj_ptr << " = inttoptr i64 " << obj_i64 << " to ptr\n";
         }
@@ -4718,14 +4728,7 @@ VarType CallMethodExp::llvm_declared_type(LLVMGenCtx &ctx) const {
 // ===== CallMethodSt =====
 
 void CallMethodSt::llvm_emit(LLVMGenCtx& ctx) {
-    RefTempScope temps(ctx);
-    string value = _call->llvm_rval(ctx);
-    if (is_class_returning_call(ctx, _call)) {
-        string ptr = ctx.fresh("unused.method.ptr");
-        ctx.out << "  " << ptr << " = inttoptr i64 " << value << " to ptr\n";
-        ctx.out << "  call void @_dorothy_release(ptr " << ptr << ")\n";
-    }
-    temps.flush();
+    emit_unused(ctx, _call);
 }
 
 // ===== ClassDef =====

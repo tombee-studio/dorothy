@@ -476,12 +476,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - `weak` のフィールドは弱い参照の数だけを増やし、読むときに、もう破棄されたものを `null` にする（`isWeakField()`）。
 - `as` は、vtable のアドレスを比べる。`class` ごとに vtable が 1 つなので、型が分かる。
 - `this` は、いつも `%this` である。型の外では使えない。その誤りは型の検査を通り、ここでエラーになる（C++ 版と同じ。#383）。
-- メソッドも `function()` が書く。違うのは、最初の引数の `%this` と、コンストラクタの `void` だけである。
-
-**C++ 版と違うところ**
-
-- `for` の最初の式と更新の式、条件、`&` の中で `class` を返す関数を呼んだときも、オブジェクトを解放する。C++ 版は解放しない（#410）。
-- `class` のコンストラクタの中の `return` は `ret void` にする。C++ 版は不正な IR を作る（#411）。
+- メソッドも `function()` が書く。違うのは、最初の引数の `%this` と、コンストラクタの `void` だけである。コンストラクタの `return` は、値を解放して `ret void` で終わる（#411）。
 
 ### 5.12 設計と設定（#319）
 
@@ -576,7 +571,7 @@ ensures; invariant; return result$;
 **成り立たないとき**
 
 - `Check.values` は、節の中の変数とフィールドのうち、表示してよいものである。型の検査が集める。`null` かもしれない文字列は入らない。
-- **表示してよいかは、節を評価した後の状態で決める。** C++ 版がそうなっているためである。`a == null ==> ...` の後では、`requires a != null` があっても `a` を表示しない（#412）。
+- 表示してよいかは、節を評価する前の状態で決める。節の一部（`a == null ==> ...` の右側）だけで分かることは使わない（#412）。
 - 文の並びは `Check.report()` が作る `ReportPart` の列で、文字列は `Literals.declareReport()` が `@.diag.N` に置く。
 
 **`class` と `trait`**
@@ -599,6 +594,7 @@ ensures; invariant; return result$;
 | `case_gaps.dorothy` | 漏れ（`contract.incomplete`） |
 
 - 1 次式の計算と解き方は、証明器の `linear.dorothy` を使う。
+- `textOf()` が同じ文字列を返す式は、同じ値とみなす。実数の定数は `toExact()` で、読み直すと同じ値になる 15〜17 桁で書く。違う値が同じ文字列になってはならない（#378）。
 - C++ 版は、複雑すぎると例外（`TooComplex`）で終わる。Dorothy 版は `work.giveUp()` を呼び、その後の計算は何も変えない。`work.recovers()` で受け止めた場所が、`contract.undecided` を報告する。
 - C++ 版が `Path` をコピーする場所では、`path.copy()` を呼ぶ。一覧の中の `CasePath` は共有しているので、書き換えない。
 - アトムの番号と、表示する値の順番は、最初に読んだ順で決まる。`std::map` と `std::set` を順にたどる場所は、`sorted()` と `RowSet` が同じ順にする。
@@ -727,7 +723,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
 - `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。検証器を Dorothy に移したら、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
-- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。2,171 個のすべてが期待どおりに動く。
+- Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。2,202 個のすべてが期待どおりに動く。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法

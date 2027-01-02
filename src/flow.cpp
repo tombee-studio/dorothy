@@ -103,7 +103,7 @@ Expression *Parser::parse_clause_state(const vector<Token> &tokens) {
         if (flow.index_of(token.id) >= 0) { found = &flow; count++; }
     if (!count) return nullptr;
     auto state = new FlowStateExp(count == 1 ? found : nullptr, token, false);
-    if (count > 1) _clause->ambiguous.insert(state);
+    if (count > 1) _clause->ambiguous.push_back(state);
     _pos++;
     return state;
 }
@@ -120,7 +120,8 @@ void Parser::resolve_states(Expression *&left, Expression *&right) {
         auto flow = find_flow(type_of(*sides.second).flow);
         if (!flow || flow->name == state->flow) continue;
         if (state->qualified || flow->index_of(state->name) < 0) reject_state(state->at, *flow);
-        _clause->ambiguous.erase(state);
+        auto &ambiguous = _clause->ambiguous;
+        ambiguous.erase(std::remove(ambiguous.begin(), ambiguous.end(), state), ambiguous.end());
         *sides.first = new FlowStateExp(flow, state->at, false);
     }
 }
@@ -139,7 +140,7 @@ TypeInfo Parser::clause_variable_type(const string &name) const {
 
 void Parser::reject_ambiguous_states() const {
     if (_clause->ambiguous.empty()) return;
-    const Token at = (*_clause->ambiguous.begin())->at;
+    const Token at = _clause->ambiguous.front()->at;
     string names;
     for (auto &flow : _flows)
         if (flow.index_of(at.id) >= 0) names += (names.empty() ? "'" : " or '") + flow.name + "." + at.id + "'";

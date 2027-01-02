@@ -29,6 +29,7 @@ spec class Holder {
     var mark: Mark;
     var text: string;
 }
+spec class Early { var n: int; }
 spec func make(n: int) -> Node;
 spec func maybe(n: int) -> Node?;
 spec func shape(n: int) -> any Shape;
@@ -67,3 +68,5 @@ spec func arrays(node: Node) -> int {
 }
 spec func casts() -> int;
 spec func holders(node: Node) -> int;
+spec func forever(node: Node, n: int) -> int;
+spec func unused(node: Node) -> int;

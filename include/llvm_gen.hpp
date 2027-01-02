@@ -78,6 +78,7 @@ struct LLVMGenCtx {
     std::set<std::string> func_return_string;  // Dorothy functions returning string (+1)
     bool current_ret_is_pointer = false;
     bool current_ret_is_class = false;         // true if current func returns class
+    bool in_class_constructor = false;         // it returns nothing
     bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;

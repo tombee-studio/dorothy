@@ -14,13 +14,14 @@ impl Checker {
     func check(node: Check) {
         let isMaker: int = this.isMaker;
         let values: Array<ShownValue> = [];
+        let before: Facts = this.facts.copy();
         if (isMaker && node.kind != forRequires()) { this.demandFields(); }
         // A clause of a constructor can use the whole object.
         this.isMaker = 0;
         this.demandCondition(node.value);
         this.isMaker = isMaker;
-        // As in the C++ version, with what is known after the clause ran. See #412.
-        addClauseValues(values, node.value, this.facts);
+        // A part of the clause may only run for some values, so what it finds out does not count.
+        addClauseValues(values, node.value, before);
         this.refine(node.value, 1);
         // When a `forall` does not hold, its variable still has the number for which it does not.
         var all: Quantifier? = node.value as Quantifier;
@@ -68,7 +69,7 @@ impl Checker {
     }
 }
 
-// Adds the variables and fields in a clause that can be read safely after it ran. They have types.
+// Adds the variables and fields in a clause that can be read safely without running it. They have types.
 func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: Facts) {
     let parts: Array<any Expression> = node.parts();
     let name: Name? = node as Name;

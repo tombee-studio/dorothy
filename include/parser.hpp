@@ -75,7 +75,7 @@ class Parser {
     map<string, string> bound; // variables of the quantifiers around this
     vector<Statement *> olds;  // declarations that save the values of `old`
     map<string, string> shown; // see ContractSt::shown
-    std::set<FlowStateExp *> ambiguous; // states of several flows
+    vector<FlowStateExp *> ambiguous; // states of several flows, in the order of the source
   };
   // Something that gets checks around it.
   struct Checked {
