@@ -50,14 +50,14 @@ spec class FieldSet {
     }
 }
 
-spec class Facts {
+spec class FlowFacts {
     var isLive: int;
     var sources: Array<int>;
     var nonNull: Array<int>;
     var checked: FieldSet;
     var assigned: FieldSet;
 
-    func copy() -> Facts;
+    func copy() -> FlowFacts;
     func setLive(isLive: int);
     func source(variable: Variable) -> int { writes none; }
     func setSource(variable: Variable, source: int);
@@ -65,17 +65,17 @@ spec class Facts {
     func setNonNull(variable: Variable, isNonNull: int);
     func setChecked(fields: FieldSet);
     func assign(field: string);
-    func joined(other: Facts) -> Facts;
-    func matches(other: Facts) -> int { writes none; }
+    func joined(other: FlowFacts) -> FlowFacts;
+    func matches(other: FlowFacts) -> int { writes none; }
 
     example "two ways through a function meet" {
         let text: Variable = Variable("text", simpleType(kwLong()), 0);
         let inner: Variable = Variable("inner", simpleType(kwLong()), 0);
-        let one: Facts = noFacts();
+        let one: FlowFacts = noFacts();
         text.setNumber(0);
         inner.setNumber(1);
         one.setSource(text, fromProgram());
-        let other: Facts = one.copy();
+        let other: FlowFacts = one.copy();
         other.setSource(text, maybeAddress());
         other.setSource(inner, fromC());
         expect one.source(text) == fromProgram();
@@ -86,10 +86,10 @@ spec class Facts {
     }
     example "a copy does not change the other one" {
         let text: Variable = Variable("text", simpleType(kwString()), 0);
-        let one: Facts = noFacts();
+        let one: FlowFacts = noFacts();
         text.setNumber(0);
         one.setSource(text, fromProgram());
-        let other: Facts = one.copy();
+        let other: FlowFacts = one.copy();
         other.setNonNull(text, 1);
         other.setChecked(other.checked.with("text.a"));
         expect one.isNonNull(text) == 0;
@@ -103,7 +103,7 @@ spec class Facts {
         expect one.matches(other);
     }
 }
-spec func noFacts() -> Facts;
+spec func noFacts() -> FlowFacts;
 spec func copied(list: Array<int>) -> Array<int>;
 spec func areEqual(a: Array<int>, b: Array<int>) -> int;
 

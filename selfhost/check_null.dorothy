@@ -1,6 +1,6 @@
 // The part of the checker that depends on null. See checker.dorothy.
 //
-// A reference that can be null has to be compared with null before it is used. Facts remembers what
+// A reference that can be null has to be compared with null before it is used. FlowFacts remembers what
 // the program has compared: variables by their number, and fields by their path, such as
 // "player.weapon". What is known about fields ends with the next call or assignment, which could
 // change them through another reference.
@@ -113,7 +113,7 @@ impl Checker {
     // after the calls in its indices, and so it can find a null that is not there (#386).
     func changeInside(target: any Expression) {
         if (this.effects(target) == 0) { return 0; }
-        let known: Facts = this.facts.copy();
+        let known: FlowFacts = this.facts.copy();
         this.checkAgain(target);
         this.facts = known;
     }
@@ -149,10 +149,10 @@ impl Checker {
             this.refine(binary.right, isTrue);
             return 0;
         }
-        let skipped: Facts = this.facts.copy();
+        let skipped: FlowFacts = this.facts.copy();
         this.refineLeft(binary, !deciding);
         this.refine(binary.right, isTrue);
-        let evaluated: Facts = this.facts;
+        let evaluated: FlowFacts = this.facts;
         this.facts = skipped;
         this.refine(binary.left, deciding);
         this.facts = this.facts.joined(evaluated);

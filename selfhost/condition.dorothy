@@ -2,7 +2,7 @@
 // written in Dorothy. See docs/spec/verification-conditions.md and include/condition.hpp.
 //
 //     let atoms: Array<Atom> = [integerAtom("", 0, 10)];
-//     let question: Condition = Condition(atoms, Facts());
+//     let question: Condition = Condition(atoms, someFacts());
 //     question.against.le.push(...);  // what would be wrong: each one is <= 0
 //     LinearProver().prove(question); // see linear_prover.dorothy
 //
@@ -16,8 +16,8 @@ func noHigh() -> long { return 2305843009213693951; }
 // A limit of this size says nothing. The product of two of them fits in a Wide.
 func unlimited() -> Wide { return Wide(high=0, low=longLeast() + 1); }
 
-// How a floating-point number is made, see include/real.hpp. An integer has isInteger().
-func isInteger() -> int { return 0; }
+// How a floating-point number is made, see include/real.hpp. An integer has noReal().
+func noReal() -> int { return 0; }
 func anyReal() -> int { return 1; }
 func constantReal() -> int { return 2; }
 func integerReal() -> int { return 3; } // the integer, rounded
@@ -56,7 +56,7 @@ class Atom {
 
 impl Atom {
     func isProduct() -> int { return this.factors.length > 0; }
-    func isReal() -> int { return this.kind != isInteger(); }
+    func isReal() -> int { return this.kind != noReal(); }
     func lowest() -> long {
         if (this.low > noLow()) { return this.low; }
         return this.least;
@@ -66,6 +66,7 @@ impl Atom {
         return this.greatest;
     }
     // --- To make one ---
+    func setLimits(low: long, high: long) { this.low = low; this.high = high; }
     func setRange(least: long, greatest: long) { this.least = least; this.greatest = greatest; }
     func setFactors(factors: Array<int>) { this.factors = factors; }
     func setReal(kind: int, isSingle: int, value: double, integer: Lin?) {
@@ -113,13 +114,24 @@ class ElementAccess {
     var array: Lin;
     var index: Lin;
     var value: Lin;
+    // Only for the verifier: the size of an element in bytes, and the calculation that the rest is
+    // only right for if it did not wrap around, or 0.
+    var width: int;
+    var overflow: int;
 
     constructor(kind: int, memory: int, array: Lin, index: Lin, value: Lin) {
         this.kind = kind; this.memory = memory; this.array = array; this.index = index; this.value = value;
+        this.width = 0; this.overflow = 0;
     }
 }
 
 impl ElementAccess {
+    // A copy with another origin.
+    func from(width: int, overflow: int) -> ElementAccess {
+        var result: ElementAccess = ElementAccess(this.kind, this.memory, this.array, this.index, this.value);
+        result.width = width; result.overflow = overflow;
+        return result;
+    }
     func addTerms(to: IdSet) { to.addTerms(this.array); to.addTerms(this.index); to.addTerms(this.value); }
     func touches(ids: IdSet) -> int { return hasTerm(ids, this.array) || hasTerm(ids, this.index) || hasTerm(ids, this.value); }
     // Whether both are certainly about different elements. This only looks for differences that
@@ -192,7 +204,7 @@ class Assumption {
     constructor(fact: Universal, position: int, isUsable: int) { this.fact = fact; this.position = position; this.isUsable = isUsable; }
 }
 
-// Facts that hold together.
+// Facts that hold together. A copy has the same arrays until one of the two changes them.
 class Facts {
     // Each one is <= 0, and each one is != 0.
     var le: Array<Lin>;
@@ -201,17 +213,68 @@ class Facts {
     // In the order of the program, for all arrays together.
     var elements: Array<ElementAccess>;
     var universals: Array<Assumption>;
+    // Whether no copy has the array too.
+    var ownsLe: int;
+    var ownsNe: int;
+    var ownsReals: int;
+    var ownsElements: int;
+    var ownsUniversals: int;
 
-    constructor() { this.le = []; this.ne = []; this.reals = []; this.elements = []; this.universals = []; }
+    constructor(le: Array<Lin>, ne: Array<Lin>, reals: Array<RealFact>, elements: Array<ElementAccess>, universals: Array<Assumption>) {
+        this.le = le; this.ne = ne; this.reals = reals; this.elements = elements; this.universals = universals;
+        this.ownsLe = 0; this.ownsNe = 0; this.ownsReals = 0; this.ownsElements = 0; this.ownsUniversals = 0;
+    }
 }
+func someFacts() -> Facts { return Facts([], [], [], [], []); }
 
 impl Facts {
+    func copy() -> Facts {
+        this.ownsLe = 0; this.ownsNe = 0; this.ownsReals = 0; this.ownsElements = 0; this.ownsUniversals = 0;
+        return Facts(this.le, this.ne, this.reals, this.elements, this.universals);
+    }
     // --- To make them ---
-    func addLe(l: Lin) { this.le.push(l); }
-    func addNe(l: Lin) { this.ne.push(l); }
-    func addReal(fact: RealFact) { this.reals.push(fact); }
-    func addElement(access: ElementAccess) { this.elements.push(access); }
-    func addUniversal(assumption: Assumption) { this.universals.push(assumption); }
+    func addLe(l: Lin) {
+        if (this.ownsLe == 0) { this.setLe(joinedRows(this.le, [])); }
+        this.le.push(l);
+    }
+    func addNe(l: Lin) {
+        if (this.ownsNe == 0) { this.setNe(joinedRows(this.ne, [])); }
+        this.ne.push(l);
+    }
+    func addReal(fact: RealFact) {
+        if (this.ownsReals == 0) {
+            let copy: Array<RealFact> = [];
+            var i: int = 0;
+            while (i < this.reals.length) { copy.push(this.reals[i]); i = i + 1; }
+            this.reals = copy;
+            this.ownsReals = 1;
+        }
+        this.reals.push(fact);
+    }
+    func addElement(access: ElementAccess) {
+        if (this.ownsElements == 0) { this.setElements(accessesFrom(this.elements, 0)); }
+        this.elements.push(access);
+    }
+    func addUniversal(assumption: Assumption) {
+        if (this.ownsUniversals == 0) {
+            let copy: Array<Assumption> = [];
+            var i: int = 0;
+            while (i < this.universals.length) { copy.push(this.universals[i]); i = i + 1; }
+            this.universals = copy;
+            this.ownsUniversals = 1;
+        }
+        this.universals.push(assumption);
+    }
+    // Arrays that nothing else has.
+    func setLe(rows: Array<Lin>) { this.le = rows; this.ownsLe = 1; }
+    func setNe(rows: Array<Lin>) { this.ne = rows; this.ownsNe = 1; }
+    func setElements(accesses: Array<ElementAccess>) { this.elements = accesses; this.ownsElements = 1; }
+}
+func accessesFrom(list: Array<ElementAccess>, first: int) -> Array<ElementAccess> {
+    let copy: Array<ElementAccess> = [];
+    var i: int = first;
+    while (i < list.length) { copy.push(list[i]); i = i + 1; }
+    return copy;
 }
 
 // The question whether the facts in `known` prove something. That is given by its opposite: it
@@ -238,11 +301,15 @@ class Condition {
     var doubt: string;
     // Atoms that are written as others, whose tags do not matter.
     var replaced: IdSet;
+    // Where the question comes from, for messages: a place, what it is in, and the source text.
+    var location: string;
+    var target: string;
+    var clause: string;
 
     constructor(atoms: Array<Atom>, known: Facts) {
-        this.atoms = atoms; this.known = known; this.against = Facts(); this.range = null; this.low = 0; this.high = 0;
+        this.atoms = atoms; this.known = known; this.against = someFacts(); this.range = null; this.low = 0; this.high = 0;
         this.subject = IdSet(); this.shown = IdSet(); this.wantsExample = 1; this.ignoresUniversals = 0; this.isBrief = 0;
-        this.vague = ""; this.doubt = ""; this.replaced = IdSet();
+        this.vague = ""; this.doubt = ""; this.replaced = IdSet(); this.location = ""; this.target = ""; this.clause = "";
     }
 }
 
@@ -251,9 +318,22 @@ impl Condition {
     func setRange(range: Lin, low: long, high: long) { this.range = range; this.low = low; this.high = high; }
     func setVague(text: string) { this.vague = text; }
     func setDoubt(text: string) { this.doubt = text; }
+    func setReplaced(ids: IdSet) { this.replaced = ids; }
+    func setOrigin(location: string, target: string, clause: string) { this.location = location; this.target = target; this.clause = clause; }
+    func setAgainst(against: Facts) { this.against = against; }
+    func copy() -> Condition {
+        let range: Lin? = this.range;
+        var result: Condition = Condition(this.atoms, this.known);
+        result.against = this.against; result.subject = this.subject.copy(); result.shown = this.shown.copy();
+        result.wantsExample = this.wantsExample; result.ignoresUniversals = this.ignoresUniversals; result.isBrief = this.isBrief;
+        result.vague = this.vague; result.doubt = this.doubt; result.replaced = this.replaced;
+        result.location = this.location; result.target = this.target; result.clause = this.clause;
+        if (range != null) { result.setRange(range, this.low, this.high); }
+        return result;
+    }
     func needNoExample() { this.wantsExample = 0; }
     func ignoreUniversals() { this.ignoresUniversals = 1; }
-    func beBrief() { this.isBrief = 1; }
+    func setBrief(isBrief: int) { this.isBrief = isBrief; }
 
     // --- For the prover ---
 

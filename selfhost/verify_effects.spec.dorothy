@@ -1,0 +1,5 @@
+// The design of what a call may change, for the verifier. See #323.
+spec func methodIn(type: Definition, name: string) -> Array<string>;
+spec func addTexts(to: Array<string>, texts: Array<string>);
+spec func isWritten(written: Written, slot: Slot) -> int;
+spec func isInReceiver(fields: Array<string>, slot: Slot, receiver: Symbolic?) -> int;

@@ -547,6 +547,7 @@ int main(int argc, char **argv) {
     void (*emit_syntax)(const string &, std::ostream &) = nullptr;
     bool emit_c_functions = false; // the input is a C header, such as stdio.h
     bool emit_conditions = false;  // what the verifier asks the prover
+    bool emit_summary = false;     // how many clauses of the contracts are proved
     bool emit_code_facts = false;  // what the code does, for the checks of the specs
     enum { NOTHING, PROVE, WRITE_SMT, ASK_Z3 } conditions = NOTHING; // the input is what `--emit-conditions` prints
     double z3_seconds = 60;        // `--z3-seconds` is for the tests of ASK_Z3
@@ -590,6 +591,8 @@ int main(int argc, char **argv) {
             emit_code_facts = true;
         } else if (arg == "--emit-conditions") {
             emit_conditions = true;
+        } else if (arg == "--emit-summary") {
+            emit_summary = true;
         } else if (arg == "--prove-conditions") {
             conditions = PROVE;
         } else if (arg == "--emit-smt") {
@@ -659,14 +662,19 @@ int main(int argc, char **argv) {
     parser.setRequireSpec(require_spec);
     if (emit_code_facts) parser.setCodeFactOutput(&cout);
     vector<Function *> program;
+    auto summarize = [&]() {
+        if (emit_summary && parser.getContractSummary().verified) cout << parser.getContractSummary().json() << "\n";
+    };
     try {
         program = parser.parse_file(input_file);
+        summarize();
         if (emit_code_facts) return 0; // the warnings are about the specs
         for (auto &warning : parser.getWarnings()) cerr << warning << endl;
     } catch (const std::exception &e) {
+        summarize();
         return compile_error(e);
     }
-    if (emit_conditions) return 0;
+    if (emit_conditions || emit_summary) return 0;
 
     if (target != Target::NONE) {
         // Generated before the folder is made, so an error here leaves no files.

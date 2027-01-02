@@ -1,0 +1,124 @@
+// The design of the numbers that the verifier does not know. See #323.
+spec func floatingReason() -> string;
+spec func firstObject() -> long;
+spec func firstText() -> long;
+spec func mostCalculated() -> int;
+
+spec class Symbolic {
+    var e: Lin;
+    var kind: int;
+    var name: string;
+    var info: Type?;
+    var prefix: string;
+    var holder: string;
+    var isShared: int;
+    var overflow: int;
+
+    exposes only {
+        isReal
+        isNoInteger
+        isReference
+        atom
+        withLin
+        withKind
+        withOverflow
+        withShared
+        inside
+    }
+
+    func isReal() -> int;
+    func isNoInteger() -> int;
+    func isReference() -> int;
+    func atom() -> int;
+    func withLin(e: Lin) -> Symbolic;
+    func withKind(kind: int) -> Symbolic;
+    func withOverflow(overflow: int) -> Symbolic;
+    func withShared(isShared: int) -> Symbolic;
+    func inside(prefix: string, holder: string) -> Symbolic;
+}
+spec func isRealKind(kind: int) -> int;
+spec func isReferenceKind(kind: int) -> int;
+spec func integerOf(e: Lin) -> Symbolic;
+spec func realOf(id: int, kind: int, overflow: int) -> Symbolic;
+
+spec class Atoms {
+    var work: Work;
+    var list: Array<Atom>;
+    var sizes: Array<int>;
+    var sites: Array<int>;
+    var products: StringMap;
+    var reals: StringMap;
+    var texts: StringMap;
+    var objects: long;
+
+    exposes only {
+        add
+        addInteger
+        setSite
+        nextObject
+        text
+        tagOf
+        unknown
+        unknownLong
+        unknownOf
+        isProduct
+        multiply
+        has
+        rewritten
+        constantReal
+        rounded
+        realAtom
+        unknownReal
+        calculated
+        convertedReal
+        roundedUnknown
+        stored
+    }
+
+    func add(atom: Atom) -> int;
+    func addInteger(tag: string, low: long, high: long) -> int;
+    func setSite(id: int, site: int);
+    func nextObject() -> Lin;
+    func text(contents: string) -> Symbolic;
+    func tagOf(value: Symbolic) -> string;
+    func unknown(type: Type, tag: string) -> Symbolic;
+    func unknownLong(tag: string) -> Symbolic;
+    func unknownOf(kind: int, name: string, isNullable: int, tag: string, info: Type?) -> Symbolic;
+    func isProduct(id: int) -> int;
+    func multiply(x: Lin, y: Lin) -> Lin?;
+    func has(l: Lin, id: int) -> int;
+    func rewritten(l: Lin, id: int, value: Lin) -> Lin;
+    func constantReal(value: double) -> int;
+    func rounded(id: int) -> int;
+    func realAtom(value: Symbolic, isSingle: int) -> int;
+    func unknownReal() -> Symbolic;
+    func calculated(kind: int, negates: int, x: Symbolic, y: Symbolic) -> Symbolic;
+    func convertedReal(value: Symbolic, type: Type) -> Symbolic;
+    func roundedUnknown(value: Symbolic) -> Symbolic;
+    func stored(value: Symbolic, type: Type?) -> Symbolic;
+}
+spec func hasNumber(list: Array<int>, value: int) -> int;
+spec func addFactors(to: Array<int>, atom: Atom, id: int);
+spec func insertNumber(to: Array<int>, value: int);
+spec func toSingle(value: double) -> double;
+spec func calculate(kind: int, a: double, b: double) -> double;
+
+// --- Examples ---
+
+example "a value of a small type has limits" {
+    let atoms: Atoms = Atoms(Work());
+    let value: Symbolic = atoms.unknown(simpleType(kwChar()), "why");
+    expect atoms.list[value.atom()].low == -128;
+    expect atoms.list[value.atom()].high == 127;
+    expect atoms.tagOf(value) == "why";
+}
+example "equal texts are the same value" {
+    let atoms: Atoms = Atoms(Work());
+    expect atoms.text("a").e.equals(atoms.text("a").e);
+    expect atoms.text("a").e.equals(atoms.text("b").e) == 0;
+}
+example "a product of constants is a number" {
+    let atoms: Atoms = Atoms(Work());
+    let product: Lin? = atoms.multiply(number(6), number(7));
+    expect product != null && product.constant == 42;
+}

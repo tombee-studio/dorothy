@@ -105,7 +105,7 @@ compiler asks <<'END'
 echo "$*" >>"$0.calls"
 case $1 in
     --emit-conditions) if grep -q wrong "$file"; then echo "error: wrong" >&2; exit 1; fi
-                       if grep -q -e one -e while "$file"; then echo condition; fi ;;
+                       if grep -q -e one -e '9 / n' "$file"; then echo condition; fi ;;
     *) sed 's/condition/proved/; s/against.*/0/' "$file" ;;
 esac
 END
@@ -206,6 +206,25 @@ shows "UNSUPPORTED: errors $programs/sub folder/bad.dorothy"
 shows '  reference: error: wrong'
 shows 'errors: 2 programs, 0 different, 2 unsupported'
 compares 2 --stage ir "$same" "$tmp/unchecked" "$programs"
+
+# A build also succeeds if the verifier cannot do something yet, so --emit-summary tells it
+compiler proves <<'END'
+echo "$*" >>"$0.calls"
+cat "$file"
+END
+compiler proves_less <<'END'
+if [ "$1" = --emit-summary ] && grep -q three "$file"; then echo 'error: a loop is not supported yet' >&2; exit 1; fi
+sed 's/three/four/; s/wrong/bad/' "$file"
+END
+compares 0 --stage summary --stage verify "$tmp/proves" "$tmp/proves" "$programs/good.dorothy"
+for call in "--emit-summary $programs/good.dorothy" "--emit-llvm $programs/good.dorothy"; do
+    if grep -qxF -e "$call" "$tmp/proves.calls"; then pass; else fail "the compiler was not called with $call" "$tmp/proves.calls"; fi
+done
+compares 3 --stage summary --stage verify "$tmp/proves" "$tmp/proves_less" "$programs/good.dorothy"
+shows 'summary: 1 program, 0 different, 1 unsupported'
+shows 'verify: 1 program, 0 different, 1 unsupported'
+compares 1 --stage verify "$tmp/proves" "$tmp/proves_less" "$programs"
+shows 'verify: 2 programs, 1 different, 1 unsupported'
 
 compiler success <<'END'
 "${0%/*}/same" "$@"
@@ -843,9 +862,9 @@ END
     shows '    other:             ge -'
 
     # The Dorothy version of the C headers
-    case $(uname) in MINGW* | MSYS* | CYGWIN*) main=main_windows ;; *) main=main ;; esac
+    case $(uname) in MINGW* | MSYS* | CYGWIN*) main=main_windows math= ;; *) main=main math=-lm ;; esac
     if "$dorothy" --no-verify --emit-llvm selfhost/$main.dorothy >"$tmp/main.ll" 2>"$tmp/log" &&
-        clang -O1 -Wno-override-module -o "$tmp/main.exe" "$tmp/main.ll" 2>"$tmp/log"; then
+        clang -O1 -Wno-override-module -o "$tmp/main.exe" "$tmp/main.ll" $math 2>"$tmp/log"; then
         compares 0 --stage c-functions "$dorothy" "$tmp/main.exe" selfhost frameworks/glinda
         cd "$tmp" || exit 1
         for target in linux win macos; do

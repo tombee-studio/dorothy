@@ -3,10 +3,12 @@
 spec class StrictContracts {
     exposes only {
         judgeFlows
+        applies
         judge
     }
 
     func judgeFlows(warnings: Diagnostics);
+    func applies(location: string) -> int;
     func judge(found: Diagnostic, location: string);
 }
 spec func fileOf(location: string) -> string;

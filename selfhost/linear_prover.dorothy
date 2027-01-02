@@ -564,7 +564,7 @@ impl LinearProver {
         var i: int = 0;
         while (i < grounded.never.length) {
             let facts: Facts = grounded.never[i];
-            let left: Facts = Facts();
+            let left: Facts = someFacts();
             var j: int = 0;
             while (j < facts.le.length) {
                 if (this.areImpossible(grounded.rows, [oneMinus(this.work, facts.le[j])]) == 0) { left.addLe(facts.le[j]); }
@@ -603,7 +603,7 @@ impl LinearProver {
         if (grounder.run() == 0) { return plain; }
         if (this.work.isTooComplex) { return plain; }
         let grounded: Grounded = grounder.result;
-        let compact: Condition = Condition(grounded.atoms, Facts());
+        let compact: Condition = Condition(grounded.atoms, someFacts());
         let products: Array<int> = [];
         let questions: Array<Array<Lin>> = this.questionsOf(question, grounded.range);
         let rows: Array<Lin> = joinedRows(grounded.rows, []);

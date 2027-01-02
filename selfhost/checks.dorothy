@@ -21,14 +21,23 @@ class Check {
     var related: string; // where that is implemented
     // The variables and fields in the value, which the type checker finds.
     var values: Array<ShownValue>;
+    // The parameters and the result in this clause and those before it, by the names of the variables.
+    // They are for the clause of a trait, which is no part of any code, so that it has no values.
+    var names: Array<ShownValue>;
+    var number: int; // in Contracts.checks
+    var isNeeded: int; // 0 if it is proved, so that the program does not check it
 
     constructor(clause: Clause, kind: int, value: any Expression, target: string, related: string) {
         this.at = clause.at; this.kind = kind; this.value = value; this.text = clause.text;
         this.target = target; this.related = related; this.values = [];
+        this.names = []; this.number = -1; this.isNeeded = 1;
     }
 }
 impl Check {
     func setValues(values: Array<ShownValue>) { this.values = values; }
+    func setNames(names: Array<ShownValue>) { this.names = names; }
+    func setNumber(number: int) { this.number = number; }
+    func setNeeded(isNeeded: int) { this.isNeeded = isNeeded; }
     // What the program writes before it ends: a text for its user, or a record for `dorothy check`.
     func report(isRecord: int) -> Array<ReportPart> {
         let parts: Array<ReportPart> = [];

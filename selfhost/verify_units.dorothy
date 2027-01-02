@@ -1,0 +1,486 @@
+// The part of the verifier for the units: functions, methods, constructors and examples. See verifier.dorothy.
+//
+// A clause may call functions, and nothing checks their contracts then. So a unit is checked after all
+// units that it needs to be right, and what such a contract says is only used if it is proved.
+import "string_map.dorothy";
+import "verifier.dorothy";
+import "verify_units.spec.dorothy";
+
+impl Verifier {
+    // --- All code ---
+
+    func findUnits(record: CodeRecord) {
+        let all: StringMap = StringMap(); // the name -> its number in `found`
+        let found: Array<Unit> = [];
+        var i: int = 0;
+        while (i < this.program.files.length) { this.files.set(this.program.files[i].name, i); i = i + 1; }
+        i = 0;
+        while (i < this.program.items.length) {
+            let function: Function? = this.program.items[i] as Function;
+            if (function != null) { addUnit(all, found, function); }
+            i = i + 1;
+        }
+        this.addExamples(all, found);
+        this.classes = withoutTraits(sortedDefinitions(this.program, 0));
+        i = 0;
+        while (i < this.classes.length) { addMethods(all, found, this.classes[i]); i = i + 1; }
+        let structs: Array<Definition> = sortedDefinitions(this.program, 1);
+        i = 0;
+        while (i < structs.length) { addConstructor(all, found, structs[i]); i = i + 1; }
+        let names: Array<string> = all.sorted();
+        i = 0;
+        while (i < names.length) {
+            this.places.set(names[i], i);
+            this.units.push(found[all.get(names[i], 0)]);
+            i = i + 1;
+        }
+        this.findFacts(record);
+        this.findCalls();
+    }
+    func addExamples(all: StringMap, found: Array<Unit>) {
+        var i: int = 0;
+        while (i < this.program.tests.length) {
+            let test: Function = this.program.tests[i];
+            let body: any Statement? = test.body;
+            let name: string = "example$" + fromLong(i);
+            if (body != null) {
+                all.set(name, found.length);
+                found.push(Unit(name, "", test.name, test.at.location(), test.parameters, body, null));
+            }
+            i = i + 1;
+        }
+    }
+    func findFacts(record: CodeRecord) {
+        var i: int = 0;
+        while (i < record.facts.length) {
+            let name: string = unitOf(record.facts[i]);
+            if (!this.factPlaces.has(name)) { this.factPlaces.set(name, this.facts.length); this.facts.push(FactList()); }
+            this.facts[this.factPlaces.get(name, 0)].add(record.facts[i]);
+            i = i + 1;
+        }
+    }
+    // Finds which units call each other, and the recursive ones.
+    func findCalls() {
+        let positions: StringMap = StringMap();
+        let stack: NameStack = NameStack();
+        var i: int = 0;
+        while (i < this.units.length) {
+            let name: string = this.units[i].name;
+            let facts: Array<CodeFact> = this.factsOf(this.units[i].label);
+            let called: StringMap = StringMap();
+            var j: int = 0;
+            while (j < facts.length) { this.addCallees(called, name, facts[j]); j = j + 1; }
+            this.callees.push(called);
+            this.contractCalls.push(null);
+            this.reached.push(null);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.units.length) {
+            if (!positions.has(this.units[i].name)) { this.findGroups(this.units[i].name, positions, stack); }
+            i = i + 1;
+        }
+    }
+    func addCallees(to: StringMap, unit: string, fact: CodeFact) {
+        var names: Array<string> = [];
+        var i: int = 0;
+        if (fact.kind == usesFunction()) { names = [fact.name]; }
+        if (fact.kind == callsMethod()) { names = this.unitsBehind(fact.type, fact.name); }
+        if (fact.kind == usesType() && this.constructs(unit, fact.type)) { names = [fact.type + ".constructor"]; }
+        while (i < names.length) {
+            if (this.hasUnit(names[i])) { to.set(names[i], 1); }
+            i = i + 1;
+        }
+    }
+    // Finds the units that call each other (Tarjan's algorithm). Returns the lowest position on the stack that
+    // the unit can get back to, or finished().
+    func findGroups(name: string, positions: StringMap, stack: NameStack) -> int {
+        let mine: int = stack.length;
+        let callees: Array<string> = this.calleesOf(name).sorted();
+        var lowest: int = mine;
+        var i: int = 0;
+        positions.set(name, mine);
+        stack.push(name);
+        while (i < callees.length) {
+            var other: int = positions.get(callees[i], -1);
+            if (other < 0) { other = this.findGroups(callees[i], positions, stack); }
+            if (other < lowest) { lowest = other; }
+            i = i + 1;
+        }
+        if (lowest < mine) { return lowest; }
+        let isRecursive: int = stack.length > mine + 1 || this.calleesOf(name).has(name);
+        i = mine;
+        while (i < stack.length) {
+            if (isRecursive) { this.recursive.set(stack.names[i], 1); }
+            positions.set(stack.names[i], finished());
+            i = i + 1;
+        }
+        stack.cut(mine);
+        return finished();
+    }
+    func calleesOf(name: string) -> StringMap {
+        let place: int = this.places.get(name, -1);
+        if (place < 0) { return StringMap(); }
+        return this.callees[place];
+    }
+
+    // --- Contracts that help to prove others ---
+
+    // Returns why what the contract says about the result cannot be used, or "". What is proved with the help of a
+    // unit must not help to prove that unit.
+    func reliesOn(name: string, units: Array<string>) -> string {
+        var i: int = 0;
+        while (i < units.length) {
+            if (!this.hasUnit(units[i])) { return "nothing proves the contract of '" + name + "'"; }
+            let all: StringMap = this.behind(units[i]);
+            let others: Array<string> = all.sorted();
+            var j: int = 0;
+            if (all.has(this.root)) { return "the contract of '" + name + "' depends on '" + this.root + "' itself"; }
+            while (j < others.length) {
+                if (this.open.has(others[j])) {
+                    var text: string = "the contract of '" + name + "' is not proved";
+                    if (others[j] != units[i]) { text = text + " without that of '" + others[j] + "'"; }
+                    return text + ", and nothing checks it for a call in a contract";
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return "";
+    }
+    // All units that the code or the contracts get to from this one, and itself.
+    func behind(name: string) -> StringMap {
+        let place: int = this.places.get(name, -1);
+        var known: StringMap? = null;
+        if (place >= 0) { known = this.reached[place]; }
+        if (known != null) { return known; }
+        let seen: StringMap = StringMap();
+        let pending: Array<string> = [name];
+        var done: int = 0;
+        seen.set(name, 1);
+        while (done < pending.length) {
+            addUnseen(seen, pending, this.calleesOf(pending[done]).sorted());
+            addUnseen(seen, pending, this.calledByContract(pending[done]).sorted());
+            done = done + 1;
+        }
+        if (place >= 0) { this.reached[place] = seen; }
+        return seen;
+    }
+    func calledByContract(name: string) -> StringMap {
+        let place: int = this.places.get(name, -1);
+        let info: ContractInfo? = this.contracts.get(name);
+        var known: StringMap? = null;
+        if (place >= 0) { known = this.contractCalls[place]; }
+        if (known != null) { return known; }
+        let found: StringMap = StringMap();
+        if (info != null) {
+            let mentions: Mentions = Mentions();
+            var i: int = 0;
+            addClauses(mentions, info.requires_); addClauses(mentions, info.ensures);
+            addClauses(mentions, info.entry); addClauses(mentions, info.exit);
+            while (i < info.olds.length) { mentions.addStatement(info.olds[i]); i = i + 1; }
+            i = 0;
+            // A method counts for every type that has it.
+            while (mentions.calls.size() > 0 && i < this.units.length) {
+                if (mentions.calls.has(nameInUnit(this.units[i].name))) { found.set(this.units[i].name, 1); }
+                i = i + 1;
+            }
+        }
+        if (place >= 0) { this.contractCalls[place] = found; }
+        return found;
+    }
+    // Checks a unit after all units that reliesOn() asks for. That leaves no choice: a unit that is being
+    // visited depends on the one that asks.
+    func visit(unit: Unit) {
+        if (!this.isConcerned(unit.label) || this.visited.has(unit.name)) { return 0; }
+        let users: Array<string> = this.behind(unit.name).sorted();
+        var i: int = 0;
+        this.visited.set(unit.name, 1);
+        while (i < users.length) {
+            let called: Array<string> = this.calledByContract(users[i]).sorted();
+            var j: int = 0;
+            while (j < called.length) {
+                let all: StringMap = this.behind(called[j]);
+                if (!all.has(unit.name)) { this.visitAll(all.sorted()); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        this.checkUnit(unit, 0);
+    }
+    // Whether the unit has a contract or uses something that has one.
+    func isConcerned(label: string) -> int {
+        let facts: Array<CodeFact> = this.factsOf(label);
+        var i: int = 0;
+        if (this.contracts.has(label)) { return 1; }
+        while (i < facts.length) {
+            if (facts[i].kind == usesFunction() && this.contracts.has(facts[i].name)) { return 1; }
+            if (facts[i].kind == callsMethod() && this.contracts.has(facts[i].type + "." + facts[i].name)) { return 1; }
+            if (facts[i].kind == usesType() && this.contracts.has(facts[i].type + ".constructor")) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func mayRepeat(name: string) -> int { return this.recursive.has(name) || this.mentioned(name).hasLoop; }
+
+    // --- One unit ---
+
+    // Relations that take time are left for when something is not proved without them, and only used for that.
+    // For a unit without a contract, isOnlyRisks is 1 and the rest of what is found is not used.
+    func checkUnit(unit: Unit, isOnlyRisks: int) {
+        let all: Findings = this.found;
+        this.found = Findings();
+        this.wantsThorough = 0;
+        this.relied = 0;
+        this.isDoubted = 0;
+        let isComplete: int = this.followUnit(unit);
+        let first: Findings = this.found;
+        let isOpen: int = this.wantsThorough && (first.errors.length + first.warnings.length > 0 || hasLoopReason(first.risks));
+        if (isComplete && isOpen) { this.lookAgain(unit, first); }
+        if (!isOnlyRisks && this.isDoubted) { this.confirm(unit, first); }
+        if (!isOnlyRisks && this.relied != 0) { this.withoutAssuming(unit, isOpen, first); }
+        this.found = all;
+        this.addRisks(unit, first.risks, isComplete);
+        if (isOnlyRisks) { return 0; }
+        if (first.kept.size() > 0) { this.open.set(unit.name, 1); }
+        all.addAll(first);
+    }
+
+    // --- Internal: one unit ---
+
+    // Returns 0 if it is too complex.
+    func followUnit(unit: Unit) -> int {
+        let info: ContractInfo = this.infoOf(unit.name);
+        this.unit = unit.name; this.root = unit.name; this.unitType = unit.type; this.statement = "";
+        this.steps = 0;
+        this.questions.start();
+        if (this.recursive.has(unit.name)) { this.giveUpUnsupported(); }
+        else { this.followToEnd(unit, info); }
+        this.quiet = 0; this.depth = 0; this.evaluating = inCode();
+        if (!this.work.recovers()) { return 1; }
+        this.reportTooComplex(unit, info);
+        return 0;
+    }
+    func followToEnd(unit: Unit, info: ContractInfo) {
+        let path: Path = this.startOf(unit);
+        let scope: Bindings = path.variables.copy();
+        var paths: Array<Path> = [path];
+        var i: int = 0;
+        if (!this.isWithoutInvariants()) { paths = this.assuming(paths, info.entry, scope, inOwnClause()); }
+        paths = this.assuming(paths, info.requires_, scope, inOwnClause());
+        let ready: Array<Path> = this.withOlds(unit, info, paths);
+        let ends: Array<Path> = [];
+        while (i < ready.length && !this.work.isTooComplex) {
+            addPaths(ends, this.execute(unit.body, [ready[i]]));
+            this.limit(ends.length);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < ends.length && !this.work.isTooComplex) { this.checkEnd(unit, info, ends[i]); i = i + 1; }
+    }
+    // The state when the unit is called.
+    func startOf(unit: Unit) -> Path {
+        let path: Path = startOfPath();
+        let entry: Bindings = Bindings();
+        var i: int = 0;
+        if (unit.type != "") {
+            let type: Definition? = this.program.definition(unit.type);
+            let isStruct: int = type != null && type.kind == kwStruct();
+            let isMaker: int = unit.name == unit.type + ".constructor";
+            var kind: int = kwClass();
+            var object: Lin = number(0);
+            if (isStruct) { kind = kwStruct(); }
+            if (isStruct || isMaker) { object = this.atoms.nextObject(); } else { object = atomOf(this.atoms.addInteger("", 1, firstObject() - 1)); }
+            let self: Symbolic = Symbolic(object, kind, unit.type, null);
+            if (isMaker) { this.clearFields(path, self); }
+            entry.set("this", self);
+        }
+        while (i < unit.parameters.length) {
+            let parameter: Variable = unit.parameters[i];
+            entry.set(parameter.name, this.atoms.roundedUnknown(this.atoms.unknown(declaredType(parameter), "")));
+            i = i + 1;
+        }
+        path.setVariables(entry);
+        path.setEntry(entry.copy());
+        return path;
+    }
+    // With the values for `old`, which the body cannot change.
+    func withOlds(unit: Unit, info: ContractInfo, paths: Array<Path>) -> Array<Path> {
+        let ready: Array<Path> = [];
+        var i: int = 0;
+        this.evaluating = inOwnClause();
+        while (i < paths.length) {
+            let saved: Array<Path> = this.saveOlds(info.olds, paths[i]);
+            var j: int = 0;
+            while (j < saved.length) {
+                let begin: Path = saved[j];
+                let entry: Bindings = begin.entry.copy();
+                var k: int = 0;
+                while (k < begin.variables.size()) { entry.set(begin.variables.names[k], begin.variables.values[k]); k = k + 1; }
+                begin.setEntry(entry);
+                k = 0;
+                while (k < unit.parameters.length) {
+                    let name: string = unit.parameters[k].name;
+                    let value: Symbolic? = begin.variable(name);
+                    if (value != null) { begin.setVariable(name, this.local(name, value)); }
+                    k = k + 1;
+                }
+                ready.push(begin);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        this.evaluating = inCode();
+        return ready;
+    }
+    // Checks what has to hold when the unit ends.
+    func checkEnd(unit: Unit, info: ContractInfo, end: Path) {
+        let clauses: Array<Check> = info.atEnd();
+        let scope: Bindings = end.entry.copy();
+        let result: Symbolic? = end.result;
+        var paths: Array<Path> = [end];
+        var i: int = 0;
+        while (i < unit.parameters.length) {
+            let value: Symbolic? = end.entry.get(unit.parameters[i].name);
+            if (value != null) { scope.set(unit.parameters[i].name + "$in", value); }
+            i = i + 1;
+        }
+        if (end.hasReturned && result != null) { scope.set("result$", result); } else { scope.set("result$", integerOf(number(0))); }
+        end.setReturned(0);
+        end.setVariables(scope);
+        i = 0;
+        while (i < clauses.length && !this.work.isTooComplex) {
+            let next: Array<Path> = [];
+            var j: int = 0;
+            while (j < paths.length) {
+                addPaths(next, this.demand([paths[j]], clauses[i], paths[j].variables.copy(), "", inOwnClause(), null));
+                j = j + 1;
+            }
+            paths = next;
+            i = i + 1;
+        }
+    }
+    // Looks for more relations. Only what is not proved in either way is left.
+    func lookAgain(unit: Unit, first: Findings) {
+        let before: StringMap = copyOfNames(this.onThis); // the first time was enough to tell
+        this.found = Findings();
+        this.isThorough = 1;
+        let isComplete: int = this.followUnit(unit);
+        this.isThorough = 0;
+        this.onThis = before;
+        if (isComplete) { first.narrowTo(this.found); }
+    }
+    // A clause may not hold on a path that the program may never take, such as only if an invariant does not
+    // hold. Follows the unit again, where the invariants hold, and leaves out what is not certain. So what is
+    // found in this way is certain, even if the unit is too complex to be followed to its end.
+    func confirm(unit: Unit, first: Findings) {
+        let before: StringMap = copyOfNames(this.onThis);
+        let site: int = this.relied;
+        this.found = Findings();
+        this.isExact = 1;
+        this.followUnit(unit);
+        this.isExact = 0;
+        this.onThis = before;
+        this.relied = site;
+        first.confirmErrors(this.found.errors);
+        if (before.has(unit.name)) { first.confirmRisks(this.found.risks); }
+    }
+    // Integers were treated as if they had no limit. Follows the unit again, where the result of a calculation
+    // that may wrap around is not known, and keeps every clause that is not proved in this way. It may not even
+    // have been checked before, as a path can be impossible for numbers without a limit.
+    func withoutAssuming(unit: Unit, isThorough: int, first: Findings) {
+        let before: StringMap = copyOfNames(this.onThis);
+        let site: int = this.relied;
+        this.found = Findings();
+        this.isStrict = 1;
+        this.isThorough = isThorough;
+        this.isHelped = 0;
+        var isComplete: int = this.followUnit(unit);
+        if (!isComplete && this.isHelped) { // what Z3 proved may have made this too complex
+            this.found = Findings();
+            this.onThis = copyOfNames(before);
+            this.questions.setUnaided(1);
+            isComplete = this.followUnit(unit);
+            this.questions.setUnaided(0);
+        }
+        this.isStrict = 0;
+        this.isThorough = 0;
+        this.onThis = before;
+        if (isComplete) { first.keepStrictly(this.found, this.contracts, site); } else { first.keepAll(this.found); }
+    }
+    func visitAll(names: Array<string>) {
+        var i: int = 0;
+        while (i < names.length) {
+            let unit: Unit? = this.unitNamed(names[i]);
+            if (unit != null) { this.visit(unit); }
+            i = i + 1;
+        }
+    }
+}
+
+// More than any position on the stack of findGroups().
+func finished() -> int { return 2147483647; }
+class NameStack {
+    var names: Array<string>;
+    var length: int; // of the names, those that are still on the stack
+
+    constructor() { this.names = []; this.length = 0; }
+}
+impl NameStack {
+    func push(name: string) {
+        if (this.length == this.names.length) { this.names.push(name); } else { this.names[this.length] = name; }
+        this.length = this.length + 1;
+    }
+    func cut(length: int) { this.length = length; }
+}
+func addUnseen(seen: StringMap, pending: Array<string>, names: Array<string>) {
+    var i: int = 0;
+    while (i < names.length) {
+        if (!seen.has(names[i])) { seen.set(names[i], 1); pending.push(names[i]); }
+        i = i + 1;
+    }
+}
+func addClauses(to: Mentions, clauses: Array<Check>) {
+    var i: int = 0;
+    while (i < clauses.length) { to.add(clauses[i].value); i = i + 1; }
+}
+func withoutTraits(types: Array<Definition>) -> Array<Definition> {
+    let result: Array<Definition> = [];
+    var i: int = 0;
+    while (i < types.length) { if (types[i].kind != kwTrait()) { result.push(types[i]); } i = i + 1; }
+    return result;
+}
+// The code that the user wrote as `f`, which may be the body of `f$body` now. The name is without its type.
+func addUnit(all: StringMap, found: Array<Unit>, function: Function) {
+    let body: any Statement? = function.body;
+    var name: string = sourceName(function.name);
+    if (body == null || function.isGenerated) { return 0; }
+    if (function.owner != "") { name = function.owner + "." + name; }
+    all.set(name, found.length);
+    found.push(Unit(name, function.owner, name, function.at.location(), function.parameters, body, narrowResultOf(function)));
+}
+func addMethods(all: StringMap, found: Array<Unit>, type: Definition) {
+    let methods: Array<Function> = sortedMethods(type);
+    var i: int = 0;
+    while (i < methods.length) {
+        if (methods[i].owner == type.name()) { addUnit(all, found, methods[i]); }
+        i = i + 1;
+    }
+    addConstructor(all, found, type);
+}
+func addConstructor(all: StringMap, found: Array<Unit>, type: Definition) {
+    let maker: Function? = type.maker;
+    let name: string = type.name() + ".constructor";
+    if (maker == null) { return 0; }
+    let body: any Statement? = maker.body;
+    if (body == null) { return 0; }
+    all.set(name, found.length);
+    found.push(Unit(name, type.name(), name, type.at.location(), maker.parameters, body, null));
+}
+// The type of the result if it is not as wide as the value, or null.
+func narrowResultOf(function: Function) -> Type? {
+    let result: Type? = function.result;
+    if (result == null) { return null; }
+    if (result.kind == kwInt() || result.kind == kwChar() || isRealKind(result.kind)) { return simpleType(result.kind); }
+    return null;
+}

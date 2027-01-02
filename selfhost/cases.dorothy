@@ -27,24 +27,24 @@ import "case_conflicts.dorothy";
 import "case_gaps.dorothy";
 import "cases.spec.dorothy";
 
-func checkCases(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics) {
+func checkCases(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics, log: Buffer?) {
     let designs: Array<Design> = program.designs;
     var i: int = 0;
     while (i < designs.length) {
         let maker: DesignMethod? = designs[i].maker;
         var j: int = 0;
         if (designs[i].kind != dsStereotype()) {
-            if (maker != null) { checkContract(program, parser, designs[i], maker, errors, warnings); }
+            if (maker != null) { checkContract(program, parser, designs[i], maker, errors, warnings, log); }
             while (j < designs[i].methods.length) {
-                checkContract(program, parser, designs[i], designs[i].methods[j], errors, warnings);
+                checkContract(program, parser, designs[i], designs[i].methods[j], errors, warnings, log);
                 j = j + 1;
             }
         }
         i = i + 1;
     }
 }
-func checkContract(program: Program, parser: Parser, design: Design, method: DesignMethod, errors: Diagnostics, warnings: Diagnostics) {
-    let contract: CaseContract = CaseContract(program, design, method, Work());
+func checkContract(program: Program, parser: Parser, design: Design, method: DesignMethod, errors: Diagnostics, warnings: Diagnostics, log: Buffer?) {
+    let contract: CaseContract = CaseContract(program, design, method, Work(), log);
     var i: int = 0;
     if (method.ensures.length == 0) { return 0; }
     // An impl also has the contract of its trait.
@@ -303,7 +303,7 @@ impl CaseChecker {
             let next: CaseBranches = CaseBranches();
             var j: int = 0;
             while (j < inside.length) { this.branch(item.conditions[i], 1, inside[j], next); j = j + 1; }
-            addPaths(branches.no, next.no);
+            addCasePaths(branches.no, next.no);
             inside = next.yes;
             i = i + 1;
         }
@@ -314,7 +314,7 @@ impl CaseChecker {
         var i: int = 0;
         while (i < item.conditions.length) { inside = this.whereHolds(inside, item.conditions[i], 1); i = i + 1; }
         let satisfied: Array<CasePath> = this.outside(paths, item);
-        addPaths(satisfied, this.whereHolds(inside, item.value, 1));
+        addCasePaths(satisfied, this.whereHolds(inside, item.value, 1));
         return satisfied;
     }
     // Where the conditions on the input hold. Those on outputs are left to satisfying().
@@ -359,7 +359,7 @@ impl CaseChecker {
         let atom: CaseAtom = this.atoms[id];
         if (atom.text == "" || atom.kind == isRealValue() || atom.text == "this") { return 0; }
         var name: string = atom.text;
-        if (atom.isOld || (!atom.isLoose && !atom.isOutput && this.ids.has(keyOf(atom.text, 1)))) { name = "old(" + name + ")"; }
+        if (atom.isOld || (!atom.isLoose && !atom.isOutput && this.ids.has(atomKey(atom.text, 1)))) { name = "old(" + name + ")"; }
         witness.add(name, this.shown(atom, example.get(id, 0)));
     }
     func shown(atom: CaseAtom, value: long) -> string {
@@ -369,7 +369,7 @@ impl CaseChecker {
             return "not null";
         }
         if (atom.kind == isTextValue()) {
-            if (value >= firstText() && value < firstText() + this.texts.length) { return "\"" + this.texts[value - firstText()] + "\""; }
+            if (value >= firstCaseText() && value < firstCaseText() + this.texts.length) { return "\"" + this.texts[value - firstCaseText()] + "\""; }
             if (value == 0) { return "null"; }
             return "another string";
         }

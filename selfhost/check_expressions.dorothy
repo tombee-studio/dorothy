@@ -111,7 +111,7 @@ impl Checker {
     func logical(node: Binary) -> Value {
         this.operand(node.left);
         // The right side may not run.
-        let skipped: Facts = this.facts.copy();
+        let skipped: FlowFacts = this.facts.copy();
         this.refine(node.left, node.operator == tkAnd());
         this.operand(node.right);
         this.facts = skipped.joined(this.facts);

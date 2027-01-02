@@ -1,0 +1,408 @@
+// What the verifier knows at one place of the code, on one way through it, for the compiler
+// written in Dorothy.
+//
+//     let other: Path = path.copy();           // at every expression and branch, so it is fast
+//     other.setVariable("n", value);           // does not change `path`
+//     other.addLe(l); other.facts.le;          // what is known, for the prover
+//
+// The large parts are containers that a copy has too, until one of the two changes them. Only the
+// path changes its containers: it knows with `owns...` whether it has to copy them before.
+import "text.dorothy";
+import "condition.dorothy";
+import "atoms.dorothy";
+import "path.spec.dorothy";
+
+// --- Containers ---
+
+// Variables and their values, in the order of their names.
+class Bindings {
+    var names: Array<string>;
+    var values: Array<Symbolic>;
+
+    constructor() { this.names = []; this.values = []; }
+}
+impl Bindings {
+    func size() -> int { return this.names.length; }
+    func get(name: string) -> Symbolic? {
+        let place: int = this.place(name);
+        if (place < this.names.length && this.names[place] == name) { return this.values[place]; }
+        return null;
+    }
+    func set(name: string, value: Symbolic) {
+        let place: int = this.place(name);
+        var i: int = this.names.length;
+        if (place < i && this.names[place] == name) { this.values[place] = value; return 0; }
+        this.names.push(name);
+        this.values.push(value);
+        while (i > place) { this.names[i] = this.names[i - 1]; this.values[i] = this.values[i - 1]; i = i - 1; }
+        this.names[place] = name;
+        this.values[place] = value;
+    }
+    func remove(name: string) {
+        let old: Bindings = this.copy();
+        var i: int = 0;
+        this.names = []; this.values = [];
+        while (i < old.names.length) {
+            if (old.names[i] != name) { this.append(old.names[i], old.values[i]); }
+            i = i + 1;
+        }
+    }
+    func copy() -> Bindings {
+        let result: Bindings = Bindings();
+        var i: int = 0;
+        while (i < this.names.length) { result.append(this.names[i], this.values[i]); i = i + 1; }
+        return result;
+    }
+    // Adds one behind all others.
+    func append(name: string, value: Symbolic) { this.names.push(name); this.values.push(value); }
+    // --- Internal ---
+    // Of the first name that is not before this one.
+    func place(name: string) -> int {
+        var low: int = 0;
+        var high: int = this.names.length;
+        while (low < high) {
+            let middle: int = (low + high) / 2;
+            if (strcmp(this.names[middle], name) < 0) { low = middle + 1; } else { high = middle; }
+        }
+        return low;
+    }
+}
+
+// A field of an object. The owner is the class, "Array", or "" for a struct value of its own. The path
+// has dots for structs inside of the object.
+class Slot {
+    var object: Lin;
+    var owner: string;
+    var path: string;
+
+    constructor(object: Lin, owner: string, path: string) { this.object = object; this.owner = owner; this.path = path; }
+}
+impl Slot {
+    // Less than 0, 0 or more than 0, as for strcmp().
+    func compare(other: Slot) -> int {
+        let owners: int = strcmp(this.owner, other.owner);
+        if (owners != 0) { return owners; }
+        let paths: int = strcmp(this.path, other.path);
+        if (paths != 0) { return paths; }
+        return compareLin(this.object, other.object);
+    }
+    func isLength() -> int { return this.path == "length" && this.owner == "Array"; }
+    // The field of the object that it is in.
+    func top() -> string {
+        let dot: long = find(this.path, ".", 0);
+        if (dot < 0) { return this.path; }
+        return substr(this.path, 0, dot);
+    }
+}
+
+// The fields whose values are known, in the order of compare().
+class Heap {
+    var slots: Array<Slot>;
+    var values: Array<Symbolic>;
+
+    constructor() { this.slots = []; this.values = []; }
+}
+impl Heap {
+    func size() -> int { return this.slots.length; }
+    func get(slot: Slot) -> Symbolic? {
+        let place: int = this.place(slot);
+        if (place < this.slots.length && this.slots[place].compare(slot) == 0) { return this.values[place]; }
+        return null;
+    }
+    func set(slot: Slot, value: Symbolic) {
+        let place: int = this.place(slot);
+        var i: int = this.slots.length;
+        if (place < i && this.slots[place].compare(slot) == 0) { this.values[place] = value; return 0; }
+        this.slots.push(slot);
+        this.values.push(value);
+        while (i > place) { this.slots[i] = this.slots[i - 1]; this.values[i] = this.values[i - 1]; i = i - 1; }
+        this.slots[place] = slot;
+        this.values[place] = value;
+    }
+    func copy() -> Heap {
+        let result: Heap = Heap();
+        var i: int = 0;
+        while (i < this.slots.length) { result.append(this.slots[i], this.values[i]); i = i + 1; }
+        return result;
+    }
+    // --- Internal ---
+    func append(slot: Slot, value: Symbolic) { this.slots.push(slot); this.values.push(value); }
+    func place(slot: Slot) -> int {
+        var low: int = 0;
+        var high: int = this.slots.length;
+        while (low < high) {
+            let middle: int = (low + high) / 2;
+            if (this.slots[middle].compare(slot) < 0) { low = middle + 1; } else { high = middle; }
+        }
+        return low;
+    }
+}
+
+// Why nothing is known about a field of any object: "Type.field" and the reason.
+class Reasons {
+    var fields: Array<string>;
+    var texts: Array<string>;
+
+    constructor() { this.fields = []; this.texts = []; }
+}
+impl Reasons {
+    func get(field: string) -> string {
+        var i: int = 0;
+        while (i < this.fields.length) {
+            if (this.fields[i] == field) { return this.texts[i]; }
+            i = i + 1;
+        }
+        return "";
+    }
+    func set(field: string, text: string) {
+        var i: int = 0;
+        while (i < this.fields.length) {
+            if (this.fields[i] == field) { this.texts[i] = text; return 0; }
+            i = i + 1;
+        }
+        this.fields.push(field);
+        this.texts.push(text);
+    }
+    func copy() -> Reasons {
+        let result: Reasons = Reasons();
+        var i: int = 0;
+        while (i < this.fields.length) { result.fields.push(this.fields[i]); result.texts.push(this.texts[i]); i = i + 1; }
+        return result;
+    }
+}
+
+// Two values of one field.
+class Twice {
+    var first: Symbolic;
+    var second: Symbolic;
+
+    constructor(first: Symbolic, second: Symbolic) { this.first = first; this.second = second; }
+}
+
+// --- Paths ---
+
+class Path {
+    var variables: Bindings;
+    var entry: Bindings; // the parameters when the function was called
+    var heap: Heap;
+    var facts: Facts;
+    var replaced: IdSet; // atoms that are now written as others
+    var implied: Array<Lin>; // those of the facts that follow from others
+    var valid: Array<Lin>; // objects whose invariants are already assumed
+    var unclear: IdSet; // atoms about which more is known than the facts say
+    var lost: Reasons; // fields that a call may have changed
+    var vague: string; // why the path is not known exactly, or ""
+    var doubt: string; // why this path may never be taken, or ""
+    // As in Symbolic, for what is known here; the first one.
+    var overflow: int;
+    var hasReturned: int;
+    var result: Symbolic?;
+
+    // Whether no copy has the container too.
+    var ownsVariables: int;
+    var ownsEntry: int;
+    var ownsHeap: int;
+    var ownsFacts: int;
+    var ownsReplaced: int;
+    var ownsImplied: int;
+    var ownsValid: int;
+    var ownsUnclear: int;
+    var ownsLost: int;
+
+    constructor(variables: Bindings, entry: Bindings, heap: Heap, facts: Facts, replaced: IdSet, implied: Array<Lin>, valid: Array<Lin>, unclear: IdSet, lost: Reasons) {
+        this.variables = variables; this.entry = entry; this.heap = heap; this.facts = facts; this.replaced = replaced;
+        this.implied = implied; this.valid = valid; this.unclear = unclear; this.lost = lost;
+        this.vague = ""; this.doubt = ""; this.overflow = 0; this.hasReturned = 0; this.result = null;
+        this.ownsVariables = 0; this.ownsEntry = 0; this.ownsHeap = 0; this.ownsFacts = 0; this.ownsReplaced = 0;
+        this.ownsImplied = 0; this.ownsValid = 0; this.ownsUnclear = 0; this.ownsLost = 0;
+    }
+}
+func startOfPath() -> Path { return Path(Bindings(), Bindings(), Heap(), someFacts(), IdSet(), [], [], IdSet(), Reasons()); }
+
+impl Path {
+    func copy() -> Path {
+        var result: Path = Path(this.variables, this.entry, this.heap, this.facts, this.replaced, this.implied, this.valid, this.unclear, this.lost);
+        result.vague = this.vague; result.doubt = this.doubt; result.overflow = this.overflow;
+        result.hasReturned = this.hasReturned; result.result = this.result;
+        this.ownsVariables = 0; this.ownsEntry = 0; this.ownsHeap = 0; this.ownsFacts = 0; this.ownsReplaced = 0;
+        this.ownsImplied = 0; this.ownsValid = 0; this.ownsUnclear = 0; this.ownsLost = 0;
+        return result;
+    }
+
+    // --- Variables ---
+
+    func variable(name: string) -> Symbolic? { return this.variables.get(name); }
+    func setVariable(name: string, value: Symbolic) {
+        if (this.ownsVariables == 0) { this.variables = this.variables.copy(); this.ownsVariables = 1; }
+        this.variables.set(name, value);
+    }
+    func removeVariable(name: string) {
+        if (this.ownsVariables == 0) { this.variables = this.variables.copy(); this.ownsVariables = 1; }
+        this.variables.remove(name);
+    }
+    func setVariables(variables: Bindings) { this.variables = variables; this.ownsVariables = 0; }
+    func setEntry(entry: Bindings) { this.entry = entry; this.ownsEntry = 0; }
+
+    // --- Fields ---
+
+    func field(slot: Slot) -> Symbolic? { return this.heap.get(slot); }
+    func setField(slot: Slot, value: Symbolic) {
+        if (this.ownsHeap == 0) { this.heap = this.heap.copy(); this.ownsHeap = 1; }
+        this.heap.set(slot, value);
+    }
+    func lose(field: string, reason: string) {
+        if (this.lost.get(field) == reason) { return 0; }
+        if (this.ownsLost == 0) { this.lost = this.lost.copy(); this.ownsLost = 1; }
+        this.lost.set(field, reason);
+    }
+    func isValid(object: Lin) -> int { return hasLin(this.valid, object); }
+    func addValid(object: Lin) {
+        if (this.ownsValid == 0) { this.valid = joinedRows(this.valid, []); this.ownsValid = 1; }
+        this.valid.push(object);
+    }
+    func clearValid() { if (this.valid.length > 0) { this.valid = []; this.ownsValid = 1; } }
+
+    // --- Facts ---
+
+    func addLe(l: Lin) { this.changedFacts().addLe(l); }
+    func addNe(l: Lin) { this.changedFacts().addNe(l); }
+    func addReal(fact: RealFact) { this.changedFacts().addReal(fact); }
+    func addElement(access: ElementAccess) { this.changedFacts().addElement(access); }
+    func setElements(accesses: Array<ElementAccess>) { this.changedFacts().setElements(accesses); }
+    func changedFacts() -> Facts {
+        if (this.ownsFacts == 0) { this.facts = this.facts.copy(); this.ownsFacts = 1; }
+        return this.facts;
+    }
+    func addImplied(l: Lin) {
+        if (hasLin(this.implied, l)) { return 0; }
+        if (this.ownsImplied == 0) { this.implied = joinedRows(this.implied, []); this.ownsImplied = 1; }
+        this.implied.push(l);
+    }
+    func addReplaced(id: int) {
+        if (this.ownsReplaced == 0) { this.replaced = this.replaced.copy(); this.ownsReplaced = 1; }
+        this.replaced.add(id);
+    }
+    func addUnclear(ids: IdSet) {
+        if (this.ownsUnclear == 0) { this.unclear = this.unclear.copy(); this.ownsUnclear = 1; }
+        this.unclear.addAll(ids);
+    }
+
+    // --- The rest ---
+
+    func blur(reason: string) { if (this.vague == "") { this.vague = reason; } }
+    func setDoubt(reason: string) { this.doubt = reason; }
+    func setOverflow(overflow: int) { this.overflow = overflow; }
+    // What is known here now depends on this value.
+    func rely(value: Symbolic) { if (this.overflow == 0) { this.overflow = value.overflow; } }
+    func returnWith(result: Symbolic?) { this.hasReturned = 1; this.result = result; }
+    func setReturned(hasReturned: int) { this.hasReturned = hasReturned; }
+    func setResult(result: Symbolic?) { this.result = result; }
+
+    // --- Writing an atom as something else ---
+
+    // Two objects may become the same one, which has each field only once. Then the result has both values
+    // of such fields. Only what has the atom is changed, so that the copies still have the rest.
+    func substitute(atoms: Atoms, id: int, value: Lin) -> Array<Twice> {
+        let twice: Array<Twice> = [];
+        let result: Symbolic? = this.result;
+        if (hasAtomIn(atoms, this.variables.values, id)) { this.variables = rewrittenBindings(atoms, this.variables, id, value); this.ownsVariables = 1; }
+        if (hasAtomIn(atoms, this.entry.values, id)) { this.entry = rewrittenBindings(atoms, this.entry, id, value); this.ownsEntry = 1; }
+        if (result != null) { this.result = rewrittenValue(atoms, result, id, value); }
+        this.substituteFields(atoms, id, value, twice);
+        if (isAnyIn(atoms, this.valid, id)) { this.valid = rewrittenRows(atoms, this.valid, id, value); this.ownsValid = 1; }
+        if (isAnyIn(atoms, this.facts.le, id)) { this.changedFacts().setLe(rewrittenRows(atoms, this.facts.le, id, value)); }
+        if (isAnyIn(atoms, this.facts.ne, id)) { this.changedFacts().setNe(rewrittenRows(atoms, this.facts.ne, id, value)); }
+        this.substituteElements(atoms, id, value);
+        return twice;
+    }
+
+    // --- Internal ---
+
+    func substituteFields(atoms: Atoms, id: int, value: Lin, twice: Array<Twice>) {
+        let old: Heap = this.heap;
+        let none: Lin = number(0);
+        var isThere: int = hasAtomIn(atoms, old.values, id);
+        var i: int = 0;
+        while (i < old.slots.length && isThere == 0) { isThere = atoms.has(old.slots[i].object, id); i = i + 1; }
+        if (isThere == 0) { return 0; }
+        this.heap = Heap();
+        this.ownsHeap = 1;
+        i = 0;
+        while (i < old.slots.length) {
+            var slot: Slot = old.slots[i];
+            if (atoms.has(slot.object, id)) { slot = Slot(atoms.rewritten(slot.object, id, value), slot.owner, slot.path); }
+            let now: Symbolic = rewrittenValue(atoms, old.values[i], id, value);
+            let before: Symbolic? = this.heap.get(slot);
+            if (before != null && !slot.object.equals(none)) { twice.push(Twice(before, now)); } // null has no fields
+            this.heap.set(slot, now);
+            i = i + 1;
+        }
+    }
+    func substituteElements(atoms: Atoms, id: int, value: Lin) {
+        let old: Array<ElementAccess> = this.facts.elements;
+        var changed: Array<ElementAccess>? = null;
+        var i: int = 0;
+        while (i < old.length) {
+            let access: ElementAccess = old[i];
+            if (atoms.has(access.array, id) || atoms.has(access.index, id) || atoms.has(access.value, id)) {
+                let next: ElementAccess = ElementAccess(access.kind, access.memory, atoms.rewritten(access.array, id, value),
+                                                        atoms.rewritten(access.index, id, value), atoms.rewritten(access.value, id, value));
+                var copy: Array<ElementAccess>? = changed;
+                if (copy == null) { copy = accessesFrom(old, 0); changed = copy; }
+                if (copy != null) { copy[i] = next.from(access.width, access.overflow); }
+            }
+            i = i + 1;
+        }
+        let result: Array<ElementAccess>? = changed;
+        if (result != null) { this.changedFacts().setElements(result); }
+    }
+}
+
+// --- Parts ---
+
+// As std::map and std::set order them: first the constant, and then the terms.
+func compareLin(a: Lin, b: Lin) -> int {
+    var i: int = 0;
+    if (a.constant != b.constant) { return compareLong(a.constant, b.constant); }
+    while (i < a.terms.length && i < b.terms.length) {
+        if (a.terms[i] != b.terms[i]) { return compareLong(a.terms[i], b.terms[i]); }
+        i = i + 1;
+    }
+    return a.terms.length - b.terms.length;
+}
+func compareLong(a: long, b: long) -> int {
+    if (a < b) { return -1; }
+    return a > b;
+}
+func isAnyIn(atoms: Atoms, rows: Array<Lin>, id: int) -> int {
+    var i: int = 0;
+    while (i < rows.length) {
+        if (atoms.has(rows[i], id)) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func hasAtomIn(atoms: Atoms, values: Array<Symbolic>, id: int) -> int {
+    var i: int = 0;
+    while (i < values.length) {
+        if (atoms.has(values[i].e, id)) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func rewrittenRows(atoms: Atoms, rows: Array<Lin>, id: int, value: Lin) -> Array<Lin> {
+    let result: Array<Lin> = [];
+    var i: int = 0;
+    while (i < rows.length) { result.push(atoms.rewritten(rows[i], id, value)); i = i + 1; }
+    return result;
+}
+func rewrittenValue(atoms: Atoms, old: Symbolic, id: int, value: Lin) -> Symbolic {
+    if (atoms.has(old.e, id) == 0) { return old; }
+    return old.withLin(atoms.rewritten(old.e, id, value));
+}
+func rewrittenBindings(atoms: Atoms, old: Bindings, id: int, value: Lin) -> Bindings {
+    let result: Bindings = Bindings();
+    var i: int = 0;
+    while (i < old.names.length) { result.append(old.names[i], rewrittenValue(atoms, old.values[i], id, value)); i = i + 1; }
+    return result;
+}

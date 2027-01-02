@@ -1,0 +1,9 @@
+// The design of integers that may not fit, for the verifier. See #323.
+spec func farFromLimits() -> long;
+
+spec class Named {
+    var name: string;
+    var value: Symbolic;
+}
+spec func mostOf(kind: int) -> long;
+spec func placeName(node: any Expression) -> string;

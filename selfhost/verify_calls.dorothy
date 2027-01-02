@@ -1,0 +1,434 @@
+// The part of the verifier for calls and new objects. See verifier.dorothy.
+//
+// Code without effects is followed instead of described by its contract, if it is short.
+import "string_map.dorothy";
+import "c_headers.dorothy";
+import "verifier.dorothy";
+import "verify_calls.spec.dorothy";
+
+// How deep calls are followed, and how many paths one may have.
+func mostDepth() -> int { return 4; }
+func mostInlined() -> int { return 16; }
+
+// A call of something with the name that its contract has.
+class Invocation {
+    var name: string;
+    var units: Array<string>; // that it may run
+    var parameters: Array<Variable>;
+    var given: Array<any Expression>;
+    var self: Symbolic?;
+    var onThis: int;
+    var result: Type;
+    var location: string;
+
+    constructor(name: string, units: Array<string>, parameters: Array<Variable>, given: Array<any Expression>, result: Type, location: string) {
+        this.name = name; this.units = units; this.parameters = parameters; this.given = given; this.result = result; this.location = location;
+        this.self = null; this.onThis = 0;
+    }
+}
+impl Invocation {
+    func setSelf(self: Symbolic, onThis: int) { this.self = self; this.onThis = onThis; }
+}
+
+impl Verifier {
+    // A function whose address is used can be called from anywhere.
+    func keepFunction(name: string) {
+        let info: ContractInfo? = this.contracts.get(name);
+        var i: int = 0;
+        while (info != null && i < info.requires_.length && !this.work.isTooComplex) {
+            this.found.keptRequires.set(info.requires_[i].at.location(), 1);
+            i = i + 1;
+        }
+    }
+    func infoOf(name: string) -> ContractInfo {
+        let info: ContractInfo? = this.contracts.get(name);
+        if (info == null) { return ContractInfo(name, "", []); }
+        return info;
+    }
+    func callFunction(node: Call, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let function: Function? = this.functionNamed(node.name);
+        let lists: Array<Listed> = this.evalAll(node.arguments, path);
+        var i: int = 0;
+        while (i < lists.length && !this.work.isTooComplex) {
+            let now: Path = lists[i].path;
+            if (function == null) {
+                let tag: string = "it depends on the C function '" + node.name + "'";
+                this.forgetElements(now, tag); // it may have a pointer to one
+                out.push(Result(now, this.atoms.unknownOf(this.kindOfResult(node), "", 1, tag, null)));
+            } else {
+                let call: Invocation = Invocation(node.name, [node.name], function.parameters, node.arguments, resultType(function), node.at.location());
+                addResults(out, this.invoke(now, call, lists[i].values));
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func callMethod(node: CallMethod, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let all: Array<any Expression> = [node.object];
+        var i: int = 0;
+        while (i < node.arguments.length) { all.push(node.arguments[i]); i = i + 1; }
+        let lists: Array<Listed> = this.evalAll(all, path);
+        i = 0;
+        while (i < lists.length && !this.work.isTooComplex) {
+            let now: Path = lists[i].path;
+            let object: Symbolic = lists[i].values[0];
+            if (object.kind == tyArray()) {
+                let result: Symbolic = this.callArray(node, now, object, lists[i].values);
+                out.push(Result(now, result));
+            } else {
+                this.callOn(node, now, object, withoutFirst(lists[i].values), out);
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func createStruct(node: NewStruct, path: Path) -> Array<Result> {
+        let type: Definition? = this.program.definition(node.name);
+        let names: Array<string> = [];
+        var i: int = 0;
+        while (type != null && type.hasLabels() && i < node.arguments.length) {
+            let assign: Assign? = node.arguments[i] as Assign;
+            if (assign != null) { names.push(labelOf(assign)); }
+            i = i + 1;
+        }
+        if (names.length > 0) { return this.create(node.name, kwStruct(), valuesOf(node), names, node.at, path); }
+        return this.create(node.name, kwStruct(), node.arguments, [], node.at, path);
+    }
+    // With names, the arguments are the values of these fields.
+    func create(type: string, kind: int, arguments: Array<any Expression>, names: Array<string>, at: Token, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let definition: Definition? = this.program.definition(type);
+        let lists: Array<Listed> = this.evalAll(arguments, path);
+        let info: ContractInfo = this.infoOf(type + ".constructor");
+        var maker: Function? = null;
+        var i: int = 0;
+        if (definition != null) { maker = definition.maker; }
+        while (i < lists.length && !this.work.isTooComplex) {
+            let now: Path = lists[i].path;
+            var values: Array<Symbolic> = lists[i].values;
+            if (names.length > 0) { values = []; }
+            if (maker != null) { values = this.convertedAll(now, values, maker.parameters, arguments); }
+            let object: Symbolic = Symbolic(this.atoms.nextObject(), kind, type, null);
+            let scope: Bindings = scopeFor(info, values, object);
+            var paths: Array<Path> = [now];
+            var j: int = 0;
+            while (j < info.requires_.length) {
+                paths = this.demand(paths, info.requires_[j], scope, at.location(), inOtherClause(), null);
+                j = j + 1;
+            }
+            j = 0;
+            while (j < paths.length && !this.work.isTooComplex) {
+                this.clearFields(paths[j], object);
+                if (names.length > 0) { this.setFields(paths[j], object, names, lists[i].values, arguments); }
+                this.construct(paths[j], object, values, info, scope, out);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        this.limit(out.length);
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+
+    // --- Internal: calls ---
+
+    // Null for a C function.
+    func functionNamed(name: string) -> Function? {
+        let number: int = this.program.functions.get(name, -1);
+        if (number < 0) { return null; }
+        return this.program.items[number] as Function;
+    }
+    func kindOfResult(node: Call) -> int {
+        if (this.ignored == node) { return kwLong(); }
+        let function: CFunction? = this.functions.find(node.name);
+        if (function == null) { return tyAuto(); }
+        if (isRealType(function.result)) { return kwDouble(); }
+        return kwLong();
+    }
+    func callArray(node: CallMethod, path: Path, array: Symbolic, values: Array<Symbolic>) -> Symbolic {
+        let length: Symbolic = this.readLength(path, array);
+        if (node.name == "push") {
+            this.resize(path, array, number(1));
+            this.writeValue(path, array, length, values[1], elementOfArray(array), node.arguments[0]);
+            return integerOf(number(0));
+        }
+        if (node.name != "remove") { return this.usedLength(path, array); }
+        // At most one element goes away.
+        let tag: string = "it is not known whether 'remove' finds the value";
+        let removed: Lin = atomOf(this.atoms.addInteger(tag, 0, 1));
+        this.resize(path, array, scaled(this.work, removed, -1));
+        let result: Symbolic = this.atoms.unknownLong(tag);
+        this.loseArray(path, array, tag);
+        return result;
+    }
+    func callOn(node: CallMethod, path: Path, object: Symbolic, values: Array<Symbolic>, out: Array<Result>) {
+        let type: Definition? = this.program.definition(object.name);
+        var i: int = 0;
+        if (type == null) { this.giveUp(); return 0; }
+        let method: Function? = type.method(node.name);
+        if (method == null) { this.giveUp(); return 0; }
+        if (object.kind == kwClass() && !this.assumeNe(path, object.e)) { return 0; }
+        let onThis: int = (node.object as This) != null && object.name == this.unitType;
+        let pinned: string = pin(path, object);
+        let ready: Array<Path> = this.withInvariants(path, object);
+        while (i < ready.length && !this.work.isTooComplex) {
+            let call: Invocation = Invocation(object.name + "." + node.name, this.unitsBehind(object.name, node.name), method.parameters,
+                                              node.arguments, resultType(method), node.at.location());
+            call.setSelf(unpin(ready[i], pinned), onThis);
+            addResults(out, this.invoke(ready[i], call, values));
+            i = i + 1;
+        }
+    }
+    func convertedAll(path: Path, values: Array<Symbolic>, parameters: Array<Variable>, given: Array<any Expression>) -> Array<Symbolic> {
+        let result: Array<Symbolic> = [];
+        var i: int = 0;
+        while (i < values.length) {
+            if (i < parameters.length) { result.push(this.converted(path, values[i], declaredType(parameters[i]), given[i])); }
+            else { result.push(values[i]); }
+            i = i + 1;
+        }
+        return result;
+    }
+    func invoke(path: Path, call: Invocation, given: Array<Symbolic>) -> Array<Result> {
+        let values: Array<Symbolic> = this.convertedAll(path, given, call.parameters, call.given);
+        let info: ContractInfo = this.infoOf(call.name);
+        let scope: Bindings = scopeFor(info, values, call.self);
+        let isChecked: int = this.evaluating == inCode();
+        let astray: Array<Path> = [];
+        let out: Array<Result> = [];
+        var paths: Array<Path> = [path];
+        var i: int = 0;
+        var reason: string = "";
+        while (i < info.requires_.length) {
+            if (isChecked) { paths = this.demand(paths, info.requires_[i], scope, call.location, inOtherClause(), null); }
+            else { paths = this.demand(paths, info.requires_[i], scope, call.location, inOtherClause(), astray); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < astray.length) {
+            let value: Symbolic = this.atoms.unknown(call.result, "the 'requires' of '" + call.name + "' may not hold, and nothing checks it for a call in a contract");
+            out.push(Result(astray[i], this.atoms.roundedUnknown(value)));
+            i = i + 1;
+        }
+        if (call.onThis && info.entry.length > 0 && !this.onThis.has(call.name)) { this.findWeak(paths, call.name, info, scope); }
+        if (!isChecked && info.ensures.length > 0) { reason = this.reliesOn(call.name, call.units); }
+        let isFollowed: int = this.canFollow(call);
+        i = 0;
+        while (i < paths.length && !this.work.isTooComplex) {
+            if (!isFollowed || !this.followCall(paths[i], call, values, out)) { this.useContract(paths[i], call, info, scope, reason, out); }
+            i = i + 1;
+        }
+        this.limit(out.length);
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    // Whether the invariants may not hold when the method is called on `this`.
+    func findWeak(paths: Array<Path>, name: string, info: ContractInfo, scope: Bindings) {
+        let evaluating: int = this.evaluating;
+        var i: int = 0;
+        this.evaluating = inOtherClause();
+        while (i < info.entry.length) {
+            var j: int = 0;
+            while (j < paths.length && !this.work.isTooComplex) {
+                let inner: Path = paths[j].copy();
+                let no: Array<Path> = [];
+                this.enter(inner, scope);
+                this.branch(info.entry[i].value, inner, [], no);
+                if (no.length > 0 && !this.work.isTooComplex) { this.onThis.set(name, 1); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        this.evaluating = evaluating;
+    }
+    // Nothing is known about a number with a fraction either way.
+    func canFollow(call: Invocation) -> int {
+        let self: Symbolic? = call.self;
+        if (isRealKind(call.result.kind) || this.following.has(call.name) || call.name == this.unit || call.units.length != 1) { return 0; }
+        if (!this.hasUnit(call.units[0]) || this.depth >= mostDepth()) { return 0; }
+        if (self == null) { return this.designs.effectsOf("", call.name) == ""; }
+        if (this.isTrait(self.name)) { return 0; }
+        return this.designs.effectsOf(typeOfUnit(call.name), nameInUnit(call.name)) == "";
+    }
+    func isTrait(name: string) -> int {
+        let type: Definition? = this.program.definition(name);
+        return type != null && type.kind == kwTrait();
+    }
+    // Adds the results of the code. Returns 0 if that is too complex; then the path has not changed.
+    func followCall(path: Path, call: Invocation, values: Array<Symbolic>, out: Array<Result>) -> int {
+        let unit: Unit? = this.unitNamed(call.units[0]);
+        let self: Symbolic? = call.self;
+        let locals: Bindings = Bindings();
+        if (unit == null) { return 0; }
+        nameValues(locals, unit.parameters, values);
+        if (self != null) { locals.set("this", self); }
+        let results: Array<Result> = this.inlined(path.copy(), unit, locals);
+        if (this.work.recovers() || results.length > mostInlined()) { return 0; }
+        addResults(out, results);
+        return 1;
+    }
+    // Runs the code of a unit instead of using its contract.
+    func inlined(path: Path, unit: Unit, scope: Bindings) -> Array<Result> {
+        let out: Array<Result> = [];
+        let savedUnit: string = this.unit;
+        let savedType: string = this.unitType;
+        let savedStatement: string = this.statement;
+        var i: int = 0;
+        this.enter(path, scope);
+        this.unit = unit.name; this.unitType = typeOfUnit(unit.name);
+        while (i < scope.size()) { path.setVariable(scope.names[i], this.local(scope.names[i], scope.values[i])); i = i + 1; }
+        this.quiet = this.quiet + 1; this.depth = this.depth + 1;
+        this.following.set(unit.name, 1);
+        let ends: Array<Path> = this.execute(unit.body, [path]);
+        i = 0;
+        while (i < ends.length && !this.work.isTooComplex) {
+            let result: Symbolic? = ends[i].result;
+            var value: Symbolic = integerOf(number(0));
+            if (ends[i].hasReturned && result != null) { value = result; }
+            ends[i].setReturned(0);
+            leave(ends[i]);
+            out.push(Result(ends[i], value));
+            i = i + 1;
+        }
+        this.quiet = this.quiet - 1; this.depth = this.depth - 1;
+        this.following.remove(unit.name);
+        this.unit = savedUnit; this.unitType = savedType; this.statement = savedStatement;
+        return out;
+    }
+    // `reason` tells why the contract does not say anything about the result, or is "".
+    func useContract(path: Path, call: Invocation, info: ContractInfo, scope: Bindings, reason: string, out: Array<Result>) {
+        let evaluating: int = this.evaluating;
+        let written: Written = Written();
+        let text: string = "'" + call.name + "'";
+        var saved: Array<Path> = [path];
+        var tag: string = reason;
+        var i: int = 0;
+        if (tag == "") { tag = "the contract of " + text + " does not say enough about its result"; }
+        this.evaluating = inOtherClause();
+        this.enter(path, scope);
+        if (info.ensures.length > 0) { saved = this.saveOlds(info.olds, path); }
+        while (i < call.units.length) { written.add(this.writtenBy(call.units[i])); i = i + 1; }
+        i = 0;
+        while (i < saved.length && !this.work.isTooComplex) {
+            let before: Path = saved[i];
+            if (written.hasLengths && this.quiet == 0) { this.tellAllApart(before); }
+            this.forget(before, written, call.self, text + " may change a value and its contract does not say how");
+            before.setVariable("result$", this.atoms.roundedUnknown(this.atoms.unknown(call.result, tag)));
+            var after: Array<Path> = [before];
+            if (reason == "") { after = this.withClauses(after, info.ensures); }
+            if (!call.onThis) { after = this.withClauses(after, info.exit); }
+            var j: int = 0;
+            while (j < after.length && !this.work.isTooComplex) {
+                let value: Symbolic? = after[j].variable("result$");
+                leave(after[j]);
+                if (value != null) { out.push(Result(after[j], value)); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        this.evaluating = evaluating;
+    }
+    // The paths where the clauses hold, for names that the paths already have.
+    func withClauses(paths: Array<Path>, clauses: Array<Check>) -> Array<Path> {
+        var now: Array<Path> = paths;
+        var i: int = 0;
+        while (i < clauses.length && !this.work.isTooComplex) {
+            let next: Array<Path> = [];
+            var j: int = 0;
+            while (j < now.length) {
+                let yes: Array<Path> = [];
+                this.branch(clauses[i].value, now[j].copy(), yes, []);
+                addPaths(next, this.assumed(now[j], yes));
+                j = j + 1;
+            }
+            now = next;
+            i = i + 1;
+        }
+        return now;
+    }
+    func saveOlds(olds: Array<any Statement>, path: Path) -> Array<Path> {
+        var paths: Array<Path> = [path];
+        var i: int = 0;
+        while (i < olds.length) { paths = this.execute(olds[i], paths); i = i + 1; }
+        return paths;
+    }
+
+    // --- Internal: new objects ---
+
+    func setFields(path: Path, object: Symbolic, names: Array<string>, values: Array<Symbolic>, given: Array<any Expression>) {
+        var i: int = 0;
+        while (i < names.length) {
+            let field: Field? = this.fieldOf(object.name, names[i]);
+            if (field != null) { this.writeField(path, object, names[i], this.converted(path, values[i], field.type, given[i])); }
+            i = i + 1;
+        }
+    }
+    func construct(path: Path, object: Symbolic, values: Array<Symbolic>, info: ContractInfo, scope: Bindings, out: Array<Result>) {
+        let unit: Unit? = this.unitNamed(info.name);
+        var ends: Array<Path> = [path];
+        var i: int = 0;
+        if (unit != null && this.depth < mostDepth()) {
+            let locals: Bindings = Bindings();
+            locals.set("this", object);
+            nameValues(locals, unit.parameters, values);
+            ends = pathsOf(this.inlined(path, unit, locals));
+        } else if (unit != null) {
+            this.loseFields(path, object, "the constructor of " + object.name + " is not followed");
+        }
+        while (i < ends.length && !this.work.isTooComplex) {
+            var j: int = 0;
+            if (!ends[i].isValid(object.e)) { ends[i].addValid(object.e); }
+            let valid: Array<Path> = this.assuming([ends[i]], info.atEnd(), scope, inOtherClause());
+            while (j < valid.length) { out.push(Result(valid[j], object)); j = j + 1; }
+            i = i + 1;
+        }
+    }
+    func loseFields(path: Path, object: Symbolic, tag: string) {
+        let fields: Array<Field>? = this.fieldsOf(object.name);
+        var i: int = 0;
+        this.forgetElements(path, tag);
+        while (fields != null && i < fields.length) {
+            if (fields[i].type.kind != kwStruct()) { path.setField(slotOf(object, fields[i].at.text), this.atoms.unknown(fields[i].type, tag)); }
+            i = i + 1;
+        }
+    }
+}
+
+func addResults(to: Array<Result>, results: Array<Result>) {
+    var i: int = 0;
+    while (i < results.length) { to.push(results[i]); i = i + 1; }
+}
+func pathsOf(results: Array<Result>) -> Array<Path> {
+    let paths: Array<Path> = [];
+    var i: int = 0;
+    while (i < results.length) { paths.push(results[i].path); i = i + 1; }
+    return paths;
+}
+func withoutFirst(values: Array<Symbolic>) -> Array<Symbolic> {
+    let result: Array<Symbolic> = [];
+    var i: int = 1;
+    while (i < values.length) { result.push(values[i]); i = i + 1; }
+    return result;
+}
+func elementOfArray(array: Symbolic) -> Type {
+    let type: Type? = array.info;
+    if (type == null) { return simpleType(kwLong()); }
+    return type.element();
+}
+func nameValues(to: Bindings, parameters: Array<Variable>, values: Array<Symbolic>) {
+    var i: int = 0;
+    while (i < parameters.length && i < values.length) { to.set(parameters[i].name, values[i]); i = i + 1; }
+}
+// The names that the clauses of a contract use.
+func scopeFor(info: ContractInfo, values: Array<Symbolic>, self: Symbolic?) -> Bindings {
+    let scope: Bindings = Bindings();
+    var i: int = 0;
+    nameValues(scope, info.parameters, values);
+    while (i < info.parameters.length && i < values.length) { scope.set(info.parameters[i].name + "$in", values[i]); i = i + 1; }
+    if (self != null) { scope.set("this", self); }
+    return scope;
+}

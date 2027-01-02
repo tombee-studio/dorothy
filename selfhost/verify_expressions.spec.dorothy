@@ -1,0 +1,16 @@
+// The design of expressions, for the verifier. See #323.
+spec func pointerReason() -> string;
+
+spec class Pinned {
+    var path: Path;
+    var names: Array<string>;
+}
+spec func withText(texts: Array<string>, text: string) -> Array<string>;
+spec func quotientOf(value: Wide, divisor: long) -> Wide;
+spec func contentsOf(at: Token) -> string;
+spec func elementTypeOf(array: Symbolic, node: Index) -> Type;
+spec func variableOf(name: Name?) -> Variable?;
+spec func typeOfValueIn(value: Symbolic) -> Type;
+spec func realKindOf(operator: int) -> int;
+spec func isReadOnce(node: any Expression, path: Path) -> int;
+spec func isThroughPointer(node: any Expression) -> int;

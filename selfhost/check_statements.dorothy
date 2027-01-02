@@ -67,10 +67,10 @@ impl Checker {
     func choice(node: If) {
         let otherwise: any Statement? = node.otherwise;
         this.condition(node.condition);
-        let no: Facts = this.facts.copy();
+        let no: FlowFacts = this.facts.copy();
         this.refine(node.condition, 1);
         this.statement(node.body);
-        let yes: Facts = this.facts;
+        let yes: FlowFacts = this.facts;
         this.facts = no;
         this.refine(node.condition, 0);
         if (otherwise != null) { this.statement(otherwise); }
@@ -78,20 +78,20 @@ impl Checker {
     }
     // Follows the loop until running it once more says nothing new.
     func loop(condition: any Expression, body: any Statement, next: any Expression?, at: Token) {
-        let entry: Facts = this.facts;
-        var known: Facts = entry;
+        let entry: FlowFacts = this.facts;
+        var known: FlowFacts = entry;
         var isComplete: int = 0;
         while (isComplete == 0) {
             this.facts = known.copy();
             this.at = at;
             this.condition(condition);
-            let end: Facts = this.facts.copy();
+            let end: FlowFacts = this.facts.copy();
             this.refine(condition, 1);
             this.statement(body);
             this.at = at;
             // Code is generated for this also when the body always returns.
             if (next != null) { this.unused(next); }
-            let again: Facts = entry.joined(this.facts);
+            let again: FlowFacts = entry.joined(this.facts);
             isComplete = known.matches(again);
             known = again;
             this.facts = end;
@@ -109,7 +109,7 @@ impl Checker {
     // The program ends if it does not hold, so the rest can rely on it.
     func expected(node: Expect) {
         let values: Array<ShownValue> = [];
-        let before: Facts = this.facts.copy();
+        let before: FlowFacts = this.facts.copy();
         this.demandCondition(node.value);
         addClauseValues(values, node.value, before);
         node.setValues(values);

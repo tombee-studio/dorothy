@@ -1,0 +1,26 @@
+// The design of writing the questions to the prover as text. See #323.
+spec func writeRows(rows: Array<Lin>, different: Array<Lin>, out: Buffer);
+spec func writeCondition(question: Condition, out: Buffer);
+
+spec class ConditionWriter {
+    var atoms: Array<Atom>;
+    var out: Buffer;
+    var used: IdSet;
+
+    exposes only {
+        write
+        writeRows
+    }
+
+    func write(question: Condition);
+    func writeRows(rows: Array<Lin>, different: Array<Lin>);
+}
+spec func fromReal(value: double) -> string;
+spec func quoted(text: string) -> string;
+
+// --- Examples ---
+
+example "a text has no special characters" {
+    expect quoted("a 'b'") == "\"a 'b'\"";
+    expect quoted("\"\\\n") == "\"\\22\\5C\\0A\"";
+}

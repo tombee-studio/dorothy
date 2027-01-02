@@ -1,0 +1,17 @@
+// The design of the order of the units, for the verifier. See #323.
+spec func finished() -> int;
+
+spec class NameStack {
+    var names: Array<string>;
+    var length: int;
+
+    func push(name: string);
+    func cut(length: int);
+}
+spec func addUnseen(seen: StringMap, pending: Array<string>, names: Array<string>);
+spec func addClauses(to: Mentions, clauses: Array<Check>);
+spec func withoutTraits(types: Array<Definition>) -> Array<Definition>;
+spec func addUnit(all: StringMap, found: Array<Unit>, function: Function);
+spec func addMethods(all: StringMap, found: Array<Unit>, type: Definition);
+spec func addConstructor(all: StringMap, found: Array<Unit>, type: Definition);
+spec func narrowResultOf(function: Function) -> Type?;

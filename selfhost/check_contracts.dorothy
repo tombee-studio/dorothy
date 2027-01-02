@@ -14,7 +14,7 @@ impl Checker {
     func check(node: Check) {
         let isMaker: int = this.isMaker;
         let values: Array<ShownValue> = [];
-        let before: Facts = this.facts.copy();
+        let before: FlowFacts = this.facts.copy();
         if (isMaker && node.kind != forRequires()) { this.demandFields(); }
         // A clause of a constructor can use the whole object.
         this.isMaker = 0;
@@ -33,7 +33,7 @@ impl Checker {
         node.setValues(values);
     }
     func checks(node: Checks) {
-        let before: Facts = this.facts.copy();
+        let before: FlowFacts = this.facts.copy();
         var i: int = 0;
         while (i < node.checks.length) { this.statement(node.checks[i]); i = i + 1; }
         this.facts = before;
@@ -50,7 +50,7 @@ impl Checker {
         this.demandEnd(node.low, name);
         this.demandEnd(node.high, name);
         // Nothing that the body proves is known afterwards.
-        let outside: Facts = this.facts.copy();
+        let outside: FlowFacts = this.facts.copy();
         this.facts.setSource(node.variable, fromProgram());
         this.startVariable(node.variable, 1);
         let value: Value = this.value(node.body, null);
@@ -70,7 +70,7 @@ impl Checker {
 
 // Adds the variables and fields in a clause that can be read safely without running it. They have types. A part of
 // the clause may only run for some values, so what it finds out does not count: the facts are those before it.
-func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: Facts) {
+func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: FlowFacts) {
     let parts: Array<any Expression> = node.parts();
     let name: Name? = node as Name;
     var i: int = 0;
@@ -89,12 +89,12 @@ func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: Fac
     values.push(ShownValue(text, node));
 }
 // Whether no part of `a.b.c` needs what an earlier part of the clause proves.
-func canRead(node: any Expression, facts: Facts) -> int {
+func canRead(node: any Expression, facts: FlowFacts) -> int {
     let member: Member? = node as Member;
     if (member == null) { return 1; }
     return canRead(member.object, facts) && (!isReference(typeOf(member.object)) || isKnownNonNull(member.object, facts));
 }
-func isKnownNonNull(node: any Expression, facts: Facts) -> int {
+func isKnownNonNull(node: any Expression, facts: FlowFacts) -> int {
     let name: Name? = node as Name;
     if (name == null) { return !typeOf(node).isNullable || facts.checked.has(pathOf(node)); }
     let variable: Variable? = name.variable;

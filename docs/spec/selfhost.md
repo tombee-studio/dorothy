@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは契約の証明（#323、#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、検証器のうち状態・式・呼び出し（#323）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは、検証器のうちループ、`forall`、停止性、桁あふれ、帰納法（#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -516,18 +516,18 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 **コードの検査**
 
 - 構文木ではなく、5.10 の `CodeRecord` を見る。エラーの順番は記録の順番で決まるので、`sortedFacts()` が C++ 版の `std::set<CodeFact>` と同じ順に並べる。
-- `DesignChecker.effectsOf(type, name)` は、呼び出しが契約の中でしてはいけないことをする理由を返す。`contract.impure` の検査が使う。
+- `DesignChecker.effectsOf(type, name)` は、呼び出しが契約の中でしてはいけないことをする理由を返す。`contract.impure` の検査と、検証器（5.17）が使う。`Weaver` が関数を加えると `Program.items` の番号が変わるので、`checkCode()` の最初に番号の表を作り直す。
 
 **設定と診断**
 
 - `settings.dorothy` の `SettingsFinder.find()` が、ファイルに使う設定を探す。結果はフォルダーごとに覚える。JSON は `json.dorothy` が読む。
-- `verifyRules()` と `strictSetting()` は、正しいかどうかだけを今は使う。警告の重さを決めるのは `severityOf()` で、検証器（#324）と `dorothy check`（#326）が使う。
+- `verifyRules()` が読む警告の重さ（`severityOf()`）は検証器の `severityFor()` が、`strictSetting()` は `StrictContracts`（5.15）が使う。
 - `Diagnostic` は、`dorothy check --json` に要るもの（`target`、`clause`、`blame`、`values`、`example`、`related`）も持つ。`json()` が 1 行を作る。
 - C++ 版の正規表現 2 つは、`parseDiagnostics()` が手で読む。例外の文から、`Diagnostic` の列に戻すものである。
 
 ### 5.13 契約の実行時の検査（#320）
 
-検証器（#323、#324）を移すまでは、`--no-verify` を付けたときに、すべての節を実行時に検査する。`compiler.dorothy` は、次の順に `Weaver`（`weave.dorothy`）を使う。
+検証器（5.17）が証明した節は、`Check.isNeeded` が 0 になり、実行時には検査しない。`--no-verify` を付けると、すべての節を検査する。`compiler.dorothy` は、次の順に `Weaver`（`weave.dorothy`）を使う。
 
 | 順 | 呼ぶもの | すること |
 |---|---|---|
@@ -602,7 +602,7 @@ ensures; invariant; return result$;
 | `graph.dorothy` | `graph` コマンドの 3 つの図 |
 
 - **検証器（#323）に残すものはない。** `flow.unproved` と `relation.unproved` も、証明を試した結果ではない。C++ 版でも、契約の式を状態や数ごとに評価して、決まらないときに出す警告である。証明器は使わない。
-- `StrictContracts.judge()` は、検証器が `contract.unproved` などの重さを決めるときにも使う。今はフローだけが使う。`dorothy check --strict` は、設定より優先する。
+- `StrictContracts.judge()` は、検証器（5.17）が `contract.unproved` などの重さを決めるときにも使う。`dorothy check --strict` は、設定より優先する。
 - **操作の一覧は、フローと関係のために 1 回ずつ作る。** C++ 版がそうしていて、節を読む回数で `old$N` の番号が変わるためである（5.13）。フローがなければフローの分は作らず、関係も同じである。
 - 節の中の型は、型の検査の前なので、設計のプロパティ、プログラムのフィールドの順に探す。
 - 配列の添字の中は調べない（`Operation.visits()`）。C++ 版の `walk()` と同じにしている。
@@ -617,19 +617,19 @@ ensures; invariant; return result$;
 | `command_line.dorothy`、`compiler.dorothy` | 引数とヘルプ、コマンドごとの処理の選択 |
 | `lint.dorothy` ほか | `dorothy lint`。コメントは `comments.dorothy` が別に読む |
 | `compilation.dorothy` | 読み込みから型の検査、証明、生成まで。`check` とビルドが一緒に使う |
-| `proofs.dorothy` | **契約の証明をつなぐ場所** |
+| `proofs.dorothy` | 検証器を動かして、結果をまとめる |
 | `check.dorothy`、`check_result.dorothy` | `dorothy check`。警告、誤り、要約を、C++ 版と同じ順に出す |
 | `example_runs.dorothy` | `example` を 1 つの実行ファイルにし、1 つずつ別のプロセスで、10 秒まで動かす |
 | `build.dorothy`、`tools.dorothy` | `clang`、`llc`、`gcc`（MinGW-w64）の探索、SDL と OpenGL のリンク、`dorothy <file>` の実行 |
 | `version.dorothy` | `dorothy --version` の版 |
 
-- **契約の証明は、`proofs.dorothy` の `prove()` だけが受け持つ。** 結果は `Proofs` に入り、`check` の要約と `--stats` が使う。検証器（#323、#324）は、ここにつなぐ。証明できた節の検査を生成器が省くための印も、そのときに加える。今は、証明するものがないと分かるプログラムだけを通す。契約の条項、ループ、添字、`*`、`/`、`%`、文字列でない `+`、引き算、再帰のどれかがあれば、未対応のエラーにする。
+- **契約の証明は、`proofs.dorothy` の `prove()` だけが受け持つ。** 検証器（5.17）を動かし、結果を `Proofs` に入れる。`check` の要約と `--stats` が使い、証明した節は生成器が省く。まだ調べないコード（#324）があると `isComplete` が 0 になる。そのとき、ビルドは節を実行時の検査に残して続け、`check` は未対応のエラーで終わる（`isBuild()`）。
 - **途中で終わる誤りも、`check` では要約まで出す。** `Diagnostics.fail()` はプログラムを終えるので、その前に呼ぶ `ProgramEnd` を `check` が渡す。Dorothy に例外がないためである（5.2）。
 - **`example` の結果は、標準エラーに記録として書く。** 成り立たなかった `expect` と契約の、式、変数の値、責任がある側を、区切りの文字で分けて 1 つの記録にする。プログラムが書いた出力と混ざっても見分けられる。
 - **`dorothy <file>` は、ネイティブにビルドして動かす。** VM は移さない（6.2）。終了コードは `main` の戻り値である。一時フォルダーは、終わりに消す。
 - ビルドの道具は、`LLVM_PREFIX`、よくある場所、`PATH` の順に探す。Windows のカレントフォルダーは見ない。
-- リリースでは、`version.dorothy` の `version()` を、タグの版に書き換えてからビルドする。C++ 版の `DOROTHY_VERSION` に当たる（`.github/workflows/release.yml`）。切り替え（#331）で行う。
-- `tests/cli_test.sh` は、両方の版で動く。証明が要るために Dorothy 版が未対応のエラーを出したテストは、「未対応」と数える。
+- リリースの版は、`selfhost/release.sh` が `version.dorothy` の写しに書く（6.8）。C++ 版の `DOROTHY_VERSION` に当たる。
+- `tests/cli_test.sh` は、両方の版で動く。Dorothy 版が未対応のエラーを出したテストは、「未対応」と数える。今は 1 つもない。
 
 C++ 版と違うところは次のとおり。
 
@@ -640,6 +640,53 @@ C++ 版と違うところは次のとおり。
 - `check` と `lint` は、名前に日本語を含むファイルも Windows で開ける（5.7）。
 - `dorothy --help` は、`dorothy <file>` を「ビルドして動かす」と書く。
 
+### 5.17 検証器（#323）
+
+`Verifier`（`verifier.dorothy`）が、関数を 1 つずつ記号的に実行して契約を証明する。C++ 版の `verify.cpp` に当たる。**ループ、`forall` と `exists`、再帰のある関数は、まだ調べない（#324）。** そのような関数は「複雑すぎる」とみなし、節を実行時の検査に残す。
+
+| ファイル | 内容 |
+|---|---|
+| `verifier.dorothy` | `Verifier` のフィールド、証明器への質問、道に加える仮定 |
+| `atoms.dorothy` | 値（`Symbolic`）と、分からない数（`Atoms`） |
+| `path.dorothy` | 1 つの道で分かっていること（`Path`）。変数、フィールド、事実 |
+| `contracts.dorothy` | 関数ごとの節。`Weaver` が作る |
+| `mentions.dorothy` | 関数が読み書きするものと、呼ぶもの |
+| `questions.dorothy`、`condition_writer.dorothy` | 内蔵の証明器と Z3 の使い分け、`--emit-conditions` の出力 |
+| `findings.dorothy` | 見つけたことと、桁あふれに頼った節 |
+| `verify_sizes`、`verify_fields`、`verify_elements`、`verify_effects` | 型に収まらない整数、フィールド、配列の要素、呼び出しが変えるもの |
+| `verify_branches`、`verify_expressions`、`verify_calls`、`verify_statements` | 条件、式、呼び出し、文 |
+| `verify_obligations` | 節、添字、除数の検査と反例 |
+| `verify_units`、`verify_reports` | 関数の順番、強い仮定での調べ直し、警告とエラー |
+| `contract_summary.dorothy` | 契約の集計（`check` と `--emit-summary`） |
+
+**道のコピー**
+
+- C++ 版の状態は値で、式と分岐のたびにコピーする。中の表は参照の数を見て、変更するときだけ複製する。Dorothy 版の `Path.copy()` も表を共有し、**変える側が先にその表だけを複製する**。複製が要るかは、`Path` の `ownsVariables` などが覚える。
+- `eval()` などは、渡された道を変えてよい。後でも使う呼び出し側が `path.copy()` を渡す。
+- 10 万回のコピーと変更で、Dorothy 版は 0.93〜1.05 秒、C++ 版は 3.26〜3.46 秒だった。
+
+**複雑すぎるとき**
+
+- C++ 版は例外（`TooComplex`）で関数から抜ける。Dorothy 版は `work.giveUp()` で `work.isTooComplex` を立てる。その後は証明器に質問せず、アトムも作らず、道の一覧は空になるので、すぐに終わる。
+- C++ 版が `catch` する場所では、`work.recovers()` で旗を下ろす。その関数のほかは、続けて調べる。
+- **あきらめるまでの仕事の量（`mostWork()` など）は、C++ 版と同じ場所で数える。** 数え方が違うと、大きな関数で診断が変わる。
+- 移していないもの（ループなど）は `giveUpUnsupported()` を呼ぶ。普通のビルドでは複雑すぎる関数と同じ警告になる。`check`、`--emit-conditions`、`--emit-summary` は、C++ 版と同じ結果にならないので、`is not supported yet` のエラーで終わる。
+
+**順番**
+
+- アトムの番号は、作った順で決まり、条件と反例に現れる。C++ 版と同じ順に式を評価し、`std::map` を順にたどる場所は `sorted()` を使う。
+- 構文解析器は `a ==> b` を `!a || b` の形にしている。検証器は `||` と同じに扱い、もう一度否定しない。
+- 契約の検査のために作ったコンストラクターは、集計の関数の数に入れない（`isMadeUp()`）。
+
+**C++ 版と違うところ**
+
+- Z3 が、成り立たない条件まで「証明できた」（`unsat`）と答え続けると、C++ 版は異常終了することがある。Dorothy 版は最後まで動く。すべてに `unsat` と答える代わりのプログラムで、テストの 4 件だけで起きた。本物の Z3 を使った比較は、まだしていない。
+
+**#324 で加えるもの**
+
+- `execute()` の `While`、`For` と、`branch()` の `Quantifier`、`verify_units.dorothy` の再帰の組（`recursive`）が、`giveUpUnsupported()` を呼ぶ場所である。全部を移せば、`isUnsupported` とエラーは要らなくなる。
+- `Facts.universals` は、証明器がすでに使える。検証器はまだ何も入れない。
+
 ## 6. 検討事項の推奨案
 
 ### 6.1 最初のコンパイラの入手方法
@@ -647,7 +694,8 @@ C++ 版と違うところは次のとおり。
 **前のリリースの実行ファイルを使う。** 版とハッシュ値をリポジトリに書き、`selfhost/` ではその版にある機能だけを使う。
 
 - 生成した IR をリポジトリに置く方法は採らない。C ヘッダーの型が OS ごとに違うので 3 つ要り、1 つが十数 MB で、変更のたびに差分が大きくなる。
-- v0.0.10 には Linux、macOS（ARM）、Windows の実行ファイルがある。ほかの環境では、C++ 版の最後の版から順にビルドする。そのため、C++ 版を最後に含む版のタグを文書に残す。
+- **使えるのは、v0.0.10 の次のリリースからである。** v0.0.10 は `selfhost/` をエラーなしにコンパイルするが、できた第 1 世代が正しく動かない（6.8）。それまでは、C++ 版をビルドして使う。
+- どのリリースにも Linux、macOS（ARM）、Windows の実行ファイルがある。ほかの環境では、C++ 版の最後の版から順にビルドする。そのため、C++ 版を最後に含む版のタグを文書に残す。
 
 ### 6.2 VM の扱い
 
@@ -755,6 +803,16 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 
 この測定の後、配列の実行時関数を速くした（#358）。空の配列は最初の `push` まで要素の領域を確保せず、`null` の検査、`push`、`length`、`[i]` の読み書きは、呼び出した場所に展開する。同じ証明器で、確保の回数は 13% から 15%、時間は `clang -O2` で 2% から 7%、最適化なしで 20% から 28% 減った。構文解析は、それぞれ 2% と 18% である。
 
+検証器（#323）も目標を満たす。まだ調べない関数があると比べられないので、ループ、`forall`、再帰のある関数を同じところであきらめるように変えた C++ 版と比べた。Windows での 3 回の最短で、`--emit-summary` の時間から、検証の前までの時間（`--emit-code-facts`）を引いた。Z3 は使わない。メモリは、プロセス全体の最大値である。「ループなし」は、`while` と `for` を `if` に置き換えたもので、ほとんどの関数を最後まで調べる。
+
+| プログラム | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
+|---|---|---|---|
+| `selfhost/verifier.dorothy` | 2.54 秒、87 MB | 3.67 秒、72 MB | 1.44 倍、0.84 倍 |
+| `selfhost/parser.dorothy`、ループなし | 2.78 秒、61 MB | 3.60 秒、40 MB | 1.29 倍、0.66 倍 |
+| `frameworks/munchkin/munchkin.dorothy`、ループなし | 0.96 秒、39 MB | 1.18 秒、26 MB | 1.23 倍、0.67 倍 |
+| `selfhost/verify_fields.dorothy`、ループなし（1 回。`--emit-summary` の全体） | 31.1 秒、192 MB | 49.9 秒、146 MB | 1.60 倍、0.76 倍 |
+| `example/breakout_demo.dorothy` | 0.69 秒、38 MB | 0.73 秒、25 MB | 1.06 倍、0.66 倍 |
+
 開発中のビルドの待ち時間は、別の問題である。`--no-verify`（[spec 仕様書](spec-block.md) の 4.8）で検証を省き、CI では必ず `dorothy check` を動かす。
 
 ### 6.5 既存のテスト
@@ -762,14 +820,14 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 **プログラムと期待する結果をファイルに分け、CLI を通して両版で動かす。** ファイルの形と動かし方は [言語の動作のテスト](language-tests.md) に書く。#327 の前の GoogleTest は 984 件あった。
 
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
-- `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。検証器を Dorothy に移したら、`--stage verify` で動かす。
+- `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。ループなども移したら（#324）、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
 - Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。すべてが期待どおりに動く。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
 
 ### 6.6 C++ 版と比べる方法
 
-トークン、構文木、診断、IR を、工程ごとに `selfhost/compare.sh` で比べる（#308）。使い方と出力の形は [C++ 版と Dorothy 版の比べ方](selfhost-compare.md) に書く。IR は、一時的な名前の番号と出力の順序もそろえ、文字列として一致させる。検証器を移すまでは、`--no-contracts` の IR を比べる。契約の検査は、検証の結果に応じて省かれるためである。
+トークン、構文木、診断、IR を、工程ごとに `selfhost/compare.sh` で比べる（#308）。使い方と出力の形は [C++ 版と Dorothy 版の比べ方](selfhost-compare.md) に書く。IR は、一時的な名前の番号と出力の順序もそろえ、文字列として一致させる。検証器は、証明器に渡す条件、契約の集計、普通のビルドの IR と警告の 3 つで比べる。
 
 ### 6.7 自分自身のコンパイル（#318）
 
@@ -785,13 +843,42 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
 - C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
 
-Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、契約の証明（#323、#324）だけである。証明するものがあるプログラムは、`--no-verify` を付けないと `proving contracts is not supported yet` のエラーで終わる。`check` には `--no-verify` がないので、いつもこのエラーになる（5.16）。
+Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、ループ、`forall` と `exists`、再帰のある関数の証明（#324）だけである。ビルドでは、そのような関数の契約を実行時に検査する。`check` は、`is not supported yet` のエラーで終わる（5.17）。
 
 ```sh
-dist/dorothy-selfhost --no-verify main.dorothy          # ビルドして動かす
-dist/dorothy-selfhost --no-verify -t linux main.dorothy # 実行ファイルを作る
-dist/dorothy-selfhost lint main.dorothy
+dist/dorothy-selfhost main.dorothy          # ビルドして動かす
+dist/dorothy-selfhost -t linux main.dorothy # 実行ファイルを作る
+dist/dorothy-selfhost check main.dorothy
 ```
+
+### 6.8 リリースのビルド（#331）
+
+`sh selfhost/release.sh --version 0.0.11 dist/dorothy` は、リリースする実行ファイルを 1 つ作る。動かした OS に合わせて、`dist/` に `dorothy-linux`、`dorothy-macos`、`dorothy-windows.exe` のどれかを書く。**今のリリースは、まだ C++ 版を配る。** CI の `Bootstrap` のジョブが、3 つの OS でこのスクリプトを試す。
+
+1. 渡したコンパイラ（C++ 版か、前のリリース）で、第 1 世代をビルドする。
+2. 第 1 世代で、第 2 世代をビルドする。これを配る。
+3. 第 2 世代で、もう一度 IR を出力する。第 2 世代を作った IR と同じでなければ、失敗にする。
+
+- `bootstrap.sh`（6.7）は C++ 版と比べるためのもので、`release.sh` は配るためのものである。`release.sh` は、第 1 世代の IR が第 2 世代と違ってもよい。前のリリースは、今と違う IR を出力することがあるためである。
+- 第 1 世代と第 2 世代は、違う最適化の設定でビルドする。理由は 6.7 と同じである。
+- 版は、`version.dorothy` の写しに書く。リポジトリのファイルは変えない。
+- `release.yml` は C++ 版を最適化せずにビルドしているので、`release.sh` も普段は `-O0` を使う。`--optimize 2` を付けると、検証の多いプログラムで 1.3 倍から 1.5 倍速くなる（移している途中の検証器を、Windows で測った）。第 1 世代がもう一方の設定になるので、ビルドの時間はほとんど変わらない。
+- `selfhost/` は `--no-verify --no-contracts` でビルドする。証明は、CI の `dorothy check` が行う。
+
+**Windows の実行ファイルは、Windows の MSYS2（UCRT64）でビルドする。** 今の `release.yml` は Ubuntu の MinGW-w64 でビルドしていて、その実行ファイルは古い `msvcrt.dll` を使う。Dorothy 版を `msvcrt.dll` とリンクして試すと、次の 2 つが動かなかった。
+
+- `fopen` の `"wx"`（同じ名前のファイルがあれば失敗する）を使えない。C ヘッダーを読むための一時ファイルを作れず、C 関数の宣言が IR から抜ける。
+- `setlocale(LC_CTYPE, ".UTF-8")` を使えない。パスは UTF-8 で持つ（5.7）ので、日本語を含むファイルを開けない。
+
+UCRT は Windows 10 からの標準の部品で、DLL を配る必要はない。CI がテストしている環境とも同じになる。
+
+#### v0.0.10 から始められるか
+
+v0.0.10 のタグのソースからビルドしたコンパイラで、今の `selfhost/` をコンパイルした。
+
+- エラーは出ない。`--no-verify` がないので、全部を検証する。Windows では、`-O1` でビルドした v0.0.10 で約 4 分かかった。
+- できた第 1 世代は、正しいプログラムを型のエラーにする。`name() == other.name()` のように、`string` を返す呼び出しどうしを比べると、v0.0.10 は内容ではなくアドレスを比べるためである（#334 で直した）。
+- v0.0.10 に #334 の修正だけを加えると、第 1 世代は今の C++ 版と同じ IR を出力した。足りないのは、この 1 つだけである。
 
 ## 7. 段階と依存関係
 

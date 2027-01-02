@@ -1,0 +1,51 @@
+// The design of the contracts that the verifier uses. See #323.
+
+spec class ContractInfo {
+    var name: string;
+    var self: string;
+    var parameters: Array<Variable>;
+    var requires_: Array<Check>;
+    var ensures: Array<Check>;
+    var entry: Array<Check>;
+    var exit: Array<Check>;
+    var olds: Array<any Statement>;
+
+    func addEntry(checks: Array<Check>);
+    func addExit(checks: Array<Check>);
+    func addRequires(checks: Array<Check>);
+    func addEnsures(checks: Array<Check>);
+    func atEnd() -> Array<Check>;
+}
+spec func addCheckList(to: Array<Check>, checks: Array<Check>);
+
+spec class Contracts {
+    var places: StringMap;
+    var list: Array<ContractInfo>;
+    var checks: Array<Check>;
+
+    func has(name: string) -> int;
+    func get(name: string) -> ContractInfo?;
+    func open(name: string, self: string, parameters: Array<Variable>) -> ContractInfo;
+    func hasNeeded() -> int;
+    func names() -> Array<string>;
+    func addCheck(check: Check);
+}
+spec func typeOfUnit(name: string) -> string;
+spec func nameInUnit(name: string) -> string;
+
+// --- Examples ---
+
+example "a name has one contract" {
+    let contracts: Contracts = Contracts();
+    contracts.open("Box.add", "Box", []);
+    contracts.open("Box.add", "Box", []);
+    expect contracts.list.length == 1;
+    expect contracts.has("Box") == 0;
+    expect contracts.hasNeeded() == 0;
+}
+example "the name of a method has its type" {
+    expect typeOfUnit("Box.add") == "Box";
+    expect nameInUnit("Box.add") == "add";
+    expect typeOfUnit("main") == "";
+    expect nameInUnit("main") == "main";
+}

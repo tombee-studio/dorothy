@@ -1,0 +1,22 @@
+// The design of calls and new objects, for the verifier. See #323.
+spec func mostDepth() -> int;
+spec func mostInlined() -> int;
+
+spec class Invocation {
+    var name: string;
+    var units: Array<string>;
+    var parameters: Array<Variable>;
+    var given: Array<any Expression>;
+    var self: Symbolic?;
+    var onThis: int;
+    var result: Type;
+    var location: string;
+
+    func setSelf(self: Symbolic, onThis: int);
+}
+spec func addResults(to: Array<Result>, results: Array<Result>);
+spec func pathsOf(results: Array<Result>) -> Array<Path>;
+spec func withoutFirst(values: Array<Symbolic>) -> Array<Symbolic>;
+spec func elementOfArray(array: Symbolic) -> Type;
+spec func nameValues(to: Bindings, parameters: Array<Variable>, values: Array<Symbolic>);
+spec func scopeFor(info: ContractInfo, values: Array<Symbolic>, self: Symbolic?) -> Bindings;

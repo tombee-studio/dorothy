@@ -1,0 +1,82 @@
+// The questions of the verifier to the provers, for the compiler written in Dorothy.
+//
+//     let questions: Questions = Questions(null, null);  // without Z3, and without a log
+//     questions.ask(question);     // decides how the code is followed; there can be very many
+//     questions.report(question);  // the answer is reported
+//
+// With a log, every question for the built-in prover is written as `dorothy --emit-conditions` does.
+// selfhost/compare.sh compares the questions of both versions of the compiler in this way.
+import "buffer.dorothy";
+import "condition.dorothy";
+import "condition_writer.dorothy";
+import "linear_prover.dorothy";
+import "z3_prover.dorothy";
+import "questions.spec.dorothy";
+
+// That the solver goes through for one pass over a method, for each of the two kinds of questions.
+func mostNumbers() -> long { return 50000000; }
+// Questions of one method that may use what is known about all numbers of a range.
+func mostQuantified() -> int { return 400; }
+
+class Questions {
+    var linear: LinearProver;
+    var z3: ProverPair?; // null if only the built-in prover answers
+    var solver: Z3Prover?;
+    var log: Buffer?;
+    // Only used by Z3, and not by the built-in prover.
+    var isUnaided: int;
+    // Numbers that the solver used. The two kinds do not use up the numbers of each other.
+    var asked: long;
+    var reported: long;
+    var quantified: int;
+
+    constructor(solver: Z3Prover?, log: Buffer?) {
+        let linear: LinearProver = LinearProver();
+        this.linear = linear; this.solver = solver; this.z3 = null; this.log = log;
+        this.isUnaided = 0; this.asked = 0; this.reported = 0; this.quantified = 0;
+        if (solver != null && log == null) { this.z3 = ProverPair(linear, solver); }
+    }
+}
+
+impl Questions {
+    // For the next method.
+    func start() { this.asked = 0; this.reported = 0; this.quantified = 0; }
+    func setUnaided(isUnaided: int) { this.isUnaided = isUnaided; }
+
+    func ask(question: Condition) -> Verdict {
+        if (question.known.universals.length > 0) {
+            this.quantified = this.quantified + 1;
+            if (this.quantified > mostQuantified()) { question.ignoreUniversals(); }
+        }
+        question.setBrief(this.asked > mostNumbers());
+        let before: long = this.linear.work.numbers;
+        let answer: Verdict = this.proveQuickly(question);
+        this.asked = this.asked + this.linear.work.numbers - before;
+        return answer;
+    }
+    func report(question: Condition) -> Verdict { return this.reportWith(question, this.z3); }
+    // The same for a question whose answer also decides how the code is followed.
+    func decide(question: Condition) -> Verdict {
+        if (this.isUnaided) { return this.reportWith(question, null); }
+        return this.reportWith(question, this.z3);
+    }
+    // The same without Z3.
+    func reportQuickly(question: Condition) -> Verdict { return this.reportWith(question, null); }
+
+    // --- Internal ---
+
+    func reportWith(question: Condition, prover: ProverPair?) -> Verdict {
+        question.setBrief(this.reported > mostNumbers());
+        let before: long = this.linear.work.numbers;
+        var answer: Verdict? = null;
+        if (prover == null) { answer = this.proveQuickly(question); } else { answer = prover.prove(question); }
+        this.reported = this.reported + this.linear.work.numbers - before;
+        if (answer == null) { return Verdict(unproved(), ""); }
+        return answer;
+    }
+    func proveQuickly(question: Condition) -> Verdict {
+        let log: Buffer? = this.log;
+        if (log != null) { writeCondition(question, log); }
+        return this.linear.prove(question);
+    }
+}

@@ -1,0 +1,187 @@
+// The design of what the verifier knows on one way through the code. See #323.
+
+spec class Bindings {
+    var names: Array<string>;
+    var values: Array<Symbolic>;
+
+    exposes only {
+        size
+        get
+        set
+        remove
+        copy
+        append
+    }
+
+    func size() -> int;
+    func get(name: string) -> Symbolic?;
+    func set(name: string, value: Symbolic);
+    func remove(name: string);
+    func copy() -> Bindings;
+    func append(name: string, value: Symbolic);
+}
+
+spec class Slot {
+    var object: Lin;
+    var owner: string;
+    var path: string;
+
+    func compare(other: Slot) -> int;
+    func isLength() -> int;
+    func top() -> string;
+}
+
+spec class Heap {
+    var slots: Array<Slot>;
+    var values: Array<Symbolic>;
+
+    exposes only {
+        size
+        get
+        set
+        copy
+    }
+
+    func size() -> int;
+    func get(slot: Slot) -> Symbolic?;
+    func set(slot: Slot, value: Symbolic);
+    func copy() -> Heap;
+}
+
+spec class Reasons {
+    var fields: Array<string>;
+    var texts: Array<string>;
+
+    func get(field: string) -> string;
+    func set(field: string, text: string);
+    func copy() -> Reasons;
+}
+
+spec class Twice {
+    var first: Symbolic;
+    var second: Symbolic;
+}
+
+spec class Path {
+    var variables: Bindings;
+    var entry: Bindings;
+    var heap: Heap;
+    var facts: Facts;
+    var replaced: IdSet;
+    var implied: Array<Lin>;
+    var valid: Array<Lin>;
+    var unclear: IdSet;
+    var lost: Reasons;
+    var vague: string;
+    var doubt: string;
+    var overflow: int;
+    var hasReturned: int;
+    var result: Symbolic?;
+    var ownsVariables: int;
+    var ownsEntry: int;
+    var ownsHeap: int;
+    var ownsFacts: int;
+    var ownsReplaced: int;
+    var ownsImplied: int;
+    var ownsValid: int;
+    var ownsUnclear: int;
+    var ownsLost: int;
+
+    exposes only {
+        copy
+        variable
+        setVariable
+        removeVariable
+        setVariables
+        setEntry
+        field
+        setField
+        lose
+        isValid
+        addValid
+        clearValid
+        addLe
+        addNe
+        addReal
+        addElement
+        setElements
+        changedFacts
+        addImplied
+        addReplaced
+        addUnclear
+        blur
+        setDoubt
+        setOverflow
+        rely
+        returnWith
+        setReturned
+        setResult
+        substitute
+    }
+
+    func copy() -> Path;
+    func variable(name: string) -> Symbolic?;
+    func setVariable(name: string, value: Symbolic);
+    func removeVariable(name: string);
+    func setVariables(variables: Bindings);
+    func setEntry(entry: Bindings);
+    func field(slot: Slot) -> Symbolic?;
+    func setField(slot: Slot, value: Symbolic);
+    func lose(field: string, reason: string);
+    func isValid(object: Lin) -> int;
+    func addValid(object: Lin);
+    func clearValid();
+    func addLe(l: Lin);
+    func addNe(l: Lin);
+    func addReal(fact: RealFact);
+    func addElement(access: ElementAccess);
+    func setElements(accesses: Array<ElementAccess>);
+    func changedFacts() -> Facts;
+    func addImplied(l: Lin);
+    func addReplaced(id: int);
+    func addUnclear(ids: IdSet);
+    func blur(reason: string);
+    func setDoubt(reason: string);
+    func setOverflow(overflow: int);
+    func rely(value: Symbolic);
+    func returnWith(result: Symbolic?);
+    func setReturned(hasReturned: int);
+    func setResult(result: Symbolic?);
+    func substitute(atoms: Atoms, id: int, value: Lin) -> Array<Twice>;
+}
+spec func startOfPath() -> Path;
+spec func compareLin(a: Lin, b: Lin) -> int;
+spec func compareLong(a: long, b: long) -> int;
+spec func isAnyIn(atoms: Atoms, rows: Array<Lin>, id: int) -> int;
+spec func hasAtomIn(atoms: Atoms, values: Array<Symbolic>, id: int) -> int;
+spec func rewrittenRows(atoms: Atoms, rows: Array<Lin>, id: int, value: Lin) -> Array<Lin>;
+spec func rewrittenValue(atoms: Atoms, old: Symbolic, id: int, value: Lin) -> Symbolic;
+spec func rewrittenBindings(atoms: Atoms, old: Bindings, id: int, value: Lin) -> Bindings;
+
+// --- Examples ---
+
+example "a copy does not change with the path" {
+    let path: Path = startOfPath();
+    path.setVariable("n", integerOf(number(1)));
+    path.addLe(number(-1));
+    let other: Path = path.copy();
+    other.setVariable("n", integerOf(number(2)));
+    other.addLe(number(-2));
+    path.setVariable("m", integerOf(number(3)));
+    let first: Symbolic? = path.variable("n");
+    let second: Symbolic? = other.variable("n");
+    expect first != null && first.e.constant == 1;
+    expect second != null && second.e.constant == 2;
+    expect other.variable("m") == null;
+    expect path.facts.le.length == 1;
+    expect other.facts.le.length == 2;
+}
+example "the fields of an object are in the order of their names" {
+    let heap: Heap = Heap();
+    heap.set(Slot(number(1), "Box", "width"), integerOf(number(5)));
+    heap.set(Slot(number(1), "Box", "height"), integerOf(number(6)));
+    heap.set(Slot(number(1), "Box", "width"), integerOf(number(7)));
+    expect heap.size() == 2;
+    expect heap.slots[0].path == "height";
+    expect heap.values[1].e.constant == 7;
+}

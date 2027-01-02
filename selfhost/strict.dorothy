@@ -31,10 +31,15 @@ impl StrictContracts {
             i = i + 1;
         }
     }
+    // Whether the contract at the location must be proved.
+    func applies(location: string) -> int {
+        let settings: Settings? = this.finder.find(fileOf(location));
+        return this.isStrict(settings) || (this.isGiven && settings == this.main);
+    }
     // Makes it an error if the contract at the location must be proved.
     func judge(found: Diagnostic, location: string) {
         let settings: Settings? = this.finder.find(fileOf(location));
-        if (this.isStrict(settings) || (this.isGiven && settings == this.main)) { found.setSeverity("error"); return 0; }
+        if (this.applies(location)) { found.setSeverity("error"); return 0; }
         if (found.severity == "error" || (!this.isGiven && !this.isStrict(this.main))) { return 0; }
         var why: string = "no settings apply to this file";
         if (settings != null) { why = settings.file + " does not set 'verify.strict'"; }

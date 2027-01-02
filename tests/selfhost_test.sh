@@ -14,8 +14,8 @@ failed=0
 
 # The files that only one system can use. See selfhost/paths.dorothy and processes.dorothy.
 case $(uname -s) in
-    MINGW* | MSYS* | CYGWIN*) entry=main_windows others='[a-z]*_posix|prover_main' ;;
-    *) entry=main others='[a-z_]*_windows' ;;
+    MINGW* | MSYS* | CYGWIN*) entry=main_windows math= others='[a-z]*_posix|prover_main' ;;
+    *) entry=main math=-lm others='[a-z_]*_windows' ;;
 esac
 
 # The parts of this test that take long run at the same time, but never more than two of them.
@@ -54,7 +54,7 @@ fi
 # ===== The output =====
 
 "$dorothy" --no-verify --emit-llvm "selfhost/$entry.dorothy" >"$tmp/main.ll" 2>"$tmp/log" &&
-    clang -O2 -Wno-override-module "$tmp/main.ll" -o "$tmp/dorothy.exe" 2>"$tmp/log" ||
+    clang -O2 -Wno-override-module "$tmp/main.ll" -o "$tmp/dorothy.exe" $math 2>"$tmp/log" ||
     { echo "FAILED: building selfhost/$entry.dorothy"; cat "$tmp/log"; wait; exit 1; }
 
 # program <name> <text>: a program that is not a good file to keep in the repository.
@@ -537,13 +537,26 @@ sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/designs" "$tmp/do
     tests/language/flow.txt tests/language/relation.txt || failed=1
 sh selfhost/compare.sh --stage contracts "$dorothy" "$tmp/dorothy.exe" \
     example/class_demo.dorothy example/trait_demo.dorothy example/spec_demo "$tmp"/designs/*/main.dorothy "$tmp/types" || failed=1
-# The commands and the options. `dorothy check` cannot prove contracts yet, which counts as unsupported (3).
+# The commands and the options. `dorothy check` cannot follow loops, quantifiers and recursive functions yet, which
+# counts as unsupported (3). See #324.
 sh tests/language_test.sh --stage commands --jobs 1 "$tmp/dorothy.exe"
-case $? in 0 | 3) ;; *) failed=1 ;; esac
-(unset GTEST_TOTAL_SHARDS; sh tests/cli_test.sh "$tmp/dorothy.exe")
-case $? in 0 | 3) ;; *) failed=1 ;; esac
+[ $? -eq 3 ] || failed=1
+(unset GTEST_TOTAL_SHARDS; sh tests/cli_test.sh "$tmp/dorothy.exe") || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1
+# What the verifier asks the prover, how much it proves, and what a build makes of that. Loops, quantifiers
+# and recursive functions are missing (3). See #324. Z3 would make the result depend on what is installed.
+# Not all stages have all programs, because it takes long on Windows to start that many processes.
+sh tests/language_test.sh --stage syntax --jobs 1 --keep "$tmp/contracts" "$tmp/dorothy.exe" \
+    tests/language/contract_call.txt tests/language/contract_array.txt tests/language/contract_pointer.txt \
+    tests/language/contract_real.txt tests/language/contract_overflow.txt || failed=1
+DOROTHY_Z3=off sh selfhost/compare.sh --stage conditions --stage summary \
+    "$dorothy" "$tmp/dorothy.exe" example "$tmp"/contracts/*/main.dorothy
+[ $? -eq 3 ] || failed=1
+case $entry in main_windows) built=$tmp/contracts ;; *) built=$tmp/designs ;; esac
+DOROTHY_Z3=off sh selfhost/compare.sh --stage verify "$dorothy" "$tmp/dorothy.exe" \
+    example "$built"/*/main.dorothy "$tmp/types"
+[ $? -eq 3 ] || failed=1
 wait "$language" || failed=1
 cat "$tmp/language.log"
 

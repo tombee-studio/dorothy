@@ -6,6 +6,7 @@ spec class Diagnostic {
     var code: string;
     var message: string;
     var target: string;
+    var clause: string;
     var blame: string;
     var names: Array<string>;
     var values: Array<string>;

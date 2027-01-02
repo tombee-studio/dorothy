@@ -93,7 +93,8 @@ func readBuildOption(word: string, next: string?, options: Options) -> int {
 // compiler, and not in the help: see docs/spec/selfhost-compare.md.
 func isOutput(word: string) -> int {
     return word == "--emit-llvm" || word == "--emit-tokens" || word == "--emit-ast" || word == "--emit-c-functions" ||
-           word == "--emit-code-facts" || word == "--emit-conditions" || isAboutConditions(word);
+           word == "--emit-code-facts" || word == "--emit-conditions" || word == "--emit-summary" ||
+           isAboutConditions(word);
 }
 // The file has conditions, and is not a program.
 func isAboutConditions(option: string) -> int {

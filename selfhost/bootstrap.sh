@@ -59,14 +59,14 @@ else
     trap 'exit 2' HUP INT TERM
 fi
 case $(uname -s) in
-    MINGW* | MSYS* | CYGWIN*) main=selfhost/main_windows.dorothy windows=1 ;;
-    *) main=selfhost/main.dorothy windows= ;;
+    MINGW* | MSYS* | CYGWIN*) main=selfhost/main_windows.dorothy windows=1 math= ;;
+    *) main=selfhost/main.dorothy windows= math=-lm ;;
 esac
 
 # build <generation> <compiler> <option for clang>
 build() {
     "$2" --no-verify --no-contracts --emit-llvm $main >"$work/generation$1.ll" 2>"$work/log" </dev/null &&
-        clang "$3" -Wno-override-module "$work/generation$1.ll" -o "$work/generation$1.exe" 2>"$work/log" && return
+        clang "$3" -Wno-override-module "$work/generation$1.ll" -o "$work/generation$1.exe" $math 2>"$work/log" && return
     echo "FAILED: building generation $1"
     cat "$work/log"
     exit 1

@@ -1,0 +1,113 @@
+// The design of the verifier. The examples are in verifier_examples.spec.dorothy. See #323.
+spec func mostWork() -> long;
+spec func mostPaths() -> int;
+spec func mostAccesses() -> int;
+spec func mostCompared() -> int;
+spec func inCode() -> int;
+spec func inOwnClause() -> int;
+spec func inOtherClause() -> int;
+
+spec class Result {
+    var path: Path;
+    var value: Symbolic;
+}
+
+spec class Listed {
+    var path: Path;
+    var values: Array<Symbolic>;
+}
+
+spec class Both {
+    var path: Path;
+    var left: Symbolic;
+    var right: Symbolic;
+}
+
+spec class Unit {
+    var name: string;
+    var type: string;
+    var label: string;
+    var location: string;
+    var parameters: Array<Variable>;
+    var body: any Statement;
+    var result: Type?;
+}
+
+spec class Verifier {
+    var program: Program;
+    var contracts: Contracts;
+    var designs: DesignChecker;
+    var functions: CFunctions;
+    var questions: Questions;
+    var atoms: Atoms;
+    var work: Work;
+    var places: StringMap;
+    var units: Array<Unit>;
+    var factPlaces: StringMap;
+    var facts: Array<FactList>;
+    var classes: Array<Definition>;
+    var files: StringMap;
+    var mentionPlaces: StringMap;
+    var mentions: Array<Mentions>;
+    var writtenPlaces: StringMap;
+    var written: Array<Written>;
+    var unit: string;
+    var unitType: string;
+    var root: string;
+    var statement: string;
+    var ignored: Call?;
+    var evaluating: int;
+    var quiet: int;
+    var depth: int;
+    var following: StringMap;
+    var steps: long;
+    var isUnsupported: int;
+    var found: Findings;
+    var proofs: StringMap;
+    var sameArrays: StringMap;
+    var hasAsked: int;
+    var sites: Array<Site>;
+    var relied: int;
+    var isDoubted: int;
+    var hasDoubt: int;
+    var isHelped: int;
+    var isThorough: int;
+    var wantsThorough: int;
+    var isStrict: int;
+    var isExact: int;
+    var onThis: StringMap;
+    var visited: StringMap;
+    var open: StringMap;
+    var callees: Array<StringMap>;
+    var contractCalls: Array<StringMap?>;
+    var reached: Array<StringMap?>;
+    var recursive: StringMap;
+    var inCalls: StringMap;
+    var inContracts: StringMap;
+
+    func giveUp();
+    func giveUpUnsupported();
+    func limit(paths: int);
+    func question(path: Path) -> Condition;
+    func ask(question: Condition) -> Verdict;
+    func report(question: Condition) -> Verdict;
+    func isPossible(path: Path, about: Lin) -> int;
+    func isNeverMore(path: Path, l: Lin) -> int;
+    func isAlwaysZero(path: Path, l: Lin) -> int;
+    func assumeLe(path: Path, l: Lin) -> int;
+    func assumeNe(path: Path, l: Lin) -> int;
+    func assumeEq(path: Path, l: Lin) -> int;
+    func assumeReal(path: Path, fact: RealFact) -> int;
+    func leftOut(path: Path) -> int;
+    func canBeZero(path: Path, l: Lin) -> int;
+    func chosenAtom(l: Lin) -> int;
+    func sameFields(path: Path, twice: Array<Twice>) -> int;
+    func addAllImplied(path: Path, first: int);
+    func splitReal(path: Path, a: Symbolic, b: Symbolic, operator: int, yes: Array<Path>, no: Array<Path>);
+    func whole(value: Symbolic) -> Symbolic;
+    func local(name: string, value: Symbolic) -> Symbolic;
+}
+spec func hasRealFact(facts: Array<RealFact>, fact: RealFact) -> int;
+spec func declaredType(variable: Variable) -> Type;
+spec func pin(path: Path, value: Symbolic) -> string;
+spec func unpin(path: Path, name: string) -> Symbolic;

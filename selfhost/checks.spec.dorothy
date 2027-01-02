@@ -8,8 +8,14 @@ spec class Check {
     var target: string;
     var related: string;
     var values: Array<ShownValue>;
+    var names: Array<ShownValue>;
+    var number: int;
+    var isNeeded: int;
 
     func setValues(values: Array<ShownValue>);
+    func setNames(names: Array<ShownValue>);
+    func setNumber(number: int);
+    func setNeeded(isNeeded: int);
     func report(isRecord: int) -> Array<ReportPart> { writes none; }
 }
 spec class Expect {

@@ -1,0 +1,46 @@
+// The examples for proving contracts. See #323. tests/selfhost_test.sh compares whole programs with
+// the C++ version.
+
+spec func verified(text: string, designs: string) -> Verifier;
+spec func outcome(text: string, designs: string) -> string;
+
+example "each way through the code is followed" {
+    let code: string = "func f(a: int) -> int { if (a < 0) { return 0; } return a; }";
+    expect outcome(code, "spec func f(a: int) -> int { ensures result >= 0; ensures result >= a; }") == "2 of 2";
+    expect outcome(code, "spec func f(a: int) -> int { ensures result > 0; }") == "0 of 1 contract.ensures";
+}
+
+example "a caller has to keep what is required" {
+    let code: string = "func half(n: int) -> int { return n / 2; } func f(n: int) -> int { return half(n); } func g() -> int { return half(4); }";
+    let rest: string = " spec func f(n: int) -> int; spec func g() -> int;";
+    expect outcome(code, "spec func half(n: int) -> int { requires n >= 0; }" + rest) == "0 of 1 contract.requires";
+    expect outcome(code, "spec func half(n: int) -> int { ensures n == 6 ==> result == 3; }" + rest) == "1 of 1";
+}
+
+example "two references may be the same object" {
+    let code: string = "class Box { var n: int; } func f(a: Box, b: Box) { a.n = 1; b.n = 2; }";
+    let start: string = "spec class Box { var n: int; } spec func f(a: Box, b: Box) { writes { Box.n } ";
+    expect outcome(code, start + "ensures a.n == 1; }") == "0 of 1 contract.ensures";
+    expect outcome(code, start + "requires a != b; ensures a.n == 1; }") == "2 of 2";
+}
+
+example "a method keeps the invariants" {
+    let code: string = "class Count { var n: int; } impl Count { func set(n: int) { this.n = n; } }";
+    let start: string = "spec class Count { var n: int; invariant this.n >= 0; func set(n: int) { writes { this.n } ";
+    expect outcome(code, start + "} }") == "0 of 1 contract.invariant";
+    expect outcome(code, start + "requires n > 2; ensures this.n == n; } }") == "3 of 3";
+}
+
+example "an array knows its length and its elements" {
+    let design: string = "spec func f(a: Array<int>) -> int { ensures result == 3; }";
+    expect outcome("func f(a: Array<int>) -> int { a.push(3); return a[a.length - 1]; }", design) == "1 of 1";
+    expect outcome("func f(a: Array<int>) -> int { a.push(2); return a[a.length - 1]; }", design) == "0 of 1 contract.ensures";
+    expect outcome("func f(a: Array<int>) -> int { return [1, 3][2]; }", design) == "1 of 1 array.bounds"; // it never returns
+}
+
+example "a divisor may be 0, and a sum may not fit" {
+    expect outcome("func f(a: int, b: int) -> int { return a / b; }", "spec func f(a: int, b: int) -> int { requires b >= 0; }") ==
+           "1 of 1 division.zero";
+    expect outcome("func f(a: int, b: int) -> int { return a + b; }", "spec func f(a: int, b: int) -> int { requires b > 0; ensures result > a; }") ==
+           "1 of 2 overflow.range";
+}

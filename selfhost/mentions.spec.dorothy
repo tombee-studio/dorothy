@@ -1,0 +1,41 @@
+// The design of what a unit mentions and changes. See #323.
+
+spec class Mentions {
+    var names: StringMap;
+    var calls: StringMap;
+    var storesElements: int;
+    var readsElements: int;
+    var hasLoop: int;
+    var divisions: Array<Array<string>>;
+    var fractions: StringMap;
+    var others: StringMap;
+
+    exposes only {
+        resizes
+        stores
+        mayDivide
+        addStatement
+        add
+    }
+
+    func resizes() -> int;
+    func stores() -> int;
+    func mayDivide(parameters: Array<Variable>) -> int;
+    func addStatement(node: any Statement?);
+    func add(node: any Expression);
+}
+
+spec class Written {
+    var fields: StringMap;
+    var hasLengths: int;
+    var hasElements: int;
+
+    func addField(field: string);
+    func setLengths();
+    func setElements();
+    func add(more: Written);
+}
+spec func ownerOf(node: any Expression) -> any Expression;
+spec func isInMemory(node: any Expression) -> int;
+spec func hasRealLiteral(node: any Expression, variables: Array<string>) -> int;
+spec func valuesOf(node: NewStruct) -> Array<any Expression>;

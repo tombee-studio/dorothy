@@ -1,0 +1,178 @@
+// What the code of a unit uses, without the units that it calls. See verifier.dorothy.
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "checks.dorothy";
+import "atoms.dorothy";
+import "mentions.spec.dorothy";
+
+// What the code of a unit uses.
+class Mentions {
+    // "&name" for a variable that a pointer may refer to, and "&name." for one of its fields.
+    var names: StringMap;
+    var calls: StringMap; // functions, methods and classes
+    var storesElements: int; // also through a pointer
+    var readsElements: int;
+    var hasLoop: int;
+    // For each divisor that may be 0, the variables in the division, if it may be one of integers.
+    var divisions: Array<Array<string>>;
+    var fractions: StringMap; // the variables that are numbers with a fraction
+    var others: StringMap; // and the other ones
+
+    constructor() {
+        this.names = StringMap(); this.calls = StringMap(); this.storesElements = 0; this.readsElements = 0; this.hasLoop = 0;
+        this.divisions = []; this.fractions = StringMap(); this.others = StringMap();
+    }
+}
+// The fields, such as "Account.balance", that a call may write, and whether it may change the lengths of
+// arrays or their elements.
+class Written {
+    var fields: StringMap;
+    var hasLengths: int;
+    var hasElements: int;
+
+    constructor() { this.fields = StringMap(); this.hasLengths = 0; this.hasElements = 0; }
+}
+impl Written {
+    func addField(field: string) { this.fields.set(field, 1); }
+    func setLengths() { this.hasLengths = 1; }
+    func setElements() { this.hasElements = 1; }
+    func add(more: Written) {
+        let fields: Array<string> = more.fields.sorted();
+        var i: int = 0;
+        while (i < fields.length) { this.fields.set(fields[i], 1); i = i + 1; }
+        if (more.hasLengths) { this.hasLengths = 1; }
+        if (more.hasElements) { this.hasElements = 1; }
+    }
+}
+
+impl Mentions {
+    // Nothing but these methods changes the length of an array.
+    func resizes() -> int { return this.calls.has("push") || this.calls.has("remove"); }
+    func stores() -> int { return this.storesElements || this.resizes(); }
+    // Whether an integer may be divided by 0, for code with these parameters.
+    func mayDivide(parameters: Array<Variable>) -> int {
+        var i: int = 0;
+        while (i < this.divisions.length) {
+            if (!this.hasFraction(this.divisions[i], parameters)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // --- Collecting ---
+
+    func addStatement(node: any Statement?) {
+        let block: Block? = node as Block;
+        let declaration: Declare? = node as Declare;
+        let condition: If? = node as If;
+        let loop: While? = node as While;
+        let counted: For? = node as For;
+        let result: Return? = node as Return;
+        let evaluate: Evaluate? = node as Evaluate;
+        let expect: Expect? = node as Expect;
+        var i: int = 0;
+        while (block != null && i < block.statements.length) { this.addStatement(block.statements[i]); i = i + 1; }
+        if (declaration != null) { this.addDeclaration(declaration); }
+        if (condition != null) { this.add(condition.condition); this.addStatement(condition.body); this.addStatement(condition.otherwise); }
+        if (loop != null) { this.hasLoop = 1; this.add(loop.condition); this.addStatement(loop.body); }
+        if (counted != null) {
+            this.hasLoop = 1;
+            this.add(counted.first); this.add(counted.condition); this.add(counted.next); this.addStatement(counted.body);
+        }
+        if (result != null) { this.add(result.value); }
+        if (evaluate != null) { this.add(evaluate.value); }
+        if (expect != null) { this.add(expect.value); }
+    }
+    func add(node: any Expression) {
+        let assign: Assign? = node as Assign;
+        let unary: Unary? = node as Unary;
+        let method: CallMethod? = node as CallMethod;
+        let call: Call? = node as Call;
+        let object: NewClass? = node as NewClass;
+        let binary: Binary? = node as Binary;
+        let record: NewStruct? = node as NewStruct;
+        if (assign != null && isInMemory(ownerOf(assign.target))) { this.storesElements = 1; }
+        if (unary != null && unary.operator == '&') { this.addAddress(unary.operand); }
+        if (method != null) { this.calls.set(method.name, 1); }
+        if (call != null) { this.calls.set(call.name, 1); }
+        if (object != null) { this.calls.set(object.name, 1); }
+        if ((node as Index) != null) { this.readsElements = 1; }
+        if (binary != null && (binary.operator == '/' || binary.operator == '%')) { this.addDivision(binary); }
+        if (record != null) { this.addAll(valuesOf(record)); } else { this.addAll(node.parts()); }
+    }
+
+    // --- Internal ---
+
+    func hasFraction(names: Array<string>, parameters: Array<Variable>) -> int {
+        var i: int = 0;
+        while (i < names.length) {
+            var isFraction: int = this.fractions.has(names[i]);
+            var j: int = 0;
+            while (j < parameters.length) {
+                if (parameters[j].name == names[i] && isRealKind(parameters[j].type.kind)) { isFraction = 1; }
+                j = j + 1;
+            }
+            if (isFraction && !this.others.has(names[i])) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func addDeclaration(node: Declare) {
+        let value: any Expression? = node.value;
+        let values: Array<any Expression>? = node.values;
+        var kind: int = node.variable.written.kind;
+        if (kind == tyFixedArray()) { kind = node.variable.written.element().kind; }
+        if (isRealKind(kind)) { this.fractions.set(node.variable.name, 1); } else { this.others.set(node.variable.name, 1); }
+        if (value != null) { this.add(value); }
+        if (values != null) { this.addAll(values); }
+    }
+    func addAll(nodes: Array<any Expression>) {
+        var i: int = 0;
+        while (i < nodes.length) { this.add(nodes[i]); i = i + 1; }
+    }
+    func addAddress(target: any Expression) {
+        let name: Name? = target as Name;
+        let owner: Name? = ownerOf(target) as Name;
+        if (name != null) { this.names.set("&" + name.name, 1); }
+        if (owner != null) { this.names.set("&" + owner.name + ".", 1); }
+    }
+    func addDivision(node: Binary) {
+        let constant: IntLiteral? = node.right as IntLiteral;
+        let variables: Array<string> = [];
+        if (hasRealLiteral(node, variables) || (constant != null && constant.value != 0)) { return 0; }
+        this.divisions.push(variables);
+    }
+}
+// The object that the field is in, without the fields of struct values, or the expression itself.
+func ownerOf(node: any Expression) -> any Expression {
+    let member: Member? = node as Member;
+    if (member == null) { return node; }
+    return ownerOf(member.object);
+}
+// An element of an array, or what a pointer points to.
+func isInMemory(node: any Expression) -> int {
+    let unary: Unary? = node as Unary;
+    return (node as Index) != null || (unary != null && unary.operator == '*');
+}
+// Whether arithmetic uses a number with a fraction for sure. Otherwise it does if one of the variables is one.
+func hasRealLiteral(node: any Expression, variables: Array<string>) -> int {
+    let name: Name? = node as Name;
+    let binary: Binary? = node as Binary;
+    if ((node as RealLiteral) != null) { return 1; }
+    if (name != null) { variables.push(name.name); }
+    if (binary == null || !isArithmetic(binary.operator)) { return 0; }
+    return hasRealLiteral(binary.left, variables) || hasRealLiteral(binary.right, variables);
+}
+// Without the names in `Point(x=1)`.
+func valuesOf(node: NewStruct) -> Array<any Expression> {
+    let values: Array<any Expression> = [];
+    var i: int = 0;
+    while (i < node.arguments.length) {
+        let assign: Assign? = node.arguments[i] as Assign;
+        if (assign != null && (assign.target as Name) != null) { values.push(assign.value); } else { values.push(node.arguments[i]); }
+        i = i + 1;
+    }
+    return values;
+}

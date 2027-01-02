@@ -17,3 +17,4 @@ spec class Compilation {
     func generate(out: Buffer, errors: Diagnostics);
 }
 spec func compile(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics, warnings: Diagnostics) -> Compilation;
+spec func isBuild(options: Options) -> int;

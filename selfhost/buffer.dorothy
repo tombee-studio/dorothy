@@ -132,3 +132,12 @@ impl Buffer {
         if (this.bytes == null) { outOfMemory(); }
     }
 }
+
+// Each '$' in the template becomes the next value.
+func filled(template: string, values: Array<string>) -> string {
+    let out: Buffer = Buffer();
+    out.addFilled(template, values);
+    let text: string = out.text();
+    out.release();
+    return text;
+}

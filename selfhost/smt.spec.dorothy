@@ -19,7 +19,7 @@ spec func addAround(to: Array<long>, value: long);
 spec func addOrdered(to: Array<long>, value: long);
 
 example "a condition becomes a script" {
-    let question: Condition = Condition([integerAtom("", 0, 9), integerAtom("", noLow(), noHigh())], Facts());
+    let question: Condition = Condition([integerAtom("", 0, 9), integerAtom("", noLow(), noHigh())], someFacts());
     let ids: IdSet = IdSet();
     question.against.addLe(Lin(3).withConstant(-3));
     question.shown.add(1);

@@ -52,9 +52,9 @@ class Checker {
     // "position.owner" for a field of a struct.
     var isMaker: int;
     var required: Array<string>;
-    var atReturns: Facts; // what is known at each `return` of it so far
+    var atReturns: FlowFacts; // what is known at each `return` of it so far
     // What is known where the checker is now.
-    var facts: Facts;
+    var facts: FlowFacts;
 
     constructor(program: Program, functions: CFunctions, errors: Diagnostics, at: Token) {
         this.program = program; this.functions = functions; this.errors = errors;

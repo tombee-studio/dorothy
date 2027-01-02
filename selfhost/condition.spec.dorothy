@@ -4,7 +4,7 @@ spec func noLow() -> long { uses only none; }
 spec func noHigh() -> long { uses only none; }
 spec func unlimited() -> Wide;
 
-spec func isInteger() -> int { uses only none; }
+spec func noReal() -> int { uses only none; }
 spec func anyReal() -> int { uses only none; }
 spec func constantReal() -> int { uses only none; }
 spec func integerReal() -> int { uses only none; }
@@ -32,6 +32,7 @@ spec class Atom {
     func isReal() -> int { writes none; }
     func lowest() -> long { writes none; }
     func highest() -> long { writes none; }
+    func setLimits(low: long, high: long);
     func setRange(least: long, greatest: long);
     func setFactors(factors: Array<int>);
     func setReal(kind: int, isSingle: int, value: double, integer: Lin?);
@@ -63,7 +64,10 @@ spec class ElementAccess {
     var array: Lin;
     var index: Lin;
     var value: Lin;
+    var width: int;
+    var overflow: int;
 
+    func from(width: int, overflow: int) -> ElementAccess;
     func addTerms(to: IdSet);
     func touches(ids: IdSet) -> int { writes none; }
     func isApart(other: ElementAccess) -> int { writes none; }
@@ -101,12 +105,28 @@ spec class Facts {
     var elements: Array<ElementAccess>;
     var universals: Array<Assumption>;
 
+    func copy() -> Facts;
     func addLe(l: Lin);
     func addNe(l: Lin);
     func addReal(fact: RealFact);
     func addElement(access: ElementAccess);
     func addUniversal(assumption: Assumption);
+    func setLe(rows: Array<Lin>);
+    func setNe(rows: Array<Lin>);
+    func setElements(accesses: Array<ElementAccess>);
+
+    example "a copy has its own changes" {
+        let facts: Facts = someFacts();
+        facts.addLe(number(0));
+        let other: Facts = facts.copy();
+        other.addLe(number(-1));
+        facts.addNe(number(1));
+        expect facts.le.length == 1 && other.le.length == 2;
+        expect facts.ne.length == 1 && other.ne.length == 0;
+    }
 }
+spec func someFacts() -> Facts;
+spec func accessesFrom(list: Array<ElementAccess>, first: int) -> Array<ElementAccess>;
 
 spec class Condition {
     var atoms: Array<Atom>;
@@ -123,13 +143,20 @@ spec class Condition {
     var vague: string;
     var doubt: string;
     var replaced: IdSet;
+    var location: string;
+    var target: string;
+    var clause: string;
 
     func setRange(range: Lin, low: long, high: long);
     func setVague(text: string);
     func setDoubt(text: string);
+    func setReplaced(ids: IdSet);
+    func setOrigin(location: string, target: string, clause: string);
+    func setAgainst(against: Facts);
+    func copy() -> Condition;
     func needNoExample();
     func ignoreUniversals();
-    func beBrief();
+    func setBrief(isBrief: int);
     func about() -> IdSet;
     func aboutAndShown() -> IdSet;
     func addWithFactors(to: IdSet, id: int);
@@ -171,7 +198,7 @@ spec func productOf(work: Work, a: Limits, b: Limits) -> Limits;
 spec func shortened(value: Wide) -> Wide;
 
 example "a counterexample with an unknown value proves nothing" {
-    let question: Condition = Condition([integerAtom("it is not known", 0, 10)], Facts());
+    let question: Condition = Condition([integerAtom("it is not known", 0, 10)], someFacts());
     question.against.addLe(oneMinus(Work(), atomOf(0)));
     let answer: Verdict = Verdict(violated(), "");
     expect conclude(question, answer).kind == unproved();

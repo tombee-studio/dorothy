@@ -13,15 +13,15 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-c-functions`（#314）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315、#316、#317）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
+今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-c-functions`（#314）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315、#316、#317）、`--emit-conditions` と `--emit-summary`（#323）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
-clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost
+clang -O2 -Wno-override-module main.ll -o dist/dorothy-selfhost -lm
 sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 ```
 
-`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。`spec flow` と `spec relation` の照合（#321）の結果は、`errors` から `contracts` までのどの工程にも出る。図は `tests/language_test.sh --stage commands` で比べる。
+`spec` と `example` の誤りは、`errors`、`code-facts`、`ir` で比べる（#319）。契約の実行時の検査は `contracts` で比べる（#320）。検証器は `conditions`、`summary`、`verify` で比べる（#323）。ループ、`forall`、再帰のあるプログラムは未対応になる（#324）。`spec flow` と `spec relation` の照合（#321）の結果は、`errors` から `contracts` までのどの工程にも出る。図は `tests/language_test.sh --stage commands` で比べる。
 
 `sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
@@ -62,7 +62,7 @@ ast: 1 program, 1 different
 
 ## 2. 工程
 
-Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-code-facts`、`--emit-c-functions`、`--emit-conditions`、`--prove-conditions`、`--emit-smt`、`--ask-z3` は開発用で、`--help` には載せない。
+Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で受け取る。`--emit-tokens`、`--emit-ast`、`--emit-code-facts`、`--emit-c-functions`、`--emit-conditions`、`--emit-summary`、`--prove-conditions`、`--emit-smt`、`--ask-z3` は開発用で、`--help` には載せない。
 
 | `--stage` | 渡すオプション | 比べるもの | 主に使う issue |
 |---|---|---|---|
@@ -74,6 +74,8 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 | `contracts` | `--no-verify --emit-llvm` | `ir` に加えて、契約の実行時の検査。検証をしないので、すべての節を検査する | #320 |
 | `c-functions` | `--emit-c-functions`（と `-t`） | C ヘッダーの関数の表 | #314 |
 | `conditions` | `--emit-conditions` | 検証器が証明器に渡す検証条件 | #323、#324 |
+| `summary` | `--emit-summary` | 契約の集計（`dorothy check --json` の最後の行と同じ）と、検証のエラーと警告 | #323、#324 |
+| `verify` | `--emit-llvm` | 普通のビルドの IR と警告。証明した節は実行時に検査しない | #323、#324 |
 | `proofs` | `--prove-conditions` | 検証条件に対する、内蔵の証明器の答え | #322 |
 | `smt` | `--emit-smt` | 検証条件について、Z3 に渡す文 | #325 |
 | `z3` | `--ask-z3` | 検証条件に対する、Z3 も使った答え | #325 |
@@ -82,6 +84,8 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 - `c-functions` は、プログラムではなく、指定したプログラムが `import` する C ヘッダーを 1 つずつ比べる。それぞれ、`-t` なしと、`-t linux`、`-t win`、`-t macos` の 4 回である。関数が 1 つも見つからなければ、そのヘッダーがないとみなして `SKIPPED` と表示し、失敗にはしない。`clang` が要る。
 - `proofs`、`smt`、`z3` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
 - `smt` に Z3 は要らない。`z3` では、両方が同じ Z3 を探して使う（[Z3 の仕様書](z3.md) の 2 章）。見つからなくても失敗にはせず、どちらも内蔵の証明器だけの答えになるので、最後の行を確かめる。
+- `summary` と `verify` は、見つかった Z3 も使う。Z3 の有無で結果が変わらないように、`DOROTHY_Z3=off` を付けて比べる。`conditions` は Z3 を使わない。
+- `verify` では、まだ移していない検証があっても、2 つ目のコンパイラはエラーで終わらない。違いがあったときは `--emit-summary` も動かし、それが `is not supported yet` で終われば「未対応」と数える。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
 - `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。

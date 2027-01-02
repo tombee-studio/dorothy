@@ -1,0 +1,6 @@
+// The design of conditions, for the verifier. See #323.
+spec func unclearReason() -> string;
+spec func isLogical(operator: int) -> int;
+spec func addPaths(to: Array<Path>, paths: Array<Path>);
+spec func leave(path: Path);
+spec func addNewTerms(to: IdSet, before: Path, rows: Array<Lin>);

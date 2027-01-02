@@ -11,6 +11,7 @@ import "program.dorothy";
 import "designs.dorothy";
 import "wide.dorothy";
 import "linear.dorothy";
+import "condition_writer.dorothy";
 import "parse_expressions.dorothy";
 import "case_contract.dorothy";
 import "cases.dorothy";
@@ -97,10 +98,10 @@ impl CaseChecker {
         this.atoms.push(atom);
         return id;
     }
-    // Adds that the number is in this range. noLow() and noHigh() are no limits.
+    // Adds that the number is in this range. noLeast() and noMost() are no limits.
     func limit(id: int, low: long, high: long) {
-        if (low > noLow()) { this.atoms[id].addFact(combine(this.work, number(low), atomOf(id), -1)); }
-        if (high < noHigh()) { this.atoms[id].addFact(combine(this.work, number(0 - high), atomOf(id), 1)); }
+        if (low > noLeast()) { this.atoms[id].addFact(combine(this.work, number(low), atomOf(id), -1)); }
+        if (high < noMost()) { this.atoms[id].addFact(combine(this.work, number(0 - high), atomOf(id), 1)); }
     }
     // The atom for a value that depends on these expressions.
     func atomFor(read: Array<any Expression>, text: string, isAfter: int, type: Type, tag: string) -> int {
@@ -121,7 +122,7 @@ impl CaseChecker {
             }
             i = i + 1;
         }
-        let key: string = keyOf(text, isChanged);
+        let key: string = atomKey(text, isChanged);
         if (this.ids.has(key) || this.work.isTooComplex) { return this.ids.get(key, 0); }
         var flow: string = "";
         if (type.kind == kwInt()) { flow = type.name; }
@@ -134,12 +135,12 @@ impl CaseChecker {
     func limitByType(id: int, type: Type, read: Array<any Expression>) {
         let atom: CaseAtom = this.atoms[id];
         let flow: Flow? = this.contract.program.flow(atom.flow);
-        var low: long = noLow();
-        var high: long = noHigh();
+        var low: long = noLeast();
+        var high: long = noMost();
         if (type.kind == kwInt()) { low = -2147483648; high = 2147483647; }
         if (type.kind == kwChar()) { low = -128; high = 127; }
         // What the call decides is not too large for its type.
-        if (atom.isOutput && atom.kind == isNumberValue()) { low = noLow(); high = noHigh(); }
+        if (atom.isOutput && atom.kind == isNumberValue()) { low = noLeast(); high = noMost(); }
         if (atom.flow != "" && flow != null) { low = 0; high = flow.states.length - 1; }
         if (atom.kind == isObjectValue() || atom.kind == isTextValue()) { low = !type.isNullable; }
         if (read.length == 1) {
@@ -229,6 +230,7 @@ impl CaseChecker {
         let values: Array<Lin> = [];
         var rows: Array<Lin> = path.rows;
         var different: Array<Lin> = path.different;
+        let log: Buffer? = this.contract.log;
         var equation: Lin? = this.equationIn(rows);
         var i: int = 0;
         while (equation != null && !this.work.isTooComplex) {
@@ -246,6 +248,7 @@ impl CaseChecker {
         }
         let ranges: Ranges = Ranges(this.work);
         if (!ranges.tighten(rows, different)) { return impossible(); }
+        if (log != null) { writeRows(ranges.rows, ranges.different, log); }
         let answer: int = solve(this.work, ranges.rows, ranges.different, example, 0);
         i = chosen.length - 1;
         while (answer == possible() && i >= 0) { example.set(chosen[i], valueIn(this.work, values[i], example)); i = i - 1; }
@@ -343,7 +346,7 @@ impl CaseChecker {
     // Each text has its own number, far from that of any address in an example.
     func textNumber(text: string) -> long {
         if (!this.textNumbers.has(text)) { this.textNumbers.set(text, this.texts.length); this.texts.push(text); }
-        return firstText() + this.textNumbers.get(text, 0);
+        return firstCaseText() + this.textNumbers.get(text, 0);
     }
     func calculate(node: Binary, isAfter: int, path: CasePath) -> Array<CaseValue> {
         let kind: int = valueKind(this.contract.typeOfValue(node));
@@ -437,8 +440,8 @@ impl CaseChecker {
         if (unary != null && unary.operator == '!') {
             let inner: CaseBranches = CaseBranches();
             this.branch(unary.operand, isAfter, path, inner);
-            addPaths(out.yes, inner.no);
-            addPaths(out.no, inner.yes);
+            addCasePaths(out.yes, inner.no);
+            addCasePaths(out.no, inner.yes);
             return 0;
         }
         if (binary != null && isComparison(binary.operator)) { this.branchComparison(binary, isAfter, path, out); return 0; }
@@ -457,7 +460,7 @@ impl CaseChecker {
         var open: Array<CasePath> = first.no;
         var i: int = 0;
         this.branch(binary.left, isAfter, path, first);
-        if (binary.operator == tkAnd()) { open = first.yes; addPaths(out.no, first.no); } else { addPaths(out.yes, first.yes); }
+        if (binary.operator == tkAnd()) { open = first.yes; addCasePaths(out.no, first.no); } else { addCasePaths(out.yes, first.yes); }
         while (i < open.length) { this.branch(binary.right, isAfter, open[i], out); i = i + 1; }
     }
     func branchComparison(node: Binary, isAfter: int, path: CasePath, out: CaseBranches) {
@@ -535,8 +538,8 @@ impl CaseChecker {
 // --- Ranges ---
 
 // Far enough from the limits of a long to calculate with them.
-func noLow() -> long { return longLeast() / 4; }
-func noHigh() -> long { return longMost() / 4; }
+func noLeast() -> long { return longLeast() / 4; }
+func noMost() -> long { return longMost() / 4; }
 // The numbers that one atom can be.
 class Range {
     var id: int;
@@ -544,7 +547,7 @@ class Range {
     var high: long;
     var excluded: Array<long>; // in ascending order
 
-    constructor(id: int) { this.id = id; this.low = noLow(); this.high = noHigh(); this.excluded = []; }
+    constructor(id: int) { this.id = id; this.low = noLeast(); this.high = noMost(); this.excluded = []; }
 }
 impl Range {
     func exclude(value: long) {
@@ -622,8 +625,8 @@ impl Ranges {
         let atom: Lin = atomOf(range.id);
         var i: int = 0;
         if (!range.shrink()) { return 0; }
-        if (range.low > noLow()) { this.rows.push(combine(this.work, number(range.low), atom, -1)); }
-        if (range.high < noHigh()) { this.rows.push(combine(this.work, number(0 - range.high), atom, 1)); }
+        if (range.low > noLeast()) { this.rows.push(combine(this.work, number(range.low), atom, -1)); }
+        if (range.high < noMost()) { this.rows.push(combine(this.work, number(0 - range.high), atom, 1)); }
         while (i < range.excluded.length) {
             let value: long = range.excluded[i];
             if (value > range.low && value < range.high) { this.different.push(combine(this.work, number(0 - value), atom, 1)); }
@@ -701,7 +704,7 @@ func rowText(row: Lin) -> string {
 
 // --- Paths and atoms ---
 
-func addPaths(out: Array<CasePath>, paths: Array<CasePath>) {
+func addCasePaths(out: Array<CasePath>, paths: Array<CasePath>) {
     var i: int = 0;
     while (i < paths.length) { out.push(paths[i]); i = i + 1; }
 }
@@ -709,9 +712,9 @@ func markVague(paths: Array<CasePath>, first: int) {
     var i: int = first;
     while (i < paths.length) { paths[i].setVague("two references are to the same object"); i = i + 1; }
 }
-func keyOf(text: string, isAfter: int) -> string {
+func atomKey(text: string, isAfter: int) -> string {
     if (isAfter) { return "after " + text; }
     return "before " + text;
 }
 // 2^50
-func firstText() -> long { return 1125899906842624; }
+func firstCaseText() -> long { return 1125899906842624; }
