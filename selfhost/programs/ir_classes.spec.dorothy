@@ -1,0 +1,69 @@
+spec trait Shape {
+    func area() -> int { }
+    func name() -> string { }
+    func twice() -> int { }
+}
+spec trait Named {
+    func label(prefix: string) -> string { }
+}
+spec struct Mark { var x: int; var text: string; var node: Node?; }
+spec struct Pair { var left: Mark; var size: double; }
+spec class Node {
+    var n: int;
+    var letter: char;
+    var ratio: float;
+    var size: double;
+    var name: string;
+    var next: Node?;
+    weak var parent: Node?;
+    var children: Array<Node>;
+    var mark: Mark;
+    var pair: Pair;
+    var address: pointer?;
+}
+spec class Empty { }
+spec class Holder {
+    var node: Node;
+    var shape: any Shape;
+    var named: any Named?;
+    var mark: Mark;
+    var text: string;
+}
+spec func make(n: int) -> Node;
+spec func maybe(n: int) -> Node?;
+spec func shape(n: int) -> any Shape;
+spec func moved(node: Node) -> any Shape {
+    writes {
+        Node.next
+    }
+}
+spec func marked(node: Node) -> Mark;
+spec func fields(node: Node) -> int {
+    writes {
+        Node.letter
+        Node.n
+        Node.name
+        Node.next
+        Node.parent
+        Node.ratio
+        Node.size
+    }
+}
+spec func structs(node: Node) -> int {
+    writes {
+        Mark.node
+        Mark.x
+        Node.mark
+        Node.pair
+        Pair.left
+    }
+}
+spec func arrays(node: Node) -> int {
+    writes {
+        Node.children
+        Node.n
+        Node.next
+    }
+}
+spec func casts() -> int;
+spec func holders(node: Node) -> int;

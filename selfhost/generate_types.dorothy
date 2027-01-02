@@ -52,7 +52,8 @@ func storedKind(node: any Expression) -> int {
     let name: Name? = node as Name;
     if (name != null) { return variableKind(name.variable); }
     if ((node as IntLiteral) != null || (node as State) != null) { return kwInt(); }
-    if ((node as RealLiteral) != null || (node as Binary) != null) { return kwLong(); }
+    // `this` is a register with the address, and not a place.
+    if ((node as RealLiteral) != null || (node as Binary) != null || (node as This) != null) { return kwLong(); }
     if ((node as StringLiteral) != null) { return kwString(); }
     let none: NullLiteral? = node as NullLiteral;
     if (none != null && none.isPointer == 0) { return kwClass(); }
@@ -112,12 +113,13 @@ func commonKind(left: int, right: int) -> int {
 // Whether the kind has a count of its references.
 func isCounted(kind: int) -> int { return isStringOrArray(kind) || kind == kwClass(); }
 func isStringOrArray(kind: int) -> int { return kind == kwString() || kind == tyArray(); }
-// The kind of string or array that the value is, and is not only used as, or 0.
+// The kind of string, array or object that the value is, and is not only used as, or 0.
 func referenceKind(node: any Expression) -> int {
     let assign: Assign? = node as Assign;
-    if (assign != null) { return referenceKind(assign.value); }
+    if (assign != null && typeOf(node).kind != kwClass()) { return referenceKind(assign.value); }
     if (computedKind(node) == kwString()) { return kwString(); }
     if (storedKind(node) == tyArray()) { return tyArray(); }
+    if ((node as NullLiteral) == null && typeOf(node).kind == kwClass()) { return kwClass(); }
     return 0;
 }
 

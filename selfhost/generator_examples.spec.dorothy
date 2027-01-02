@@ -114,3 +114,20 @@ example "an array stores an element by its kind, which the type of the array nee
 example "an empty array has no room" {
     expect find(instructionsOf("func f() { let list: Array<int> = []; }"), "call ptr @_dorothy_array_new(i64 0, i64 0)", 0) > 0;
 }
+
+example "an object starts with its vtable and its counts" {
+    let text: string = generated("class A { var n: int; weak var up: A?; } impl A { func m() { } } func f() { A(); }");
+    expect find(text, "%class.A = type { ptr, i64, i64, i32, ptr }", 0) > 0;
+    expect find(text, "@vtable.A = global [2 x ptr] [ptr @A.destructor, ptr @A.m]", 0) > 0;
+    expect find(text, "define i64 @A.m(ptr %this) {", 0) > 0;
+}
+
+example "the vtable has an empty place for a trait that the class does not have" {
+    let text: string = generated("trait S { func s(); } trait T { func t(); } class A { } impl T for A { func t() { } } func f() { }");
+    expect find(text, "@vtable.A = global [3 x ptr] [ptr @A.destructor, ptr null, ptr @A.t]", 0) > 0;
+}
+
+example "a statement releases a new object that nothing keeps" {
+    let text: string = instructionsOf("class A { } func make() -> A { return A(); } func f() { make(); }");
+    expect find(text, "  call void @_dorothy_release(ptr %unused.class.ptr.", 0) > 0;
+}

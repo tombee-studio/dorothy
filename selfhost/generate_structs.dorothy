@@ -28,9 +28,10 @@ impl Generator {
         if ((node as This) != null) { return this.frame.self; }
         let member: Member? = node as Member;
         if (member != null && typeOf(member.object).kind == kwStruct()) { return this.memberPlaces(member, owners); }
+        if (member != null) { return this.storagePlaces(member, owners); }
         let element: Index? = node as Index;
         if (element != null) { return this.boxPlaces(element, owners); }
-        this.refuse(node);
+        this.refuse();
         return [];
     }
     func placesOf(node: Name) -> Array<string> {
@@ -68,6 +69,7 @@ impl Generator {
     // The value of a field that is not a struct.
     func member(node: Member) -> string {
         if (typeOf(node.object).kind == tyArray()) { return this.sizeOfArray(this.arrayAt(node.object, "arr.ptr")); }
+        if (typeOf(node.object).kind == kwClass()) { return this.readField(node); }
         let kind: int = storedKind(node);
         let type: string = llvmType(kind);
         let value: string = this.code.value("struct.field", "load $, ptr $", [type, this.place(node)]);
@@ -111,8 +113,11 @@ impl Generator {
     // The places are 0 or null before.
     func fillStruct(node: any Expression, type: string, places: Array<string>) {
         let call: Call? = node as Call;
+        let method: CallMethod? = node as CallMethod;
         let made: NewStruct? = node as NewStruct;
-        if (call != null) {
+        if (method != null) {
+            this.callObject(method, places);
+        } else if (call != null) {
             let function: Function? = this.called(call);
             if (function != null) { this.callInto(places, "void", this.symbol(call.name), call.arguments, function); }
         } else if (made != null) {
@@ -130,7 +135,7 @@ impl Generator {
     }
     func callInto(places: Array<string>, type: string, symbol: string, arguments: Array<any Expression>, function: Function) {
         let all: Array<string> = addresses(places);
-        this.addArguments(all, arguments, function.parameters);
+        this.addArguments(all, arguments, function.parameters, "arg.ptr");
         this.code.line("call $ @$($)", [type, symbol, joined(all)]);
     }
     // `Point(x=1)` for a struct without a constructor.
@@ -251,14 +256,15 @@ impl Generator {
     func callMethod(node: CallMethod) -> string {
         let type: Type = typeOf(node.object);
         if (type.kind == tyArray()) { return this.callArray(node); }
+        if (type.kind == kwClass()) { return this.callObject(node, []); }
         let definition: Definition? = this.program.definition(type.name);
-        if (type.kind != kwStruct() || definition == null) { this.refuse(node); return "0"; }
+        if (definition == null) { return "0"; }
         let method: Function? = definition.method(node.at.text);
         if (method == null) { return "0"; }
         let kind: int = resultType(method).kind;
         let owners: Array<string> = [];
         let all: Array<string> = addresses(this.structPlaces(node.object, owners));
-        this.addArguments(all, node.arguments, method.parameters);
+        this.addArguments(all, node.arguments, method.parameters, "arg.ptr");
         let values: Array<string> = [returnType(kind), type.name, node.name, joined(all)];
         let result: string = this.code.value("struct.method", "call $ @$.$($)", values);
         this.releaseOwners(owners);

@@ -53,3 +53,7 @@ spec func ownedKind(node: any Expression, kind: int) -> int;
 spec func ownedKindIn(array: any Expression, node: any Expression) -> int;
 spec func isUntypedElement(node: any Expression) -> int;
 spec func fixedVariable(node: any Expression) -> Variable? { writes none; }
+
+// generate_classes.dorothy
+spec func isNewObject(node: any Expression) -> int;
+spec func llvmTypes(kinds: Array<int>) -> string;

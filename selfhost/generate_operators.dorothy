@@ -55,8 +55,10 @@ impl Generator {
     }
     func compare(node: Binary) -> string {
         let left: string = this.value(node.left);
+        this.ownNew(node.left, left);
         this.hold(node.left, left, node.right);
         let right: string = this.value(node.right);
+        this.ownNew(node.right, right);
         let kind: int = commonKind(computedKind(node.left), computedKind(node.right));
         let condition: string = this.code.register("cmp");
         let result: string = this.code.register("t");

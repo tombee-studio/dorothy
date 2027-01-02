@@ -13,7 +13,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315、#316）を受け取る。`--emit-llvm` は、`class` か `trait` を使うプログラムではまだ未対応のエラーになる（#317）。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
+今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-code-facts`（#313）、`--emit-llvm`（#312、#313、#315、#316、#317）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll

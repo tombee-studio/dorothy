@@ -1043,6 +1043,17 @@ class Verifier {
         };
         return found && std::none_of(s.le.begin(), s.le.end(), about) && std::none_of(s.ne.begin(), s.ne.end(), about);
     }
+    // Keeps which of the arrays are not the same one, before their lengths change.
+    void tell_apart(State &s, const vector<pair<Lin, Lin>> &arrays) const { // and their lengths
+        size_t questions = kMostCompared;
+        for (size_t i = 0; i < arrays.size(); ++i)
+            for (size_t j = 0; j < i && questions; ++j) {
+                if (arrays[i].first.is_constant() && arrays[j].first.is_constant()) continue;
+                if (surely_equal(s, combine(arrays[i].second, arrays[j].second, -1))) continue;
+                may_be_same(s, arrays[i].first, arrays[j].first);
+                --questions;
+            }
+    }
     // Adds `change` to the length of the array, and to those of others if they are the same one.
     void resize(State &s, const Value &array, const Lin &change) {
         map<Slot, Value> changed;
@@ -1058,13 +1069,7 @@ class Verifier {
             }
             (changed[other] = entry.second).e = combine(entry.second.e, more, 1);
         }
-        size_t questions = kMostCompared;
-        for (size_t i = 0; i < others.size(); ++i)
-            for (size_t j = 0; j < i && questions; ++j) {
-                if (surely_equal(s, combine(others[i].second, others[j].second, -1))) continue;
-                may_be_same(s, others[i].first, others[j].first);
-                --questions;
-            }
+        tell_apart(s, others);
         for (auto &entry : changed) s.heap.change()[entry.first] = entry.second;
     }
 
@@ -1296,7 +1301,8 @@ class Verifier {
         for (auto fact : it->second) {
             vector<string> called;
             bool here = names.count("()" + fact->name) > 0;
-            if ((fact->kind == CodeFact::WRITE_FIELD || fact->kind == CodeFact::FIELD_CALL) && names.count("." + fact->name))
+            if ((fact->kind == CodeFact::WRITE_FIELD && names.count("." + fact->name)) ||
+                (fact->kind == CodeFact::FIELD_CALL && names.count(".()" + fact->name))) // of a struct, and not of an array
                 w.fields.insert({fact->type, fact->name});
             if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = w.arrays || resizes(names);
             if (fact->kind == CodeFact::USE_FUNCTION && here) called = {fact->name};
@@ -1839,7 +1845,9 @@ class Verifier {
             for (auto &r : eval_all(x->getElements(), s)) {
                 Value v = integer(number(objects++));
                 v.base = VarType::ARRAY;
-                r.first.heap.change()[length_of(v)] = integer(number((long long)x->getElements().size()));
+                Value length = integer(number((long long)x->getElements().size()));
+                length.base = VarType::INT;
+                r.first.heap.change()[length_of(v)] = length;
                 if (x->getElementType().base_type != VarType::INFERRED) {
                     v.info.base_type = VarType::ARRAY;
                     v.info.generic_args = {x->getElementType()};
@@ -2757,13 +2765,13 @@ class Verifier {
         throw TooComplex();
     }
     // Collects the assigned variables, and also ".field" for assigned fields,
-    // "()name" for calls, "[]" for what may change an array, "[]=" for what may
-    // change an element of one, maybe through a pointer, "&name" for a
-    // variable that a pointer may refer to and "&name." for one of its fields.
-    // "a loop" stands for one.
-    static void changed_members(const Expression *e, std::set<string> &names) {
+    // ".()field" for those that a method is called on, "()name" for calls, "[]"
+    // for what may change an array, "[]=" for what may change an element of one,
+    // maybe through a pointer, "&name" for a variable that a pointer may refer to
+    // and "&name." for one of its fields. "a loop" stands for one.
+    static void changed_members(const Expression *e, std::set<string> &names, const string &mark = ".") {
         for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
-            names.insert("." + m->getMember());
+            names.insert(mark + m->getMember());
     }
     // Whether arithmetic uses a floating-point number for sure. Otherwise it
     // does if one of the `variables`, each followed by a space, is one.
@@ -2813,7 +2821,7 @@ class Verifier {
         }
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
             names.insert("()" + x->getMethodName()); names.insert("[]");
-            changed_members(x->getObject(), names);
+            changed_members(x->getObject(), names, ".()");
         }
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) names.insert("()" + x->getId());
         if (auto x = dynamic_cast<const ClassInit *>(e)) names.insert("()" + x->getClassName());
@@ -3028,7 +3036,7 @@ class Verifier {
         const Expression *step;
         string location;
         std::set<string> names = {};  // what assigned() finds
-        vector<string> numbers = {};  // those that are integers
+        vector<string> numbers = {};  // those that are integers, and then arrays whose lengths are; see add_lengths()
         string text() const { return location.empty() ? "a loop" : "the loop at " + location; }
     };
     // Gives an expression that is always <= 0 where the condition of a loop is
@@ -3050,27 +3058,61 @@ class Verifier {
         vector<Filling> fillings;
         int overflow = 0;           // only true as long as this does not wrap around; see State::overflow
     };
+    // A loop may also change the lengths of arrays. Each array has a variable here, with a name
+    // that the code cannot use, as the references to it may change.
+    static bool is_length(const string &name) { return name[0] == '#'; }
+    static const Value &number_in(const State &s, const string &name) {
+        const Value &v = s.vars.at(name);
+        if (!is_length(name)) return v;
+        auto length = s.heap.find(length_of(v));
+        if (length == s.heap.end()) throw TooComplex();
+        return length->second;
+    }
+    void add_lengths(Loop &l, State &s) {
+        if (!thorough || !written_in_loop(l.names).arrays) return;
+        map<string, Value> added;
+        vector<pair<Lin, Lin>> arrays;
+        vector<Value> used; // some may not have been asked for their length yet
+        for (auto &v : s.vars) if (v.second.base == VarType::ARRAY) used.push_back(v.second);
+        for (auto &v : s.heap) if (v.second.base == VarType::ARRAY) used.push_back(v.second);
+        for (size_t i = 0; i < used.size() && i < kMostRelated; ++i) if (!(used[i].e == Lin())) read_length(s, used[i]);
+        for (auto &entry : s.heap) {
+            if (entry.first.owner != "Array" || entry.first.path != "length") continue;
+            arrays.push_back({entry.first.object, entry.second.e});
+            if (l.numbers.size() >= kMostRelated) continue;
+            Value array = integer(entry.first.object);
+            array.base = VarType::ARRAY;
+            l.numbers.push_back("#" + std::to_string(s.vars.size() + added.size()));
+            added[l.numbers.back()] = array;
+        }
+        for (auto &array : added) s.vars.change().insert(array);
+        tell_apart(s, arrays);
+    }
     // Simple facts that may hold in every iteration: a variable only grows or
     // only shrinks, two variables change together, and `i <= n` for `i < n`.
     vector<Bound> guesses(const Loop &l, const State &start) {
         vector<Bound> out;
         auto &numbers = l.numbers;
         auto add_bound = [&](const string &a, const string &b, int sign) {
-            Lin first = start.vars.at(a).e;
-            if (!b.empty()) first = combine(first, start.vars.at(b).e, -1);
+            Lin first = number_in(start, a).e;
+            if (!b.empty()) first = combine(first, number_in(start, b).e, -1);
             out.push_back([=](State &s, Lin &l) {
-                Lin now = s.vars.at(a).e;
-                if (!b.empty()) now = combine(now, s.vars.at(b).e, -1);
+                Lin now = number_in(s, a).e;
+                if (!b.empty()) now = combine(now, number_in(s, b).e, -1);
                 l = scaled(combine(now, first, -1), sign);
                 return true;
             });
         };
-        for (auto &name : numbers)
+        const size_t variables = std::count_if(numbers.begin(), numbers.end(), [](auto &name) { return !is_length(name); });
+        const size_t paired = numbers.size() <= 6 ? numbers.size() : variables <= 6 ? variables : 0;
+        for (size_t i = 0; i < variables; ++i) {
+            const string name = numbers[i];
             out.push_back([=](State &s, Lin &l) { l = scaled(s.vars.at(name).e, -1); return true; }); // never negative
+        }
         for (size_t i = 0; i < numbers.size(); ++i)
             for (int sign : {1, -1}) {
                 add_bound(numbers[i], "", sign);
-                for (size_t j = i + 1; j < numbers.size() && numbers.size() <= 6; ++j) add_bound(numbers[i], numbers[j], sign);
+                for (size_t j = i + 1; j < paired; ++j) add_bound(numbers[i], numbers[j], sign);
             }
         const Expression *low = nullptr, *high = nullptr;
         if (auto x = dynamic_cast<const LTExp *>(l.cond)) { low = x->getLeft(); high = x->getRight(); }
@@ -3106,7 +3148,7 @@ class Verifier {
     // An expression that is 0 in the states where the relation holds.
     static Lin difference(const Loop &l, const State &s, const Relation &relation) {
         Lin sum = scaled(relation.is, -1);
-        for (auto &term : relation.of.terms) sum = combine(sum, s.vars.at(l.numbers[term.first]).e, term.second);
+        for (auto &term : relation.of.terms) sum = combine(sum, number_in(s, l.numbers[term.first]).e, term.second);
         return sum;
     }
     bool related(const Loop &l, const State &s, const Relation &relation) const { return always_zero(s, difference(l, s, relation)); }
@@ -3131,8 +3173,8 @@ class Verifier {
             const Value changed = local(name, unknown(v.base, v.type, true, l.text() + " changes '" + name + "'", v.info));
             s.vars.change()[name] = changed;
         }
-        for (auto &name : l.numbers) roles[s.vars.at(name).e.terms.begin()->first].loop = true;
         forget(s, written_in_loop(l.names), nullptr, l.text() + " may change a value", true);
+        for (auto &name : l.numbers) roles[number_in(s, name).e.terms.begin()->first].loop = true;
         for (auto &relation : known.relations)
             if (!assume_eq(s, difference(l, s, relation))) return false;
         for (auto &bound : known.bounds) {
@@ -3147,14 +3189,14 @@ class Verifier {
     // first value". Each iteration leaves only the combinations that it
     // respects, so `i = i + 1; s = s + 2;` leaves `s - 2 * i`.
     static int relied_on(const Loop &l, const State &s) {
-        for (auto &name : l.numbers) if (s.vars.at(name).overflow) return s.vars.at(name).overflow;
+        for (auto &name : l.numbers) if (number_in(s, name).overflow) return number_in(s, name).overflow;
         return s.overflow;
     }
     Invariants inductive(const Loop &l, const State &start, bool with_relations) {
         Invariants known;
         for (auto &bound : guesses(l, start)) if (bounded(start, bound)) known.bounds.push_back(bound);
         if (with_relations)
-            for (size_t i = 0; i < l.numbers.size(); ++i) known.relations.push_back({atom((int)i), start.vars.at(l.numbers[i]).e});
+            for (size_t i = 0; i < l.numbers.size(); ++i) known.relations.push_back({atom((int)i), number_in(start, l.numbers[i]).e});
         while (!known.bounds.empty() || !known.relations.empty()) {
             State s = start;
             s.overflow = 0; s.uncertain = false; // nothing is reported from here
@@ -3262,7 +3304,7 @@ class Verifier {
             for (auto &result : names) {
                 out.push_back({q, result, "", false, 0});
                 for (auto &number : l.numbers)
-                    for (auto end : {pair<bool, long long>{true, 0}, {false, 0}, {false, 1}}) out.push_back({q, result, number, end.first, end.second});
+                    if (!is_length(number)) for (auto end : {pair<bool, long long>{true, 0}, {false, 0}, {false, 1}}) out.push_back({q, result, number, end.first, end.second});
             }
         }
         if (out.size() > kMostFillings) out.resize(kMostFillings);
@@ -3340,9 +3382,10 @@ class Verifier {
         vector<Bound> out;
         if (!resizes(l.names)) return out;
         for (auto &v : start.vars) {
-            if (v.second.base != VarType::ARRAY || v.second.shared || out.size() >= 24) continue;
+            if (v.second.base != VarType::ARRAY || v.second.shared || is_length(v.first) || out.size() >= 24) continue;
             const string array = v.first;
             for (auto &name : l.numbers) {
+                if (is_length(name)) break;
                 State s = start;
                 const Lin first = combine(read_length(s, s.vars.at(array)).e, s.vars.at(name).e, -1);
                 for (int sign : {1, -1})
@@ -3511,6 +3554,8 @@ class Verifier {
                     it->second.base != VarType::STRUCT && !everywhere.count("&" + name))
                     l.numbers.push_back(name);
             }
+            const size_t variables = l.numbers.size(), paths = out.size();
+            add_lengths(l, s);
             auto known = loop_invariants(l, s);
             const State before = s;
             bool left = false;
@@ -3543,6 +3588,8 @@ class Verifier {
                 }
                 out.push_back(end);
             }
+            for (size_t i = variables; i < l.numbers.size(); ++i)
+                for (size_t j = paths; j < out.size(); ++j) out[j].vars.change().erase(l.numbers[i]);
         }
         return out;
     }

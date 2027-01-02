@@ -21,22 +21,35 @@ impl Generator {
     func release(kind: int, register: string) {
         if (isCounted(kind)) { this.code.line("call void @_dorothy_$release(ptr $)", [counterOf(kind), register]); }
     }
+    // The same for a value, as it is computed.
+    func releaseValue(kind: int, value: string) {
+        this.release(kind, this.code.value("ref.release", "inttoptr i64 $ to ptr", [value]));
+    }
     // The value of an expression becomes a reference that the statement owns.
     func own(value: string, kind: int) {
         var name: string = "ref.temp";
         if (kind == kwString()) { name = "str.temp"; }
         this.frame.temporaries.add(this.code.value(name, "inttoptr i64 $ to ptr", [value]), kind);
     }
+    // The same for an object, if the expression is the only one that has its reference.
+    func ownNew(node: any Expression, value: string) {
+        if (isNewObject(node)) { this.own(value, kwClass()); }
+    }
+    // Something after this may release the object in the register, so the list of owners keeps it.
+    func keep(node: any Expression, object: string, owners: Array<string>) {
+        if (isNewObject(node) == 0) { this.retain(kwClass(), object); }
+        owners.push(object);
+    }
     // The value is going to be stored with this kind. If nothing will release it there, it stays alive.
     func pin(node: any Expression, value: string, kind: int) {
         let own: int = referenceKind(node);
-        if (own == 0 || own == kind) { return 0; }
+        if (isStringOrArray(own) == 0 || own == kind) { return 0; }
         this.retain(own, this.code.value("ref.retain", "inttoptr i64 $ to ptr", [value]));
     }
     // The value is used after `next` has run, which may release what it was read from.
     func hold(node: any Expression, value: string, next: any Expression) {
         let kind: int = referenceKind(node);
-        if (kind == 0 || this.canRelease(next) == 0) { return 0; }
+        if (kind == 0 || isNewObject(node) || this.canRelease(next) == 0) { return 0; }
         let held: string = this.code.value("held.ref", "inttoptr i64 $ to ptr", [value]);
         this.retain(kind, held);
         this.frame.temporaries.add(held, kind);
@@ -63,7 +76,7 @@ impl Generator {
             let isSize: int = typeOf(method.object).kind == tyArray() && method.arguments.length == 0;
             return isSize == 0 || this.canRelease(method.object);
         }
-        if ((node as Assign) != null || (node as NewStruct) != null) { return 1; }
+        if ((node as Assign) != null || (node as NewStruct) != null || (node as NewClass) != null) { return 1; }
         let parts: Array<any Expression> = node.parts();
         var i: int = 0;
         while (i < parts.length) {
