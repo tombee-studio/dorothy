@@ -23,7 +23,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 
 `.spec.dorothy` の中は、`spec flow` だけを読む。ほかの `spec` と `example` は読み飛ばすので、その中の誤りは Dorothy 版では出ない（#319、#321）。
 
-`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。
+`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
 1 つ目のコンパイラを基準に、プログラムごとの標準出力、標準エラー、終了コードを比べる。違えば、最初に違う行を示す。
 

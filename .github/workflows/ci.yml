@@ -46,7 +46,8 @@ jobs:
 
       # The tests spend nearly all of their time in the compiler, which is about ten
       # times slower without optimization. GoogleTest and tests/language_test.sh read
-      # these variables and run a different quarter of the tests in each job. With
+      # these variables and run a different quarter of the tests in each job. The other
+      # scripts, or parts of them, run in one job each: see tests/shard.sh. With
       # DOROTHY_TEST_Z3, the tests that need Z3 fail instead of being skipped when it
       # is missing.
       - name: Run the tests

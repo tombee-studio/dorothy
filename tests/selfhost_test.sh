@@ -4,6 +4,8 @@
 #   sh tests/selfhost_test.sh dist/dorothy
 dorothy=$1
 [ -n "$dorothy" ] || { echo "Usage: sh tests/selfhost_test.sh <dorothy>" >&2; exit 2; }
+. tests/shard.sh
+if ! in_this_shard 2; then only_in_shard 1; fi
 mkdir -p dist
 # Not an absolute path, because the C++ version shows a file below the current folder without it.
 tmp=$(mktemp -d dist/selfhost.XXXXXX) || exit 1
@@ -28,6 +30,8 @@ checks() {
     for module in $modules; do
         case $module in *.spec.dorothy) continue ;; esac
         if grep -q "^import \"${module#selfhost/}\"" $modules; then continue; fi
+        # The prover takes longer than the rest of this test together.
+        case $module in */prover_main*) in_this_shard 2 ;; *) in_this_shard 1 ;; esac || continue
         if "$dorothy" check "$module" >"$tmp/check" 2>&1; then
             echo "check $module: $(tail -n 1 "$tmp/check")"
         else
@@ -40,6 +44,12 @@ checks() {
 }
 checks >"$tmp/checks.log" 2>&1 &
 checks=$!
+if ! in_this_shard 1; then
+    wait "$checks" || failed=1
+    cat "$tmp/checks.log"
+    [ "$failed" -ne 0 ] || echo "OK; the rest runs in shard $((1 % shards)) of $shards"
+    exit "$failed"
+fi
 
 # ===== The output =====
 
@@ -300,8 +310,8 @@ compare() {
         "$outside/outside.dorothy" "$outside/lib/first.dorothy"
 }
 
-# The tests of the language, as far as this version goes, take about as long as the rest together.
-sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" >"$tmp/language.log" 2>&1 &
+# The tests of the language, as far as this version goes: all of them, also in a job of the CI.
+(unset GTEST_TOTAL_SHARDS; exec sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe") >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"

@@ -3,6 +3,8 @@
 # Run from the repository root:
 #   sh tests/compare_test.sh dist/dorothy
 # Without a compiler, only the script is checked, with small scripts in place of compilers.
+. tests/shard.sh
+only_in_shard 3
 dorothy=$1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
