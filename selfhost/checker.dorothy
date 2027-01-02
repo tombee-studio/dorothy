@@ -1,0 +1,187 @@
+// Finds the type of each expression, for the compiler written in Dorothy, and reports the first
+// mistake about types.
+//
+//     checkNames(program, functions, errors);  // first: in names.dorothy
+//     checkTypes(program, functions, errors);  // the first error ends the program
+//     expression.type();                       // is known from here on, as is variable.type
+//
+// The checker goes through a function in the order in which the program runs, and through a loop
+// until nothing new is found. Chapter 5.9 of docs/spec/selfhost.md describes it. Here are the
+// functions and what the other parts share:
+//     check_statements.dorothy    statements and declarations
+//     check_expressions.dorothy   most expressions
+//     check_assignments.dorothy   assignments and fields
+//     check_operators.dorothy     arithmetic and comparisons
+//     check_calls.dorothy         calls of functions and methods
+//     check_arrays.dorothy        arrays, strings and pointers
+//     check_conversions.dorothy   whether a value can be used as another type
+//     check_null.dorothy          what depends on null (#313)
+//     names.dorothy, value.dorothy, constants.dorothy
+import "text.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "c_functions.dorothy";
+import "names.dorothy";
+import "value.dorothy";
+import "check_statements.dorothy";
+import "check_expressions.dorothy";
+import "check_assignments.dorothy";
+import "check_operators.dorothy";
+import "check_calls.dorothy";
+import "check_arrays.dorothy";
+import "check_conversions.dorothy";
+import "check_null.dorothy";
+import "checker.spec.dorothy";
+
+class Checker {
+    var program: Program;
+    var functions: CFunctions;
+    var errors: Diagnostics;
+    // What is being checked: the statement, or the function before its first statement, and how
+    // the messages name the function.
+    var at: Token;
+    var context: string;
+    var self: Type; // the type of `this`, which is a class without a name outside of a type
+    var result: Type; // of the function
+    // In a constructor, the fields that it has to set because they cannot be null, such as "name" or
+    // "position.owner" for a field of a struct.
+    var isMaker: int;
+    var required: Array<string>;
+    // What is known where the checker is now.
+    var facts: Facts;
+
+    constructor(program: Program, functions: CFunctions, errors: Diagnostics, at: Token) {
+        this.program = program; this.functions = functions; this.errors = errors;
+        this.at = at; this.context = ""; this.self = Type(kwClass(), "", 0, 0, null); this.result = simpleType(kwLong());
+        this.isMaker = 0; this.required = []; this.facts = Facts();
+    }
+}
+
+func checkTypes(program: Program, functions: CFunctions, errors: Diagnostics) {
+    let checker: Checker = Checker(program, functions, errors, program.files[0].tokens[0]);
+    let classes: Array<Definition> = sortedDefinitions(program, 0);
+    let structs: Array<Definition> = sortedDefinitions(program, 1);
+    var i: int = 0;
+    while (i < classes.length) { checker.checkClass(classes[i]); i = i + 1; }
+    i = 0;
+    while (i < structs.length) { checker.checkMaker(structs[i]); i = i + 1; }
+    i = 0;
+    while (i < program.items.length) {
+        let function: Function? = program.items[i] as Function;
+        if (function != null) { checker.checkFunction(function); }
+        i = i + 1;
+    }
+}
+
+impl Checker {
+    func checkClass(type: Definition) {
+        let methods: Array<Function> = sortedMethods(type);
+        var i: int = 0;
+        this.checkMaker(type);
+        while (i < methods.length) { this.checkFunction(methods[i]); i = i + 1; }
+        i = 0;
+        // Of a trait. Here, `this` is any value with the trait.
+        while (i < type.defaults.length) { this.checkFunction(type.defaults[i]); i = i + 1; }
+    }
+    func checkMaker(type: Definition) {
+        let maker: Function? = type.maker;
+        this.at = type.at;
+        this.context = type.name() + ".constructor";
+        this.self = this.typeOf(type);
+        this.required = [];
+        this.require(type.fields, "", []);
+        if (maker == null) {
+            if (this.required.length > 0) { this.fail("a constructor must initialize non-null reference fields"); }
+            return 0;
+        }
+        this.isMaker = 1;
+        this.result = simpleType(kwLong());
+        this.checkBody(maker);
+        if (this.facts.isLive) { this.demandFields(); }
+        this.isMaker = 0;
+        this.required = [];
+    }
+    func checkFunction(function: Function) {
+        let owner: Definition? = this.program.definition(function.owner);
+        if (function.body == null) { return 0; }
+        this.at = function.at;
+        this.context = function.name;
+        this.self = Type(kwClass(), "", 0, 0, null);
+        if (owner != null) { this.context = function.owner + "." + function.name; this.self = this.typeOf(owner); }
+        this.result = resultType(function);
+        this.checkBody(function);
+        if (isReference(this.result) && !this.result.isNullable && this.facts.isLive) {
+            this.fail("non-null return value is not provided on every path");
+        }
+    }
+
+    // --- Internal ---
+
+    func checkBody(function: Function) {
+        let body: any Statement? = function.body;
+        var i: int = 0;
+        this.facts = Facts();
+        while (i < function.parameters.length) {
+            let parameter: Variable = function.parameters[i];
+            this.facts.setSource(parameter, fromProgram());
+            this.startVariable(parameter, parameter.type.isNullable == 0);
+            i = i + 1;
+        }
+        if (body != null) { this.statement(body); }
+    }
+    // Fills `required`. The prefix is the path of the field whose type has these fields, and
+    // `inside` names the structs around them.
+    func require(fields: Array<Field>, prefix: string, inside: Array<string>) {
+        var i: int = 0;
+        while (i < fields.length) {
+            let type: Type = fields[i].type;
+            let path: string = prefix + fields[i].at.text;
+            if (isReference(type) && !type.isNullable) { this.required.push(path); }
+            if (type.kind == kwStruct()) { this.requireInside(type.name, path + ".", inside); }
+            i = i + 1;
+        }
+    }
+    func requireInside(name: string, prefix: string, inside: Array<string>) {
+        let type: Definition? = this.program.definition(name);
+        let around: Array<string> = [name];
+        var i: int = 0;
+        if (type == null) { return 0; }
+        while (i < inside.length) {
+            if (inside[i] == name) { this.fail("recursive value-type field layout"); }
+            around.push(inside[i]);
+            i = i + 1;
+        }
+        this.require(type.fields, prefix, around);
+    }
+    // Of a value of the class, struct or trait.
+    func typeOf(type: Definition) -> Type {
+        if (type.kind == kwStruct()) { return Type(kwStruct(), type.name(), 0, 0, null); }
+        return Type(kwClass(), type.name(), type.kind == kwTrait(), 0, null);
+    }
+    func classType(name: string) -> Type {
+        let type: Definition? = this.program.definition(name);
+        if (type == null) { return Type(kwClass(), name, 0, 0, null); }
+        return this.typeOf(type);
+    }
+
+    // --- Internal: errors ---
+
+    // Most mistakes about types have a code.
+    func failType(code: string, message: string) {
+        this.errors.fail(this.at.location(), code, message + " (in " + this.context + ")");
+    }
+    // Those that the C++ version finds while it follows null have none.
+    func fail(message: string) {
+        this.errors.fail(this.at.location(), "", "null safety in " + this.context + ": " + message);
+    }
+}
+
+// A function without a declared result returns a `long`.
+func resultType(function: Function) -> Type {
+    let result: Type? = function.result;
+    if (result == null) { return simpleType(kwLong()); }
+    return result;
+}

@@ -11,10 +11,10 @@
 ```sh
 sh tests/language_test.sh dist/dorothy                                  # すべて
 sh tests/language_test.sh dist/dorothy tests/language/string.txt        # ファイルを選ぶ
-sh tests/language_test.sh --stage syntax dist/dorothy-selfhost          # 工程を選ぶ
+sh tests/language_test.sh --stage errors dist/dorothy-selfhost          # 工程を選ぶ
 ```
 
-最初の引数が、試すコンパイラである。C++ 版では、`make test` と CI で動く。Dorothy 版では、`tests/selfhost_test.sh` がビルドした後に `--stage syntax` で動かす。工程を移したら、そこの `--stage` を変える。
+最初の引数が、試すコンパイラである。C++ 版では、`make test` と CI で動く。Dorothy 版では、`tests/selfhost_test.sh` がビルドした後に `--stage errors` で動かす。この工程に入らない、検証のプログラム（`--- verify`）のあるファイルは、`--stage syntax` でも動かす。工程を移したら、そこの `--stage` を変える。
 
 | 工程（`--stage`） | 確かめること | コンパイラに渡すオプション |
 |---|---|---|
@@ -43,7 +43,9 @@ run: 1981 programs, 1980 passed, 1 failed
 
 ### まだ対応していないとき
 
-**まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。C++ 版にこの文のエラーはない。構文（`--stage syntax`）には、Dorothy 版でも未対応のものがない（#311）。
+**まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。C++ 版にこの文のエラーはない。エラーを期待するテストが未対応になったときは、`UNSUPPORTED:` の行と、期待するエラーを表示する。
+
+Dorothy 版では、構文（`--stage syntax`）に未対応のものはない（#311）。`--stage errors` では、名前と型のエラーが出る（#312）。null の状態によるエラー（#313）と、エラーのないプログラム（#315）が未対応である。
 
 工程のオプションを受け取れないコンパイラでは、始める前に確かめて、終了コード 2 で終わる。エラーを期待するテストが、オプションの誤りで成功することはない。
 

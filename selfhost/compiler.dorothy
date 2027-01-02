@@ -1,37 +1,62 @@
-// The command line of the compiler written in Dorothy. So far it can only print the tokens of a
-// file, or the syntax tree of a program:
+// The command line of the compiler written in Dorothy:
 //
-//     dorothy-selfhost --emit-tokens main.dorothy
-//     dorothy-selfhost --emit-ast main.dorothy
+//     dorothy-selfhost --emit-tokens main.dorothy  // the tokens of a file
+//     dorothy-selfhost --emit-ast main.dorothy     // the syntax tree of a program
+//     dorothy-selfhost --no-spec --no-verify --no-contracts --emit-llvm main.dorothy
+//
+// The last one only looks for mistakes so far. Without one, it says what is not supported yet.
 import "stdio.h";
+import "string.h";
+import "text.dorothy";
 import "buffer.dorothy";
 import "diagnostics.dorothy";
 import "paths.dorothy";
 import "program.dorothy";
 import "load.dorothy";
 import "syntax_dump.dorothy";
+import "c_functions.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
 import "compiler.spec.dorothy";
 
 // What main() returns. The arguments are those of main().
 func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
     let errors: Diagnostics = Diagnostics();
     let out: Buffer = Buffer();
-    if (argv == null || argc != 3) { errors.fail("", "", "use --emit-tokens <file> or --emit-ast <file>"); return 1; }
-    let option: string = argv[1];
-    let path: string = paths.argument(argv[2]);
-    if (option == "--emit-tokens") {
-        printTokens(path, paths, out, errors);
-    } else if (option == "--emit-ast") {
-        let program: Program = Program();
-        loadProgram(path, paths, program, errors);
-        addTree(program, out);
-    } else {
-        errors.fail("", "", "unknown option '" + option + "'");
+    var option: string = "";
+    var path: string = "";
+    var i: int = 1;
+    while (argv != null && i < argc) {
+        let word: string = argv[i];
+        if (startsWith(word, "--emit-")) {
+            option = word;
+        } else if (word == "--no-spec" || word == "--no-verify" || word == "--no-contracts") {
+            // None of these is there yet.
+        } else if (startsWith(word, "-")) {
+            errors.fail("", "", "unknown option '" + word + "'");
+        } else {
+            path = paths.argument(word);
+        }
+        i = i + 1;
     }
+    if (path == "") { errors.fail("", "", "use --emit-tokens <file>, --emit-ast <file> or --emit-llvm <file>"); }
+    emit(option, path, paths, out, errors);
     printf("%s", out.bytes);
     return 0;
 }
 
+func emit(option: string, path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let program: Program = Program();
+    if (option == "--emit-tokens") { printTokens(path, paths, out, errors); return 0; }
+    if (option != "--emit-ast" && option != "--emit-llvm") { errors.fail("", "", "unknown option '" + option + "'"); }
+    loadProgram(path, paths, program, errors);
+    if (option == "--emit-ast") { addTree(program, out); return 0; }
+    let functions: CFunctions = CFunctions(headersOf(program), "");
+    checkNames(program, functions, errors);
+    checkTypes(program, functions, errors);
+    // tests/language_test.sh looks for the end of this message.
+    errors.fail("", "", "the check of null is not supported yet");
+}
 func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let full: string = paths.full(path);
     if (full == "") { errors.fail("", "", "file not found: " + path); }

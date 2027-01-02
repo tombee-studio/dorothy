@@ -1,0 +1,41 @@
+// Checks short programs for the examples in checker_examples.spec.dorothy. The compiler does not
+// import this file. It imports the other examples, so that checking it checks everything.
+import "types.dorothy";
+import "ast.dorothy";
+import "diagnostics.dorothy";
+import "program.dorothy";
+import "c_functions.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "parser_examples.dorothy";
+import "checker_examples.spec.dorothy";
+
+// The function that the text starts with, after the check. The text has no mistakes.
+func checkedFunction(text: string) -> Function {
+    let program: Program = parsed(text);
+    let errors: Diagnostics = Diagnostics();
+    let functions: CFunctions = CFunctions([], "");
+    checkNames(program, functions, errors);
+    checkTypes(program, functions, errors);
+    let function: Function? = program.items[0] as Function;
+    if (function == null) { return checkedFunction("func none() { }"); }
+    return function;
+}
+// The type of the value in the last statement of a function with these statements.
+func typeAfter(statements: string) -> string {
+    let body: Block? = checkedFunction("func f(text: string, real: double) { " + statements + " }").body as Block;
+    if (body == null) { return ""; }
+    let last: Evaluate? = body.statements[body.statements.length - 1] as Evaluate;
+    if (last == null) { return ""; }
+    let type: Type? = last.value.type();
+    if (type == null) { return ""; }
+    return type.text();
+}
+// The declaration that a function with these statements starts with, after the check.
+func checkedDeclaration(statements: string) -> Declare {
+    let body: Block? = checkedFunction("func f(text: string, real: double) { " + statements + " }").body as Block;
+    if (body == null) { return checkedDeclaration("var none = 0;"); }
+    let declaration: Declare? = body.statements[0] as Declare;
+    if (declaration == null) { return checkedDeclaration("var none = 0;"); }
+    return declaration;
+}

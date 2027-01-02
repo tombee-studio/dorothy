@@ -316,9 +316,6 @@ func wordOf(node: any Statement) -> string {
     if ((node as While) != null) { return "while "; }
     return "for ";
 }
-func isArithmetic(operator: int) -> int {
-    return operator == '+' || operator == '-' || operator == '*' || operator == '/' || operator == '%';
-}
 func wordOfOperator(operator: int) -> string {
     if (operator == '+') { return "add "; }
     if (operator == '-') { return "sub "; }

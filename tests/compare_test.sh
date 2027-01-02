@@ -174,6 +174,31 @@ shows '  standard error:'
 shows '    reference: error: wrong'
 shows '    other:     error: bad'
 
+# What the other compiler cannot do yet
+compiler unfinished <<'END'
+grep -q three "$file" || exec "${0%/*}/same" "$@"
+echo "error: 'three' is not supported yet" >&2
+exit 1
+END
+compares 3 --stage errors --stage ir "$same" "$tmp/unfinished" "$programs"
+shows 'errors: 2 programs, 0 different, 1 unsupported'
+shows 'ir: 2 programs, 0 different, 1 unsupported'
+compiler unfinished_message <<'END'
+"${0%/*}/message" "$@" || exit 1
+exec "${0%/*}/unfinished" "$@"
+END
+compares 1 --stage errors "$same" "$tmp/unfinished_message" "$programs"
+shows 'errors: 2 programs, 1 different, 1 unsupported'
+compiler unchecked <<'END'
+echo 'error: the check is not supported yet' >&2
+exit 1
+END
+compares 3 --stage errors "$same" "$tmp/unchecked" "$programs"
+shows "UNSUPPORTED: errors $programs/sub folder/bad.dorothy"
+shows '  reference: error: wrong'
+shows 'errors: 2 programs, 0 different, 2 unsupported'
+compares 2 --stage ir "$same" "$tmp/unchecked" "$programs"
+
 compiler success <<'END'
 "${0%/*}/same" "$@"
 exit 0

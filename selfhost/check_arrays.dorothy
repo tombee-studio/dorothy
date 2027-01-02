@@ -1,0 +1,219 @@
+// The part of the checker for arrays, strings and pointers. See checker.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "wide.dorothy";
+import "constants.dorothy";
+import "names.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: elements ---
+
+    func element(node: Index) -> Value {
+        let array: Value = this.value(node.object, null);
+        this.demandElements(node.object, array);
+        this.demand(array, "array receiver", "");
+        this.index(node.index);
+        if (this.isFixed(node.object) || array.type.kind == tyArray()) { return valueOf(array.type.element()); }
+        if (array.type.kind == kwPointer()) { return loaded(this.pointee(array)); }
+        return Value(simpleType(kwChar()));
+    }
+    // Whether it is the name of a fixed-size array.
+    func isFixed(node: any Expression) -> int {
+        let name: Name? = node as Name;
+        return name != null && isFixedArray(name.variable);
+    }
+    // `[ ]` needs an array, a string or an address.
+    func demandElements(node: any Expression, value: Value) {
+        if (this.isFixed(node)) { return 0; }
+        if (value.type.kind == kwClass() || isReal(value.type)) {
+            this.failType("array.receiver", description(value.type) + " has no elements to use with '[ ]'");
+        }
+    }
+    func index(node: any Expression) {
+        let value: Value = this.value(node, null);
+        this.demandNoStruct(node, value, "an index");
+        if (isManaged(value.type) || isReal(value.type)) {
+            this.failType("array.index", description(value.type) + " cannot be used as an index; it must be an integer");
+        }
+    }
+
+    // --- Internal: pointers ---
+
+    // What an address points to. One that does not say so (`pointer`, a C result, a number) is used
+    // as one of a `long`.
+    func pointee(address: Value) -> Type {
+        let type: Type = address.type;
+        var advice: string = "";
+        if (isManaged(type) || isReal(type)) {
+            if (type.kind == tyArray() || type.kind == kwString()) { advice = "; use an index, such as 'a[0]'"; }
+            if (type.kind == kwClass()) { advice = "; use its fields"; }
+            this.failType("pointer.dereference", description(type) + " cannot be dereferenced with '*'" + advice);
+        }
+        if (type.kind != kwPointer()) { return simpleType(kwLong()); }
+        if (type.element().kind == kwStruct()) {
+            this.fail("a pointer to struct " + type.element().name + " cannot be dereferenced; point to one of its fields");
+        }
+        return type.element();
+    }
+    // The type of the storage whose address is `&target`.
+    func addressed(target: any Expression) -> Type {
+        let name: Name? = target as Name;
+        let member: Member? = target as Member;
+        let element: Index? = target as Index;
+        if (hasPlace(target) == 0) {
+            this.failType("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
+        }
+        if (member != null) { return this.member(member, 1).type; }
+        if (name != null) { return addressedName(name, this.facts); }
+        let value: Value = this.value(target, null);
+        this.demandNoStruct(target, value, "the operand of '&'");
+        if (element != null) {
+            let array: Type? = element.object.type();
+            if (array != null && array.kind == tyArray()) {
+                this.failType("array.address", "the address of an element of a dynamic array cannot be taken, because the " +
+                              "elements move when the array grows; copy the element to a variable, or use a fixed-size array");
+            }
+        }
+        return value.type;
+    }
+
+    // --- Internal: array literals ---
+
+    func arrayLiteral(node: ArrayLiteral, expected: Type?) -> Value {
+        var i: int = 0;
+        if (expected == null || expected.kind != tyArray() || hasElement(expected) == 0) {
+            return Value(arrayOf(this.elementType(node)));
+        }
+        let element: Type = expected.element();
+        while (i < node.elements.length) {
+            this.store(node.elements[i], this.value(node.elements[i], element), element, "array literal element", null);
+            i = i + 1;
+        }
+        return Value(arrayOf(element));
+    }
+    // The type that all elements have in common.
+    func elementType(node: ArrayLiteral) -> Type {
+        var type: Type? = null;
+        var empty: Type = simpleType(kwLong()); // if there are no others
+        var isNullable: int = 0;
+        var i: int = 0;
+        while (i < node.elements.length) {
+            let item: any Expression = node.elements[i];
+            let value: Value = this.value(item, null);
+            let own: Type = elementOf(item, value.type);
+            if (!value.isNonNull) { isNullable = 1; }
+            if (type == null && isEmptyArray(item)) { empty = own; }
+            if (!value.isNull && !isEmptyArray(item)) { type = this.join(item, value, own, type); }
+            i = i + 1;
+        }
+        if (type == null) { type = empty; }
+        if (isReal(type)) { type = simpleType(kwDouble()); }
+        if (isNullable) { type = withNullable(type, 1); }
+        if (type.kind == tyArray()) { this.storeArrays(node, type); }
+        return type;
+    }
+    // The type of the elements so far and one more. It is `own` for the first.
+    func join(node: any Expression, value: Value, own: Type, type: Type?) -> Type {
+        if (type == null) {
+            if (own.kind == kwStruct()) { this.store(node, value, own, "array literal element", null); }
+            return own;
+        }
+        if (own.kind == kwStruct() || type.kind == kwStruct()) { this.store(node, value, type, "array literal element", null); }
+        if ((own.isAny || type.isAny) && nameOf(own) != nameOf(type)) {
+            this.failType("any.missing", "array elements have different types; declare the array type");
+        }
+        return this.common(type, own);
+    }
+    func common(a: Type, b: Type) -> Type {
+        if (a.kind == b.kind && isInteger(a)) { return a; }
+        if (isNumber(a) && isNumber(b)) {
+            if (isReal(a) || isReal(b)) { return simpleType(kwDouble()); }
+            return simpleType(kwLong());
+        }
+        if (a.kind != b.kind) { this.failType("array.element", "array elements have different types; declare the array type"); }
+        if (a.kind != tyArray() || b.kind != tyArray()) { return a; }
+        let inner: Type = this.common(a.element(), b.element());
+        return withNullable(arrayOf(withNullable(inner, a.element().isNullable)), a.isNullable);
+    }
+    // An inner literal stores its elements as the type that all of them have in common.
+    func storeArrays(node: ArrayLiteral, type: Type) {
+        var i: int = 0;
+        while (i < node.elements.length) {
+            this.convert(this.value(node.elements[i], type), type, "array literal element", "");
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: methods of arrays ---
+
+    func callArray(node: CallMethod, array: Value) -> Value {
+        let type: Type = array.type.element();
+        let name: string = node.name;
+        this.demandArrayMethod(node);
+        if (name == "remove" && type.kind == kwStruct()) {
+            this.failType("struct.element", "'remove' cannot compare structs; build a new array without the element");
+        }
+        if (name == "push") {
+            this.store(node.arguments[0], this.value(node.arguments[0], type), type, "array element", array.untyped);
+        }
+        if (name == "remove") { this.removed(node.arguments[0], type, array.untyped); }
+        this.forgetFields();
+        return Value(simpleType(kwLong()));
+    }
+    func demandArrayMethod(node: CallMethod) {
+        let isChange: int = node.name == "push" || node.name == "remove";
+        let given: int = node.arguments.length;
+        var wanted: string = "";
+        if (!isChange && node.name != "size" && node.name != "length") {
+            this.at = node.at;
+            this.failType("array.method", "an array has no method '" + node.name + "'; it has 'push', 'remove' and 'size'");
+        }
+        if (isChange && given != 1) { wanted = "1 argument"; }
+        if (!isChange && given != 0) { wanted = "no arguments"; }
+        if (wanted == "") { return 0; }
+        this.at = node.at;
+        this.failType("array.method", "'" + node.name + "' of an array takes " + wanted + ", not " + fromLong(given));
+    }
+    func removed(node: any Expression, type: Type, untyped: Variable?) {
+        let value: Value = this.value(node, null);
+        this.demandNoStruct(node, value, "argument to remove");
+        if (value.type.kind == kwString() || type.kind == kwString()) {
+            this.convert(value, withNullable(type, 1), "argument to remove", "");
+        }
+        this.demandRange(node, type, "argument to remove", untyped);
+    }
+}
+
+func addressedName(node: Name, facts: Facts) -> Type {
+    let variable: Variable? = node.variable;
+    var type: Type = simpleType(kwLong());
+    if (variable == null) { return type; }
+    if (variable.type.kind == tyFixedArray()) { node.setType(pointerTo(variable.type.element())); return type; }
+    type = variable.type;
+    if (facts.source(variable) == hidden()) { type = hiddenValue(variable).type; }
+    node.setType(type);
+    return type;
+}
+// The type that a value gives to an array without a declared type. For an integer, this is `int` if
+// it always fits. A calculation is made with 64 bits, so it may not.
+func elementOf(node: any Expression, type: Type) -> Type {
+    let binary: Binary? = node as Binary;
+    let unary: Unary? = node as Unary;
+    let work: Work = Work();
+    if (isInteger(type) == 0) { return type; }
+    let value: Wide = exactValue(node, work);
+    var isInt: int = type.kind != kwLong();
+    if (binary != null && isArithmetic(binary.operator) == 0) { isInt = 1; }
+    if (unary != null && unary.operator == '!') { isInt = 1; }
+    if (work.recovers() == 0) { isInt = isBetween(value, -2147483648, 2147483647); }
+    if (isInt) { return simpleType(kwInt()); }
+    return simpleType(kwLong());
+}
+func isEmptyArray(node: any Expression) -> int {
+    let list: ArrayLiteral? = node as ArrayLiteral;
+    return list != null && list.elements.length == 0;
+}

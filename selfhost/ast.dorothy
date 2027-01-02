@@ -88,6 +88,9 @@ class Name {
         this.at = at; this.name = name; this.variable = null; this.type = null;
     }
 }
+impl Name {
+    func setVariable(variable: Variable) { this.variable = variable; }
+}
 impl Expression for Name {
     func type() -> Type? { return this.type; }
     func setType(type: Type) { this.type = type; }
@@ -124,6 +127,10 @@ impl Expression for Binary {
     func parts() -> Array<any Expression> { return [this.left, this.right]; }
     func type() -> Type? { return this.type; }
     func setType(type: Type) { this.type = type; }
+}
+
+func isArithmetic(operator: int) -> int {
+    return operator == '+' || operator == '-' || operator == '*' || operator == '/' || operator == '%';
 }
 
 // '!', '*' for what a pointer points to, or '&' for the address of a variable.
@@ -325,12 +332,18 @@ trait Statement {
 // A variable or a parameter.
 class Variable {
     var name: string;
-    var type: Type; // tyAuto() until the types are checked, if the source does not have it
+    var type: Type; // the same as `written` until the types are checked
+    var written: Type; // as in the source: tyAuto(), or a tyArray() without elements, if it does not say
     var isConstant: int; // declared with `let`
+    var number: int; // its place among the variables of the function, from 0 (#312)
 
     constructor(name: string, type: Type, isConstant: int) {
-        this.name = name; this.type = type; this.isConstant = isConstant;
+        this.name = name; this.type = type; this.written = type; this.isConstant = isConstant; this.number = -1;
     }
+}
+impl Variable {
+    func setType(type: Type) { this.type = type; }
+    func setNumber(number: int) { this.number = number; }
 }
 
 // The initial value is null if there is none. A tyFixedArray() has a list of values instead.

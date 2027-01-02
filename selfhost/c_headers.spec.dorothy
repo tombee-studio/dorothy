@@ -3,6 +3,7 @@
 spec class CFunction {
     var result: string;
     var parameters: Array<string>;
+    var areTexts: Array<int>;
     var isVariadic: int;
     var isUnsigned: int;
 
@@ -12,10 +13,12 @@ spec class CFunction {
 }
 spec class CHeader {
     var indices: StringMap;
+    var isComplete: int;
 
     func get(name: string) -> CFunction? { writes none; }
     func names() -> Array<string> { writes none; }
     func add(name: string, function: CFunction);
+    func setComplete();
 }
 spec class CHeaders {
     exposes only {
@@ -35,6 +38,7 @@ spec class CTypes {
 spec func parametersIn(type: string) -> long;
 spec func fixedType(name: string) -> string { uses only none; }
 spec func longDoubleType(digits: int) -> string { uses only none; }
+spec func isText(type: string) -> int { ensures result == 0 || result == 1; }
 spec func without(text: string, part: string) -> string;
 spec func closing(text: string, open: long) -> long { requires open >= 0; ensures result >= -1; }
 
@@ -87,6 +91,14 @@ example "a function can return a pointer to a function" {
     expect types.toFunction("int (*(*(char, double))(long long))(int, int)").text() == "ptr i8 double";
     expect types.toFunction("double (*(short))[4]").text() == "ptr i16";
     expect types.toFunction("void (^(void (^)(void)))(int)").text() == "ptr ptr";
+}
+example "a text is not any other address" {
+    expect isText("const char *restrict");
+    expect isText("char*");
+    expect isText("unsigned char *") == 0;
+    expect isText("char **") == 0;
+    expect isText("LPCSTR") == 0;
+    expect CTypes().toFunction("int (char *, void *, ...)").areTexts.length == 2;
 }
 example "the lines of clang are read" {
     let reader: CHeaderReader = CHeaderReader();

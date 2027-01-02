@@ -1,0 +1,196 @@
+// The part of the checker for calls of functions, methods and constructors. See checker.dorothy.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "c_headers.dorothy";
+import "c_functions.dorothy";
+import "constants.dorothy";
+import "names.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: arguments ---
+
+    func arguments(given: Array<any Expression>, wanted: Array<Variable>, name: string) {
+        var i: int = 0;
+        if (given.length != wanted.length) { this.fail("incorrect argument count for " + name); }
+        while (i < given.length) {
+            let type: Type = wanted[i].type;
+            let place: string = "argument '" + wanted[i].name + "' to " + name;
+            let value: Value = this.value(given[i], type);
+            this.convert(value, type, place, "");
+            this.demandRange(given[i], type, place, null);
+            this.demandNoCopy(given[i], value, place);
+            i = i + 1;
+        }
+    }
+    func newClass(node: NewClass) -> Value {
+        let type: Definition? = this.program.definition(node.name);
+        if (type != null) {
+            let maker: Function? = type.maker;
+            if (maker != null) {
+                this.arguments(node.arguments, maker.parameters, node.name);
+            } else if (node.arguments.length > 0) {
+                this.fail("default constructor takes no arguments");
+            }
+        }
+        this.forgetFields();
+        return Value(this.classType(node.name));
+    }
+    func newStruct(node: NewStruct) -> Value {
+        let type: Definition? = this.program.definition(node.name);
+        if (type != null) {
+            let maker: Function? = type.maker;
+            if (maker != null) { this.arguments(node.arguments, maker.parameters, node.name); } else { this.fieldArguments(node, type); }
+        }
+        this.forgetFields();
+        return Value(Type(kwStruct(), node.name, 0, 0, null));
+    }
+    // `Point(x=1)` sets fields of a struct without a constructor. The others are 0 or null.
+    func fieldArguments(node: NewStruct, type: Definition) {
+        let given: StringMap = StringMap();
+        var i: int = 0;
+        while (i < node.arguments.length) {
+            let assign: Assign? = node.arguments[i] as Assign;
+            var name: string = "";
+            if (assign != null) { name = labelOf(assign); }
+            if (assign == null || name == "") {
+                this.failType("struct.field", "struct " + node.name + " has no constructor; write its values as 'field=value'");
+                return 0;
+            }
+            let field: Field? = type.field(name);
+            if (field == null) { this.failType("struct.field", "struct " + node.name + " has no field '" + name + "'"); return 0; }
+            if (given.has(name)) { this.failType("struct.field", "field '" + name + "' of struct " + node.name + " is given twice"); }
+            given.set(name, 1);
+            this.fieldArgument(assign, field.type, "field '" + name + "' of " + node.name);
+            i = i + 1;
+        }
+    }
+    func fieldArgument(node: Assign, type: Type, place: string) {
+        let value: Value = this.value(node.value, type);
+        this.convert(value, type, place, "");
+        this.demandRange(node.value, type, place, null);
+        this.demandNoCopy(node.value, value, place);
+        node.target.setType(type);
+        node.setType(type);
+    }
+
+    // --- Internal: functions ---
+
+    func call(node: Call, expected: Type?) -> Value {
+        let number: int = this.program.functions.get(node.name, -1);
+        if (number < 0) { return this.callC(node, expected); }
+        let function: Function? = this.program.items[number] as Function;
+        if (function == null) { return Value(simpleType(kwLong())); }
+        this.arguments(node.arguments, function.parameters, node.name);
+        this.forgetFields();
+        return valueOf(resultType(function));
+    }
+    func callC(node: Call, expected: Type?) -> Value {
+        let function: CFunction? = this.functions.find(node.name);
+        let place: string = "argument to external function " + node.name;
+        var i: int = 0;
+        if (function != null) { this.demandCount(node, function); }
+        while (i < node.arguments.length) {
+            let value: Value = this.value(node.arguments[i], null);
+            this.demandNoStruct(node.arguments[i], value, place);
+            if (value.type.isAny) {
+                this.failType("any.c_argument", "'" + nameOf(value.type) + "' cannot be passed to external function " + node.name);
+            }
+            if (!value.isNull && isManaged(value.type)) { this.demand(value, place, ""); }
+            if (function != null && i < function.parameters.length) { this.argumentC(node, function, i, value); }
+            i = i + 1;
+        }
+        this.forgetFields();
+        return resultC(function, expected);
+    }
+    // A header can leave out the parameters, as in `int f();`.
+    func demandCount(node: Call, function: CFunction) {
+        let known: int = function.parameters.length;
+        let given: int = node.arguments.length;
+        var least: string = "";
+        var arguments: string = " arguments, not ";
+        if (known == 0 || given == known || (given > known && function.isVariadic)) { return 0; }
+        if (function.isVariadic) { least = "at least "; }
+        if (known == 1) { arguments = " argument, not "; }
+        this.at = node.at;
+        this.failType("argument.count", "the C function '" + node.name + "' takes " + least + fromLong(known) + arguments + fromLong(given));
+    }
+    // C would read an address as a number, and a number as an address.
+    func argumentC(node: Call, function: CFunction, number: int, value: Value) {
+        let statement: Token = this.at;
+        let wanted: string = function.parameters[number];
+        let place: string = "argument " + fromLong(number + 1) + " of the C function '" + node.name + "'";
+        if (value.isNull) { return 0; }
+        this.at = node.at;
+        if (wanted == "ptr") {
+            if (isReal(value.type)) { this.failType("operand.type", place + " is an address, not a real number"); }
+            if (function.areTexts[number]) { this.demandTextC(node.arguments[number], value, place); }
+        } else if (isRealType(wanted) && value.type.kind == kwPointer()) {
+            this.failType("operand.type", place + " is a real number, not an address");
+        } else if (isManaged(value.type)) {
+            var type: Type = simpleType(kwInt());
+            if (isRealType(wanted)) { type = simpleType(kwDouble()); }
+            this.convert(value, type, place, "");
+        }
+        this.at = statement;
+    }
+    // Other parameters take numbers too, such as an offset in OpenGL or -1 for a handle.
+    func demandTextC(node: any Expression, value: Value, place: string) {
+        let work: Work = Work();
+        let constant: Wide = exactValue(node, work);
+        let start: string = place + " is the address of a text, not ";
+        if (work.recovers() == 0) {
+            if (isZero(constant)) { return 0; }
+            if (value.type.kind != kwChar()) { this.failType("operand.type", start + "an integer"); }
+        }
+        if (value.type.kind == kwChar()) {
+            this.failType("operand.type", start + "one character; write the character to a 'char[2]', with a 0 after it");
+        }
+        if (value.type.kind == kwInt()) {
+            this.failType("operand.type", start + "an 'int'; keep an address in a 'pointer' or a 'long', which have room for it");
+        }
+    }
+
+    // --- Internal: methods ---
+
+    func callMethod(node: CallMethod) -> Value {
+        let object: Value = this.value(node.object, null);
+        this.demand(object, "receiver of method ", node.at.text);
+        this.demandStored(node.object, object);
+        if (object.type.kind == tyArray()) { return this.callArray(node, object); }
+        let method: Function? = this.methodOf(object.type, node.name);
+        if (method == null) { this.failMethod(object.type, node.at.text); return object; }
+        this.arguments(node.arguments, method.parameters, node.at.text);
+        this.forgetFields();
+        return valueOf(resultType(method));
+    }
+    func methodOf(type: Type, name: string) -> Function? {
+        if (type.kind != kwClass() && type.kind != kwStruct()) { return null; }
+        let definition: Definition? = this.program.definition(type.name);
+        if (definition == null) { return null; }
+        return definition.method(name);
+    }
+    func failMethod(type: Type, name: string) {
+        if (type.kind == kwStruct()) { this.fail("unknown struct method: " + name); }
+        if (type.kind == kwClass()) { this.fail("unknown method '" + name + "' in " + type.name); }
+        this.fail("method receiver is not a struct, class, or array value");
+    }
+}
+
+func resultC(function: CFunction?, expected: Type?) -> Value {
+    // It may be a null address.
+    if (expected != null && expected.kind == kwPointer()) { return valueOf(simpleType(kwPointer())); }
+    let value: Value = Value(simpleType(kwLong()));
+    if (function == null || function.result == "ptr") {
+        value.setSource(maybeAddress(), 0);
+    } else {
+        if (function.returnsReal()) { value.convert(simpleType(kwDouble())); }
+        value.setSource(fromC(), function.returnsReal());
+    }
+    return value;
+}

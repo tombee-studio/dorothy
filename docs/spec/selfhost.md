@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）と構文解析（#310、#311）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）を移した。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -223,11 +223,11 @@ impl Evaluator {
 |---|---|---|
 | 式の `setType()` | #312 | 決まった型。C++ 版の `AddExp::pointers`、`Access` と `ArrayIndex` の `setPointee`、`ArrayLiteralExp::setElementType` は、どれも部分の型から求められるので、別の場所を作らない。 |
 | `Name.variable` | #312 | 宣言した `Variable`。後の工程は、スコープをたどり直さずに済む。 |
-| `Variable.type` | #312 | 型を書かない宣言は `tyAuto()` で作り、決まった型に置き換える。 |
+| `Variable.type` | #312 | 型を書かない宣言は `tyAuto()` で作り、決まった型に置き換える。書いた型は `Variable.written` に残る。 |
 | `CallMethod.name` | #320 | 実際に呼ぶメソッド（C++ 版の `target`）。書いた名前は `at.text` に残る。 |
 | `Program` の表 | #311 以降 | C++ 版の大域変数の代わり。5.6 に書く。 |
 
-- C++ 版は工程ごとに式の型を求め直す。Dorothy 版は #312 で 1 回だけ求める。求める処理を 1 つのファイルにまとめることは、#312 の範囲である。
+- C++ 版は工程ごとに式の型を求め直す。Dorothy 版は #312 で 1 回だけ求める（5.9）。
 - **検証器のメッセージに要る元の文字列は、作らずに番号で持つ。** `Binary` と `Index` の `start`、`center`、`end` は、そのファイルの `SourceFile.tokens` の番号である。C++ 版は `+`、`/`、`a[i]` のすべてで文字列を作るが、使うのは警告を出すときだけである。
 - 型は作った後で変えないので、いくつもの節で共有する。違う型が要るときは、新しい `Type` を作る。
 
@@ -297,6 +297,58 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 - `fork` した子では、`exec` に失敗しても `exit()` を呼ばない。親の出力のバッファーが 2 度書かれるためである。
 - プログラムごとの異常（起動できない、時間切れ、出力が多すぎる、異常終了）は、C++ 版と同じ文で `Run.problem` に入る。
 
+### 5.9 名前と型（#312）
+
+構文木を読んだ後に、2 つの検査を順に行う。C++ 版と同じ順で、同じエラーを出す。
+
+| 順 | 関数 | 調べること | エラー |
+|---|---|---|---|
+| 1 | `checkNames`（`names.dorothy`） | 未定義の名前、定数への代入、未対応の文（`break`、`continue`） | 全部をまとめて出す |
+| 2 | `checkTypes`（`checker.dorothy`） | 式の型、型のエラー、整数の範囲 | 最初の 1 つで終わる |
+
+C++ 版では、1 の前に `spec` の照合（#319）、1 と 2 の間に契約の検査（#320）がある。今の Dorothy 版は、2 が終わると `the check of null is not supported yet` のエラーで終わる。
+
+`src/typechecker.cpp` は、C++ 版のコンパイラでは使われず、GoogleTest だけが使うので、移さない。コンパイラの型の検査は `src/null_safety.cpp` にある。
+
+**型の検査の分け方**
+
+`Checker` は 1 つの `class` で、メソッドをファイルに分けた。
+
+| ファイル | 内容 |
+|---|---|
+| `checker.dorothy` | 入口、関数とコンストラクター、エラー |
+| `check_statements.dorothy`、`check_expressions.dorothy` | 文と宣言、多くの式 |
+| `check_assignments.dorothy`、`check_operators.dorothy` | 代入とフィールド、計算と比較 |
+| `check_calls.dorothy`、`check_arrays.dorothy` | 呼び出し、配列と文字列とポインタ |
+| `check_conversions.dorothy` | ほかの型として使えるか |
+| `check_null.dorothy` | null の状態で決まること（#313） |
+| `value.dorothy` | 式の結果（`Value`）と、変数について分かっていること（`Facts`） |
+| `constants.dorothy`、`c_functions.dorothy` | 定数の計算、呼べる C 関数 |
+
+- **式の型は `Checker.value()` だけが求める。** 求めた型は `setType()` で木に書く。ほかの工程は `type()` を読み、求め直さない。
+- **実行の順にたどり、変数について分かっていることを `Facts` に持つ。** `if` の両側では `copy()` したものを別々に使い、合流で `joined()` を使う。ループは、変わらなくなるまで（`matches()`）くり返す。`class` は参照なので、コピーを忘れると、片側の変更が反対側に見える。
+- `Facts` が今持つのは、`long` の値の由来だけである。C 関数はアドレスも数で返すので、`long` の変数がアドレスかもしれないかどうかを、代入をたどって決める。
+- **#313 は、`check_null.dorothy` のメソッドの中身と、`Facts` の状態だけを書けばよい。** C++ 版が null の状態を使う場所では、もうそのメソッドを呼んでいる。足りないことは、それぞれのコメントに `Missing:` で書いた。最初のエラーで終わるので、この場所がずれると、先に出るエラーが C++ 版と変わる。
+- **C ヘッダーは、1 回のコンパイルで 1 度しか読まない。** `CFunctions` を 1 つ作り、すべての工程に渡す。生成するコードが自分で宣言する関数（`malloc`、`strlen`、`printf` など）は、ヘッダーを読まずに分かる。
+- 定数は 128 ビット（`wide.dorothy`）で計算する。`long` に収まらない途中の値も、エラーの文に正しく出すためである。
+
+**型を読むときの注意**
+
+| 場所 | 型 |
+|---|---|
+| `return` の後の、実行されない文 | 調べないので、`type()` は `null` のまま。コードも生成しない |
+| `Assign` | 数なら代入先の型、参照なら右辺の値の型。代入先の型は、いつも `target.type()` にある |
+| 固定長配列の名前 | `Name.variable.type` は `tyFixedArray()`、式の型は要素への `pointer` |
+| C 関数の呼び出し | 使う場所が `pointer` なら `pointer`。ほかは、実数が `double`、整数とアドレスが `long` |
+| 型を書かない数の変数 | `long` か `double` |
+| 型を書かない参照の変数が `null` を持てるか | #313 までは正しくない |
+| `Point(x=1)` の `x` | 変数ではないので、`Name.variable` は `null`。型はフィールドの型 |
+
+**C++ 版と違うところ**
+
+- 本体が必ず `return` する `for` の、更新の式も調べる。C++ 版は調べず、不正な IR を作る（#382）。
+- ブロックが終わった後に使った変数（#380）は、数、ポインタ、固定長配列の型を覚えている。文字列、配列、`class`、`struct` は、C++ 版と同じく `long` とみなす。
+
 ## 6. 検討事項の推奨案
 
 ### 6.1 最初のコンパイラの入手方法
@@ -351,6 +403,17 @@ C++ 版は、予約語と記号を 1 つずつ順に試し、トークンごと�
 | Linux: 20 個 | 1.34 秒、223 MB | 0.54 秒、175 MB | 0.41 倍、0.78 倍 |
 | Windows: そのまま | 78 ミリ秒、26 MB | 39 ミリ秒、14 MB | 0.50 倍、0.55 倍 |
 | Windows: 20 個 | 1.20 秒、223 MB | 0.60 秒、197 MB | 0.50 倍、0.88 倍 |
+
+名前と型の検査（#312）までの全体も目標を満たした。C++ 版は、`src/null_safety.cpp` の検査が終わったところで止まるようにしたものを使い、両方から、C ヘッダーを読む時間（0.5 秒から 0.9 秒）を引いた。ヘッダーを読む時間は、同じ `import` だけのプログラムで測った。時間は中央の値である。C++ 版の時間には、Dorothy 版にまだない null の状態の検査（#313）が入る。
+
+| 測ったもの | C++ 版（`-O2`） | Dorothy 版（`clang -O2`） | 比 |
+|---|---|---|---|
+| Linux: Munchkin | 202 ミリ秒 | 59 ミリ秒 | 0.29 倍 |
+| Linux: 20 個 | 2.68 秒、255 MB | 0.59 秒、170 MB | 0.22 倍、0.67 倍 |
+| Windows: Munchkin | 173 ミリ秒、27 MB | 68 ミリ秒、15 MB | 0.39 倍、0.57 倍 |
+| Windows: 20 個 | 2.26 秒、262 MB | 0.65 秒、177 MB | 0.29 倍、0.67 倍 |
+
+Linux の Munchkin のメモリは、ヘッダーを読む clang の 102 MB が最大になるので、比べられない。
 
 証明器（#322）は、プログラムの検証条件に答える時間で測った。条件の読み込みは比べるためだけの処理なので、読み込みだけをする版の時間を引いた。Linux での 5 回の最短である。
 

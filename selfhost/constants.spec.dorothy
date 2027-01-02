@@ -1,0 +1,24 @@
+// The design of the exact values of constants. See #312.
+
+spec func exactValue(expression: any Expression, work: Work) -> Wide;
+spec func exactResult(operator: int, left: Wide, right: Wide, work: Work) -> Wide;
+spec func isBetween(value: Wide, least: long, most: long) -> int { ensures result == 0 || result == 1; }
+spec func digitsOf(value: Wide) -> string;
+
+example "a number can come back into a long" {
+    let work: Work = Work();
+    let large: Wide = exactResult('+', wide(9223372036854775807), wide(2), work);
+    expect digitsOf(large) == "9223372036854775809";
+    expect digitsOf(exactResult('-', large, wide(3), work)) == "9223372036854775806";
+    expect digitsOf(exactResult('*', large, wide(3), work)) == "9223372036854775809";
+    expect digitsOf(exactResult('*', wide(3000000000000), wide(-1000000000000000000), work)) == "-3000000000000000000000000000000";
+    expect digitsOf(exactResult('/', wide(-9223372036854775807 - 1), wide(-1), work)) == "9223372036854775808";
+    expect digitsOf(exactResult('/', wide(-7), wide(2), work)) == "-3";
+    expect digitsOf(exactResult('%', wide(-7), wide(2), work)) == "-1";
+    expect work.recovers() == 0;
+}
+example "a division by zero has no value" {
+    let work: Work = Work();
+    let ignored: Wide = exactResult('/', wide(1), wide(0), work);
+    expect work.recovers();
+}

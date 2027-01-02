@@ -33,6 +33,7 @@ func parsedFile(name: string, text: string) -> Program {
     program.types.set("Point", kwStruct());
     program.types.set("Drawable", kwTrait());
     let file: SourceFile = SourceFile(name, "", Lexer(source, name, errors).lex());
+    program.addFile(file, name);
     let parser: Parser = Parser(file, NoPaths(), program, errors);
     parser.parseFile();
     parser.addMethods();

@@ -1,0 +1,63 @@
+// The exact values of expressions that are made of integer literals only, for the compiler
+// written in Dorothy.
+//
+//     let work: Work = Work();
+//     let value: Wide = exactValue(expression, work);
+//     if (work.recovers() == 0) { ... digitsOf(value) ... }  // otherwise it is not a constant
+//
+// The program calculates with 64 bits, so a result that does not fit is a mistake.
+import "string.h";
+import "text.dorothy";
+import "ast.dorothy";
+import "wide.dorothy";
+import "constants.spec.dorothy";
+
+// Gives up if the value is only known when the program runs.
+func exactValue(expression: any Expression, work: Work) -> Wide {
+    let literal: IntLiteral? = expression as IntLiteral;
+    if (literal != null) { return wide(literal.value); }
+    let state: State? = expression as State;
+    if (state != null) { return wide(state.value); }
+    let sum: Binary? = expression as Binary;
+    if (sum == null || isArithmetic(sum.operator) == 0) { work.giveUp(); return wide(0); }
+    let left: Wide = exactValue(sum.left, work);
+    if (work.isTooComplex) { return left; }
+    let right: Wide = exactValue(sum.right, work);
+    if (work.isTooComplex) { return right; }
+    return exactResult(sum.operator, left, right, work);
+}
+
+// Adding and subtracting can bring a number back into a `long`, which the program does as well.
+// Anything else made from a number that does not fit is wrong, so that number is the result.
+func exactResult(operator: int, left: Wide, right: Wide, work: Work) -> Wide {
+    if (operator == '+') { return addWide(work, left, right); }
+    if (operator == '-') { return addWide(work, left, negateWide(work, right)); }
+    if (fitsLong(left) == 0) { return left; }
+    if (fitsLong(right) == 0) { return right; }
+    if (operator == '*') { return multiplyLongs(left.low, right.low); }
+    // An error when the program runs.
+    if (right.low == 0) { work.giveUp(); return right; }
+    // The smallest `long` has no quotient that fits.
+    if (right.low == -1 && operator == '/') { return opposite(left); }
+    if (right.low == -1) { return wide(0); }
+    if (operator == '/') { return wide(left.low / right.low); }
+    return wide(left.low % right.low);
+}
+
+// Whether the value is known, and fits in numbers from `least` to `most`.
+func isBetween(value: Wide, least: long, most: long) -> int {
+    return fitsLong(value) && value.low >= least && value.low <= most;
+}
+
+// In decimal.
+func digitsOf(value: Wide) -> string {
+    if (fitsLong(value)) { return fromLong(value.low); }
+    if (isNegative(value)) { return "-" + digitsOf(opposite(value)); }
+    // Eighteen digits at a time, as many as always fit in a `long`.
+    let part: Wide = wide(1000000000000000000);
+    let quotient: Wide = divideWide(value, part);
+    let last: Wide = sumOf(value, opposite(multiplyWide(Work(), quotient, part)));
+    var digits: string = fromLong(last.low);
+    while (strlen(digits) < 18) { digits = "0" + digits; }
+    return digitsOf(quotient) + digits;
+}
