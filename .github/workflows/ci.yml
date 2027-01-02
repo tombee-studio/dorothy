@@ -138,9 +138,14 @@ jobs:
   # mkstemp), so this checks the command line and the Z3 part only.      #
   # ------------------------------------------------------------------ #
   windows:
-    name: Windows (CLI)
+    # Starting a process is slow on Windows, so the scripts run in three jobs.
+    name: Windows (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [CLI, self-hosting, comparison]
     defaults:
       run:
         shell: msys2 {0}
@@ -163,6 +168,7 @@ jobs:
         run: sh .github/install-z3.sh "$RUNNER_TEMP/z3"
 
       - name: Run the tests of the Z3 part
+        if: matrix.part == 'CLI'
         env:
           DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
         run: make test-z3
@@ -174,33 +180,41 @@ jobs:
           g++ -w --std=c++17 cli/main.cpp src/*.cpp -static -o dist/dorothy.exe
 
       - name: Test the command line
+        if: matrix.part == 'CLI'
         run: sh tests/cli_test.sh dist/dorothy.exe
 
       # Starting a process is slow on Windows, so this leaves out the stage 'syntax'.
       - name: Test the language
+        if: matrix.part == 'CLI'
         run: sh tests/language_test.sh --stage run --stage verify --stage commands --jobs 4 dist/dorothy.exe
 
       - name: Test the comparison of two compilers
+        if: matrix.part == 'comparison'
         run: sh tests/compare_test.sh dist/dorothy.exe
 
       - name: Test the compiler written in Dorothy
+        if: matrix.part == 'self-hosting'
         run: sh tests/selfhost_test.sh dist/dorothy.exe
 
       - name: Test how the Dorothy version runs Z3
+        if: matrix.part == 'CLI'
         env:
           DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
         run: sh tests/z3_process_test.sh dist/dorothy.exe
 
       # The exit code is what main() returns: 0 when all checks of the sample pass.
       - name: Run a sample on the VM
+        if: matrix.part == 'CLI'
         run: ./dist/dorothy.exe example/pointer_demo.dorothy
 
       - name: Generate LLVM IR
+        if: matrix.part == 'CLI'
         run: |
           ./dist/dorothy.exe --emit-llvm example/pointer_demo.dorothy > dist/pointer_demo.ll
           ./dist/dorothy.exe --emit-llvm example/hello.dorothy > dist/hello.ll
 
       - name: Compile the LLVM IR and run it
+        if: matrix.part == 'CLI'
         run: |
           clang -Wno-override-module dist/pointer_demo.ll -o dist/pointer_demo.exe
           ./dist/pointer_demo.exe
@@ -212,6 +226,7 @@ jobs:
       # A function newer than OpenGL 1.1, which opengl32.dll does not have. Without
       # a window there is no driver to ask, so the program gets 0.
       - name: Look up a function of OpenGL
+        if: matrix.part == 'CLI'
         run: |
           echo 'import "GL/gl.h"; import glCreateShader; func main() -> int { return glCreateShader(35633); }' > dist/gl.dorothy
           ./dist/dorothy.exe --emit-llvm dist/gl.dorothy > dist/gl.ll
