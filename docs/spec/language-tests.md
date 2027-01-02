@@ -30,7 +30,7 @@ sh tests/language_test.sh --stage errors dist/dorothy-selfhost          # 工程
 - `--jobs` は同時に動かすプロセスの数で、省くと 2。
 - `--keep <フォルダー>` は、プログラムとすべての出力を残す。失敗の原因を調べるときに使う。フォルダーの中の番号は `plan` にある。
 - 終了コードは、すべて成功なら 0、失敗があれば 1、呼び出しやファイルの誤りなら 2、失敗はないが未対応があれば 3。
-- 環境変数 `GTEST_TOTAL_SHARDS` と `GTEST_SHARD_INDEX` があれば、GoogleTest と同じように、その部分だけを動かす。Linux の CI は 4 つのジョブに分ける。ほかのスクリプトは、どれか 1 つのジョブで動く（`tests/shard.sh`）。Windows の CI は、プロセスを始めるのが遅いので `syntax` を省き、ほかをすべて動かす。
+- 環境変数 `GTEST_TOTAL_SHARDS` と `GTEST_SHARD_INDEX` があれば、GoogleTest と同じように、その部分だけを動かす。Linux の CI は 4 つのジョブに分ける。ほかのスクリプトは、どれか 1 つのジョブで動く（`tests/shard.sh`）。Windows の CI は、プロセスを始めるのが遅いので `syntax` を省き、ほかをすべて動かす。`tests/selfhost_test.sh` は特に長いので、Windows でも同じ変数で 2 つのジョブに分ける。
 
 失敗すると、テストの場所と、最初に違う行を示す。
 

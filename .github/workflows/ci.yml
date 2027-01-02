@@ -246,14 +246,14 @@ jobs:
   # mkstemp), so this checks the command line and the Z3 part only.      #
   # ------------------------------------------------------------------ #
   windows:
-    # Starting a process is slow on Windows, so the scripts run in three jobs.
+    # Starting a process is slow on Windows, so the scripts run in several jobs.
     name: Windows (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [CLI, self-hosting, comparison]
+        part: [CLI, 'self-hosting, 1/2', 'self-hosting, 2/2', comparison]
     defaults:
       run:
         shell: msys2 {0}
@@ -301,7 +301,10 @@ jobs:
         run: sh tests/compare_test.sh dist/dorothy.exe
 
       - name: Test the compiler written in Dorothy
-        if: matrix.part == 'self-hosting'
+        if: startsWith(matrix.part, 'self-hosting')
+        env: # See tests/shard.sh
+          GTEST_TOTAL_SHARDS: 2
+          GTEST_SHARD_INDEX: ${{ endsWith(matrix.part, '2/2') && '1' || '0' }}
         run: sh tests/selfhost_test.sh dist/dorothy.exe
 
       - name: Test how the Dorothy version runs Z3
