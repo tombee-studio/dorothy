@@ -360,3 +360,18 @@ main.spec.dorothy:1:55: error[contract.requires]: Point.constructor: 'x >= 0' do
   called from: main.dorothy:2:86
   x = -1
 --- vm
+
+### #412. What only one side of '==>' finds out does not hide the value.
+=== a string that one part of the clause compares with null
+import "main.spec.dorothy";
+func f(a: string?) -> int { return 2; }
+func main() -> int { f("x"); return 0; }
+--- file main.spec.dorothy
+spec func f(a: string?) -> int { requires a != null; ensures (a == null ==> result == 1) && a == "b"; }
+--- contracts
+--- exit 1
+--- output
+main.spec.dorothy:1:54: error[contract.ensures]: f: '(a == null ==> result == 1) && a == "b"' does not hold
+  implemented at: main.dorothy:2:6
+  a = "x"
+  result = 2

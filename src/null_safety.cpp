@@ -1059,10 +1059,10 @@ class NullChecker {
     };
     void check_clause(const ContractSt *check, Flow &f) {
         auto run = [&]() {
-            Flow before = f;
+            Flow before = f, again = f;
             auto v = expr(check->getCond(), f);
             if (v.null_literal || reference(v.type.base_type) || v.type.base_type == VarType::STRUCT ||
-                floating(check->getCond(), before))
+                floating(check->getCond(), again))
                 type_error("contract.type", "a condition must be an integer, where 0 means that it does not hold");
             auto saved = facts;
             facts = nullptr;
