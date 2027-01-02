@@ -165,12 +165,40 @@ static void vm_push_leaf(const VMStructReceiver &value, int leaf, vector<Code> &
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
 }
 
+// Move what the tables know about the variable `from` to the name `to`.
+static void rename_variable(map<string, int> &vars, const string &from, const string &to) {
+    for (auto kind : {"", "$t:", "$const:", "$n:", "$e:"}) {
+        vars.erase(kind + to);
+        auto it = vars.find(kind + from);
+        if (it == vars.end()) continue;
+        vars[kind + to] = it->second;
+        vars.erase(it);
+    }
+    g_var_struct_types.erase(to);
+    auto type = g_var_struct_types.find(from);
+    if (type == g_var_struct_types.end()) return;
+    g_var_struct_types[to] = type->second;
+    g_var_struct_types.erase(type);
+}
+
+// Give a declared variable its initial value. In `let x = x;`, the value still uses the
+// variable that the new one hides, so `initialize` gets another name for the new one.
+// Block::compile keeps the hidden one as `$outer:x`.
+template <typename Initialize>
+static void with_outer_variable(map<string, int> &vars, const string &id, Initialize initialize) {
+    const string outer = "$outer:" + id, added = "$new:" + id;
+    rename_variable(vars, id, added);
+    rename_variable(vars, outer, id);
+    initialize(added);
+    rename_variable(vars, added, id);
+}
+
 // Copy the struct value of an expression into existing storage.
 static void vm_store_struct(const VMStructReceiver &target, Expression *value, vector<Code> &ofs,
                             map<string, int> &vars, map<string, int> &functions, int offset) {
     VMStructReceiver source;
     if (dynamic_cast<StructInit *>(value)) {
-        string id = "$value." + to_string(vars.size());
+        string id = "$value." + to_string(++vars["$values"]);
         InitializedDeclVar(id, VarType::STRUCT, false, value, target.type).compile(ofs, vars, functions, offset);
         source = {id, target.type, 0};
     } else {
@@ -253,11 +281,16 @@ static void compile_argument(vector<Code>& ofs, map<string, int>& vars, map<stri
 void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                  map<string, int>& functions, int offset) {
     DeclVar::compile(ofs, vars, functions, offset);  // allocate slots + zero-init
+    with_outer_variable(vars, _id, [&](const string& added) { initialize(ofs, vars, functions, offset, added); });
+}
 
+// Give the variable, which the tables know as `id`, its initial value.
+void InitializedDeclVar::initialize(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                                    int offset, const string& id) {
     if (_type == VarType::STRUCT) {
         // Copy the selected value's leaves, including a nested hidden receiver.
         if (!dynamic_cast<StructInit *>(_init)) {
-            vm_store_struct({_id, _struct_name, 0}, _init, ofs, vars, functions, offset);
+            vm_store_struct({id, _struct_name, 0}, _init, ofs, vars, functions, offset);
             return;
         }
 
@@ -268,8 +301,8 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
 
         for (auto &field : si->getFieldArgs()) {
             // Another name for the variable, which may be constant.
-            string alias = "$init:" + _id;
-            vars[alias] = vars.at(_id);
+            string alias = "$init:" + id;
+            vars[alias] = vars.at(id);
             g_var_struct_types[alias] = _struct_name;
             Variable self(alias);
             MemberAccess target(&self, field.first);
@@ -283,7 +316,7 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
             ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         }
         if (!sdef.constructor) return;
-        Variable(_id).lcompile(ofs, vars, functions, offset);
+        Variable(id).lcompile(ofs, vars, functions, offset);
         for (size_t i = 0; i < si->getArgs().size(); ++i)
             compile_argument(ofs, vars, functions, offset, si->getArgs()[i], sdef.constructor->params.at(i).second);
         compile_call_site(ofs, _struct_name, si->location);
@@ -295,12 +328,12 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
     VarType init_type = _init->compile_declared_type(vars), type = _type;
     if (type == VarType::INFERRED) {
         type = canonical_type(init_type);
-        if (is_float_type(type)) vars["$t:" + _id] = (int)type;
+        if (is_float_type(type)) vars["$t:" + id] = (int)type;
     }
 
     // Primitive: push address, compile init, store
     ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-    ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
+    ofs.push_back(Code::makeCode(Code::PUSHI, vars[id], 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
@@ -359,9 +392,14 @@ void InitializedDeclArrayVar::print(ostream& os, int tab) {
 void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                       map<string, int>& functions, int offset) {
     DeclArrayVar::compile(ofs, vars, functions, offset); // elements without a value are 0
+    with_outer_variable(vars, _id, [&](const string& added) { initialize(ofs, vars, functions, offset, added); });
+}
+
+void InitializedDeclArrayVar::initialize(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                                         int offset, const string& id) {
     for (int i = 0; i < _values.size(); i++) {
         ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-        ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
+        ofs.push_back(Code::makeCode(Code::PUSHI, vars[id], 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
         ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
@@ -491,7 +529,7 @@ void Block::compile(vector<Code>& ofs, map<string, int>& vars,
         const string id = st ? st->getDecl()->getId() : "";
         const auto hidden = outer.find(id);
         if (hidden != outer.end() && vars[id] == hidden->second)
-            for (auto kind : {"", "$t:", "$const:", "$n:", "$e:"}) vars.erase(kind + id);
+            rename_variable(vars, id, "$outer:" + id);
         statement->compile(ofs, vars, functions, offset);
     }
     const int slots = vars["."];

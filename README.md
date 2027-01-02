@@ -176,8 +176,9 @@ if (found) { let name = "Dorothy"; }
 printf("%s\n", name); // Compile Error: undefined variable 'name'
 ```
 
-A block can declare a variable with the name of one outside, which it hides until it ends. The code of an
-`if`, `else`, `while` or `for` is a block also without braces.
+A block can declare a variable with the name of one outside, which it hides until it ends. The value
+of the new one can still use the one outside, as in `{ let x = x + 1; }`. The code of an `if`, `else`, `while` or
+`for` is a block also without braces.
 
 #### Type Inference
 Type annotations can be omitted when an initializer expression is provided:

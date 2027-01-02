@@ -1199,6 +1199,35 @@ static void forget_binding(LLVMGenCtx& ctx, const string& id) {
     ctx.array_lengths.erase(id);
 }
 
+// Move what the variable tables know about `from` to the name `to`.
+static void rename_binding(LLVMGenCtx& ctx, const string& from, const string& to) {
+    forget_binding(ctx, to);
+    auto rename = [&](auto& table) {
+        auto it = table.find(from);
+        if (it != table.end()) table[to] = it->second;
+    };
+    rename(ctx.vars); rename(ctx.var_types);
+    rename(ctx.struct_field_ptrs); rename(ctx.struct_var_types); rename(ctx.struct_subfield_types);
+    rename(ctx.class_var_types); rename(ctx.class_var_nullable);
+    rename(ctx.array_var_typeinfo); rename(ctx.array_elem_types);
+    rename(ctx.array_data_ptrs); rename(ctx.array_lengths);
+    if (ctx.const_vars.count(from)) ctx.const_vars.insert(to);
+    forget_binding(ctx, from);
+}
+
+// Declare a variable and give it its initial value. In `let x = x;`, the value still
+// uses the variable that the new one hides, so `initialize` gets another name for the new one.
+template <typename Declare, typename Initialize>
+static void declare_initialized(LLVMGenCtx& ctx, const string& id, Declare declare, Initialize initialize) {
+    const string outer = "$outer:" + id, added = "$new:" + id;
+    rename_binding(ctx, id, outer);
+    declare();
+    rename_binding(ctx, id, added);
+    rename_binding(ctx, outer, id);
+    initialize(added);
+    rename_binding(ctx, added, id);
+}
+
 static void clear_array_vars(LLVMGenCtx& ctx) {
     ctx.array_var_typeinfo.clear();
     ctx.array_elem_types.clear();
@@ -2634,8 +2663,12 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
     }
     // ===== End type inference =====
 
-    DeclVar::llvm_emit(ctx);  // alloca + zero-init + type/const tracking
+    declare_initialized(ctx, _id, [&]() { DeclVar::llvm_emit(ctx); },
+                        [&](const string& added) { initialize(ctx, added); });
+}
 
+// Give the variable, which the tables know as `id`, its initial value.
+void InitializedDeclVar::initialize(LLVMGenCtx& ctx, const string& id) {
     if (_type == VarType::CLASS) {
         string val = _init->llvm_rval(ctx);
         string ptr_val = ctx.fresh("init.ptr");
@@ -2644,7 +2677,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
         if (!rhs_is_new_or_returned) {
             ctx.out << "  call void @_dorothy_retain(ptr " << ptr_val << ")\n";
         }
-        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[_id] << "\n";
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[id] << "\n";
         return;
     }
 
@@ -2653,14 +2686,14 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
         string ptr_val = ctx.fresh("init.str");
         ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
         emit_str_retain(ctx, ptr_val);
-        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[_id] << "\n";
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[id] << "\n";
         return;
     }
 
     if (_type == VarType::ARRAY) {
         // An unannotated literal is typed Array<long>; use its elements' real type.
         auto literal = dynamic_cast<ArrayLiteralExp *>(_init);
-        auto &info = ctx.array_var_typeinfo[_id];
+        auto &info = ctx.array_var_typeinfo[id];
         if (literal && info.get_element_type().base_type == VarType::LONG) {
             for (auto element : literal->getElements()) {
                 if (dynamic_cast<NullExp *>(element)) continue;
@@ -2676,22 +2709,22 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
         string ptr_val = ctx.fresh("init.arr");
         ctx.out << "  " << ptr_val << " = inttoptr i64 " << val << " to ptr\n";
         emit_ref_retain(ctx, VarType::ARRAY, ptr_val);
-        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[_id] << "\n";
+        ctx.out << "  store ptr " << ptr_val << ", ptr " << ctx.vars[id] << "\n";
         return;
     }
 
     if (_type == VarType::STRUCT) {
         // Both a struct-returning function and a constructor write to the leaves of the
         // variable: call void @func(ptr %leaf..., args...)
-        auto emit_call = [&](const string& type, const string& id, const vector<Expression *>& args,
+        auto emit_call = [&](const string& type, const string& function, const vector<Expression *>& args,
                              const string& callee, const string& location) {
             vector<pair<string, string>> all_args;
             for (auto& leaf : get_leaf_fields(_struct_name))
-                all_args.push_back({"ptr", ctx.struct_field_ptrs[_id][leaf.path]});
-            for (auto& p : prepareCallArgs(ctx, id, args))
+                all_args.push_back({"ptr", ctx.struct_field_ptrs[id][leaf.path]});
+            for (auto& p : prepareCallArgs(ctx, function, args))
                 all_args.push_back(p);
             emit_call_site(ctx, callee, location);
-            ctx.out << "  call " << type << " @" << function_symbol(ctx, id) << "(";
+            ctx.out << "  call " << type << " @" << function_symbol(ctx, function) << "(";
             for (int i = 0; i < (int)all_args.size(); i++) {
                 if (i > 0) ctx.out << ", ";
                 ctx.out << all_args[i].first << " " << all_args[i].second;
@@ -2711,7 +2744,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             if (resolve_expr_type(ctx, _init).type_name != _struct_name)
                 throw CompileError(("expected a value of struct '" + _struct_name + "'").c_str());
             for (auto &leaf : get_leaf_fields(_struct_name))
-                ctx.struct_result.push_back(ctx.struct_field_ptrs[_id][leaf.path]);
+                ctx.struct_result.push_back(ctx.struct_field_ptrs[id][leaf.path]);
             _init->llvm_rval(ctx);
             return;
         }
@@ -2720,7 +2753,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
         if (!is_new_struct(_init)) {
             auto fields = struct_source_fields(ctx, _init, _struct_name);
             for (auto& leaf : get_leaf_fields(_struct_name))
-                copy_struct_leaf(ctx, leaf.type, fields.at(leaf.path), ctx.struct_field_ptrs[_id][leaf.path]);
+                copy_struct_leaf(ctx, leaf.type, fields.at(leaf.path), ctx.struct_field_ptrs[id][leaf.path]);
             return;
         }
 
@@ -2729,7 +2762,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
             throw CompileError("struct variable must be initialized with struct literal, struct-returning function, or another struct variable");
         const auto& sdef = g_struct_defs[_struct_name];
 
-        emit_field_arguments(ctx, si, _id);
+        emit_field_arguments(ctx, si, id);
         if (!sdef.constructor) return;
         emit_call("i64", _struct_name + ".constructor", si->getArgs(), _struct_name, si->location);
         return;
@@ -2741,7 +2774,7 @@ void InitializedDeclVar::llvm_emit(LLVMGenCtx& ctx) {
     string tstr = llvm_type_str(_type);
     string store_val = llvm_coerce(ctx, val, src_canonical, _type);
     ctx.out << "  store " << tstr << " " << store_val << ", ptr "
-            << ctx.vars[_id] << "\n";
+            << ctx.vars[id] << "\n";
 }
 
 void DeclVar::llvm_param(LLVMGenCtx& ctx, const string& param_reg) {
@@ -2806,11 +2839,15 @@ void DeclArrayVar::allocate(LLVMGenCtx& ctx) {
 // ===== InitializedDeclArrayVar =====
 
 void InitializedDeclArrayVar::llvm_emit(LLVMGenCtx& ctx) {
-    allocate(ctx);
-    if ((int)_values.size() < _num) clear(ctx);
+    declare_initialized(ctx, _id, [&]() {
+        allocate(ctx);
+        if ((int)_values.size() < _num) clear(ctx);
+    }, [&](const string& added) { initialize(ctx, added); });
+}
 
+void InitializedDeclArrayVar::initialize(LLVMGenCtx& ctx, const string& id) {
     // Use the raw alloca pointer directly to preserve LLVM pointer provenance.
-    string arr_ptr = ctx.array_data_ptrs[_id];
+    string arr_ptr = ctx.array_data_ptrs[id];
 
     string tstr = llvm_type_str(_type);
     for (int i = 0; i < (int)_values.size(); i++) {

@@ -185,6 +185,8 @@ public:
 
 class InitializedDeclVar : public DeclVar {
   Expression *_init;
+  void initialize(LLVMGenCtx &, const string &id);
+  void initialize(vector<Code> &, map<string, int> &, map<string, int> &, int, const string &id);
 
 public:
   InitializedDeclVar(string id, VarType type, bool is_const, Expression *init,
@@ -223,6 +225,8 @@ public:
 
 class InitializedDeclArrayVar : public DeclArrayVar {
   vector<Expression *> _values;
+  void initialize(LLVMGenCtx &, const string &id);
+  void initialize(vector<Code> &, map<string, int> &, map<string, int> &, int, const string &id);
 
 public:
   const vector<Expression *> &getValues() const { return _values; }
