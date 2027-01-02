@@ -291,7 +291,7 @@ class Program {
     var implementations: Array<Implementation>;
     // The files in the order in which they were read, with the specs.
     var files: Array<SourceFile>;
-    var loaded: StringMap; // the full path of each of them
+    var loaded: StringMap; // the full path of each of them -> its number in files
     // The tokens of every `spec` and `stereotype`, and of every `example`.
     var specs: Array<Slice>;
     var examples: Array<Slice>;
@@ -343,7 +343,7 @@ impl Program {
     func nextOld() -> int { this.oldCount = this.oldCount + 1; return this.oldCount - 1; }
     func nextQuantifier() -> int { this.quantifierCount = this.quantifierCount + 1; return this.quantifierCount - 1; }
     func addFile(file: SourceFile, full: string) {
-        this.loaded.set(full, 1);
+        this.loaded.set(full, this.files.length);
         this.files.push(file);
     }
     func addImplementation(implementation: Implementation) { this.implementations.push(implementation); }

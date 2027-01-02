@@ -77,6 +77,12 @@ impl Diagnostic {
     func setMessage(message: string) { this.message = message; }
     func relate(location: string) { this.related.push(location); }
     func continueWith(line: string) { this.message = this.message + "\n" + line; }
+    // Gives an error without a code the one that `dorothy check` shows for it.
+    func nameKind() {
+        if (this.code != "") { return 0; }
+        this.code = "compile";
+        if (this.severity == "unimplemented") { this.code = this.severity; }
+    }
 
     // --- Internal ---
 
@@ -211,45 +217,56 @@ func endOfDigits(line: string, at: long) -> long {
     return at;
 }
 
+// What is printed when a mistake ends the program.
+trait ProgramEnd {
+    func end(found: Array<Diagnostic>);
+}
+
 class Diagnostics {
     var found: Array<Diagnostic>;
+    var atEnd: any ProgramEnd?; // null to write the text of the errors to stderr
 
-    constructor() { this.found = []; }
+    constructor() { this.found = []; this.atEnd = null; }
 }
 
 impl Diagnostics {
+    func setEnd(atEnd: any ProgramEnd) { this.atEnd = atEnd; }
     func add(severity: string, location: string, code: string, message: string) {
         this.found.push(Diagnostic(severity, location, code, message));
     }
     func addFound(found: Diagnostic) { this.found.push(found); }
     func clear() { this.found = []; }
     // One line for each diagnostic, without a line break at the end.
-    func text() -> string {
-        var text: string = "";
-        var i: int = 0;
-        while (i < this.found.length) {
-            if (i > 0) { text = text + "\n"; }
-            text = text + this.found[i].text();
-            i = i + 1;
-        }
-        return text;
-    }
+    func text() -> string { return textOfAll(this.found); }
     // Shows only this error and ends the program.
     func fail(location: string, code: string, message: string) {
-        this.stop(Diagnostic("error", location, code, message).text());
+        this.stop([Diagnostic("error", location, code, message)]);
     }
     // Shows everything that was added and ends the program, if there is something. Warnings
     // do not end the program, so keep them in another object.
     func failIfAny() {
-        if (this.found.length > 0) { this.stop(this.text()); }
+        if (this.found.length > 0) { this.stop(this.found); }
     }
 
     // --- Internal ---
 
-    func stop(text: string) {
-        printError("error: " + text + "\n");
+    func stop(found: Array<Diagnostic>) {
+        let atEnd: any ProgramEnd? = this.atEnd;
+        if (atEnd != null) { atEnd.end(found); } else { printError("error: " + textOfAll(found) + "\n"); }
         exit(1);
     }
+}
+
+// One line for each, without a line break at the end.
+func textOfAll(found: Array<Diagnostic>) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < found.length) {
+        if (i > 0) { text = text + "\n"; }
+        text = text + found[i].text();
+        i = i + 1;
+    }
+    return text;
 }
 
 // "file:line:column", or "line:column" without a file. "" if the line is 0, which means unknown.

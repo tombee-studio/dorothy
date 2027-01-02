@@ -1,0 +1,49 @@
+// The design of `dorothy lint`. See #326.
+
+spec class LintVariable {
+    var at: Token;
+    var isParameter: int;
+    var canBeLet: int;
+    var isFixedArray: int;
+    var isRead: int;
+    var isWritten: int;
+
+    func beParameter();
+    func setValue(canBeLet: int, isFixedArray: int);
+    func read();
+    func write();
+}
+spec class LintBody {
+    var target: string;
+    var variables: Array<LintVariable>;
+    var reassigned: StringMap;
+    var unresolved: StringMap;
+    var depth: int;
+    var isTooDeep: int;
+
+    func open();
+    func close();
+    func declare(variable: LintVariable);
+    func find(name: string) -> LintVariable? { writes none; }
+    func enter(change: int);
+    func setTooDeep();
+}
+spec class LintImport {
+    var at: Token;
+    var name: string;
+    var isFile: int;
+}
+spec class Linter {
+    var found: Array<Diagnostic>;
+
+    exposes only {
+        run
+        specs
+    }
+
+    func run();
+    func specs() -> Array<int>;
+}
+spec func isEarlier(a: Token, b: Token) -> int;
+spec func functionOr(type: string) -> string;
+spec func memberName(type: string, name: string) -> string;

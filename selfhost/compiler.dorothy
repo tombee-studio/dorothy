@@ -34,6 +34,7 @@ import "strict.dorothy";
 import "cases.dorothy";
 import "weave.dorothy";
 import "graph.dorothy";
+import "lint.dorothy";
 import "generator.dorothy";
 import "compiler.spec.dorothy";
 
@@ -44,6 +45,8 @@ func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
     let out: Buffer = Buffer();
     if (options.option == "--help") {
         out.add(helpText());
+    } else if (options.command == "lint") {
+        return runLint(options.path, options.given.has("--json"), paths);
     } else if (options.command == "graph") {
         draw(options, paths, out, errors);
     } else if (options.option == "--emit-c-functions") {

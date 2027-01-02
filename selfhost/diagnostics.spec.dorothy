@@ -5,8 +5,11 @@ spec class Diagnostic {
     var location: string;
     var code: string;
     var message: string;
+    var target: string;
+    var blame: string;
     var names: Array<string>;
     var values: Array<string>;
+    var example: string;
     var related: Array<string>;
 
     uses only {
@@ -26,6 +29,7 @@ spec class Diagnostic {
         setMessage
         relate
         continueWith
+        nameKind
     }
 
     func text() -> string { writes none; }
@@ -38,6 +42,7 @@ spec class Diagnostic {
     func setMessage(message: string) { ensures this.message == message; }
     func relate(location: string);
     func continueWith(line: string);
+    func nameKind();
 
     example "an error has a position and a code" {
         let found: Diagnostic = Diagnostic("error", "a.dorothy:3:7", "spec.kind", "wrong");
@@ -61,16 +66,20 @@ spec class Diagnostic {
     }
 }
 
+spec trait ProgramEnd { func end(found: Array<Diagnostic>) { } }
 // The only part that ends the program because of an error in the source.
 spec class Diagnostics {
     var found: Array<Diagnostic>;
 
     uses only {
         Diagnostic
+        ProgramEnd
+        textOfAll
         printError
         exit
     }
     exposes only {
+        setEnd
         add
         addFound
         clear
@@ -108,6 +117,7 @@ spec func parseDiagnostic(line: string) -> Diagnostic?;
 spec func endOfLocation(line: string) -> long;
 spec func endOfPosition(line: string, at: long) -> long;
 spec func endOfDigits(line: string, at: long) -> long;
+spec func textOfAll(found: Array<Diagnostic>) -> string;
 spec func locationOf(file: string, line: int, column: int) -> string;
 spec func printError(text: string) {
     uses only {

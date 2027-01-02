@@ -1,0 +1,184 @@
+// The statements and variables for `dorothy lint`. See linter.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "comments.dorothy";
+import "lint_rules.dorothy";
+import "linter.dorothy";
+import "lint_statements.spec.dorothy";
+
+impl Linter {
+    // --- Internal: statements ---
+
+    // These return whether the code after them cannot be reached.
+
+    func block(isBody: int) -> int {
+        let open: Token = this.next();
+        var isEnded: int = 0;
+        var isReported: int = 0;
+        if (!isBody && this.isAt('}') && !this.hasComment(open, this.token())) {
+            this.report("empty_block", open, this.body.target, "this block is empty; remove it, or write a comment in it that says why");
+        }
+        this.body.open();
+        while (!this.isAt('}') && !this.isAt(tkEof())) {
+            if (isEnded && !isReported) {
+                this.report("unreachable", this.token(), this.body.target, "this code never runs");
+                isReported = 1;
+            }
+            if (this.statement()) { isEnded = 1; }
+        }
+        this.take('}');
+        this.body.close();
+        return isEnded;
+    }
+    func hasComment(open: Token, close: Token) -> int {
+        var i: int = 0;
+        while (i < this.comments.length) {
+            let at: Token = Token(0, "", this.comments[i].line, this.comments[i].column);
+            if (isEarlier(open, at) && isEarlier(at, close)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    func statement() -> int {
+        var isEnded: int = 0;
+        if (this.isAt('{')) { return this.block(0); }
+        if (this.isAt(kwIf()) || this.isAt(kwWhile()) || this.isAt(kwFor())) {
+            this.enter(this.token());
+            if (this.isAt(kwIf())) { isEnded = this.choice(); } else { this.loop(); }
+            this.body.enter(-1);
+            return isEnded;
+        }
+        let end: int = this.seek(this.at, ';');
+        if (this.isAt(kwVar()) || this.isAt(kwLet())) {
+            this.declareVariable(end);
+        } else if (this.isAt(kwReturn())) {
+            this.expression(this.at + 1, end, 0);
+            isEnded = 1;
+        } else {
+            this.expression(this.at, end, 1);
+        }
+        this.goTo(end);
+        this.take(';');
+        return isEnded;
+    }
+    func choice() -> int {
+        this.skip();
+        let close: int = this.seek(this.at + 1, ')');
+        this.expression(this.at + 1, close, 0);
+        this.goTo(close + 1);
+        let isEnded: int = this.statement();
+        var isOtherEnded: int = 0;
+        if (!this.take(kwElse())) { return 0; }
+        // `else if` is not deeper than the `if` before it.
+        if (this.isAt(kwIf())) { isOtherEnded = this.choice(); } else { isOtherEnded = this.statement(); }
+        return isEnded && isOtherEnded;
+    }
+    func loop() {
+        let isFor: int = this.isAt(kwFor());
+        this.skip();
+        let close: int = this.seek(this.at + 1, ')');
+        if (isFor) {
+            let first: int = this.seek(this.at + 1, ';');
+            let second: int = this.seek(first + 1, ';');
+            this.expression(this.at + 1, first, 1);
+            this.expression(first + 1, second, 0);
+            this.expression(second + 1, close, 1);
+        } else {
+            this.expression(this.at + 1, close, 0);
+        }
+        this.goTo(close + 1);
+        this.statement();
+    }
+    func enter(keyword: Token) {
+        let max: int = this.rules.get("max_depth").max;
+        let target: string = this.body.target;
+        this.body.enter(1);
+        if (this.body.depth <= max || this.body.isTooDeep) { return 0; }
+        this.body.setTooDeep(); // once for each function
+        this.report("max_depth", keyword, target, "'" + target + "' nests more than " + fromLong(max) + " levels deep");
+    }
+
+    // --- Internal: variables ---
+
+    // At `var` or `let`. `end` is where its ';' is.
+    func declareVariable(end: int) {
+        let isVar: int = this.isAt(kwVar());
+        let name: Token = this.file.tokens[this.at + 1];
+        let variable: LintVariable = LintVariable(name);
+        // `>=` before any `=` is the end of the type and a `=`, as in `let p: pointer<char>=q;`.
+        var equals: int = this.seek(this.at, '=');
+        let joined: int = this.seek(this.at, tkGe());
+        if (joined < equals) { equals = joined; }
+        this.checkName(name, "variable", 0, this.body.target);
+        if (equals < end) { this.expression(equals + 1, end, 0); }
+        variable.setValue(isVar && equals < end, this.kindAt(equals - 2) == tkInt() && this.kindAt(equals - 1) == ']');
+        this.body.declare(variable);
+    }
+    // Whether the value before `i` is part of an address on the left of a `=`, as `a` in `*(a + 1) = 2`.
+    func isInTarget(i: int, end: int) -> int {
+        var depth: int = 0;
+        while (i < end) {
+            let kind: int = this.kindAt(i);
+            if (kind == '[') { i = this.seek(i + 1, ']'); }
+            else if (kind == '(') { depth = depth + 1; }
+            else if (kind == ')') { depth = depth - 1; }
+            else if (kind == ']' || (depth <= 0 && kind == ',')) { return 0; } // an index or an argument
+            else if (depth <= 0 && kind == '=') { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    // Notes what the tokens from `begin` to `end` do with variables. isDiscarded: nothing uses the value
+    // of the expression.
+    func expression(begin: int, end: int, isDiscarded: int) {
+        var i: int = begin;
+        while (i < end) {
+            if (this.kindAt(i) == tkId() && this.kindAt(i + 1) != '(' && !(i > begin && this.kindAt(i - 1) == '.')) {
+                this.use(i, begin, end, isDiscarded);
+            }
+            i = i + 1;
+        }
+    }
+    // The name at `i`.
+    func use(i: int, begin: int, end: int, isDiscarded: int) {
+        let name: string = this.file.tokens[i].text;
+        let variable: LintVariable? = this.body.find(name);
+        var left: int = i;
+        var right: int = i + 1;
+        while (left > begin && this.kindAt(left - 1) == '(' && this.kindAt(right) == ')') { left = left - 1; right = right + 1; }
+        let isAddress: int = left > begin && this.kindAt(left - 1) == '&';
+        let isPointee: int = left > begin && this.kindAt(left - 1) == '*';
+        // `let` also protects what is reached through the variable: in `a.b[i].c = 1`, a is written.
+        if (isAddress || (this.kindAt(this.endOfPath(right)) == '=' && !isPointee)) { this.body.reassigned.set(name, 1); }
+        if (variable == null) { this.body.unresolved.set(name, 1); return 0; }
+        if (isDiscarded && left == begin && this.kindAt(right) == '=' && !isPointee) { variable.write(); } else { variable.read(); }
+        if (variable.isFixedArray && this.kindAt(right) != '[' && this.isInTarget(right, end)) { this.body.reassigned.set(name, 1); }
+    }
+    // Where the fields and elements after a variable end.
+    func endOfPath(i: int) -> int {
+        while ((this.kindAt(i) == '.' && this.kindAt(i + 2) != '(') || this.kindAt(i) == '[') {
+            if (this.kindAt(i) == '.') { i = i + 2; } else { i = this.seek(i + 1, ']') + 1; }
+        }
+        return i;
+    }
+
+    // When the body ends.
+    func checkVariables(isFixed: int) {
+        var i: int = 0;
+        while (i < this.body.variables.length) {
+            let variable: LintVariable = this.body.variables[i];
+            let name: string = variable.at.text;
+            let target: string = this.body.target + "." + name;
+            if (!variable.isRead && !this.body.unresolved.has(name)) {
+                var problem: string = "' is never used";
+                if (variable.isWritten) { problem = "' is assigned but never read"; }
+                if (!variable.isParameter) { this.report("unused_variable", variable.at, target, "variable '" + name + problem); }
+                else if (!isFixed) { this.report("unused_parameter", variable.at, target, "parameter '" + name + problem); }
+            } else if (variable.canBeLet && !this.body.reassigned.has(name)) {
+                this.report("prefer_let", variable.at, target, "'" + name + "' is never reassigned; declare it with 'let'");
+            }
+            i = i + 1;
+        }
+    }
+}

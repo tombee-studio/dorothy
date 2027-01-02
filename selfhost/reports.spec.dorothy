@@ -1,0 +1,16 @@
+// The design of what `dorothy check` and `dorothy lint` print. See #326.
+
+spec class Report {
+    var isJson: int;
+    var errors: int;
+    var warnings: int;
+
+    func show(found: Diagnostic);
+    func showAll(found: Array<Diagnostic>);
+}
+spec func counted(count: int, what: string) -> string;
+
+example "only one is not a plural" {
+    expect counted(0, "error") == "0 errors";
+    expect counted(1, "error") == "1 error";
+}

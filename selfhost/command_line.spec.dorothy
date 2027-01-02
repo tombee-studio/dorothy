@@ -17,6 +17,7 @@ spec class Options {
     func addPath(path: string);
 }
 spec func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
+spec func readLintOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
 spec func readGraphOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
 spec func helpText() -> string;
 spec func failUsage(message: string);

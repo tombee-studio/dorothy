@@ -32,12 +32,18 @@ func readSource(full: string, folder: string, paths: any Paths, errors: Diagnost
     return SourceFile(name, folder, tokens);
 }
 
+// The full path of a file that one in the folder imports, or "". Where the C++ version looks: in that
+// folder, and then in the current one.
+func importedPath(path: string, folder: string, paths: any Paths) -> string {
+    let full: string = paths.full(paths.join(folder, path));
+    if (full != "") { return full; }
+    return paths.full(path);
+}
+
 impl Parser {
-    // Where the C++ version looks: in the folder of this file, and then in the current folder.
     // `at` is the word `import`.
     func importFile(path: string, at: Token) {
-        var full: string = this.paths.full(this.paths.join(this.file.folder, path));
-        if (full == "") { full = this.paths.full(path); }
+        let full: string = importedPath(path, this.file.folder, this.paths);
         if (full == "") { this.failAt(at, "cannot open file: " + path); }
         if (this.program.loaded.has(full)) { return 0; }
         let file: SourceFile? = readSource(full, folderOf(full, this.paths), this.paths, this.errors);
