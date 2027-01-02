@@ -1,0 +1,3 @@
+// The design of `dorothy check`. See #326.
+
+spec func runCheck(options: Options, paths: any Paths, processes: any Processes) -> int;

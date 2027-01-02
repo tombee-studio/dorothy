@@ -1,0 +1,9 @@
+// The `>=` after a type is its `>` and the `=` before the value.
+func main() -> int {
+    let number: int = 1;
+    let address: pointer<int>=&number;
+    let same: pointer<int>=address;
+    let numbers: Array<Array<int>>=[[1, 2]];
+    if (same==address&&numbers.length>=1) { return 0; }
+    return 1;
+}

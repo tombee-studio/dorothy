@@ -1,0 +1,68 @@
+// The imports for `dorothy lint`. See linter.dorothy.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "lint_rules.dorothy";
+import "lint_names.dorothy";
+import "linter.dorothy";
+import "lint_imports.spec.dorothy";
+
+impl Linter {
+    func checkImports() {
+        let used: StringMap = StringMap();
+        let all: FoundNames = FoundNames();
+        // Whether there are calls of C functions: their headers are not read.
+        var callsUnknown: int = 0;
+        var i: int = 0;
+        if (this.rules.get("unused_import").severity == "off") { return 0; }
+        this.names.collect(this.number, all);
+        while (this.kindAt(i) != tkEof()) {
+            if (this.kindAt(i) == tkId() && this.kindAt(i - 1) != '.' && this.kindAt(i - 1) != kwImport()) {
+                let name: string = this.file.tokens[i].text;
+                used.set(name, 1);
+                if (this.kindAt(i + 1) == '(' && i > 0 && !all.names.has(name)) { callsUnknown = 1; }
+            }
+            i = i + 1;
+        }
+        let usedNames: Array<string> = used.sorted();
+        i = 0;
+        while (i < this.imports.length) {
+            let item: LintImport = this.imports[i];
+            if (!this.isNeeded(item, usedNames, callsUnknown)) {
+                this.report("unused_import", item.at, item.name, "nothing from '" + item.name + "' is used");
+            }
+            i = i + 1;
+        }
+    }
+    func isNeeded(item: LintImport, used: Array<string>, callsUnknown: int) -> int {
+        if (!item.isFile) { return hasText(used, item.name); }
+        // It applies to the program without being named.
+        if (endsWith(item.name, ".spec.dorothy")) { return 1; }
+        let found: FoundNames = FoundNames();
+        this.names.collect(this.names.imported(this.file, item.name), found);
+        var i: int = 0;
+        while (i < used.length) {
+            if (found.names.has(used[i])) { return 1; }
+            i = i + 1;
+        }
+        // The C function may come from a header that only that file imports.
+        let headers: Array<string> = found.headers.sorted();
+        i = 0;
+        while (callsUnknown && i < headers.length) {
+            if (!this.headers.has(headers[i])) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    // The specs that the file imports, as their numbers in the program.
+    func specs() -> Array<int> {
+        let numbers: Array<int> = [];
+        var i: int = 0;
+        while (i < this.imports.length) {
+            let item: LintImport = this.imports[i];
+            if (item.isFile && endsWith(item.name, ".spec.dorothy")) { numbers.push(this.names.imported(this.file, item.name)); }
+            i = i + 1;
+        }
+        return numbers;
+    }
+}

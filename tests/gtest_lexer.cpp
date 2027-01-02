@@ -1,6 +1,8 @@
 /* Copyright 2022(Tomoya Bansho@tomoya-kwansei) */
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include "../include/lexer.hpp"
 
 TEST(LexerTest, EmptyInputEndsWithEOF) {
@@ -238,6 +240,24 @@ TEST(LexerTest, TypeKeywordNotMatchedInsideIdentifier) {
     EXPECT_EQ(tokens[0].id, "charset");
 }
 
+// #343: a symbol ends where it ends, but a keyword does not end inside a name.
+TEST(LexerTest, SymbolsRightBeforeANameOrANumber) {
+    const std::pair<string, int> symbols[] = {{"==", Token::TK_EQ}, {"!=", Token::TK_NE}, {"<=", Token::TK_LE},
+                                              {">=", Token::TK_GE}, {"&&", Token::TK_AND}, {"||", Token::TK_OR}};
+    for (auto &symbol : symbols)
+        for (string right : {"b", "Z", "if", "0", "9.5"}) {
+            auto tokens = Lexer().lex("a" + symbol.first + right);
+            ASSERT_EQ(tokens.size(), 4u) << symbol.first << right;
+            EXPECT_EQ(tokens[1].type, symbol.second) << symbol.first << right;
+            EXPECT_EQ(tokens[2].column, 4) << symbol.first << right;
+        }
+    for (string name : {"iffy", "int_x", "for1", "nullable"}) {
+        auto tokens = Lexer().lex(name);
+        ASSERT_EQ(tokens.size(), 2u) << name;
+        EXPECT_EQ(tokens[0].id, name);
+    }
+}
+
 // --- 浮動小数点リテラル ---
 
 TEST(LexerTest, LexFloatLiteral) {
@@ -322,6 +342,36 @@ TEST(LexerTest, UnclosedLiteralsAreErrors) {
             EXPECT_NE(string(e.what()).find(c.second), string::npos) << c.first << " -> " << e.what();
         }
     }
+}
+
+// #336: these come between 'Z' and 'a' in ASCII, and are not letters.
+TEST(LexerTest, SymbolsBetweenTheLettersAreErrors) {
+    for (string symbol : {"^", "`", "\\", "_"}) {
+        try {
+            Lexer().lex("return\n  " + symbol + "a;", "a.dorothy");
+            ADD_FAILURE() << "no error: " << symbol;
+        } catch (const LexerError& e) {
+            EXPECT_EQ(string(e.what()), "a.dorothy:2:3: undefined token: " + symbol);
+        }
+    }
+    EXPECT_EQ(Lexer().lex("aZ_z9")[0].id, "aZ_z9");
+}
+
+// #335
+TEST(LexerTest, RealNumbersThatDoNotFitAreErrors) {
+    auto zeros = [](int count) { return string(count, '0'); };
+    for (string number : {"1" + zeros(310) + ".0", "17976931348623159" + zeros(292) + ".0", "0." + zeros(330) + "1",
+                          "0." + zeros(323) + "2"}) {
+        try {
+            Lexer().lex("let x =\n  " + number + ";", "a.dorothy");
+            ADD_FAILURE() << "no error: " << number;
+        } catch (const LexerError& e) {
+            EXPECT_EQ(string(e.what()), "a.dorothy:2:3: real number literal does not fit in a double: " + number);
+        }
+    }
+    EXPECT_EQ(Lexer().lex("17976931348623157" + zeros(292) + ".0")[0].float_val, std::numeric_limits<double>::max());
+    EXPECT_EQ(Lexer().lex("0." + zeros(323) + "5")[0].float_val, std::numeric_limits<double>::denorm_min());
+    EXPECT_EQ(Lexer().lex("0." + zeros(400))[0].float_val, 0.0);
 }
 
 TEST(LexerTest, ClosedLiteralsAtTheEndOfTheSource) {

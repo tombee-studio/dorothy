@@ -17,6 +17,8 @@ struct Z3Usage {
   int most_asked = 1000, most_unknown = 20;
   int most_reals_unknown = 5; // instead, for conditions on floating-point numbers
 
+  double seconds = z3::Limits().seconds;
+
   std::optional<z3::Solver> solver; // null until it is needed
   int open = 0;     // conditions that came to Z3Prover
   int proved = 0, violated = 0, unknown = 0; // the answers of Z3

@@ -15,6 +15,7 @@
 #include <climits>
 #include <functional>
 
+#include "../include/condition_text.hpp"
 #include "../include/linear.hpp"
 #include "../include/parser.hpp"
 
@@ -206,6 +207,15 @@ class CaseChecker {
         return dynamic_cast<const EQExp *>(e) ? "==" : dynamic_cast<const NEExp *>(e) ? "!=" : dynamic_cast<const LTExp *>(e) ? "<" :
                dynamic_cast<const LEExp *>(e) ? "<=" : dynamic_cast<const GTExp *>(e) ? ">" : dynamic_cast<const GEExp *>(e) ? ">=" : "";
     }
+    // The shortest text that is only right for this number, and never that of an integer: `n / 2.0` is not `n / 2`.
+    static string text_of(double value) {
+        char text[40];
+        for (int digits = 15; digits <= 17; ++digits) {
+            snprintf(text, sizeof(text), "%.*g", digits, value);
+            if (strtod(text, nullptr) == value) break;
+        }
+        return string(text) + (string(text).find_first_not_of("-0123456789") == string::npos ? ".0" : "");
+    }
     // Two expressions with the same text have the same value in the same phase.
     string text_of(const Expression *e) const {
         auto inner = [&](const Expression *part) {
@@ -221,7 +231,7 @@ class CaseChecker {
         if (dynamic_cast<const ThisExpr *>(e)) return "this";
         if (dynamic_cast<const NullExp *>(e)) return "null";
         if (auto x = dynamic_cast<const StringExp *>(e)) return "\"" + x->getString() + "\"";
-        if (auto x = dynamic_cast<const FloatExp *>(e)) return to_string(x->getValue());
+        if (auto x = dynamic_cast<const FloatExp *>(e)) return text_of(x->getValue());
         if (auto x = dynamic_cast<const Variable *>(e)) {
             auto old = contract.olds.find(x->getVarName());
             if (old != contract.olds.end()) return "old(" + text_of(old->second) + ")";
@@ -241,6 +251,8 @@ class CaseChecker {
             op = x->getOp() == LogicalExp::AND ? "&&" : "||";
         }
         if (op.empty() || parts.size() != 2) throw TooComplex();
+        // Not the same as `0 - x` if x is 0.0.
+        if (auto x = dynamic_cast<const SubExp *>(e)) if (x->negates) return "-" + inner(x->getRight());
         return inner(parts[0]) + " " + op + " " + inner(parts[1]);
     }
 
@@ -510,6 +522,7 @@ class CaseChecker {
         }
         for (auto &d : different) if (d.is_constant() && d.constant == 0) return IMPOSSIBLE;
         if (!tighten(rows, different)) return IMPOSSIBLE;
+        if (proof::condition_log) proof::write_rows(*proof::condition_log, rows, different);
         auto answer = solve(rows, different, model);
         if (answer == POSSIBLE)
             for (auto r = replacements.rbegin(); r != replacements.rend(); ++r) model[r->first] = value_in(r->second, model);

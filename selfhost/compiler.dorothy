@@ -1,0 +1,124 @@
+// The command line of the compiler written in Dorothy. See command_line.dorothy for the options:
+//
+//     dorothy-selfhost main.dorothy          // builds the program, and runs it
+//     dorothy-selfhost -t linux main.dorothy // builds an executable
+//     dorothy-selfhost check main.dorothy    // and lint, and graph
+//     dorothy-selfhost --emit-llvm main.dorothy
+//
+// A program with contracts, loops or arithmetic needs --no-verify, until it can be proved. See proofs.dorothy.
+import "stdio.h";
+import "text.dorothy";
+import "version.dorothy";
+import "command_line.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "paths.dorothy";
+import "processes.dorothy";
+import "program.dorothy";
+import "load.dorothy";
+import "parser.dorothy";
+import "syntax_dump.dorothy";
+import "c_headers.dorothy";
+import "graph.dorothy";
+import "lint.dorothy";
+import "compilation.dorothy";
+import "check.dorothy";
+import "build.dorothy";
+import "compiler.spec.dorothy";
+
+// What main() returns. The arguments are those of main().
+func run(argc: int, argv: pointer<string>, paths: any Paths, processes: any Processes) -> int {
+    let options: Options = readOptions(argc, argv, paths);
+    let errors: Diagnostics = Diagnostics();
+    let out: Buffer = Buffer();
+    if (options.option == "--help") { printf("%s", helpText()); return 0; }
+    if (options.option == "--version") { printf("dorothy %s\n", version()); return 0; }
+    if (options.command == "check") { return runCheck(options, paths, processes); }
+    if (options.command == "lint") { return runLint(options.path, options.given.has("--json"), paths); }
+    if (options.command == "graph") { draw(options, paths, out, errors); }
+    else if (options.option == "--emit-c-functions") { addFunctions(CHeaders().open(options.path, options.target), out); }
+    else if (options.option == "--emit-tokens") { printTokens(options.path, paths, out, errors); }
+    else if (options.option == "--emit-ast") { printTree(options.path, paths, out, errors); }
+    else { return build(options, paths, processes, out, errors); }
+    printf("%s", out.bytes);
+    return 0;
+}
+
+// What a program without a command does: writes the code, makes an executable, or runs it.
+func build(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics) -> int {
+    let warnings: Diagnostics = Diagnostics();
+    // tests/language_test.sh looks for the end of this message. selfhost/prover.dorothy has the prover.
+    if (options.option == "--emit-conditions" || isAboutConditions(options.option)) { errors.fail("", "", "proving contracts is not supported yet"); }
+    let compilation: Compilation = compile(options, paths, processes, out, errors, warnings);
+    errors.failIfAny();
+    if (options.option == "--emit-code-facts") { printf("%s", out.bytes); return 0; }
+    if (warnings.found.length > 0) { printError(warnings.text() + "\n"); }
+    compilation.finish(!options.given.has("--no-contracts"));
+    if (options.target != "") { out.addFilled("target triple = \"$\"\n\n", [options.target]); }
+    compilation.generate(out, errors);
+    if (options.target != "") { return buildFor(options, paths, processes, out); }
+    if (options.option == "") { return runCode(out, processes); }
+    printf("%s", out.bytes);
+    return 0;
+}
+// The executable is in the current folder.
+func buildFor(options: Options, paths: any Paths, processes: any Processes, code: Buffer) -> int {
+    let folder: BuildFolder = BuildFolder(processes);
+    var output: string = stemOf(options.path, paths.separator());
+    if (options.target == windowsTarget()) { output = output + ".exe"; }
+    let isDone: int = folder.write(code) && buildProgram(folder, output, options.target, processes);
+    folder.remove();
+    if (isDone) { printf("output: %s\n", output); }
+    return !isDone;
+}
+func printTree(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let program: Program = Program();
+    loadProgram(path, paths, program, errors);
+    Parser(program.files[0], paths, program, errors).addMethods();
+    addTree(program, out);
+}
+// `dorothy graph`. It only reads the designs, and does not check the program or the settings.
+func draw(options: Options, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let program: Program = Program();
+    loadProgram(options.path, paths, program, errors);
+    let parser: Parser = Parser(program.files[0], paths, program, errors);
+    parser.addMethods();
+    parser.parseDesigns();
+    if (options.flow != "") {
+        let flow: Flow? = program.flow(options.flow);
+        if (flow == null) { errors.fail("", "", "'" + options.flow + "' is not a flow"); return 0; }
+        writeFlow(flow, out);
+        return 0;
+    }
+    if (options.relation != "") {
+        let design: RelationDesign? = program.relation(options.relation);
+        if (design == null) { errors.fail("", "", "'" + options.relation + "' is not a relation"); return 0; }
+        writeRelations(design, program, out);
+        return 0;
+    }
+    let graph: Graph = graphOf(program);
+    let focus: Array<string> = options.focus.sorted();
+    var i: int = 0;
+    while (i < focus.length) {
+        if (!graph.has(focus[i])) { errors.fail("", "", "'" + focus[i] + "' is not a type or function in the graph"); }
+        i = i + 1;
+    }
+    if (focus.length > 0) { graph.keepAround(options.focus); }
+    graph.write(out);
+}
+func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
+    let full: string = paths.full(path);
+    if (full == "") { errors.fail("", "", "file not found: " + path); }
+    let file: SourceFile? = readSource(full, "", paths, errors);
+    if (file == null) { errors.fail("", "", "cannot open file: " + path); return 0; }
+    addTokens(file.tokens, out);
+}
+func addFunctions(header: CHeader, out: Buffer) {
+    let names: Array<string> = header.names();
+    var i: int = 0;
+    while (i < names.length) {
+        let function: CFunction? = header.get(names[i]);
+        if (function != null) { out.addFilled("$ $\n", [names[i], function.text()]); }
+        i = i + 1;
+    }
+}

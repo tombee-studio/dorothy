@@ -1,0 +1,65 @@
+// The design of the comparison of each `spec relation` with the designs of the types. See #321.
+
+spec func checkRelations(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics);
+spec class Link {
+    var owner: string;
+    var field: DesignField;
+    var type: Type;
+    var isArray: int;
+    var target: string;
+
+    func name() -> string { writes none; }
+    func text() -> string { writes none; }
+    func path() -> string { writes none; }
+    func location() -> string;
+    func setReader(reader: CountReader);
+    func allows(number: long) -> int;
+    func constants() -> NumberSet;
+    func isInInvariants() -> int;
+}
+spec func namesOfLinks(links: Array<Link>) -> string;
+spec class LinkPair {
+    var toLeft: Link?;
+    var toRight: Link?;
+}
+spec class FoundRelation {
+    var design: RelationDesign;
+    var relation: Relation;
+}
+spec class SameObjects {
+    func root(name: string) -> int;
+    func join(a: string, b: string);
+
+    example "what is the same object" {
+        let same: SameObjects = SameObjects();
+        same.join("a", "b");
+        same.join("c", "b");
+        expect same.root("a") == same.root("c") && same.root("a") != same.root("d");
+    }
+}
+spec class UpdateTrial {
+    var isWrong: int;
+    var isGood: int;
+    var from: long;
+    var to: long;
+
+    exposes only run;
+
+    func run(before: NumberSet);
+}
+spec class RelationChecker { exposes only run; }
+spec func isSameRelation(a: Relation, b: Relation) -> int;
+spec func hasSameCounts(a: Relation, b: Relation) -> int;
+spec func isSameEnd(a: RelationEnd, b: RelationEnd) -> int;
+spec func fitsEnd(link: Link, end: RelationEnd) -> int;
+spec func pairOfItself(links: Array<Link>, relation: Relation) -> LinkPair { requires links.length > 0; }
+spec func sharedIn(outcome: Outcome, link: Link, reader: CountReader) -> string;
+spec func isOwner(node: any Expression, link: Link, reader: CountReader) -> int;
+spec func hasRoot(same: SameObjects, names: Array<string>, root: int) -> int;
+spec func addFacts(condition: CountCondition, reader: CountReader, same: SameObjects, objects: Array<string>, different: Array<CountCondition>);
+spec func maximalConstants() -> int;
+spec func zeroAndOne() -> NumberSet;
+spec func boundsOf(count: Multiplicity) -> NumberSet;
+spec func reachedBy(numbers: NumberSet, compared: NumberSet) -> NumberSet;
+spec func allowedNumbers(numbers: NumberSet, link: Link) -> NumberSet;
+spec func rightNumbers(numbers: NumberSet, link: Link, count: Multiplicity) -> NumberSet;

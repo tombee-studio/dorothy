@@ -1,0 +1,417 @@
+// Puts the checks of the contracts into the functions, for the compiler written in Dorothy.
+//
+//     checkNames(program, functions, errors);
+//     let weaver: Weaver = Weaver(program, parser);
+//     weaver.weave();                    // before checkTypes(), which also checks the clauses
+//     weaver.finish(record, invariants); // then, to check them while the program runs
+//     weaver.undo();                     // or instead of it, with --no-contracts
+//
+// The code that the user wrote as `f` becomes `f$body`, and `f` is a new function around it:
+//
+//     if (a clause is being evaluated) { let inner$ = f$body(...); return inner$; }
+//     invariants; requires; let old$0 = ...;
+//     let result$ = f$body(...);
+//     ensures; invariants; return result$;
+//
+// A method with a contract in a type with invariants has a third function, `m$self`, without the checks
+// of the invariants. That is what the type itself calls, because an invariant only has to hold when the
+// call from outside ends. Chapter 5.13 of docs/spec/selfhost.md describes all of it.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
+import "names.dorothy";
+import "parser.dorothy";
+import "code_facts.dorothy";
+import "weave.spec.dorothy";
+
+// What one design says about a method or a function.
+class Contract {
+    var design: Design;
+    var method: DesignMethod;
+
+    constructor(design: Design, method: DesignMethod) { this.design = design; this.method = method; }
+}
+// A type as it was before.
+class TypeBefore {
+    var type: Definition;
+    var methods: Array<Function>;
+    var maker: Function?;
+
+    constructor(type: Definition) {
+        this.type = type; this.methods = []; this.maker = type.maker;
+        var i: int = 0;
+        while (i < type.methods.length) { this.methods.push(type.methods[i]); i = i + 1; }
+    }
+}
+// The same for the body of a function.
+class BodyBefore {
+    var function: Function;
+    var body: any Statement?;
+
+    constructor(function: Function) { this.function = function; this.body = function.body; }
+}
+
+class Weaver {
+    var program: Program;
+    var parser: Parser;
+    var hasClauses: int;
+    // Everything that changes.
+    var items: Array<any Item>;
+    var types: Array<TypeBefore>;
+    var bodies: Array<BodyBefore>;
+    // The new functions: each `f$body` comes before its `f`, and those for the methods of structs last.
+    var inner: StringMap; // the name of f -> the number of its f$body in functions
+    var functions: Array<Function>;
+    var methods: Array<Function>;
+    // What is checked now: its name, where it is implemented, and how many variables it has so far.
+    var target: string;
+    var related: string;
+    var variables: int;
+
+    constructor(program: Program, parser: Parser) {
+        this.program = program; this.parser = parser; this.hasClauses = 0;
+        this.items = program.items; this.types = []; this.bodies = [];
+        this.inner = StringMap(); this.functions = []; this.methods = [];
+        this.target = ""; this.related = ""; this.variables = 0;
+    }
+}
+
+impl Weaver {
+    func weave() {
+        let names: Array<string> = this.program.defined.sorted();
+        let designs: Array<Design> = this.program.designs;
+        var i: int = 0;
+        while (i < names.length) {
+            let type: Definition? = this.program.definition(names[i]);
+            if (type != null && type.kind != kwTrait()) { this.weaveType(type, this.designsOf(type)); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < designs.length) {
+            if (designs[i].kind == dsFunction()) { this.weaveFunction(designs[i]); }
+            if (countClauses(designs[i]) > 0) { this.hasClauses = 1; }
+            i = i + 1;
+        }
+        this.program.setItems(this.newItems());
+    }
+    // The program will check its contracts. The record is that of the whole program.
+    func finish(record: CodeRecord, invariants: StringMap) {
+        let fields: Array<string> = invariants.sorted();
+        let owners: StringMap = StringMap(); // the types with invariants
+        var i: int = 0;
+        if (!this.hasClauses) { this.undo(); return 0; }
+        this.program.setChecked(1);
+        while (i < fields.length) { owners.set(substr(fields[i], 0, find(fields[i], ".", 0)), 1); i = i + 1; }
+        i = 0;
+        while (i < record.selfCalls.length) {
+            let call: SelfCall = record.selfCalls[i];
+            let type: Definition? = this.program.definition(call.owner);
+            if (type != null && owners.has(call.owner)) { redirect(call.call, type); }
+            i = i + 1;
+        }
+    }
+    // The program is as if it had no contracts.
+    func undo() {
+        var i: int = 0;
+        while (i < this.types.length) {
+            this.types[i].type.setMethods(this.types[i].methods);
+            this.types[i].type.setMaker(this.types[i].maker);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.bodies.length) {
+            this.bodies[i].function.setBody(this.bodies[i].body);
+            this.bodies[i].function.setGenerated(0);
+            i = i + 1;
+        }
+        this.program.setItems(this.items);
+    }
+
+    // --- Internal: types ---
+
+    // Those with the contracts of the methods of the type.
+    func designsOf(type: Definition) -> Array<Design> {
+        let designs: Array<Design> = [];
+        var i: int = 0;
+        while (i < this.program.designs.length) {
+            let design: Design = this.program.designs[i];
+            let isOwn: int = (design.kind == dsType() || design.kind == dsImpl()) && design.name == type.name();
+            if (isOwn || (design.kind == dsTrait() && type.implementation(design.name) != null)) { designs.push(design); }
+            i = i + 1;
+        }
+        return designs;
+    }
+    func weaveType(type: Definition, designs: Array<Design>) {
+        let originals: Array<Function> = sortedMethods(type);
+        var invariants: Array<Clause> = [];
+        var i: int = 0;
+        this.types.push(TypeBefore(type));
+        while (i < designs.length) {
+            if (designs[i].kind == dsType()) { invariants = designs[i].invariants; this.weaveMaker(type, designs[i]); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < originals.length) {
+            let contracts: Array<Contract> = contractsOf(originals[i], designs);
+            if (contracts.length + invariants.length > 0) { this.weaveMethod(type, originals[i], contracts, invariants); }
+            i = i + 1;
+        }
+    }
+    func weaveMethod(type: Definition, method: Function, contracts: Array<Contract>, invariants: Array<Clause>) {
+        let inner: string = method.name + "$body";
+        let self: string = method.name + "$self";
+        this.target = type.name() + "." + method.name;
+        this.related = method.at.location();
+        this.bodies.push(BodyBefore(method));
+        this.addMethod(type, method, inner, method.body);
+        if (invariants.length == 0) {
+            method.setBody(this.checkedBody(method, contracts, [], inner));
+        } else if (contracts.length == 0) {
+            method.setBody(this.checkedBody(method, [], invariants, inner));
+        } else {
+            this.addMethod(type, method, self, this.checkedBody(method, contracts, [], inner)).setGenerated(1);
+            method.setBody(this.checkedBody(method, [], invariants, self));
+        }
+        method.setGenerated(1);
+    }
+    func addMethod(type: Definition, original: Function, name: string, body: any Statement?) -> Function {
+        let method: Function = copyOf(original, name);
+        method.setBody(body);
+        type.addMethod(method);
+        if (type.kind == kwStruct()) { this.methods.push(method); }
+        return method;
+    }
+    // { requires; let x$in = x; what the user wrote; ensures; invariants }
+    // A `return` in what the user wrote goes on with the clauses after it.
+    func weaveMaker(type: Definition, design: Design) {
+        let declared: DesignMethod? = design.maker;
+        let before: Array<any Statement> = [];
+        let after: Array<any Statement> = [];
+        let statements: Array<any Statement> = [];
+        let invariant: ClauseScope = ClauseScope(forInvariant(), design.name);
+        var maker: Function = Function(type.at, "constructor", type.name(), [], null);
+        let old: Function? = type.maker;
+        if (countMakerClauses(design) == 0) { return 0; }
+        if (old == null) { maker.setBody(Block(type.at, [])); maker.setGenerated(1); } else { maker = copyOf(old, old.name); maker.setBody(old.body); }
+        let body: any Statement? = maker.body;
+        this.target = type.name() + ".constructor";
+        this.related = type.at.location();
+        this.variables = maker.variables;
+        if (declared != null) {
+            let requires_: ClauseScope = scopeOf(forRequires(), design, declared);
+            let ensures: ClauseScope = scopeOf(forEnsures(), design, declared);
+            let copies: Array<Variable> = this.copyParameters(type.at, maker, declared, statements);
+            requires_.setTargets(maker.parameters, null);
+            ensures.setTargets(copies, null);
+            this.addChecks(before, declared.requires, requires_);
+            this.addChecks(after, declared.ensures, ensures);
+            if (before.length > 0) { this.program.require(type.name()); }
+        }
+        this.addChecks(after, design.invariants, invariant);
+        if (body != null) { statements.push(body); }
+        if (after.length > 0) { statements.push(Checks(type.at, after, 1)); }
+        if (before.length > 0) { maker.setBody(Block(type.at, [Checks(type.at, before, 0), Block(type.at, statements)])); }
+        if (before.length == 0) { maker.setBody(Block(type.at, statements)); }
+        type.setMaker(maker);
+    }
+    // `ensures` means the arguments of the caller, and the constructor can change its parameters.
+    // `at` is where the parameters are, so that the copies are not another use of their types.
+    func copyParameters(at: Token, maker: Function, declared: DesignMethod, out: Array<any Statement>) -> Array<Variable> {
+        let copies: Array<Variable> = [];
+        var i: int = 0;
+        while (i < maker.parameters.length) {
+            let parameter: Variable = maker.parameters[i];
+            let copy: Variable = Variable(parameter.name + "$in", parameter.type, 1);
+            copies.push(copy);
+            if (declared.ensures.length > 0) {
+                out.push(Declare(at, copy, nameFor(hiddenToken(parameter.name), parameter), null));
+                this.addVariable(copy);
+            }
+            i = i + 1;
+        }
+        return copies;
+    }
+
+    // --- Internal: functions ---
+
+    func weaveFunction(design: Design) {
+        let method: DesignMethod = design.methods[0];
+        let number: int = this.program.functions.get(design.name, -1);
+        if (number < 0 || method.requires.length + method.ensures.length == 0) { return 0; }
+        let function: Function? = this.program.items[number] as Function;
+        if (function == null) { return 0; }
+        let inner: Function = copyOf(function, design.name + "$body");
+        this.target = design.name;
+        this.related = function.at.location();
+        this.bodies.push(BodyBefore(function));
+        inner.setBody(function.body);
+        function.setBody(this.checkedBody(function, [Contract(design, method)], [], inner.name));
+        function.setGenerated(1);
+        this.inner.set(design.name, this.functions.length);
+        this.functions.push(inner);
+    }
+    func newItems() -> Array<any Item> {
+        let items: Array<any Item> = [];
+        var i: int = 0;
+        while (i < this.items.length) {
+            let function: Function? = this.items[i] as Function;
+            if (function != null && function.owner == "" && this.inner.has(function.name)) {
+                items.push(this.functions[this.inner.get(function.name, 0)]);
+            }
+            items.push(this.items[i]);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.methods.length) { items.push(this.methods[i]); i = i + 1; }
+        return items;
+    }
+
+    // --- Internal: the code around a function ---
+
+    func checkedBody(function: Function, contracts: Array<Contract>, invariants: Array<Clause>, inner: string) -> any Statement {
+        let at: Token = function.at;
+        let before: Array<any Statement> = [];
+        let olds: Array<any Statement> = [];
+        let after: Array<any Statement> = [];
+        let result: Variable = Variable(resultName(), wideResultOf(function), 1);
+        let early: Variable = Variable("inner$", wideResultOf(function), 1);
+        var i: int = 0;
+        this.variables = function.parameters.length;
+        this.addVariable(result);
+        this.addVariable(early);
+        this.addChecks(before, invariants, ClauseScope(forInvariant(), function.owner));
+        while (i < contracts.length) {
+            let method: DesignMethod = contracts[i].method;
+            let requires_: ClauseScope = scopeOf(forRequires(), contracts[i].design, method);
+            let ensures: ClauseScope = scopeOf(forEnsures(), contracts[i].design, method);
+            requires_.setTargets(function.parameters, null);
+            ensures.setTargets(function.parameters, result);
+            this.addChecks(before, method.requires, requires_);
+            this.addChecks(after, method.ensures, ensures);
+            addOlds(olds, ensures.olds);
+            if (method.requires.length > 0) { this.program.require(function.name); }
+            i = i + 1;
+        }
+        this.addChecks(after, invariants, ClauseScope(forInvariant(), function.owner));
+        let direct: Block = Block(at, [Declare(at, early, innerCall(function, inner), null), Return(at, nameFor(hiddenToken("inner$"), early))]);
+        let all: Array<any Statement> = [If(at, InContract(), direct, null)];
+        addAll(all, before);
+        if (olds.length > 0) { all.push(SetContract(at, 1)); addAll(all, olds); all.push(SetContract(at, 0)); }
+        all.push(Declare(at, result, innerCall(function, inner), null));
+        addAll(all, after);
+        all.push(Return(at, nameFor(hiddenToken("result"), result)));
+        return Block(at, all);
+    }
+    // Each function has its own tree of the clause.
+    func addChecks(out: Array<any Statement>, clauses: Array<Clause>, scope: ClauseScope) {
+        let known: int = scope.made.length;
+        var i: int = 0;
+        while (i < clauses.length) {
+            let value: any Expression = this.parser.parseClause(clauses[i].slice, scope);
+            out.push(Check(clauses[i], scope.kind, value, this.target, this.related));
+            i = i + 1;
+        }
+        i = known;
+        while (i < scope.made.length) { this.addVariable(scope.made[i]); i = i + 1; }
+    }
+    func addVariable(variable: Variable) {
+        variable.setNumber(this.variables);
+        this.variables = this.variables + 1;
+    }
+}
+
+// --- Designs ---
+
+// Those of a trait come first.
+func contractsOf(method: Function, designs: Array<Design>) -> Array<Contract> {
+    let contracts: Array<Contract> = [];
+    var i: int = 0;
+    while (i < designs.length) {
+        if (designs[i].kind == dsTrait() && designs[i].name == method.fromTrait) { addContract(contracts, designs[i], method.name); }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < designs.length) {
+        if (designs[i].kind != dsTrait() && designs[i].fromTrait == method.fromTrait) { addContract(contracts, designs[i], method.name); }
+        i = i + 1;
+    }
+    return contracts;
+}
+func addContract(contracts: Array<Contract>, design: Design, name: string) {
+    var i: int = 0;
+    while (i < design.methods.length) {
+        let method: DesignMethod = design.methods[i];
+        if (method.name() == name && method.requires.length + method.ensures.length > 0) { contracts.push(Contract(design, method)); }
+        i = i + 1;
+    }
+}
+func countMakerClauses(design: Design) -> int {
+    let maker: DesignMethod? = design.maker;
+    if (maker == null) { return design.invariants.length; }
+    return design.invariants.length + maker.requires.length + maker.ensures.length;
+}
+func countClauses(design: Design) -> int {
+    var count: int = countMakerClauses(design);
+    var i: int = 0;
+    while (i < design.methods.length) {
+        count = count + design.methods[i].requires.length + design.methods[i].ensures.length;
+        i = i + 1;
+    }
+    return count;
+}
+
+// --- New nodes ---
+
+// A token that is not in the source. Its location is "".
+func hiddenToken(text: string) -> Token {
+    let token: Token = Token(tkId(), "", 0, 0);
+    token.setText(text);
+    return token;
+}
+func copyOf(function: Function, name: string) -> Function {
+    let copy: Function = Function(function.at, name, function.owner, function.parameters, function.result);
+    copy.setTrait(function.fromTrait);
+    copy.setVariables(function.variables);
+    return copy;
+}
+// The type of the result without a conversion to a smaller one.
+func wideResultOf(function: Function) -> Type {
+    let result: Type? = function.result;
+    if (result == null) { return simpleType(kwLong()); }
+    if (result.kind == kwInt() || result.kind == kwChar()) { return simpleType(kwLong()); }
+    if (result.kind == kwFloat()) { return simpleType(kwDouble()); }
+    return result;
+}
+// A call of the inner function with the same arguments.
+func innerCall(function: Function, inner: string) -> any Expression {
+    let arguments: Array<any Expression> = [];
+    let name: Token = hiddenToken(function.name);
+    var i: int = 0;
+    while (i < function.parameters.length) {
+        arguments.push(nameFor(name, function.parameters[i]));
+        i = i + 1;
+    }
+    if (function.owner == "") { return Call(name, inner, arguments); }
+    return CallMethod(name, This(name), inner, arguments);
+}
+// Calls the method without the checks of the invariants.
+func redirect(call: CallMethod, type: Definition) {
+    if (type.method(call.name + "$self") != null) {
+        call.setName(call.name + "$self");
+    } else if (type.method(call.name + "$body") != null) {
+        call.setName(call.name + "$body");
+    }
+}
+func addOlds(out: Array<any Statement>, olds: Array<Old>) {
+    var i: int = 0;
+    while (i < olds.length) { out.push(Declare(olds[i].at, olds[i].variable, olds[i].value, null)); i = i + 1; }
+}
+func addAll(out: Array<any Statement>, statements: Array<any Statement>) {
+    var i: int = 0;
+    while (i < statements.length) { out.push(statements[i]); i = i + 1; }
+}

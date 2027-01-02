@@ -1,0 +1,10 @@
+{
+  "verify": {
+    "rules": {
+      "array.unproved": "off",
+      "division.unproved": "off",
+      "termination.unproved": "off",
+      "overflow.unproved": "off"
+    }
+  }
+}

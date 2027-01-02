@@ -1,0 +1,60 @@
+import "ir_structs.spec.dorothy";
+import "stdio.h";
+
+struct Empty { }
+struct Point { var x: int; var y: double; }
+struct Label { var text: string?; var at: Point; var sizes: Array<int>?; }
+struct Named {
+    var letter: char;
+    var name: string;
+    var label: Label;
+    constructor(name: string, x: int) {
+        this.letter = name[0];
+        this.name = name + "!";
+        this.label = Label(at=Point(y=0.5, x=x), text=name);
+        if (x < 0) { return 0; }
+        this.label.at.x = this.label.at.x + 1;
+    }
+}
+struct Pair { var left: Named; var none: Empty; var right: Named; var ratio: float;
+    constructor() { this.left = Named("l", 1); this.right = this.left; this.right.name = "r"; this.ratio = 1; } }
+
+impl Point {
+    func move(by: int, scale: double) -> int { this.x = this.x + by; this.y = this.y * scale; return this.x; }
+    func half() -> float { return this.y / 2; }
+    func place() -> pointer<int> { return &this.x; }
+}
+impl Named {
+    func title(end: string) -> string { return this.name + end; }
+    func rename(name: string) { this.name = name; this.label.at.move(1, 2); }
+    func numbers() -> Array<int> { let list: Array<int> = [this.letter, this.label.at.x]; return list; }
+}
+
+func moved(point: Point, by: int) -> Point { var copy: Point = point; copy.x = copy.x + by; return copy; }
+func named(text: string, early: int) -> Named { if (early) { return Named(text, 2); } let made = Named("n" + text, 3); return made; }
+func swapped(pair: Pair) -> Pair { var other: Pair = pair; other.left = pair.right; other.right = pair.left; return other; }
+func sum(a: Point, text: string, b: Point, none: Empty) -> int { return a.x + b.x + text[0]; }
+func describe(label: Label) -> string { let text: string? = label.text; if (text == null) { return "none"; } return text + "."; }
+
+func copies() {
+    var a: Point = Point(); let b: Point = Point(x=3);
+    a = b; a.y = 1.5; a = a; a = moved(a, 2);
+    printf("%d %g %d\n", a.x, a.y, b.x);
+    var label: Label = Label(at=a);
+    label.at.y = a.move(1, 2.0); label.at = moved(label.at, 1); label.text = "t"; label.text = label.text;
+    label.sizes = [1, 2];
+    printf("%s %s %d\n", describe(label), describe(Label()), sum(a, "a" + "b", moved(a, sum(b, "c", a, Empty())), Empty()));
+    let p: pointer<int> = &label.at.x; *p = 7;
+    printf("%d %g\n", label.at.x, label.at.half());
+}
+func constructors(n: int) -> int {
+    let first: Named = named("a", n); let second = Named("z" + first.title("?"), -1);
+    var pair: Pair = Pair(); pair = swapped(pair);
+    while (n > 0) { let inner: Pair = swapped(pair); pair.left = inner.left; pair.left.rename("i" + inner.right.name); n = n - 1; }
+    let numbers: Array<int> = pair.left.numbers();
+    printf("%s %s %s %c %d\n", first.title("1"), second.name, pair.left.name, pair.right.letter, numbers[1]);
+    let place: pointer<int> = first.label.at.place();
+    if (place == null) { return 0; }
+    return *place + (pair.ratio = 2.5);
+}
+func main() -> int { copies(); return constructors(2) + constructors(0); }

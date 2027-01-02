@@ -1,0 +1,856 @@
+### Classes and their methods.
+### docs/spec/language-tests.md describes this form.
+
+### 1. パーサーレベル（正常系）
+=== class with a method
+class Point {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) {
+        this.x = x;
+        this.y = y;
+    }
+}
+impl Point {
+    func sum() -> int {
+        return this.x + this.y;
+    }
+}
+func main() -> int {
+    var p: Point = Point(3, 4);
+    return p.sum();
+}
+--- exit 7
+
+### Types hold data only: methods go into impl, and traits replace inheritance.
+=== rejects methods and inheritance (1)
+@
+func main() -> int { return 0; }
+--- @ class A { var x: int; func f() -> int { return 1; } }
+--- syntax error
+1:23: error[class.method]: method 'f' must be written in 'impl A { ... }'
+--- @ struct A { var x: int; func f() -> int { return 1; } }
+--- syntax error
+1:24: error[class.method]: method 'f' must be written in 'impl A { ... }'
+--- @ class A { } class B: A { }
+--- syntax error
+1:20: error[class.inheritance]: class 'B' cannot inherit; use a trait and 'impl Trait for B'
+--- @ class B: Missing { }
+--- syntax error
+1:8: error[class.inheritance]: class 'B' cannot inherit; use a trait and 'impl Trait for B'
+--- @ abstract class A { }
+--- syntax error
+1:1: error[removed.keyword]: 'abstract' was removed; use 'trait' and 'impl'
+--- @ class A { abstract func f(); }
+--- syntax error
+1:11: error[removed.keyword]: 'abstract' was removed; use 'trait' and 'impl'
+--- @ class A { override func f() { } }
+--- syntax error
+1:11: error[removed.keyword]: 'override' was removed; use 'trait' and 'impl'
+--- @ class A { constructor() { super(); } }
+--- syntax error
+1:27: error[removed.keyword]: 'super' was removed; use 'trait' and 'impl'
+
+=== rejects methods and inheritance (2)
+func main() -> int { return super.value(); }
+--- syntax error
+1:29: error[removed.keyword]: 'super' was removed; use 'trait' and 'impl'
+
+=== rejects methods and inheritance (3)
+class A {
+  func f() { }
+}
+func main() -> int { return 0; }
+--- syntax error
+2:3: error[class.method]: method 'f' must be written in 'impl A { ... }'
+
+=== trait and impl
+trait Shape {
+    func area() -> int;
+}
+class Square {
+    var side: int;
+    constructor(side: int) { this.side = side; }
+}
+impl Shape for Square {
+    func area() -> int {
+        return this.side * this.side;
+    }
+}
+func main() -> int { return 0; }
+
+=== class constructor no func keyword
+class MyClass {
+    var val: int;
+    constructor(v: int) {
+        this.val = v;
+    }
+}
+func main() -> int {
+    var m: MyClass = MyClass(42);
+    return m.val;
+}
+--- exit 42
+
+### 2. パーサーレベル（異常系）
+=== class constructor duplicate throws
+class MyClass {
+    var val: int;
+    constructor(v: int) { this.val = v; }
+    constructor() { this.val = 0; }
+}
+func main() -> int { return 0; }
+--- syntax error
+4:5: duplicate constructor in class 'MyClass'
+
+=== class constructor func keyword throws
+class MyClass {
+    var val: int;
+    func constructor(v: int) { this.val = v; }
+}
+func main() -> int { return 0; }
+--- syntax error
+3:10: constructors must not use the 'func' keyword; use 'constructor(...)' instead
+
+=== class constructor func class name throws
+class MyClass {
+    var val: int;
+    func MyClass(v: int) { this.val = v; }
+}
+func main() -> int { return 0; }
+--- syntax error
+3:10: constructors must be declared with 'constructor(...)', not 'func MyClass(...)'
+
+=== instantiate trait throws
+trait Shape {
+    func area() -> int;
+}
+func main() -> int {
+    var s: any Shape = Shape();
+    return 0;
+}
+--- syntax error
+5:24: cannot create an instance of trait 'Shape'
+
+=== unimplemented trait method throws
+trait Shape {
+    func area() -> int;
+}
+class Incomplete {
+    var side: int;
+    constructor(side: int) { this.side = side; }
+}
+impl Shape for Incomplete { }
+func main() -> int { return 0; }
+--- syntax error
+8:6: error[impl.missing_method]: Incomplete does not implement all of Shape
+  missing: func area() -> int (main.dorothy:2:5)
+
+=== impl method not in trait throws
+trait Base { }
+class Derived { }
+impl Base for Derived {
+    func notInBase() -> int { return 1; }
+}
+func main() -> int { return 0; }
+--- syntax error
+4:5: error[impl.extra_method]: trait Base has no method 'notInBase'
+
+### 3. LLVM IR 生成検証
+=== code of a class and its table of methods
+class Animal {
+    var age: int;
+    constructor(age: int) { this.age = age; }
+}
+impl Animal {
+    func speak() -> int { return 42; }
+}
+func main() -> int {
+    var a: Animal = Animal(5);
+    return a.speak();
+}
+--- exit 42
+--- ir
+declare ptr @malloc(i64)
+declare void @free(ptr)
+define void @_dorothy_retain(ptr %obj)
+define void @_dorothy_release(ptr %obj)
+%class.Animal = type { ptr, i64, i64, i32 }
+@vtable.Animal = global [2 x ptr] [ptr @Animal.destructor, ptr @Animal.speak]
+define void @Animal.destructor(ptr %this)
+define void @Animal.constructor(ptr %this
+define i64 @Animal.speak(ptr %this)
+call ptr @malloc(
+
+### 4. 実行テスト（ネイティブバイナリ検証）
+### 基本的なクラス、フィールドアクセス、コンストラクタ
+=== basic class
+class Point {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) {
+        this.x = x;
+        this.y = y;
+    }
+}
+func main() -> int {
+    var p: Point = Point(10, 25);
+    return p.x + p.y;
+}
+--- exit 35
+
+### メソッド呼び出し
+=== class method
+class Calculator {
+    var base: int;
+    constructor(b: int) { this.base = b; }
+}
+impl Calculator {
+    func add(v: int) -> int { return this.base + v; }
+    func mul(v: int) -> int { return this.base * v; }
+}
+func main() -> int {
+    var c: Calculator = Calculator(7);
+    return c.add(3) + c.mul(4);
+}
+--- exit 38
+
+### 参照渡しの検証（変数代入での参照共有）
+=== pass by reference assignment
+class Box {
+    var value: int;
+    constructor(v: int) { this.value = v; }
+}
+func main() -> int {
+    var b1: Box = Box(10);
+    var b2: Box = b1;
+    b2.value = 50;
+    return b1.value; // b1.value should also be 50 because it's reference passed
+}
+--- exit 50
+
+### 参照渡しの検証（関数引数での参照渡し）
+=== pass by reference function arg
+class Counter {
+    var count: int;
+    constructor(c: int) { this.count = c; }
+}
+func increment(c: Counter, amount: int) {
+    c.count = c.count + amount;
+}
+func main() -> int {
+    var c: Counter = Counter(5);
+    increment(c, 15);
+    return c.count; // should be 20
+}
+--- exit 20
+
+### 共通データをフィールドに持つ
+=== shared data in a field
+class Person {
+    var age: int;
+    constructor(age: int) { this.age = age; }
+}
+impl Person {
+    func getAge() -> int { return this.age; }
+}
+class Employee {
+    var person: Person;
+    var salary: int;
+    constructor(age: int, salary: int) {
+        this.person = Person(age);
+        this.salary = salary;
+    }
+}
+impl Employee {
+    func getAge() -> int { return this.person.getAge(); }
+    func getSalary() -> int { return this.salary; }
+}
+func main() -> int {
+    var emp: Employee = Employee(30, 70);
+    return emp.getAge() + emp.getSalary(); // 30 + 70 = 100
+}
+--- exit 100
+
+### デフォルト実装と置き換え
+=== default method and replacement
+trait Computes {
+    func compute() -> int { return 10; }
+}
+class Base { }
+class Derived { }
+impl Computes for Base { }
+impl Computes for Derived {
+    func compute() -> int { return 25; }
+}
+func evaluate(b: any Computes) -> int {
+    return b.compute();
+}
+func main() -> int {
+    var b: Base = Base();
+    var d: Derived = Derived();
+    return evaluate(b) + evaluate(d); // 10 + 25 = 35
+}
+--- exit 35
+
+### trait の実装と多態性
+=== trait polymorphism
+trait Shape {
+    func area() -> int;
+}
+class Rectangle {
+    var w: int;
+    var h: int;
+    constructor(w: int, h: int) { this.w = w; this.h = h; }
+}
+impl Shape for Rectangle {
+    func area() -> int { return this.w * this.h; }
+}
+class Square {
+    var side: int;
+    constructor(side: int) { this.side = side; }
+}
+impl Shape for Square {
+    func area() -> int { return this.side * this.side; }
+}
+func getArea(s: any Shape) -> int {
+    return s.area();
+}
+func main() -> int {
+    var r: Rectangle = Rectangle(3, 4);
+    var sq: Square = Square(5);
+    return getArea(r) + getArea(sq); // 12 + 25 = 37
+}
+--- exit 37
+
+### any 型のフィールドへの委譲
+=== delegation through any fields
+trait Valued { func val() -> int; }
+class Level1 { var a: int; constructor(a: int) { this.a = a; } }
+impl Valued for Level1 { func val() -> int { return this.a; } }
+class Level2 {
+    var inner: any Valued;
+    var b: int;
+    constructor(inner: any Valued, b: int) { this.inner = inner; this.b = b; }
+}
+impl Valued for Level2 { func val() -> int { return this.inner.val() + this.b; } }
+func getVal(l: any Valued) -> int {
+    return l.val();
+}
+func main() -> int {
+    var l1: Level1 = Level1(1);
+    var l2: Level2 = Level2(l1, 10);
+    var l3: Level2 = Level2(l2, 100);
+    return getVal(l1) + getVal(l2) + getVal(l3); // 1 + 11 + 111 = 123
+}
+--- exit 123
+
+### 5. 参照カウンタ方式（ARC）・メモリ解放テスト
+### 再代入時の旧インスタンス解放と新インスタンス保持
+=== reassignment cleanup
+class Node {
+    var val: int;
+    constructor(v: int) { this.val = v; }
+}
+func main() -> int {
+    var a: Node = Node(10);
+    var b: Node = Node(20);
+    a = b; // a now shares Node(20), Node(10) is freed
+    return a.val + b.val; // 20 + 20 = 40
+}
+--- exit 40
+
+### 自己代入の安全性（早期解放されないこと）
+=== self assignment safe
+class Node {
+    var val: int;
+    constructor(v: int) { this.val = v; }
+}
+func main() -> int {
+    var a: Node = Node(99);
+    a = a; // self-assignment must not cause premature free
+    return a.val; // 99
+}
+--- exit 99
+
+### クラスメンバ（親オブジェクトが子オブジェクトを保持）の再帰的解放
+=== nested class member recursive cleanup
+class Child {
+    var id: int;
+    constructor(i: int) { this.id = i; }
+}
+class Parent {
+    var child: Child;
+    constructor(c: Child) { this.child = c; }
+}
+func test_nested() -> int {
+    var c: Child = Child(50);
+    var p: Parent = Parent(c);
+    return p.child.id;
+}
+func main() -> int {
+    return test_nested(); // 50
+}
+--- exit 50
+
+### 関数からのインスタンス返却と所有権移譲
+=== function return ownership transfer
+class Item {
+    var price: int;
+    constructor(p: int) { this.price = p; }
+}
+func make_item(p: int) -> Item {
+    var it: Item = Item(p);
+    return it;
+}
+func main() -> int {
+    var item: Item = make_item(150);
+    return item.price; // 150
+}
+--- exit 150
+
+### 多態性（any 経由）でのデストラクタ呼び出し
+=== polymorphic destructor with fields
+trait Valued {
+    func getVal() -> int;
+}
+class ChildObj {
+    var score: int;
+    constructor(s: int) { this.score = s; }
+}
+class DerivedObj {
+    var child: ChildObj;
+    constructor(c: ChildObj) { this.child = c; }
+}
+impl Valued for DerivedObj {
+    func getVal() -> int { return this.child.score; }
+}
+func calc(b: any Valued) -> int {
+    return b.getVal();
+}
+func main() -> int {
+    var c: ChildObj = ChildObj(77);
+    var d: DerivedObj = DerivedObj(c);
+    var b: any Valued = d;
+    return calc(b); // 77
+}
+--- exit 77
+
+### ループ内で大量に Entity を生成・破棄（ユーザーのユースケース検証）
+=== massive dynamic creation in loop
+class Bullet {
+    var x: int;
+    var y: int;
+    var damage: int;
+    constructor(x: int, y: int, d: int) {
+        this.x = x;
+        this.y = y;
+        this.damage = d;
+    }
+}
+func main() -> int {
+    var total: int = 0;
+    var i: int = 0;
+    while (i < 10000) {
+        var b: Bullet = Bullet(i, i * 2, 5);
+        total = total + b.damage;
+        i = i + 1;
+    }
+    // total = 10000 * 5 = 50000 -> 50000 % 256 = 80 (or return total / 1000 = 50)
+    return total / 1000; // 50
+}
+--- exit 50
+
+=== delegation chain
+class Base { var x: int; constructor(x: int) { this.x = x; } }
+impl Base { func value(n: int) -> int { return this.x + n; } }
+class Child {
+    var base: Base;
+    var y: int;
+    constructor(x: int, y: int) { this.base = Base(x); this.y = y; }
+}
+impl Child { func value(n: int) -> int { return this.base.value(n) + this.y; } }
+class Leaf { var child: Child; constructor(x: int, y: int) { this.child = Child(x, y); } }
+impl Leaf { func value(n: int) -> int { return this.child.value(n) + 1; } }
+func main() -> int {
+    var c = Leaf(10, 20);
+    return c.value(3);
+}
+--- exit 34
+
+=== default method calls the replacement
+trait T { func value() -> int { return this.extra() + 1; } func extra() -> int { return 2; } }
+class A { }
+impl T for A { }
+class B { }
+impl T for B { func extra() -> int { return 10; } }
+func main() -> int {
+    var a = A();
+    var b: any T = B();
+    return a.value() * 10 + b.value();
+}
+--- exit 41
+
+=== double return preserves fraction across dispatch
+trait T {
+    func value() -> double { return 1.25; }
+    func twice() -> double { return this.value() * 2; }
+}
+class Leaf { }
+impl T for Leaf { }
+func total(t: any T) -> int { return (t.twice() + 0.75) * 20; }
+func main() -> int { return total(Leaf()); }
+--- exit 65
+
+=== float constructor and method conversions
+trait T { func amount() -> float; }
+class Base { var value: float; constructor(value: float) { this.value = value; } }
+impl T for Base { func amount() -> float { return this.value; } }
+class Child { var base: any T; constructor(value: double) { this.base = Base(value); } }
+impl T for Child { func amount() -> float { return this.base.amount() + 0.5; } }
+func main() -> int {
+    var c = Child(1.25);
+    return c.amount() * 100;
+}
+--- exit 175
+
+=== double default calls the replacement
+trait T {
+    func part() -> double { return 1.5; }
+    func value() -> double { return this.part() + 0.5; }
+}
+class Child { }
+impl T for Child { func part() -> double { return 2.5; } }
+func main() -> int {
+    var c: any T = Child();
+    return c.value() * 10;
+}
+--- exit 30
+
+=== floating method can widen integer and fall through
+trait T { func integer() -> double { return 2; } func empty() -> float { } }
+class Child { }
+impl T for Child { }
+impl Child { func value() -> int { return this.integer() * 10 + this.empty(); } }
+func ordinary() -> int { return 3; }
+func main() -> int {
+    var c = Child();
+    return c.value() + ordinary();
+}
+--- exit 23
+
+=== floating methods use double return ABI
+trait T { func value() -> double; }
+class Base { }
+impl T for Base { func value() -> double { return 1.25; } }
+func main() -> int {
+    var c: any T = Base();
+    return c.value();
+}
+--- exit 1
+--- ir
+define double @Base.value(ptr %this)
+call double (ptr) %
+
+=== rejects incompatible floating signatures (1)
+trait T { func value() -> double; } class Child {} impl T for Child { func value() -> int { return 2; } }
+func main() -> int { return 0; }
+--- syntax error
+1:71: error[impl.signature]: 'func value() -> int' differs from 'func value() -> double' at main.dorothy:1:11
+
+=== rejects incompatible floating signatures (2)
+trait T { func value() -> int; } class Child {} impl T for Child { func value() -> float { return 2.5; } }
+func main() -> int { return 0; }
+--- syntax error
+1:68: error[impl.signature]: 'func value() -> float' differs from 'func value() -> int' at main.dorothy:1:11
+
+=== rejects incompatible floating signatures (3)
+trait T { func value(x: double) -> int; }
+class Child { }
+impl T for Child { func value(x: float) -> int { return 2; } }
+func main() -> int { return 0; }
+--- syntax error
+3:20: error[impl.signature]: 'func value(x: float) -> int' differs from 'func value(x: double) -> int' at main.dorothy:1:11
+
+=== class inside deep struct path mutates only selected receiver
+class Counter { var value: int; constructor(v: int) { this.value = v; } }
+impl Counter {
+    func add(n: int) -> int { this.value = this.value + n; return this.value; }
+}
+struct Leaf { var counter: Counter; constructor() { this.counter = Counter(5); } }
+struct Branch { var leaf: Leaf; constructor() { this.leaf.counter = Counter(5); } }
+struct Root {
+    var branch: Branch;
+    var sibling: Counter;
+    constructor() { this.branch.leaf.counter = Counter(5); this.sibling = Counter(99); }
+}
+func main() -> int {
+    var root = Root();
+    var changed = root.branch.leaf.counter.add(2);
+    return changed + root.sibling.value;
+}
+--- exit 106
+
+=== nested this receiver keeps dispatch and siblings
+trait Adds { func add(n: int) -> int; }
+class Base { var value: int; constructor(v: int) { this.value = v; } }
+impl Adds for Base {
+    func add(n: int) -> int { this.value = this.value + n; return this.value; }
+}
+class Child { var base: Base; constructor(v: int) { this.base = Base(v); } }
+impl Adds for Child { func add(n: int) -> int { return this.base.add(n) + 10; } }
+class Holder {
+    var selected: any Adds;
+    var sibling: Base;
+    constructor() { this.selected = Child(3); this.sibling = Base(80); }
+}
+impl Holder { func update(n: int) -> int { return this.selected.add(n) + this.sibling.value; } }
+func main() -> int {
+    var h = Holder();
+    return h.update(2);
+}
+--- exit 95
+
+=== nested nullable receivers require guards (1)
+class Counter { }
+impl Counter { func value() -> int { return 1; } }
+struct Holder { var counter: Counter?; }
+func main() -> int {
+    var h = Holder();
+    return h.counter.value();
+}
+--- error
+6:5: null safety in main: possibly null receiver of method value; check against null first
+
+=== nested nullable receivers require guards (2)
+class Counter { }
+impl Counter { func value() -> int { return 7; } }
+struct Holder { var counter: Counter?; }
+func main() -> int {
+    var h = Holder();
+    h.counter = Counter();
+    if(h.counter == null) { return 0; }
+    return h.counter.value();
+}
+--- exit 7
+
+=== invalid nested receivers report compile errors (1)
+struct Inner { var value: int; }
+struct Outer { var inner: Inner; }
+func main() -> int {
+    var o = Outer();
+    @
+}
+--- @ return o.inner.missing.value();
+--- error
+5:5: null safety in main: unknown field 'missing' in Inner
+--- @ return o.inner.value.method();
+--- error
+5:5: null safety in main: method receiver is not a struct, class, or array value
+
+=== invalid nested receivers report compile errors (2)
+class Counter { }
+impl Counter { func value(n: int) -> int { return n; } }
+struct Inner { var counter: Counter?; }
+struct Outer { var inner: Inner; }
+func main() -> int {
+    var o = Outer();
+    o.inner.counter = Counter();
+    @
+}
+--- @ return o.inner.counter.missing();
+--- error
+8:5: null safety in main: unknown method 'missing' in Counter
+--- @ return o.inner.counter.value();
+--- error
+8:5: null safety in main: incorrect argument count for value
+
+=== class owned struct storage supports mixed nested paths
+class Counter { var value: int; constructor(v: int) { this.value = v; } }
+impl Counter {
+    func add(n: int) -> int { this.value = this.value + n; return this.value; }
+}
+struct Leaf { var counter: Counter; constructor() { this.counter = Counter(4); } }
+struct Branch { var leaf: Leaf; constructor() { this.leaf.counter = Counter(4); } }
+class Holder {
+    var selected: Branch;
+    var sibling: Counter;
+    constructor() { this.selected.leaf.counter = Counter(4); this.sibling = Counter(80); }
+}
+impl Holder { func update() -> int { return this.selected.leaf.counter.add(3); } }
+func main() -> int {
+    var h = Holder();
+    var alias = h;
+    var changed = alias.update();
+    return changed + h.selected.leaf.counter.value + h.sibling.value;
+}
+--- exit 94
+
+=== retained class leaf survives class owned struct destruction
+class Counter { var value: int; constructor(v: int) { this.value = v; } }
+impl Counter { func valueOf() -> int { return this.value; } }
+struct Inner { var counter: Counter; constructor() { this.counter = Counter(42); } }
+class Holder { var inner: Inner; constructor() { this.inner.counter = Counter(42); } }
+func keep() -> Counter {
+    var h = Holder();
+    var saved = h.inner.counter;
+    return saved;
+}
+func main() -> int {
+    var saved = keep();
+    return saved.valueOf();
+}
+--- exit 42
+
+=== whole class owned structs are copied
+struct Inner { var value: int; }
+class Holder { var inner: Inner; }
+func main() -> int {
+    var h = Holder();
+    h.inner.value = 4;
+    var copy: Inner = h.inner;
+    h.inner.value = 5;
+    return copy.value;
+}
+--- exit 4
+
+=== struct backing owner survives argument evaluation
+struct Counter { var value: int; }
+impl Counter {
+    func add(n: int) -> int { this.value = this.value + n; return this.value; }
+}
+class Owner { var branch: Counter; constructor() { this.branch.value = 41; } }
+class Holder { var owner: Owner?; constructor() { this.owner = Owner(); } }
+impl Holder {
+    func drop() -> int { this.owner = null; return 1; }
+}
+func main() -> int {
+    var h = Holder();
+    if(h.owner == null) { return 0; }
+    return h.owner.branch.add(h.drop());
+}
+--- exit 42
+
+=== class leaf receiver survives argument evaluation
+class Node { var value: int; constructor() { this.value = 41; } }
+impl Node { func add(n: int) -> int { return this.value + n; } }
+struct Branch { var node: Node?; }
+class Owner { var branch: Branch; constructor() { this.branch.node = Node(); } }
+class Holder { var owner: Owner?; constructor() { this.owner = Owner(); } }
+impl Holder {
+    func drop() -> int { this.owner = null; return 1; }
+}
+func main() -> int {
+    var h = Holder();
+    if(h.owner == null) { return 0; }
+    if(h.owner.branch.node == null) { return 0; }
+    return h.owner.branch.node.add(h.drop());
+}
+--- exit 42
+
+=== struct field assignment pins owner across right hand side
+struct Counter { var value: int; }
+class Owner { var branch: Counter; }
+class Holder { var owner: Owner?; constructor() { this.owner = Owner(); } }
+impl Holder {
+    func drop() -> int { this.owner = null; return 41; }
+}
+func main() -> int {
+    var h = Holder();
+    if(h.owner == null) { return 0; }
+    var result = (h.owner.branch.value = h.drop());
+    return result;
+}
+--- exit 41
+
+### #379: the fields of one class were read as those of the other.
+=== an instance of another class (1)
+class A { var x: int; constructor() { this.x = 7; } }
+class B { var s: string; constructor() { this.s = "b"; } }
+class Both { var a: A; var maybe: A?; weak var weakly: A?; var all: Array<A>; constructor(a: A) { this.a = a; this.all = []; } }
+struct Pair { var a: A?; }
+impl Both { func set(a: A) { this.a = a; } }
+func take(a: A) -> int { return a.x; }
+func main() -> int {
+    let a = A(); let b = B(); let none: B? = null; let bs = [B()]; var both = Both(a); var list = [a]; var pair = Pair();
+    @
+    return 0;
+}
+--- @ var v: A = b;
+--- @ var v: A = B();
+--- @ var v: A = none;
+--- @ var v: A? = b;
+--- @ var v: A? = none;
+--- error
+9:5: error[class.type]: class B cannot be used as variable 'v', which is class A (in main)
+--- @ both.a = b;
+--- @ both.maybe = none;
+--- @ both.weakly = b;
+--- @ pair.a = b;
+--- error
+9:5: error[class.type]: class B cannot be used as assignment target, which is class A (in main)
+--- @ take(b);
+--- @ return take(B());
+--- error
+9:5: error[class.type]: class B cannot be used as argument 'a' to take, which is class A (in main)
+--- @ both.set(b);
+--- error
+9:5: error[class.type]: class B cannot be used as argument 'a' to set, which is class A (in main)
+--- @ let other = Both(b);
+--- error
+9:5: error[class.type]: class B cannot be used as argument 'a' to Both, which is class A (in main)
+--- @ let other = Pair(a=b);
+--- error
+9:5: error[class.type]: class B cannot be used as field 'a' of Pair, which is class A (in main)
+--- @ both.all.push(b);
+--- @ list.push(b);
+--- @ list[0] = b;
+--- error
+9:5: error[class.type]: class B cannot be used as array element, which is class A (in main)
+--- @ let v: Array<A> = [b];
+--- @ let v: Array<A> = [a, b];
+--- @ let v: Array<Array<A>> = [[a], [b]];
+--- @ both.all = [b];
+--- error
+9:5: error[class.type]: class B cannot be used as array literal element, which is class A (in main)
+--- @ let v: Array<A> = bs;
+--- error
+9:5: error[class.type]: class B cannot be used as variable 'v' array element, which is class A (in main)
+--- @ let v: Array<Array<A>> = [bs];
+--- error
+9:5: error[class.type]: class B cannot be used as array literal element array element, which is class A (in main)
+--- @ let v = [a, b];
+--- @ let v = [[a], [b]];
+--- error
+9:5: error[array.element]: array elements have different types; declare the array type (in main)
+
+=== an instance of another class (2)
+class A { var x: int; constructor() { this.x = 7; } }
+class B { var s: string; constructor() { this.s = "b"; } }
+@
+func main() -> int { return 0; }
+--- @ func f() -> A { return B(); }
+--- @ func f() -> A? {return B(); }
+--- error
+3:17: error[class.type]: class B cannot be used as return value, which is class A (in f)
+--- @ impl A { func me() -> B { return this; } }
+--- error
+3:27: error[class.type]: class A cannot be used as return value, which is class B (in A.me)
+
+=== instances of a class and of a trait are still allowed
+trait T { func t() -> int; }
+class A { var x: int; constructor() { this.x = 7; } }
+class B { var s: string; constructor() { this.s = "b"; } }
+impl A { func me() -> A { return this; } }
+impl T for A { func t() -> int { return 7; } }
+impl T for B { func t() -> int { return 8; } }
+func main() -> int {
+    let a = A(); let b = B();
+    @
+}
+--- @ var v: A? = null; v = a.me(); v = null; v = A(); if (v != null) { return v.x; } return 0;
+--- @ let v: Array<any T> = [b, a]; return v[1].t();
+--- @ let v: any T = b; let other = v as A; if (other == null) { return 7; } return 0;
+--- @ let v = [[a], []]; v[1].push(a); return v[1][0].x;
+--- exit 7
+--- memory

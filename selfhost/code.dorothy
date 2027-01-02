@@ -1,0 +1,115 @@
+// The text of a module of LLVM IR, for the compiler written in Dorothy. This part knows nothing about
+// Dorothy: it numbers the registers and the blocks, and puts the parts of a function in order.
+//
+//     let code: Code = Code(out);
+//     code.startFunction("i64 @twice(i64 %param.0)");
+//     let place: string = code.variable("n", "i64");                       // "%n.addr.0", an alloca
+//     code.line("store i64 %param.0, ptr $", [place]);                     // each $ is the next value
+//     let twice: string = code.value("t", "mul i64 $, $", ["%param.0", "2"]);  // "%t.1 = mul ..."
+//     code.end("ret i64 $", [twice]);
+//     code.endFunction();
+//
+// The numbers go on through the whole module, so no two registers of it have the same name.
+import "text.dorothy";
+import "buffer.dorothy";
+import "code.spec.dorothy";
+
+class Code {
+    var module: Buffer; // the whole text
+    // The function that is written now. All allocas come first, because one inside a loop would take
+    // more of the stack each time.
+    var variables: Buffer;
+    var body: Buffer;
+    // Whether the block is still open. After a `ret` or a `br`, the next line needs a new block.
+    var isOpen: int;
+    var next: long; // the number of the next register or block
+    var name: Buffer; // for building one name
+
+    constructor(module: Buffer) {
+        this.module = module; this.variables = Buffer(); this.body = Buffer(); this.name = Buffer();
+        this.isOpen = 0; this.next = 0;
+    }
+}
+
+impl Code {
+    // --- Names ---
+
+    func register(name: string) -> string { return this.numbered("%", name); }
+    func block(name: string) -> string { return this.numbered("", name); }
+    // The same for a part of a longer name.
+    func unique(name: string) -> string { return this.numbered("", name); }
+
+    // --- Lines of the function ---
+
+    func line(template: string, values: Array<string>) {
+        this.body.add("  ");
+        this.body.addFilled(template, values);
+        this.body.add("\n");
+    }
+    // The same for an instruction with a result, which gets a new register with this name.
+    func value(name: string, template: string, values: Array<string>) -> string {
+        let register: string = this.register(name);
+        this.set(register, template, values);
+        return register;
+    }
+    // The same for a register that has its number already.
+    func set(register: string, template: string, values: Array<string>) {
+        this.body.add("  ");
+        this.body.add(register);
+        this.body.add(" = ");
+        this.body.addFilled(template, values);
+        this.body.add("\n");
+    }
+    // A place on the stack for a variable with this LLVM type.
+    func variable(name: string, type: string) -> string {
+        let register: string = this.register(name + ".addr");
+        this.reserve(register, type);
+        return register;
+    }
+    func reserve(register: string, type: string) {
+        this.variables.addFilled("  $ = alloca $\n", [register, type]);
+    }
+
+    // --- Blocks ---
+
+    func start(block: string) {
+        this.body.addFilled("\n$:\n", [block]);
+        this.isOpen = 1;
+    }
+    // The last line of a block.
+    func end(template: string, values: Array<string>) {
+        this.line(template, values);
+        this.isOpen = 0;
+    }
+    func jump(block: string) { this.end("br label %$", [block]); }
+    func branch(condition: string, yes: string, no: string) {
+        this.end("br i1 $, label %$, label %$", [condition, yes, no]);
+    }
+
+    // --- Functions ---
+
+    // The signature, such as "i32 @main()".
+    func startFunction(signature: string) {
+        this.module.addFilled("define $ {\nentry:\n", [signature]);
+        this.variables.clear();
+        this.body.clear();
+        this.isOpen = 1;
+    }
+    func endFunction() {
+        this.module.addBuffer(this.variables);
+        this.module.addBuffer(this.body);
+        this.module.add("}\n\n");
+    }
+
+    // --- Internal ---
+
+    func numbered(start: string, name: string) -> string {
+        this.name.clear();
+        this.name.add(start);
+        this.name.add(name);
+        this.name.addByte('.');
+        this.name.add(fromLong(this.next));
+        this.next = this.next + 1;
+        return this.name.text();
+    }
+}

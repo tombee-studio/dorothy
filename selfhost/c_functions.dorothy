@@ -1,0 +1,76 @@
+// The C functions that a program can call, for the compiler written in Dorothy.
+//
+//     let functions: CFunctions = CFunctions(headersOf(program), "");
+//     let function: CFunction? = functions.find("puts");
+//     if (function == null && functions.areAllKnown()) { ... no header declares it ... }
+//
+// There is one object for all stages, so each header is read once. It is only read when a name
+// is looked for that is not in the runtime, because that runs clang.
+import "text.dorothy";
+import "program.dorothy";
+import "c_headers.dorothy";
+import "c_functions.spec.dorothy";
+
+class CFunctions {
+    var headers: CHeaders;
+    var paths: Array<string>; // the headers that the program imports
+    var target: string; // as in c_headers.dorothy
+    var runtime: CHeader;
+
+    constructor(paths: Array<string>, target: string) {
+        this.headers = CHeaders(); this.paths = paths; this.target = target; this.runtime = runtimeFunctions();
+    }
+}
+impl CFunctions {
+    func find(name: string) -> CFunction? {
+        let own: CFunction? = this.runtime.get(name);
+        if (own != null) { return own; }
+        return this.headers.find(this.paths, this.target, name);
+    }
+    func isForWindows() -> int {
+        if (this.target == "") { return onWindows(); }
+        return endsWith(this.target, "-mingw32");
+    }
+    // All functions of a header.
+    func header(path: string) -> CHeader { return this.headers.open(path, this.target); }
+    // Whether clang could read every header, so that there are no other functions.
+    func areAllKnown() -> int {
+        var i: int = 0;
+        while (i < this.paths.length) {
+            if (this.headers.open(this.paths[i], this.target).isComplete == 0) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+}
+
+// The functions that the generated code declares itself. They need no import.
+func runtimeFunctions() -> CHeader {
+    let header: CHeader = CHeader();
+    let types: CTypes = CTypes();
+    // Here, `long` is always as wide as an address.
+    types.define("long", "i64");
+    header.add("malloc", types.toFunction("void *(long)"));
+    header.add("realloc", types.toFunction("void *(void *, long)"));
+    header.add("free", types.toFunction("void (void *)"));
+    header.add("strlen", types.toFunction("long (char *)"));
+    header.add("strcpy", types.toFunction("char *(char *, char *)"));
+    header.add("strcat", types.toFunction("char *(char *, char *)"));
+    header.add("strcmp", types.toFunction("int (char *, char *)"));
+    header.add("puts", types.toFunction("int (char *)"));
+    header.add("printf", types.toFunction("int (char *, ...)"));
+    header.add("exit", types.toFunction("void (int)"));
+    return header;
+}
+
+// The paths of `import "stdio.h";`, in the order of the source.
+func headersOf(program: Program) -> Array<string> {
+    let paths: Array<string> = [];
+    var i: int = 0;
+    while (i < program.items.length) {
+        let header: ImportHeader? = program.items[i] as ImportHeader;
+        if (header != null) { paths.push(header.at.text); }
+        i = i + 1;
+    }
+    return paths;
+}

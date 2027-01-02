@@ -1,0 +1,20 @@
+// The design of the settings. See #319.
+
+spec class Settings {
+    var file: string;
+    var root: JsonValue;
+}
+spec class SettingsFinder { exposes only find; }
+spec class StereotypeRule {
+    var forClass: string;
+    var forStruct: string;
+}
+spec func checkSettings(program: Program, finder: SettingsFinder, errors: Diagnostics);
+spec func stereotypeRule(settings: Settings, errors: Diagnostics) -> StereotypeRule;
+spec func whereTrue(object: JsonValue, key: string, path: string, errors: Diagnostics) -> string;
+spec func strictSetting(settings: Settings, errors: Diagnostics) -> int;
+spec func severityOff() -> int;
+spec func severityWarning() -> int;
+spec func severityError() -> int;
+spec func verifyRules(settings: Settings, errors: Diagnostics) -> StringMap;
+spec func severityOf(value: JsonValue) -> int;

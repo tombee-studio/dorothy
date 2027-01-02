@@ -1,0 +1,88 @@
+// The design of the buffer. See #307.
+
+spec class Buffer {
+    var length: long;
+    var bytes: pointer<char>;
+
+    uses only {
+        outOfMemory
+        calloc
+        free
+        memcpy
+        realloc
+        strlen
+    }
+    exposes only {
+        add
+        addByte
+        addBytes
+        addBuffer
+        addFilled
+        addEscaped
+        at
+        part
+        text
+        clear
+        release
+    }
+
+    func add(text: string);
+    func addByte(byte: int);
+    func addBytes(from: pointer<char>, count: long) { requires count >= 0; }
+    func addBuffer(from: Buffer);
+    func addFilled(template: string, values: Array<string>);
+    func addEscaped(from: Buffer);
+    func at(i: long) -> int { writes none; }
+    func part(at: long, count: long) -> string { writes none; }
+    func text() -> string { writes none; }
+    func clear() { ensures this.length == 0; }
+    func release() { ensures this.length == 0; }
+
+    example "a buffer grows" {
+        let out: Buffer = Buffer();
+        expect out.text() == "";
+        out.add("ab");
+        out.addByte('c');
+        expect out.length == 3;
+        expect out.text() == "abc";
+        out.release();
+    }
+    example "a text stops at the byte 0" {
+        let out: Buffer = Buffer();
+        out.add("a");
+        out.addByte(0);
+        out.add("b");
+        expect out.text() == "a";
+        expect out.length == 3;
+        expect out.at(1) == 0;
+        expect out.at(2) == 'b';
+        out.release();
+    }
+    example "a buffer is added to another one" {
+        let out: Buffer = Buffer();
+        let other: Buffer = Buffer();
+        other.add("ab");
+        out.addBuffer(other);
+        out.addByte('c');
+        out.addBuffer(other);
+        expect out.text() == "abcab";
+        out.release();
+        other.release();
+    }
+    example "values take the places in a template" {
+        let out: Buffer = Buffer();
+        out.addFilled("add $, $ // $", ["%a", "1"]);
+        expect out.text() == "add %a, 1 // $";
+        out.release();
+    }
+    example "a cleared buffer is empty" {
+        let out: Buffer = Buffer();
+        out.add("ab");
+        out.clear();
+        expect out.length == 0;
+        expect out.text() == "";
+        out.add("c");
+        expect out.text() == "c";
+        out.release();
+    }
+}

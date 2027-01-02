@@ -1,0 +1,68 @@
+// The design of what starts other programs on Linux and macOS. See #325.
+
+spec class PosixProcesses {}
+spec class Child {
+    exposes only {
+        openPipes
+        start
+        talk
+        wait
+        startHere
+        waitHere
+    }
+}
+spec func becomeProgram(program: string, values: pointer, otherwise: pointer);
+spec func argumentList(program: string, arguments: Array<string>) -> pointer;
+spec func movedFile(file: int) -> int;
+spec func closeFile(file: int);
+spec func clockSeconds() -> double;
+
+example "a program gets the input and gives its output" {
+    let processes: PosixProcesses = PosixProcesses();
+    let input: Buffer = Buffer();
+    input.add("a\n");
+    // More than a pipe holds, in both directions.
+    while (input.length < 300000) { input.add(input.text()); }
+    let run: Run = processes.run("/bin/cat", ["-"], input, 30.0);
+    expect run.problem == "";
+    expect run.status == 0;
+    expect run.output.length == input.length;
+    expect strcmp(run.output.text(), input.text()) == 0;
+}
+example "every end that is not normal has a reason" {
+    let processes: PosixProcesses = PosixProcesses();
+    let input: Buffer = Buffer();
+    expect processes.run("/bin/sh", ["-c", "exit 3"], input, 30.0).status == 3;
+    expect processes.run("/bin/sh", ["-c", "kill -9 $$"], input, 30.0).problem == crashed();
+    expect processes.run("/no folder/z3", [], input, 30.0).problem == notStarted();
+    expect processes.run("/bin/sleep", ["30"], input, 0.1).problem == notInTime();
+    expect processes.run("/bin/cat", ["/dev/zero"], input, 30.0).problem == outputTooLong();
+}
+example "the two outputs are separate, and a program that is stopped still gives what it wrote" {
+    let processes: PosixProcesses = PosixProcesses();
+    let run: Run = processes.run("/bin/sh", ["-c", "echo a; echo b >&2; sleep 30"], Buffer(), 1.0);
+    expect run.problem == notInTime();
+    expect run.output.text() == "a\n";
+    expect run.errors.text() == "b\n";
+}
+example "a program with the streams of this one, and a new folder" {
+    let processes: PosixProcesses = PosixProcesses();
+    let folder: string = processes.newFolder("/tmp");
+    expect folder != "";
+    expect processes.runHere("/bin/sh", ["-c", "test -d \"$0\"", folder]).status == 0;
+    processes.removeFolder(folder);
+    expect processes.runHere("/bin/sh", ["-c", "test -d \"$0\"", folder]).status == 1;
+    expect processes.newFolder("/no folder") == "";
+    expect processes.runHere("/no folder/a", []).problem == notStarted();
+    expect processes.runHere("/bin/sh", ["-c", "kill -9 $$"]).status == 137;
+}
+example "only a file that can be started is a program" {
+    let processes: PosixProcesses = PosixProcesses();
+    expect processes.isProgram("/bin/sh");
+    expect processes.isProgram("/bin") == 0;
+    expect processes.isProgram("/etc/passwd") == 0;
+    expect processes.isProgram("/no folder/z3") == 0;
+    expect processes.isAbsolute(processes.absolute("z3"));
+    expect processes.pathIn("/bin/", "sh") == "/bin/sh";
+    expect processes.pathIn("/bin", "sh") == "/bin/sh";
+}

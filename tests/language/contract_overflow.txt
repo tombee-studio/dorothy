@@ -1,0 +1,420 @@
+### Contracts: integer overflow, and products.
+### docs/spec/language-tests.md describes this form.
+
+=== limits of int (1)
+import "main.spec.dorothy";
+func f(n: int) -> int { @ }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: int) -> int { @SPEC }
+--- verify
+--- @SPEC: ensures result > n;
+--- @ return n + 1;
+--- @SPEC: requires n <= 2147483647; ensures result > n;
+--- warning
+2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs
+--- @SPEC: requires n < 2147483647; ensures result > n;
+--- @SPEC: requires n != 2147483647; ensures result > n;
+--- accepted
+--- @SPEC: ensures result < n;
+--- @ return n - 1;
+--- @SPEC: requires n >= -2147483648; ensures result < n;
+--- warning
+2:34: warning[overflow.range]: 'n - 1' in f does not fit in int when n = -2147483648, so 'result < n' of f will be checked when the program runs
+--- @SPEC: requires n > -2147483648; ensures result < n;
+--- accepted
+### In an assignment, an argument, a field and a smaller type.
+--- @SPEC: ensures result > n;
+--- @ let m: int = n + 1; return m;
+--- warning
+2:40: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs
+
+=== limits of int (2)
+import "main.spec.dorothy";
+@
+func main() { return 0; }
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func g(k: int) -> int { requires k > 5; } spec func f(n: int) -> int { requires n > 5; }
+--- @ func g(k: int) -> int { return 0; } func f(n: int) -> int { return g(n * 2); }
+--- warning
+2:72: warning[overflow.range]: 'n * 2' in f does not fit in int when n = 1073741824, so 'k > 5' of g will be checked when the program runs
+--- @SPEC: spec func f(n: int) -> char { requires n > 0; ensures result > 0; }
+--- @ func f(n: int) -> char { return n; }
+--- warning
+2:26: warning[overflow.range]: 'n' in f does not fit in char when n = 128, so 'result > 0' of f will be checked when the program runs
+--- @SPEC: spec func f(n: int) -> char { requires n > 0; requires n < 128; ensures result > 0; }
+--- accepted
+--- @SPEC: spec func f(n: long) -> int { ensures result == n; }
+--- @ func f(n: long) -> int { return n; }
+--- warning
+2:26: warning[overflow.range]: 'n' in f does not fit in int when n = 2147483648, so 'result == n' of f will be checked when the program runs
+
+=== limits of long (1)
+import "main.spec.dorothy";
+func f(n: long) -> long { @ }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: long) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures result > n;
+--- @ return n + 1;
+--- @SPEC: requires n <= 9223372036854775807; ensures result > n;
+--- warning
+2:36: warning[overflow.range]: 'n + 1' in f does not fit in long when n = 9223372036854775807, so 'result > n' of f will be checked when the program runs
+--- @SPEC: requires n < 9223372036854775807; ensures result > n;
+--- accepted
+--- @SPEC: ensures result < n;
+--- @ return n - 1;
+--- warning
+2:36: warning[overflow.range]: 'n - 1' in f does not fit in long when n = -9223372036854775808, so 'result < n' of f will be checked when the program runs
+--- @SPEC: requires n >= -9223372036854775807; ensures result < n;
+--- @SPEC: requires n > -9223372036854775807 - 1; ensures result < n;
+
+=== limits of long (2)
+import "main.spec.dorothy";
+@
+func main() { return 0; }
+--- file main.spec.dorothy
+@SPEC
+--- verify
+### A sum of two int values always fits in a long, also in the middle of a calculation.
+--- @SPEC: spec func f(n: int) -> long { ensures result > n; }
+--- @ func f(n: int) -> long { return n + 1; }
+--- @SPEC: spec func f(n: int) -> int { ensures result == n; }
+--- @ func f(n: int) -> int { return n * 2 - n; }
+--- @SPEC: spec func f(n: int) -> long { ensures result > n; }
+--- @ func f(n: int) -> long { var m = n; m = m + 1; return m; }
+--- @SPEC: spec func f(a: int, b: int) -> int { requires a <= b; ensures a <= result && result <= b; }
+--- @ func f(a: int, b: int) -> int { return (a + b) / 2; }
+--- accepted
+--- @SPEC: spec func f(a: long, b: long) -> long { requires b > 0; ensures result > a; }
+--- @ func f(a: long, b: long) -> long { return a + b; }
+--- warning
+2:45: warning[overflow.range]: 'a + b' in f does not fit in long when a = 9223372036854775807, b = 9223372036854775807, so 'result > a' of f will be checked when the program runs
+--- @SPEC: spec func f(a: long, b: long) -> long { requires a < b; ensures result <= b; }
+--- @ func f(a: long, b: long) -> long { return a + 1; }
+
+### Paths that are impossible for numbers without a limit are not left out.
+=== paths that need an overflow
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(a: long) -> int { requires a > 0; requires a + 1 < a; ensures result == 3; }
+--- @ func f(a: long) -> int { return 1; } func main() { return 0; }
+--- warning
+main.spec.dorothy:1:58: warning[overflow.range]: 'a + 1' in f does not fit in long when a = 9223372036854775807, so 'result == 3' of f will be checked when the program runs
+--- @SPEC: spec func g(k: int) -> int { requires k > 0; }
+--- @ func g(k: int) -> int { return 0; } func f(n: int) -> int { let m: int = n + 1; if (m <= n) { g(0); } return 0; } func main() { return 0; }
+--- warning
+2:76: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'k > 0' of g will be checked when the program runs
+### Large constants are numbers like any other.
+--- @SPEC: spec func f(a: long, b: long) -> long { ensures result > b; }
+--- @ func f(a: long, b: long) -> long { var y: long = 4611686018427387903; while (a < y) { a = a + 1; y = b; } return b; }
+--- error
+main.spec.dorothy:1:41: error[contract.ensures]: 'result > b' in f does not hold when result = 0, b = 0 (implemented at main.dorothy:2:6)
+
+### #295: what a narrower type keeps of a number is not the number. One that is known is an error.
+=== known numbers that do not fit
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f() -> int { ensures result == 5000000000; }
+--- @ func f() -> int { return 5000000000; }
+--- error
+2:19: error[integer.range]: 5000000000 cannot be used as return value, because an int holds numbers from -2147483648 to 2147483647 (in f)
+--- @ func f() -> int { let x: int = 5000000000; return x; }
+--- error
+2:19: error[integer.range]: 5000000000 cannot be used as variable 'x', because an int holds numbers from -2147483648 to 2147483647 (in f)
+--- @ func f() -> int { let a = [1]; a.push(5000000000); return a[1]; }
+--- error
+2:32: error[integer.range]: 5000000000 cannot be used as array element, because an int holds numbers from -2147483648 to 2147483647; declare the type of the variable, as in 'let a: long[] = ...' (in f)
+--- @ func f() -> int { let x = 5000000000; return x; } func main() { return 0; }
+--- @ func f() -> int { let x = 5000000000; let y: int = x; return y; } func main() { return 0; }
+--- warning
+2:39: warning[overflow.range]: 'x' in f does not fit in int when x = 5000000000, so 'result == 5000000000' of f will be checked when the program runs
+--- @ func f() -> int { let x = 5000000000; let a = [1]; a.push(x); return a[1]; } func main() { return 0; }
+--- warning
+2:52: warning[overflow.range]: 'x' in f does not fit in int when x = 5000000000, so 'result == 5000000000' of f will be checked when the program runs
+### In a clause, it is only compared.
+--- @SPEC: spec func f(n: int) -> int { requires n < 5000000000; ensures result != 5000000000; }
+--- @ func f(n: int) -> int { return n; } func main() { return 0; }
+
+### A calculation in a clause can wrap around as well.
+=== calculations in clauses
+import "main.spec.dorothy";
+@
+func main() { return 0; }
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: long) -> int { ensures n + 1 > n; }
+--- @ func f(n: long) -> int { return 0; }
+--- warning
+main.spec.dorothy:1:41: warning[overflow.range]: 'n + 1' in f does not fit in long when n = 9223372036854775807, so 'n + 1 > n' of f will be checked when the program runs
+--- @SPEC: spec func f(n: int) -> int { ensures n + 1 > n; }
+--- @ func f(n: int) -> int { return 0; }
+
+=== only what the clause depends on (1)
+import "main.spec.dorothy";
+@
+func main() { return 0; }
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: int) -> int { ensures result == 5; }
+--- @ func f(n: int) -> int { let m: int = n + 1; return 5; }
+--- @SPEC: spec func f(n: int) -> int { ensures result <= 9; }
+--- @ func f(n: int) -> int { let m: int = n + 1; if (m > 9) return 9; return m; }
+--- accepted
+--- @SPEC: spec func f(n: int, k: int) -> int { ensures result > n; }
+--- @ func f(n: int, k: int) -> int { let m: int = k * 2; let r: int = n + 3; return r; }
+--- warning
+2:68: warning[overflow.range]: 'n + 3' in f does not fit in int when n = 2147483645, so 'result > n' of f will be checked when the program runs
+### The path depends on it, not the result.
+--- @SPEC: spec func f(n: int) -> int { requires n > 0; ensures result == 1; }
+--- @ func f(n: int) -> int { let m: int = n + 1; if (m > 0) return 1; return 0; }
+--- warning
+2:40: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result == 1' of f will be checked when the program runs
+
+### Without a contract, nothing depends on it.
+=== only what the clause depends on (2)
+func f(n: int) -> int { return n + 1; }
+func main() { return 0; }
+--- verify
+
+=== loops (1)
+import "main.spec.dorothy";
+func f(n: int) -> int {
+    var s: int = 0;
+    var i: int = 0;
+    while (i < n) { i = i + 1; s = s + 2; }
+    @
+}
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: int) -> int { requires n >= 0; @SPEC }
+--- verify
+--- @SPEC: ensures result == 2 * n;
+--- @ return s;
+--- warning
+5:38: warning[overflow.unproved]: 's + 2' in f may not fit in int, because the loop at main.dorothy:5:5 changes 's', so 'result == 2 * n' of f will be checked when the program runs
+--- @SPEC: requires n <= 1073741823; ensures result == 2 * n;
+--- accepted
+--- @SPEC: requires n <= 1073741824; ensures result == 2 * n;
+--- warning
+5:38: warning[overflow.unproved]: 's + 2' in f may not fit in int, because the loop at main.dorothy:5:5 changes 's', so 'result == 2 * n' of f will be checked when the program runs
+--- @SPEC: ensures result == n;
+--- @ return i;
+
+=== loops (2)
+import "main.spec.dorothy";
+func f(n: long) -> long {
+    var i: long = 0;
+    while (i < n) { i = i + 1; }
+    return i;
+}
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: long) -> long { requires n >= 0; ensures result == n; }
+--- verify
+
+=== unknown values and calls
+import "main.spec.dorothy";
+@
+func main() { return 0; }
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: import "stdlib.h"; spec func f(n: int) -> int { ensures result > n; }
+--- @ func f(n: int) -> int { var k: int = atoi("1"); if (k < n) k = n; return k + 1; }
+--- warning
+2:76: warning[overflow.unproved]: 'k + 1' in f may not fit in int, because it depends on the C function 'atoi', so 'result > n' of f will be checked when the program runs
+### It is in the code that is called, and one caller rules it out.
+--- @SPEC: spec func f(n: int) -> int { ensures result > n; }
+--- @ func add(k: int) -> int { return k + 1; } func f(n: int) -> int { return add(n); }
+--- warning
+2:36: warning[overflow.range]: 'k + 1' in add does not fit in int when k = 2147483647, so 'result > n' of f will be checked when the program runs
+--- @SPEC: spec func f(n: int) -> int { requires n < 100; ensures result > n; }
+--- accepted
+### Methods, and the fields that an invariant is about.
+--- @SPEC: spec class C { invariant this.n >= 0; func up(k: int) { requires k > 0; } }
+--- @ class C { var n: int; constructor() { this.n = 0; } } impl C { func up(k: int) { this.n = this.n + k; } }
+--- warning
+2:98: warning[overflow.range]: 'this.n + k' in C.up does not fit in int when this.n = 1, k = 2147483647, so 'this.n >= 0' of C.up will be checked when the program runs
+--- @ class C { var n: int; constructor() { this.n = 0; } } impl C { func up(k: int) { if (this.n < 1000 && k < 1000) this.n = this.n + k; } }
+
+=== the program still checks
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: int) -> int { ensures result > n; }
+--- @ func f(n: int) -> int { return n + 1; } func main() { return f(2147483647) < 0; }
+--- exit 1
+--- output
+main.spec.dorothy:1:30: error[contract.ensures]: f: 'result > n' does not hold
+  implemented at: main.dorothy:2:6
+  result = -2147483648
+  n = 2147483647
+--- warning
+2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs
+--- vm
+--- @ func f(n: int) -> int { return n + 1; } func main() { return f(2147483646) - 2147483640; }
+--- exit 7
+--- warning
+2:34: warning[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs
+--- vm
+--- @SPEC: spec func f(n: long) -> long { ensures result > n; }
+--- @ func f(n: long) -> long { return n + 1; } func main() { f(9223372036854775807); return 0; }
+--- exit 1
+--- output
+main.spec.dorothy:1:32: error[contract.ensures]: f: 'result > n' does not hold
+  implemented at: main.dorothy:2:6
+  result = -9223372036854775808
+  n = 9223372036854775807
+--- warning
+2:36: warning[overflow.range]: 'n + 1' in f does not fit in long when n = 9223372036854775807, so 'result > n' of f will be checked when the program runs
+
+=== severity
+import "main.spec.dorothy";
+func f(n: int) -> int { return n + 1; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: int) -> int { ensures result > n; }
+--- file .dorothy/settings.json
+@
+--- verify
+--- @ {"verify": {"rules": {"overflow.range": "off"}}}
+--- ir
+' does not hold
+--- @ {"verify": {"rules": {"overflow.range": "error"}}}
+--- error
+2:34: error[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs
+
+### The same if it may not hold because an integer wraps around, by calculation.
+=== calls in contracts (1)
+import "main.spec.dorothy";
+func s(n: long) -> double { return 3.0; }
+func f(n: long) -> long { return 3; }
+--- file main.spec.dorothy
+spec func s(n: long) -> double { requires n > 0; }
+spec func f(n: long) -> long { requires n > 0; ensures s(n + 1) != 1.0 || result == 3; }
+--- verify
+--- warning
+main.spec.dorothy:2:60: warning[overflow.range]: 'n + 1' in f does not fit in long when n = 9223372036854775807, so 'n > 0' of s may not hold for a call in a contract, which is not checked when the program runs
+
+=== calls in contracts (2)
+import "main.spec.dorothy";
+func s(n: long) -> double { return 3.0; }
+func f(n: long) -> long { s(n + 2); return 3; }
+--- file main.spec.dorothy
+spec func s(n: long) -> double { requires n > 0; }
+spec func f(n: long) -> long { requires n > 0; }
+--- verify
+--- warning
+3:31: warning[overflow.range]: 'n + 2' in f does not fit in long when n = 9223372036854775806, so 'n > 0' of s will be checked when the program runs
+
+=== calls in contracts (3)
+import "main.spec.dorothy";
+func s(n: long) -> double { return 3.0; }
+func f(n: long) -> long { s(n + 2); return 3; }
+--- file main.spec.dorothy
+spec func s(n: long) -> double { requires n > 0; }
+spec func f(n: long) -> long { requires n > 0; ensures s(n + 1) != 1.0 || result == 3; }
+--- verify
+--- warning
+3:31: warning[overflow.range]: 'n + 2' in f does not fit in long when n = 9223372036854775806, so 'n > 0' of s will be checked when the program runs
+main.spec.dorothy:2:60: warning[overflow.range]: 'n + 1' in f does not fit in long when n = 9223372036854775807, so 'n > 0' of s may not hold for a call in a contract, which is not checked when the program runs
+
+=== uses the signs
+import "main.spec.dorothy";
+func f(a: int, b: int) -> long { @ }
+--- file main.spec.dorothy
+spec func f(a: int, b: int) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures result >= 0;
+--- @ return a * a;
+--- @SPEC: requires a >= 0 && b >= 0; ensures result >= 0;
+--- @ return a * b;
+--- @SPEC: requires a < 0; ensures result < 0;
+--- @ if (b <= 0) return a; return a * b;
+--- @SPEC: requires a >= b && b > 0; ensures result >= a && result > 0;
+--- @ return a * b;
+--- @SPEC: requires a >= 0 && a < 100; ensures result >= 0 && result < 1000000;
+--- @ return a * a * a;
+--- accepted
+--- @SPEC: ensures result > 0;
+--- @ return a * a;
+--- error
+main.spec.dorothy:1:39: error[contract.ensures]: 'result > 0' in f does not hold when result = 0 (implemented at main.dorothy:2:6)
+--- @SPEC: requires a >= 0; ensures result >= 0;
+--- @ return a * b;
+--- error
+main.spec.dorothy:1:56: error[contract.ensures]: 'result >= 0' in f does not hold when result = -1 (implemented at main.dorothy:2:6)
+--- @SPEC: ensures result == a;
+--- error
+main.spec.dorothy:1:39: error[contract.ensures]: 'result == a' in f does not hold when result = 0, a = 1 (implemented at main.dorothy:2:6)
+
+=== the same product is the same value
+import "main.spec.dorothy";
+func f(a: int, b: int) -> long { @ }
+--- file main.spec.dorothy
+spec func f(a: int, b: int) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures result == b * a;
+--- @ return a * b;
+--- @SPEC: ensures result == 0;
+--- @ let p = a * b; return a * b - p;
+--- @SPEC: ensures result == a * a - b * b;
+--- @ return (a + b) * (a - b);
+### Also when one of the values turns out to be another one later.
+--- @SPEC: ensures result == 0;
+--- @ let p = a * b; if (a != b + 1) return 0; return p - b * b - b;
+--- @ let p = a * b; if (p != 6) return 0; return a * b - 6;
+
+=== leaves the rest to run time
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(s: string) -> long { let n: int = atoi(s); return n * n; }
+--- file main.spec.dorothy
+spec func f(s: string) -> long { @ }
+--- verify
+--- @ ensures result >= 0;
+--- accepted
+--- @ ensures result > 3;
+--- warning
+main.spec.dorothy:1:34: warning[contract.unproved]: 'result > 3' in f will be checked when the program runs, because it depends on the C function 'atoi'
+
+### As for sums, the result is a number without a limit, and where it may not fit is reported.
+=== may not fit
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(n: int) -> int { ensures result >= 0; }
+--- @ func f(n: int) -> int { return n * n; }
+--- warning
+2:34: warning[overflow.range]: 'n * n' in f does not fit in int when n = 2147483647, so 'result >= 0' of f will be checked when the program runs
+--- @SPEC: spec func f(n: int) -> int { requires n > -1000 && n < 1000; ensures result >= 0; }
+--- accepted
+--- @SPEC: spec func f(n: long) -> long { ensures result >= 0; }
+--- @ func f(n: long) -> long { return n * n; }
+--- warning
+2:36: warning[overflow.range]: 'n * n' in f does not fit in long when n = 9223372036854775807, so 'result >= 0' of f will be checked when the program runs
+--- @SPEC: spec func f(n: int) -> int { ensures result >= 0; }
+--- @ func f(n: int) -> int { return n * n; } func main() { if (f(3) != 9) return 2; return f(50000); }
+--- exit 1
+--- output
+main.spec.dorothy:1:30: error[contract.ensures]: f: 'result >= 0' does not hold
+  implemented at: main.dorothy:2:6
+  result = -1794967296
+--- warning
+2:34: warning[overflow.range]: 'n * n' in f does not fit in int when n = 2147483647, so 'result >= 0' of f will be checked when the program runs

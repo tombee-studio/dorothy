@@ -1,0 +1,572 @@
+// Facts about all numbers of a range, for the compiler written in Dorothy. See chapter 2.6 of
+// docs/spec/verification-conditions.md.
+//
+//     let grounder: Grounder = Grounder(work, question);
+//     if (grounder.run()) { ... }  // grounder.result has no universal facts
+import "string_map.dorothy";
+import "text.dorothy";
+import "condition.dorothy";
+import "real_prover.dorothy";
+import "quantifiers.spec.dorothy";
+
+// Adds to ids all atoms that have something to do with those in it, also through arrays and
+// universal facts, and to memories the arrays that matter. Returns the places of the universal
+// facts that do.
+func reachedUniversals(work: Work, question: Condition, ids: IdSet, memories: IdSet) -> Array<int> {
+    let universals: Array<Assumption> = question.known.universals;
+    let elements: Array<ElementAccess> = question.known.elements;
+    var isDone: Array<int> = zeros(universals.length);
+    let result: Array<int> = [];
+    var grows: int = 1;
+    var i: int = 0;
+    while (grows) {
+        let before: int = ids.size() + memories.size();
+        relevantFacts(work, question, ids, [], []);
+        i = 0;
+        while (i < elements.length) {
+            if (memories.has(elements[i].memory) || elements[i].touches(ids)) {
+                memories.add(elements[i].memory);
+                elements[i].addTerms(ids);
+            }
+            i = i + 1;
+        }
+        grows = 0;
+        i = 0;
+        while (i < universals.length) {
+            let fact: Universal = universals[i].fact;
+            if (isDone[i] == 0 && (fact.outer.size() == 0 || hasAny(ids, fact.outer.ids))) {
+                isDone[i] = 1;
+                grows = 1;
+                ids.addAll(fact.outer);
+                if (universals[i].isUsable) { addMemories(fact, memories); }
+            }
+            i = i + 1;
+        }
+        if (ids.size() + memories.size() != before) { grows = 1; }
+    }
+    i = 0;
+    while (i < isDone.length) { if (isDone[i]) { result.push(i); } i = i + 1; }
+    return result;
+}
+func addMemories(fact: Universal, memories: IdSet) {
+    var i: int = 0;
+    while (i < fact.never.length) {
+        let reads: Array<ElementAccess> = fact.never[i].reads;
+        var j: int = 0;
+        while (j < reads.length) { memories.add(reads[j].memory); j = j + 1; }
+        i = i + 1;
+    }
+}
+
+// A condition whose universal facts are replaced by what they say about some numbers: those at
+// which the condition looks at the same arrays. It has only the atoms that matter, with other
+// numbers.
+class Grounded {
+    var atoms: Array<Atom>;
+    // What the atoms are in the condition, or -1.
+    var original: Array<int>;
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var reals: Array<RealFact>;
+    var elements: Array<ElementAccess>;
+    // The facts of one of these never hold together.
+    var never: Array<Facts>;
+    // <= 0 if the ranges of all universal facts are empty.
+    var empty: Array<Lin>;
+    // Original atoms that an example without these facts depends on.
+    var involved: IdSet;
+    var range: Lin?;
+
+    constructor() {
+        this.atoms = []; this.original = []; this.rows = []; this.different = []; this.reals = []; this.elements = [];
+        this.never = []; this.empty = []; this.involved = IdSet(); this.range = null;
+    }
+}
+
+impl Grounded {
+    func replaceNever(never: Array<Facts>) { this.never = never; }
+    func addRow(l: Lin) { this.rows.push(l); }
+    // --- Internal: for the Grounder ---
+    func start(involved: IdSet) { this.involved = involved; }
+    func setAtoms(atoms: Array<Atom>, original: Array<int>) { this.atoms = atoms; this.original = original; }
+    func setRange(range: Lin) { this.range = range; }
+    func setRows(rows: Array<Lin>, different: Array<Lin>, empty: Array<Lin>) { this.rows = rows; this.different = different; this.empty = empty; }
+    func setReals(reals: Array<RealFact>) { this.reals = reals; }
+    func addNever(facts: Facts) { this.never.push(facts); }
+    func addElement(access: ElementAccess) { this.elements.push(access); }
+}
+
+// What stands for the atoms that belong to a universal fact.
+class Values {
+    var ids: Array<int>;
+    var lins: Array<Lin>;
+
+    constructor() { this.ids = []; this.lins = []; }
+}
+
+impl Values {
+    func get(id: int) -> Lin? {
+        // The last one counts.
+        var i: int = this.ids.length - 1;
+        while (i >= 0) {
+            if (this.ids[i] == id) { return this.lins[i]; }
+            i = i - 1;
+        }
+        return null;
+    }
+    func set(id: int, value: Lin) { this.ids.push(id); this.lins.push(value); }
+    func copy() -> Values {
+        let result: Values = Values();
+        var i: int = 0;
+        while (i < this.ids.length) { result.set(this.ids[i], this.lins[i]); i = i + 1; }
+        return result;
+    }
+}
+
+// A read that was not in the condition, before the access at the position.
+class Instance {
+    var access: ElementAccess;
+    var position: int;
+
+    constructor(access: ElementAccess, position: int) { this.access = access; this.position = position; }
+}
+
+class Grounder {
+    var work: Work;
+    var question: Condition;
+    var result: Grounded;
+    var memories: IdSet;
+    // The accesses of the condition.
+    var all: Array<ElementAccess>;
+    var instances: Array<Instance>;
+    // New atoms have numbers from firstNew on until the end, where all are renumbered.
+    var firstNew: int;
+    var added: Array<Atom>;
+    // The atom of each product, by its factors.
+    var products: StringMap;
+    // The new number of each atom.
+    var numbers: IdMap;
+    // How many more numbers are tried, for all universal facts together.
+    var left: int;
+    // The numbers that were tried, by the universal fact.
+    var used: StringMap;
+
+    constructor(work: Work, question: Condition) {
+        this.work = work; this.question = question; this.result = Grounded(); this.memories = IdSet();
+        this.all = question.known.elements; this.instances = []; this.firstNew = question.atoms.length; this.added = [];
+        this.products = StringMap(); this.numbers = IdMap(); this.left = 16; this.used = StringMap();
+    }
+}
+
+impl Grounder {
+    // 0 if no universal fact has to do with the question. Gives up if a number is too large.
+    func run() -> int {
+        let universals: Array<Assumption> = this.question.known.universals;
+        if (universals.length == 0) { return 0; }
+        let ids: IdSet = this.question.aboutAndShown();
+        // An example where the ranges are empty depends on nothing else in the facts.
+        let involved: IdSet = ids.copy();
+        let empty: Array<Lin> = [];
+        let reached: Array<int> = reachedUniversals(this.work, this.question, ids, this.memories);
+        var before: int = this.left + 1;
+        var i: int = 0;
+        if (reached.length == 0) { return 0; }
+        while (i < reached.length) {
+            let fact: Universal = universals[reached[i]].fact;
+            let length: Lin = combine(this.work, fact.highs[0], fact.lows[0], -1);
+            empty.push(length);
+            involved.addTerms(length);
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return 1; }
+        this.question.relevant(this.work, involved, [], []);
+        this.result.start(involved);
+        i = 0;
+        while (i < ids.size()) {
+            let factors: Array<int> = this.question.atoms[ids.at(i)].factors;
+            if (factors.length > 0) { this.products.set(keyOf(factors), ids.at(i)); }
+            i = i + 1;
+        }
+        // What was added may be worth a look as well.
+        while (before != this.left) {
+            before = this.left;
+            i = 0;
+            while (i < reached.length) {
+                let assumption: Assumption = universals[reached[i]];
+                if (assumption.isUsable && assumption.fact.never.length > 0) { this.use(assumption, 0, Values(), fromLong(reached[i])); }
+                // The numbers that were found until then still count.
+                this.work.recovers();
+                i = i + 1;
+            }
+        }
+        this.finish(ids, empty);
+        return 1;
+    }
+
+    // --- Internal: one number for each variable. Without an answer, the result is null. ---
+
+    func atomAt(id: int) -> Atom {
+        if (id < this.firstNew) { return this.question.atoms[id]; }
+        return this.added[id - this.firstNew];
+    }
+    func addAtom(atom: Atom) -> int {
+        this.added.push(atom);
+        return this.firstNew + this.added.length - 1;
+    }
+    // The expression with these values. Null if it has an atom of the fact without a value.
+    func written(fact: Universal, l: Lin, values: Values) -> Lin? {
+        var result: Lin = number(l.constant);
+        var i: int = 0;
+        while (i < l.count()) {
+            let id: int = l.id(i);
+            var value: Lin? = atomOf(id);
+            if (fact.owns(this.question.atoms, id)) {
+                value = values.get(id);
+                if (value == null && this.question.atoms[id].isProduct()) { value = this.product(fact, this.question.atoms[id].factors, values); }
+            }
+            if (value == null || this.work.isTooComplex) { return null; }
+            result = combine(this.work, result, value, l.factor(i));
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return null; }
+        return result;
+    }
+    // Only if all factors but one are constants, or if they are atoms.
+    func product(fact: Universal, factors: Array<int>, values: Values) -> Lin? {
+        let ids: IdList = IdList();
+        var constant: long = 1;
+        var other: Lin = number(0);
+        var i: int = 0;
+        while (i < factors.length) {
+            let value: Lin? = this.written(fact, atomOf(factors[i]), values);
+            if (value == null) { return null; }
+            if (value.isConstant()) {
+                constant = multiplyLong(this.work, constant, value.constant);
+                if (this.work.isTooComplex) { return null; }
+            } else {
+                other = value;
+                if (value.isAtom() == 0) { ids.add(-1); }
+                else if (this.atomAt(value.id(0)).isProduct()) { ids.addAll(this.atomAt(value.id(0)).factors); }
+                else { ids.add(value.id(0)); }
+            }
+            i = i + 1;
+        }
+        if (ids.size() == 0) { return number(constant); }
+        if (ids.size() == 1) { return this.checked(scaled(this.work, other, constant)); }
+        // They are in ascending order.
+        if (ids.first() < 0) { return null; }
+        let key: string = keyOf(ids.ids);
+        if (this.products.has(key) == 0) { this.products.set(key, this.addAtom(productAtom("", ids.ids))); }
+        return this.checked(scaled(this.work, atomOf(this.products.get(key, 0)), constant));
+    }
+    func checked(l: Lin) -> Lin? {
+        if (this.work.isTooComplex) { return null; }
+        return l;
+    }
+
+    // The value of an element before the access at the position. It is a new atom like the given
+    // one if no access tells it for sure.
+    func valueOf(read: ElementAccess, position: int, like: Atom) -> Lin {
+        var i: int = 0;
+        var isOpen: int = 1;
+        while (i < this.instances.length) {
+            if (this.instances[i].position == position && isSamePlace(this.instances[i].access, read)) { return this.instances[i].access.value; }
+            i = i + 1;
+        }
+        i = position;
+        while (i < this.all.length && isOpen) {
+            if (mayChange(this.all[i], read)) { isOpen = 0; }
+            else if (this.all[i].kind == readElement() && isSamePlace(this.all[i], read)) { return this.all[i].value; }
+            i = i + 1;
+        }
+        i = position - 1;
+        isOpen = 1;
+        while (i >= 0 && isOpen) {
+            if (this.all[i].kind != loseAll() && isSamePlace(this.all[i], read)) { return this.all[i].value; }
+            if (mayChange(this.all[i], read)) { isOpen = 0; }
+            i = i - 1;
+        }
+        let value: Lin = atomOf(this.addAtom(like));
+        this.instances.push(Instance(ElementAccess(read.kind, read.memory, read.array, read.index, value), position));
+        return value;
+    }
+
+    // The numbers of a variable that are worth a try: those where the fact is about an element
+    // that the condition looks at, and those that the fact itself gives.
+    func candidates(fact: Universal, variable: int, values: Values) -> Array<Lin> {
+        let id: int = fact.bound[variable];
+        let found: Array<Lin> = [];
+        var isIndexed: int = 0;
+        var i: int = 0;
+        var j: int = 0;
+        while (i < fact.never.length) {
+            let reads: Array<ElementAccess> = fact.never[i].reads;
+            j = 0;
+            while (j < reads.length && this.work.isTooComplex == 0) {
+                if (reads[j].index.factorOf(id) != 0) { isIndexed = 1; this.addIndices(found, fact, id, values, reads[j]); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < fact.never.length) {
+            let le: Array<Lin> = fact.never[i].le;
+            j = 0;
+            while (j < le.length && this.work.isTooComplex == 0) {
+                if (le[j].factorOf(id) != 0) {
+                    let other: Lin = scaled(this.work, le[j], -1);
+                    if (this.work.isTooComplex == 0 && hasLin(le, other)) { this.addSolution(found, fact, id, values, le[j], number(0)); }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (isIndexed == 0 && this.work.isTooComplex == 0) {
+            // They may depend on the variables before this one.
+            let low: Lin? = this.written(fact, fact.lows[variable], values);
+            if (low != null) { this.addSolution(found, fact, id, values, atomOf(id), low); }
+            if (this.work.isTooComplex) { return found; }
+            let high: Lin? = this.written(fact, fact.highs[variable], values);
+            if (high != null) { this.addSolution(found, fact, id, values, plusLong(this.work, atomOf(id), 1), high); }
+        }
+        return found;
+    }
+    // Where the read is about the element of an access.
+    func addIndices(found: Array<Lin>, fact: Universal, id: int, values: Values, read: ElementAccess) {
+        let array: Lin? = this.written(fact, read.array, values);
+        var i: int = 0;
+        while (i < this.all.length + this.instances.length && this.work.isTooComplex == 0) {
+            var access: ElementAccess = read;
+            if (i < this.all.length) { access = this.all[i]; } else { access = this.instances[i - this.all.length].access; }
+            if (access.memory == read.memory && access.kind != loseAll()) {
+                var isOther: int = 0;
+                if (array != null) { isOther = isDifferent(array, access.array); }
+                if (isOther == 0) { this.addSolution(found, fact, id, values, read.index, access.index); }
+            }
+            i = i + 1;
+        }
+    }
+    // The number of the variable for which l is equal to the other expression.
+    func addSolution(found: Array<Lin>, fact: Universal, id: int, values: Values, l: Lin, equal: Lin) {
+        let factor: long = l.factorOf(id);
+        if (factor != 1 && factor != -1) { return 0; }
+        let others: Lin? = this.written(fact, l.without(id), values);
+        if (others == null) { return 0; }
+        let value: Lin = scaled(this.work, combine(this.work, equal, others, -1), factor);
+        if (this.work.isTooComplex == 0 && hasLin(found, value) == 0) { found.push(value); }
+    }
+
+    // Adds what the fact says about all numbers that are worth a try.
+    func use(assumption: Assumption, variable: int, values: Values, key: string) {
+        let fact: Universal = assumption.fact;
+        if (variable < fact.bound.length) {
+            let found: Array<Lin> = this.candidates(fact, variable, values);
+            var i: int = 0;
+            while (i < found.length && this.work.isTooComplex == 0) {
+                let more: Values = values.copy();
+                more.set(fact.bound[variable], found[i]);
+                this.use(assumption, variable + 1, more, key + " " + textOf(found[i]));
+                i = i + 1;
+            }
+            return 0;
+        }
+        if (this.left == 0 || this.used.has(key)) { return 0; }
+        this.used.set(key, 1);
+        var isAny: int = 0;
+        var i: int = 0;
+        while (i < fact.never.length) {
+            if (this.useCase(assumption, fact.never[i], values.copy())) { isAny = 1; }
+            if (this.work.isTooComplex) { return 0; }
+            i = i + 1;
+        }
+        if (isAny) { this.left = this.left - 1; }
+    }
+    // 1 if the case says something.
+    func useCase(assumption: Assumption, one: Case, values: Values) -> int {
+        let fact: Universal = assumption.fact;
+        let facts: Facts = Facts();
+        var i: int = 0;
+        // The bounds come first, so that no read is added for a number outside of them.
+        if (this.take(fact, one.le, values, 0, null) == 0) { return 0; }
+        if (this.take(fact, one.ne, values, 1, null) == 0) { return 0; }
+        while (i < one.reads.length) {
+            let read: ElementAccess = one.reads[i];
+            let array: Lin? = this.written(fact, read.array, values);
+            if (array == null) { return 0; }
+            let index: Lin? = this.written(fact, read.index, values);
+            if (index == null) { return 0; }
+            let id: int = read.value.id(0);
+            let now: ElementAccess = ElementAccess(read.kind, read.memory, array, index, read.value);
+            values.set(id, this.valueOf(now, assumption.position, this.question.atoms[id]));
+            i = i + 1;
+        }
+        if (this.take(fact, one.le, values, 0, facts) == 0) { return 0; }
+        if (this.take(fact, one.ne, values, 1, facts) == 0) { return 0; }
+        this.result.addNever(facts);
+        return 1;
+    }
+    // Adds the rows with their values to the facts. Returns 0 if one of them is wrong, so that
+    // the case never holds, or if one has no value. Without facts, those are left for later.
+    func take(fact: Universal, rows: Array<Lin>, values: Values, areDifferent: int, to: Facts?) -> int {
+        var i: int = 0;
+        while (i < rows.length) {
+            let now: Lin? = this.written(fact, rows[i], values);
+            if (this.work.isTooComplex) { return 0; }
+            if (now == null) {
+                if (to != null) { return 0; }
+            } else if (now.isConstant()) {
+                if (areDifferent && now.constant == 0) { return 0; }
+                if (areDifferent == 0 && now.constant > 0) { return 0; }
+            } else if (to != null) {
+                if (areDifferent) { to.addNe(now); } else { to.addLe(now); }
+            }
+            i = i + 1;
+        }
+        return 1;
+    }
+
+    // --- Internal: the result ---
+
+    func finish(ids: IdSet, empty: Array<Lin>) {
+        let rows: Array<Lin> = [];
+        let different: Array<Lin> = [];
+        let reals: Array<RealFact> = relevantFacts(this.work, this.question, ids, rows, different);
+        let range: Lin? = this.question.range;
+        var i: int = 0;
+        while (i < this.added.length) {
+            ids.add(this.firstNew + i);
+            if (this.added[i].isProduct()) { ids.addList(this.added[i].factors); }
+            else { addLimits(this.work, rows, this.firstNew + i, this.added[i]); }
+            i = i + 1;
+        }
+        this.renumberAtoms(ids);
+        this.result.setRows(this.renumberedRows(rows), this.renumberedRows(different), this.renumberedRows(empty));
+        this.result.setReals(this.renumberedReals(reals));
+        this.result.replaceNever(this.renumberedFacts(this.result.never));
+        if (range != null) { this.result.setRange(this.renumbered(range)); }
+        i = 0;
+        while (i <= this.all.length) {
+            var j: int = 0;
+            while (j < this.instances.length) {
+                if (this.instances[j].position == i) { this.put(this.instances[j].access); }
+                j = j + 1;
+            }
+            if (i < this.all.length) { this.put(this.all[i]); }
+            i = i + 1;
+        }
+    }
+    func renumberAtoms(ids: IdSet) {
+        let atoms: Array<Atom> = [];
+        let original: Array<int> = [];
+        var i: int = 0;
+        // What an atom is made of comes before it.
+        while (i < ids.size()) {
+            let id: int = ids.at(i);
+            this.numbers.append(id, i);
+            atoms.push(this.renumberedAtom(this.atomAt(id)));
+            if (id < this.firstNew) { original.push(id); } else { original.push(-1); }
+            i = i + 1;
+        }
+        this.result.setAtoms(atoms, original);
+    }
+    func renumberedAtom(atom: Atom) -> Atom {
+        let result: Atom = integerAtom(atom.tag, atom.low, atom.high);
+        let factors: Array<int> = [];
+        let integer: Lin? = atom.integer;
+        var i: int = 0;
+        while (i < atom.factors.length) { factors.push(this.numbers.get(atom.factors[i], 0)); i = i + 1; }
+        result.setRange(atom.least, atom.greatest);
+        result.setFactors(factors);
+        if (integer != null) { result.setReal(atom.kind, atom.isSingle, atom.value, this.renumbered(integer)); }
+        else { result.setReal(atom.kind, atom.isSingle, atom.value, null); }
+        result.setOperands(this.numbers.get(atom.a, -1), this.numbers.get(atom.b, -1));
+        return result;
+    }
+    func renumbered(l: Lin) -> Lin {
+        let result: Lin = number(l.constant);
+        var i: int = 0;
+        while (i < l.count()) { result.addTerm(this.numbers.get(l.id(i), 0), l.factor(i)); i = i + 1; }
+        return result;
+    }
+    func renumberedRows(rows: Array<Lin>) -> Array<Lin> {
+        let result: Array<Lin> = [];
+        var i: int = 0;
+        while (i < rows.length) { result.push(this.renumbered(rows[i])); i = i + 1; }
+        return result;
+    }
+    func renumberedReals(reals: Array<RealFact>) -> Array<RealFact> {
+        let result: Array<RealFact> = [];
+        var i: int = 0;
+        while (i < reals.length) {
+            result.push(RealFact(reals[i].op, this.numbers.get(reals[i].a, 0), this.numbers.get(reals[i].b, 0), reals[i].holds));
+            i = i + 1;
+        }
+        return result;
+    }
+    func renumberedFacts(never: Array<Facts>) -> Array<Facts> {
+        let result: Array<Facts> = [];
+        var i: int = 0;
+        while (i < never.length) {
+            let facts: Facts = Facts();
+            addRows(facts.le, this.renumberedRows(never[i].le));
+            addRows(facts.ne, this.renumberedRows(never[i].ne));
+            result.push(facts);
+            i = i + 1;
+        }
+        return result;
+    }
+    func put(access: ElementAccess) {
+        if (this.memories.has(access.memory) == 0) { return 0; }
+        this.result.addElement(ElementAccess(access.kind, access.memory, this.renumbered(access.array), this.renumbered(access.index), this.renumbered(access.value)));
+    }
+}
+
+// Ids in ascending order, where one can be there more than once.
+class IdList {
+    var ids: Array<int>;
+
+    constructor() { this.ids = []; }
+}
+
+impl IdList {
+    func size() -> int { return this.ids.length; }
+    func first() -> int { return this.ids[0]; }
+    func add(id: int) {
+        var i: int = this.ids.length;
+        this.ids.push(id);
+        while (i > 0 && this.ids[i - 1] > id) { this.ids[i] = this.ids[i - 1]; i = i - 1; }
+        this.ids[i] = id;
+    }
+    func addAll(others: Array<int>) {
+        var i: int = 0;
+        while (i < others.length) { this.add(others[i]); i = i + 1; }
+    }
+}
+
+func isSamePlace(a: ElementAccess, b: ElementAccess) -> int {
+    return a.memory == b.memory && a.array.equals(b.array) && a.index.equals(b.index);
+}
+func mayChange(change: ElementAccess, read: ElementAccess) -> int {
+    if (change.kind == readElement() || change.memory != read.memory || isDifferent(change.array, read.array)) { return 0; }
+    return change.kind == loseAll() || isDifferent(change.index, read.index) == 0;
+}
+func hasLin(list: Array<Lin>, l: Lin) -> int {
+    var i: int = 0;
+    while (i < list.length) {
+        if (list[i].equals(l)) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func keyOf(ids: Array<int>) -> string {
+    var key: string = "";
+    var i: int = 0;
+    while (i < ids.length) { key = key + fromLong(ids[i]) + ","; i = i + 1; }
+    return key;
+}
+func textOf(l: Lin) -> string {
+    var text: string = fromLong(l.constant);
+    var i: int = 0;
+    while (i < l.count()) { text = text + "," + fromLong(l.id(i)) + ":" + fromLong(l.factor(i)); i = i + 1; }
+    return text;
+}

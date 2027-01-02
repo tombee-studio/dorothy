@@ -1,0 +1,160 @@
+// The tokens of a program, for the compiler written in Dorothy.
+//
+// The kind of a token is a number: that of an operator or a bracket of one character is the
+// character, as in token.kind == '(', and every other kind has a function, as in
+// token.kind == kwIf().
+import "string.h";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "string_map.dorothy";
+import "token.spec.dorothy";
+
+class Token {
+    var kind: int;
+    // The name of a tkId(), or the value of a tkString() up to its first byte 0.
+    var text: string;
+    // Only for a tkString() with the byte 0: what follows each of them. See addValue().
+    var more: Array<string>?;
+    var number: long; // the value of a tkInt()
+    var real: double; // the value of a tkFloat()
+    // Where the token starts. The first line and the first column are 1.
+    var line: int;
+    var column: int;
+    var file: string;
+
+    constructor(kind: int, file: string, line: int, column: int) {
+        this.kind = kind; this.text = ""; this.more = null; this.number = 0; this.real = 0.0;
+        this.line = line; this.column = column; this.file = file;
+    }
+}
+
+impl Token {
+    func location() -> string { return locationOf(this.file, this.line, this.column); }
+    func setText(text: string) { this.text = text; }
+    // The value of a string literal, which a string cannot hold if it has the byte 0.
+    func setValue(value: Buffer) {
+        let more: Array<string> = [];
+        var at: long = 0;
+        this.text = value.text();
+        at = strlen(this.text) + 1;
+        if (at > value.length) { return 0; }
+        while (at <= value.length) {
+            let part: string = value.part(at, value.length);
+            more.push(part);
+            at = at + strlen(part) + 1;
+        }
+        this.more = more;
+    }
+    // Adds every byte of the value to the buffer.
+    func addValue(out: Buffer) {
+        let more: Array<string>? = this.more;
+        var i: int = 0;
+        out.add(this.text);
+        if (more == null) { return 0; }
+        while (i < more.length) {
+            out.addByte(0);
+            out.add(more[i]);
+            i = i + 1;
+        }
+    }
+}
+
+// --- Kinds ---
+
+func tkEof() -> int { return 0; }
+func tkId() -> int { return 1; }
+func tkInt() -> int { return 2; }
+func tkFloat() -> int { return 3; }
+func tkString() -> int { return 4; }
+
+// Operators of more than one character. The characters are below 256.
+func tkEq() -> int { return 256; }       // ==
+func tkNe() -> int { return 257; }       // !=
+func tkLe() -> int { return 258; }       // <=
+func tkGe() -> int { return 259; }       // >=
+func tkAnd() -> int { return 260; }      // &&
+func tkOr() -> int { return 261; }       // ||
+func tkImplies() -> int { return 262; }  // ==>
+func tkArrow() -> int { return 263; }    // ->
+func tkRange() -> int { return 264; }    // ..
+
+// Reserved words: every number from firstWord() to lastWord().
+func kwIf() -> int { return 265; }
+func kwElse() -> int { return 266; }
+func kwWhile() -> int { return 267; }
+func kwFor() -> int { return 268; }
+func kwReturn() -> int { return 269; }
+func kwFunc() -> int { return 270; }
+func kwImport() -> int { return 271; }
+func kwVar() -> int { return 272; }
+func kwLet() -> int { return 273; }
+func kwWeak() -> int { return 274; }
+func kwStruct() -> int { return 275; }
+func kwClass() -> int { return 276; }
+func kwTrait() -> int { return 277; }
+func kwImpl() -> int { return 278; }
+func kwConstructor() -> int { return 279; }
+func kwThis() -> int { return 280; }
+func kwNull() -> int { return 281; }
+func kwAbstract() -> int { return 282; }
+func kwOverride() -> int { return 283; }
+func kwSuper() -> int { return 284; }
+func kwInt() -> int { return 285; }
+func kwChar() -> int { return 286; }
+func kwLong() -> int { return 287; }
+func kwFloat() -> int { return 288; }
+func kwDouble() -> int { return 289; }
+func kwString() -> int { return 290; }
+func kwPointer() -> int { return 291; }
+func firstWord() -> int { return kwIf(); }
+func lastWord() -> int { return kwPointer(); }
+
+// How a reserved word or an operator is written.
+func spellingOf(kind: int) -> string {
+    if (kind == tkEq()) { return "=="; }
+    if (kind == tkNe()) { return "!="; }
+    if (kind == tkLe()) { return "<="; }
+    if (kind == tkGe()) { return ">="; }
+    if (kind == tkAnd()) { return "&&"; }
+    if (kind == tkOr()) { return "||"; }
+    if (kind == tkImplies()) { return "==>"; }
+    if (kind == tkArrow()) { return "->"; }
+    if (kind == tkRange()) { return ".."; }
+    if (kind == kwIf()) { return "if"; }
+    if (kind == kwElse()) { return "else"; }
+    if (kind == kwWhile()) { return "while"; }
+    if (kind == kwFor()) { return "for"; }
+    if (kind == kwReturn()) { return "return"; }
+    if (kind == kwFunc()) { return "func"; }
+    if (kind == kwImport()) { return "import"; }
+    if (kind == kwVar()) { return "var"; }
+    if (kind == kwLet()) { return "let"; }
+    if (kind == kwWeak()) { return "weak"; }
+    if (kind == kwStruct()) { return "struct"; }
+    if (kind == kwClass()) { return "class"; }
+    if (kind == kwTrait()) { return "trait"; }
+    if (kind == kwImpl()) { return "impl"; }
+    if (kind == kwConstructor()) { return "constructor"; }
+    if (kind == kwThis()) { return "this"; }
+    if (kind == kwNull()) { return "null"; }
+    if (kind == kwAbstract()) { return "abstract"; }
+    if (kind == kwOverride()) { return "override"; }
+    if (kind == kwSuper()) { return "super"; }
+    if (kind == kwInt()) { return "int"; }
+    if (kind == kwChar()) { return "char"; }
+    if (kind == kwLong()) { return "long"; }
+    if (kind == kwFloat()) { return "float"; }
+    if (kind == kwDouble()) { return "double"; }
+    if (kind == kwString()) { return "string"; }
+    if (kind == kwPointer()) { return "pointer"; }
+    return fromByte(kind);
+}
+
+// The kind of each reserved word.
+func reservedWords() -> StringMap {
+    let words: StringMap = StringMap();
+    var kind: int = firstWord();
+    while (kind <= lastWord()) { words.set(spellingOf(kind), kind); kind = kind + 1; }
+    words.set("String", kwString());
+    return words;
+}

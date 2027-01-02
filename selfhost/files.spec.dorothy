@@ -1,0 +1,32 @@
+// The design of the functions for files. See #307.
+
+spec func readFile(path: string, into: Buffer) -> long {
+    uses only {
+        Buffer
+        readAll
+        fopen
+        fclose
+    }
+}
+spec func readAll(file: pointer, into: Buffer) -> long {
+    uses only {
+        Buffer
+        fread
+        ferror
+    }
+}
+spec func writeFile(path: string, from: Buffer) -> int {
+    uses only {
+        Buffer
+        fopen
+        fwrite
+        fclose
+    }
+}
+
+example "a missing file is not an empty file" {
+    let source: Buffer = Buffer();
+    expect readFile("no folder/no file", source) == -1;
+    expect writeFile("no folder/no file", source) == 0;
+    source.release();
+}

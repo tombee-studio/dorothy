@@ -1,0 +1,823 @@
+// Compares each `spec relation` with the designs of the types, for the compiler written in Dorothy.
+//
+//     checkRelations(program, parser, errors, warnings);  // before the designs are compared with the program
+//
+// First the relations by themselves. Then the property that holds the references of each relation must
+// have the right type, and the contracts must keep the number of references. What they do not decide is a
+// warning. Chapter 5.15 of docs/spec/selfhost.md describes this, and docs/spec/spec-relation.md the rules.
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "relations.dorothy";
+import "parser.dorothy";
+import "value.dorothy";
+import "operations.dorothy";
+import "relation_contracts.dorothy";
+import "check_relations.spec.dorothy";
+
+func checkRelations(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics) {
+    if (program.relations.length == 0) { return 0; }
+    RelationChecker(program, operations(program, parser), errors, warnings).run();
+}
+
+// The property of a type that holds its references to another type.
+class Link {
+    var owner: string;
+    var field: DesignField;
+    var type: Type;
+    var isArray: int;
+    var target: string; // the name of the type that it refers to, or ""
+    var reader: CountReader?; // of the constructor, which every type has
+    var invariants: Array<Outcome>;
+
+    constructor(owner: string, field: DesignField) {
+        this.owner = owner; this.field = field; this.type = field.field.type; this.isArray = field.field.type.kind == tyArray();
+        this.target = classOf(field.field.type); this.reader = null; this.invariants = [];
+        if (field.field.type.kind == tyArray()) { this.target = classOf(field.field.type.element()); }
+    }
+}
+impl Link {
+    func name() -> string { return this.field.field.at.text; }
+    func text() -> string { return this.owner + "." + this.name(); }
+    func path() -> string { return "this." + this.name(); }
+    func location() -> string { return this.field.at.location(); }
+    func setReader(reader: CountReader) { this.reader = reader; this.invariants = reader.invariants(); }
+    // Whether the invariants of the type allow this number of references.
+    func allows(number: long) -> int {
+        let reader: CountReader? = this.reader;
+        let place: CountedPlace = CountedPlace(this.path(), this.isArray);
+        var i: int = 0;
+        if (reader == null) { return 1; }
+        while (i < this.invariants.length) {
+            if (reader.isPossible(this.invariants[i], place, number, number)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    // The numbers in the invariants that mention it.
+    func constants() -> NumberSet {
+        let reader: CountReader? = this.reader;
+        if (reader == null) { return NumberSet(); }
+        return reader.constants(this.path(), reader.operation.invariants);
+    }
+    func isInInvariants() -> int {
+        let reader: CountReader? = this.reader;
+        var i: int = 0;
+        while (reader != null && i < reader.operation.invariants.length) {
+            let visits: Array<Visit> = reader.operation.visits(reader.operation.invariants[i], 0);
+            var j: int = 0;
+            while (j < visits.length) {
+                if (pathOf(visits[j].node) == this.path()) { return 1; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+// Such as "Order.items, Order.gifts".
+func namesOfLinks(links: Array<Link>) -> string {
+    var names: string = "";
+    var i: int = 0;
+    while (i < links.length) {
+        if (i > 0) { names = names + ", "; }
+        names = names + links[i].text();
+        i = i + 1;
+    }
+    return names;
+}
+
+// The properties for both ends of a relation.
+class LinkPair {
+    var toLeft: Link?; // a property of the right type
+    var toRight: Link?;
+
+    constructor(toLeft: Link?, toRight: Link?) { this.toLeft = toLeft; this.toRight = toRight; }
+}
+
+// A relation that makes sense, and the design that has it.
+class FoundRelation {
+    var design: RelationDesign;
+    var relation: Relation;
+
+    constructor(design: RelationDesign, relation: Relation) { this.design = design; this.relation = relation; }
+}
+
+// Names of which some are certainly the same object.
+class SameObjects {
+    var numbers: StringMap; // the name -> its number in parents
+    var parents: Array<int>; // a name that is the same object, or the name itself
+
+    constructor() { this.numbers = StringMap(); this.parents = []; }
+}
+impl SameObjects {
+    func root(name: string) -> int {
+        var number: int = this.numbers.get(name, -1);
+        if (number < 0) {
+            number = this.parents.length;
+            this.numbers.set(name, number);
+            this.parents.push(number);
+        }
+        while (this.parents[number] != number) { number = this.parents[number]; }
+        return number;
+    }
+    func join(a: string, b: string) {
+        let root: int = this.root(b);
+        this.parents[this.root(a)] = root;
+    }
+}
+
+// Tries how a contract can change the number of references, and keeps the first change to a wrong one.
+class UpdateTrial {
+    var reader: CountReader;
+    var outcomes: Array<Outcome>;
+    var place: CountedPlace;
+    var count: Multiplicity; // the right numbers
+    var after: NumberSet; // the numbers to try
+    var allowed: NumberSet; // those that the invariants allow
+    var isWrong: int;
+    var isGood: int; // some outcome is right
+    var from: long;
+    var to: long;
+
+    constructor(reader: CountReader, place: CountedPlace, count: Multiplicity, after: NumberSet, allowed: NumberSet) {
+        this.reader = reader; this.outcomes = reader.outcomes(); this.place = place; this.count = count;
+        this.after = after; this.allowed = allowed; this.isWrong = 0; this.isGood = 0; this.from = -1; this.to = -1;
+    }
+}
+impl UpdateTrial {
+    func run(before: NumberSet) {
+        var i: int = 0;
+        while (i < before.size()) { this.tryFrom(before.at(i)); i = i + 1; }
+    }
+
+    // --- Internal ---
+
+    func tryFrom(before: long) {
+        var isAllowed: int = 0;
+        var excluded: long = -1; // the first number that only the invariants exclude
+        var i: int = 0;
+        while (i < this.outcomes.length) {
+            var isRight: int = 0;
+            var wrong: long = -1;
+            var j: int = 0;
+            while (j < this.after.size()) {
+                let after: long = this.after.at(j);
+                if (this.reader.isPossible(this.outcomes[i], this.place, before, after)) {
+                    if (!this.allowed.has(after)) {
+                        if (excluded < 0) { excluded = after; }
+                    } else if (this.count.allows(after)) {
+                        isRight = 1;
+                    } else if (wrong < 0) {
+                        wrong = after;
+                    }
+                }
+                j = j + 1;
+            }
+            isAllowed = isAllowed || isRight || wrong >= 0;
+            if (isRight) { this.isGood = 1; } else if (wrong >= 0) { this.fail(before, wrong); }
+            i = i + 1;
+        }
+        if (!isAllowed && excluded >= 0) { this.fail(before, excluded); }
+    }
+    func fail(from: long, to: long) {
+        if (this.isWrong) { return 0; }
+        this.isWrong = 1; this.from = from; this.to = to;
+    }
+}
+
+class RelationChecker {
+    var program: Program;
+    var operations: Array<Operation>;
+    var types: TypeTable;
+    var errors: Diagnostics;
+    var warnings: Diagnostics;
+    var target: string; // the name of the `spec relation` that is checked
+    var unprovedKeys: StringMap; // reported for `invariant unique`
+
+    constructor(program: Program, operations: Array<Operation>, errors: Diagnostics, warnings: Diagnostics) {
+        this.program = program; this.operations = operations; this.types = TypeTable(program);
+        this.errors = errors; this.warnings = warnings; this.target = ""; this.unprovedKeys = StringMap();
+    }
+}
+
+impl RelationChecker {
+    func run() {
+        let earlier: Array<Relation> = [];
+        let uniques: Array<UniqueProperty> = [];
+        let good: Array<FoundRelation> = [];
+        var i: int = 0;
+        while (i < this.program.relations.length) {
+            let design: RelationDesign = this.program.relations[i];
+            this.target = design.name;
+            if (this.types.has(design.name)) {
+                this.report(1, design.location(), "spec.duplicate", "'" + design.name + "' already has a spec at " +
+                            this.types.location(design.name), "");
+            }
+            this.checkAlone(design, earlier, good);
+            this.checkUniques(design, uniques);
+            i = i + 1;
+        }
+        // The types are compared with the relations that make sense.
+        i = 0;
+        while (i < good.length) {
+            this.target = good[i].design.name;
+            this.checkDesign(good[i].relation);
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: messages ---
+
+    func report(isError: int, location: string, code: string, message: string, related: string) {
+        var list: Diagnostics = this.warnings;
+        var severity: string = "warning";
+        if (isError) { list = this.errors; severity = "error"; }
+        let found: Diagnostic = Diagnostic(severity, location, code, message);
+        found.setTarget(this.target);
+        if (related != "") { found.relate(related); }
+        list.addFound(found);
+    }
+    func named(relation: Relation) -> string {
+        return "'" + relation.text() + "' of " + this.target + " at " + relation.location();
+    }
+    // About a property, for a relation. Returns 0.
+    func reject(link: Link, relation: Relation, code: string, message: string) -> int {
+        this.report(1, link.location(), code, link.text() + " " + message + " " + this.named(relation), relation.location());
+        return 0;
+    }
+    func unproved(link: Link, relation: Relation, message: string) {
+        this.report(0, link.location(), "relation.unproved", message + " (" + this.named(relation) + ")", relation.location());
+    }
+
+    // --- Internal: the relations by themselves ---
+
+    func checkAlone(design: RelationDesign, earlier: Array<Relation>, good: Array<FoundRelation>) {
+        var i: int = 0;
+        while (i < design.relations.length) {
+            let relation: Relation = design.relations[i];
+            let isLeftGood: int = this.checkEnd(relation.left, relation);
+            let isRightGood: int = this.checkEnd(relation.right, relation);
+            let isNew: int = this.checkRepeated(relation, earlier);
+            if (isLeftGood && isRightGood && isNew) { good.push(FoundRelation(design, relation)); }
+            earlier.push(relation);
+            i = i + 1;
+        }
+    }
+    func checkType(type: Token) -> int {
+        let definition: Definition? = this.program.definition(type.text);
+        var why: string = "is not a class or struct";
+        if (this.types.has(type.text)) { return 1; }
+        if (definition != null && definition.kind == kwStruct()) { why = "has no spec; write 'spec struct " + type.text + "'"; }
+        if (definition != null && definition.kind == kwClass()) { why = "has no spec; write 'spec class " + type.text + "'"; }
+        this.report(1, type.location(), "relation.unknown", "'" + type.text + "' " + why, "");
+        return 0;
+    }
+    func checkEnd(end: RelationEnd, relation: Relation) -> int {
+        let isGood: int = this.checkType(end.type);
+        let count: Multiplicity = end.count;
+        var why: string = "has a lower bound above its upper bound";
+        if (count.isUnbounded || (count.high >= count.low && count.high != 0)) { return isGood; }
+        if (count.high == 0) { why = "allows no object"; }
+        this.report(1, relation.location(), "relation.bounds", "'" + fromLong(count.low) + ".." + fromLong(count.high) + "' of " +
+                    end.name() + " " + why, "");
+        return 0;
+    }
+    func checkRepeated(relation: Relation, earlier: Array<Relation>) -> int {
+        var i: int = 0;
+        while (i < earlier.length) {
+            let other: Relation = earlier[i];
+            if (isSameRelation(relation, other)) {
+                var code: string = "relation.conflict";
+                var what: string = "contradicts '" + other.text() + "'";
+                if (hasSameCounts(relation, other)) { code = "spec.duplicate"; what = "is already written"; }
+                this.report(1, relation.location(), code, "'" + relation.text() + "' " + what + " at " + other.location() +
+                            "; if they are different relations, write 'by Type.property' for both", other.location());
+                return 0;
+            }
+            i = i + 1;
+        }
+        return 1;
+    }
+
+    // --- Internal: finding the properties ---
+
+    func link(owner: string, field: DesignField) -> Link {
+        let link: Link = Link(owner, field);
+        let maker: Operation? = this.makerOf(owner);
+        if (maker != null) { link.setReader(CountReader(this.types, maker)); }
+        return link;
+    }
+    // The constructor of a type is always an operation, and has its invariants.
+    func makerOf(type: string) -> Operation? {
+        var i: int = 0;
+        while (i < this.operations.length) {
+            if (this.operations[i].isMaker && this.operations[i].type != null && this.operations[i].self() == type) {
+                return this.operations[i];
+            }
+            i = i + 1;
+        }
+        return null;
+    }
+    func linksBetween(owner: string, target: string) -> Array<Link> {
+        let links: Array<Link> = [];
+        let type: TypeProperties? = this.types.type(owner);
+        if (type == null) { return links; }
+        let names: Array<string> = type.names.sorted();
+        var i: int = 0;
+        while (i < names.length) {
+            let field: DesignField? = type.field(names[i]);
+            if (field != null) {
+                let link: Link = this.link(owner, field);
+                if (link.target == target) { links.push(link); }
+            }
+            i = i + 1;
+        }
+        return links;
+    }
+    // Null after an error.
+    func findLinks(relation: Relation) -> LinkPair? {
+        let isItself: int = relation.left.name() == relation.right.name();
+        var links: Array<Link>? = null;
+        if (relation.by.length > 0) { links = this.linksOfProperties(relation); } else { links = this.linksOfTypes(relation, isItself); }
+        if (links == null) { return null; }
+        if (links.length == 0) {
+            var types: string = relation.left.name();
+            if (!isItself) { types = types + " or " + relation.right.name(); }
+            this.report(1, relation.location(), "relation.missing", "no property of " + types + " holds the references for '" +
+                        relation.text() + "' of " + this.target, this.types.location(relation.left.name()));
+            return null;
+        }
+        if (isItself) { return pairOfItself(links, relation); }
+        var toLeft: Link? = null;
+        var toRight: Link? = null;
+        var i: int = 0;
+        while (i < links.length) {
+            if (links[i].owner == relation.left.name()) { toRight = links[i]; } else { toLeft = links[i]; }
+            i = i + 1;
+        }
+        return LinkPair(toLeft, toRight);
+    }
+    // Those that `by` names.
+    func linksOfProperties(relation: Relation) -> Array<Link>? {
+        let links: Array<Link> = [];
+        var isGood: int = 1;
+        var i: int = 0;
+        while (i < relation.by.length) {
+            let name: PropertyName = relation.by[i];
+            let field: DesignField? = this.types.field(name.type(), name.name);
+            var target: string = relation.left.name();
+            if (name.type() == target) { target = relation.right.name(); }
+            if (field == null) {
+                this.report(1, name.at.location(), "relation.missing", name.type() + " has no property '" + name.name +
+                            "' in its spec for " + this.named(relation), this.types.location(name.type()));
+                isGood = 0;
+            } else {
+                let link: Link = this.link(name.type(), field);
+                if (link.target != target) {
+                    this.report(1, link.location(), "relation.type", name.text() + " is '" + link.type.shortText() +
+                                "', which does not refer to " + target + " for " + this.named(relation), relation.location());
+                    isGood = 0;
+                }
+                links.push(link);
+            }
+            i = i + 1;
+        }
+        if (!isGood) { return null; }
+        return links;
+    }
+    func linksOfTypes(relation: Relation, isItself: int) -> Array<Link>? {
+        let links: Array<Link> = this.linksBetween(relation.left.name(), relation.right.name());
+        var others: Array<Link> = [];
+        var i: int = 0;
+        if (!isItself) { others = this.linksBetween(relation.right.name(), relation.left.name()); }
+        // With both, a property for one object and an array are the two ends.
+        let areEnds: int = isItself && links.length == 2 && links[0].isArray != links[1].isArray;
+        if (links.length >= 2 && !areEnds) { return this.failAmbiguous(relation, links); }
+        if (others.length >= 2) { return this.failAmbiguous(relation, others); }
+        while (i < others.length) { links.push(others[i]); i = i + 1; }
+        return links;
+    }
+    func failAmbiguous(relation: Relation, links: Array<Link>) -> Array<Link>? {
+        this.report(1, relation.location(), "relation.ambiguous", "several properties can be '" + relation.text() + "' of " +
+                    this.target + ": " + namesOfLinks(links) + "; write 'by " + links[0].text() + "'", links[0].location());
+        return null;
+    }
+
+    // --- Internal: the number of references in one property ---
+
+    // Returns 0 when the property cannot follow the relation.
+    func checkProperty(link: Link, relation: Relation, end: RelationEnd) -> int {
+        let type: Type = link.type;
+        let count: Multiplicity = end.count;
+        let needed: string = "but each " + link.owner + " has " + count.text() + " " + end.name() + " in";
+        if (link.isArray) {
+            if (!count.isMany()) { return this.reject(link, relation, "relation.count", "is an array, " + needed); }
+            if (type.isNullable) { return this.reject(link, relation, "relation.null", "can be null instead of an empty array, " + needed); }
+            if (type.element().isNullable) {
+                return this.reject(link, relation, "relation.null", "can contain null instead of an object, " + needed);
+            }
+            let compared: NumberSet = boundsOf(count);
+            compared.addAll(link.constants());
+            return this.checkNumbers(link, relation, end, compared.around(2));
+        }
+        if (count.isMany()) { return this.reject(link, relation, "relation.count", "holds at most one object, " + needed); }
+        if (!type.isNullable && count.low == 0) { return this.reject(link, relation, "relation.null", "cannot be null, " + needed); }
+        if (link.field.field.isWeak && count.low > 0) {
+            return this.reject(link, relation, "relation.null", "is weak and becomes null when the object is destroyed, " + needed);
+        }
+        if (!type.isNullable) { return 1; }
+        return this.checkNumbers(link, relation, end, zeroAndOne());
+    }
+    func checkNumbers(link: Link, relation: Relation, end: RelationEnd, numbers: NumberSet) -> int {
+        let count: Multiplicity = end.count;
+        let needed: string = "but each " + link.owner + " has " + count.text() + " " + end.name() + " in";
+        let lost: NumberSet = NumberSet(); // what only the relation allows
+        let extra: NumberSet = NumberSet(); // what only the type allows
+        var isSome: int = 0;
+        var i: int = 0;
+        while (i < numbers.size()) {
+            let can: int = link.allows(numbers.at(i));
+            let fits: int = count.allows(numbers.at(i));
+            if (can && !fits) { extra.add(numbers.at(i)); }
+            if (!can && fits) { lost.add(numbers.at(i)); }
+            isSome = isSome || (can && fits);
+            i = i + 1;
+        }
+        if (lost.size() > 0) {
+            var code: string = "relation.null";
+            var what: string = "never holds the right number";
+            if (link.isArray) { code = "relation.count"; }
+            if (isSome) { what = "cannot hold " + fromLong(lost.at(0)) + " " + end.name(); }
+            return this.reject(link, relation, code, what + " because of the invariants of " + link.owner + ", " + needed);
+        }
+        if (extra.size() == 0) { return 1; }
+        if (link.isArray) { this.reportExtra(link, relation, end, extra); return 1; }
+        if (!link.isInInvariants()) { return this.reject(link, relation, "relation.null", "can be null, " + needed); }
+        this.unproved(link, relation, "the invariants of " + link.owner + " do not decide whether " + link.text() +
+                      " can be null, but each " + link.owner + " has " + count.text() + " " + end.name());
+        return 1;
+    }
+    func reportExtra(link: Link, relation: Relation, end: RelationEnd, extra: NumberSet) {
+        let count: Multiplicity = end.count;
+        var clauses: string = "";
+        if (extra.at(0) < count.low) { clauses = "'invariant " + link.path() + ".length >= " + fromLong(count.low) + ";'"; }
+        if (!count.isUnbounded && extra.at(extra.size() - 1) > count.high) {
+            if (clauses != "") { clauses = clauses + " and "; }
+            clauses = clauses + "'invariant " + link.path() + ".length <= " + fromLong(count.high) + ";'";
+        }
+        this.unproved(link, relation, "cannot decide whether " + link.text() + " always has " + count.text() + " " + end.name() +
+                      "; write " + clauses + " in the spec of " + link.owner);
+    }
+
+    // --- Internal: operations that leave the wrong number ---
+
+    func checkUpdates(link: Link, relation: Relation, end: RelationEnd) {
+        var i: int = 0;
+        while (i < this.operations.length) {
+            let reader: CountReader = CountReader(this.types, this.operations[i]);
+            let paths: Array<string> = reader.pathsTo(link.owner, link.name());
+            var j: int = 0;
+            while (j < paths.length) { this.checkUpdate(link, relation, end, reader, paths[j]); j = j + 1; }
+            i = i + 1;
+        }
+    }
+    func checkUpdate(link: Link, relation: Relation, end: RelationEnd, reader: CountReader, path: string) {
+        let operation: Operation = reader.operation;
+        var before: NumberSet = zeroAndOne();
+        var after: NumberSet = zeroAndOne();
+        if (link.isArray) {
+            let compared: NumberSet = reader.constants(path, joinedClauses(operation.requires, operation.ensures));
+            // The implementation is still compared with the invariants.
+            if (compared.size() > maximalConstants()) { return 0; }
+            before = boundsOf(end.count);
+            before.addAll(compared);
+            before = before.around(2);
+            after = reachedBy(before, compared);
+        }
+        if (operation.isMaker && startsWith(path, "this.")) {
+            before = NumberSet();
+            before.add(-1); // there is nothing yet
+        } else {
+            before = rightNumbers(before, link, end.count);
+        }
+        let change: UpdateTrial = UpdateTrial(reader, CountedPlace(path, link.isArray), end.count, after, allowedNumbers(after, link));
+        change.run(before);
+        if (!change.isWrong) { return 0; }
+        var what: string = "be null";
+        if (change.to) { what = "refer to an object"; }
+        if (link.isArray) { what = "have " + fromLong(change.to) + " " + end.name(); }
+        if (link.isArray && change.from >= 0 && change.from != change.to) { what = what + " when it had " + fromLong(change.from); }
+        let text: string = "the contract of " + operation.target() + " lets " + path + " " + what + ", but each " + link.owner + " has " +
+                           end.count.text() + " " + end.name() + " in " + this.named(relation);
+        // `requires` can rule the bad case out in a way that is not followed.
+        if (!change.isGood || !reader.requiresMore(path)) {
+            this.report(1, operation.location(), "relation.count", text, relation.location());
+        } else {
+            this.report(0, operation.location(), "relation.unproved", "cannot decide whether " + text, relation.location());
+        }
+    }
+
+    // --- Internal: shared objects ---
+
+    // An operation that makes two different objects refer to the same one.
+    func checkShared(link: Link, relation: Relation, holder: RelationEnd) {
+        var i: int = 0;
+        while (!link.isArray && i < this.operations.length) {
+            let reader: CountReader = CountReader(this.types, this.operations[i]);
+            if (reader.pathsTo(link.owner, link.name()).length > 0) { this.checkOutcomes(link, relation, holder, reader); }
+            i = i + 1;
+        }
+    }
+    func checkOutcomes(link: Link, relation: Relation, holder: RelationEnd, reader: CountReader) {
+        let outcomes: Array<Outcome> = reader.outcomes();
+        var i: int = 0;
+        while (i < outcomes.length) {
+            let pair: string = sharedIn(outcomes[i], link, reader);
+            if (pair != "") {
+                this.report(1, reader.operation.location(), "relation.unique", "the contract of " + reader.operation.target() + " lets " +
+                            pair + " refer to the same " + link.target + ", but it has " + holder.count.text() + " " + holder.name() +
+                            " in " + this.named(relation), relation.location());
+                return 0;
+            }
+            i = i + 1;
+        }
+    }
+    // No property tells how many objects of `end` there are for one of the other type, only `link` in the
+    // other direction does.
+    func checkUnheld(link: Link, relation: Relation, end: RelationEnd) {
+        let count: Multiplicity = end.count;
+        let target: TypeProperties? = this.types.type(link.target);
+        var why: string = "";
+        if (target == null || (count.isUnbounded && count.low == 0)) { return 0; }
+        if (target.design.isStruct) { // a value is a part of the object that has it
+            if (!count.allows(1)) {
+                this.reject(link, relation, "relation.count", "holds a value, which belongs to exactly one " + link.owner + ", but each " +
+                            link.target + " has " + count.text() + " " + end.name() + " in");
+            }
+            return 0;
+        }
+        if (count.matches(Multiplicity(0, 1, 0)) && this.unprovedKeys.has(link.text())) { return 0; }
+        if (!count.isUnbounded) { why = "several " + link.owner + " can refer to the same " + link.target; }
+        if (count.low > 0) {
+            if (why != "") { why = why + ", and "; }
+            why = why + "some " + link.target + " may have no " + link.owner;
+        }
+        this.unproved(link, relation, "cannot decide whether each " + link.target + " has " + count.text() + " " + end.name() +
+                      " from " + link.text() + " alone: " + why);
+    }
+
+    func checkDesign(relation: Relation) {
+        let pair: LinkPair? = this.findLinks(relation);
+        if (pair == null) { return 0; }
+        let toRight: Link? = pair.toRight;
+        let toLeft: Link? = pair.toLeft;
+        if (toRight != null) { this.checkLink(toRight, relation, relation.right, relation.left, toLeft != null); }
+        if (toLeft != null) { this.checkLink(toLeft, relation, relation.left, relation.right, toRight != null); }
+        if (toLeft != null && toRight != null) {
+            this.unproved(toRight, relation, "cannot decide whether " + toRight.text() + " and " + toLeft.text() + " always agree");
+        }
+    }
+    func checkLink(link: Link, relation: Relation, end: RelationEnd, holder: RelationEnd, hasOther: int) {
+        let isGood: int = this.checkProperty(link, relation, end);
+        if (isGood && (end.count.isMany() || end.count.low > 0)) { this.checkUpdates(link, relation, end); }
+        if (!holder.count.isMany()) { this.checkShared(link, relation, holder); }
+        if (!hasOther) { this.checkUnheld(link, relation, holder); }
+    }
+
+    // --- Internal: unique properties ---
+
+    func checkUniques(design: RelationDesign, earlier: Array<UniqueProperty>) {
+        var i: int = 0;
+        while (i < design.uniques.length) {
+            let unique: UniqueProperty = design.uniques[i];
+            var j: int = 0;
+            while (j < earlier.length && !unique.matches(earlier[j])) { j = j + 1; }
+            if (j < earlier.length) {
+                this.report(1, unique.at.location(), "spec.duplicate", "'invariant unique " + unique.key.text() +
+                            "' is already written at " + earlier[j].at.location(), "");
+            } else {
+                this.checkUnique(unique);
+            }
+            earlier.push(unique);
+            i = i + 1;
+        }
+    }
+    func checkUnique(unique: UniqueProperty) {
+        let key: string = unique.key.text();
+        let location: string = unique.at.location();
+        let field: DesignField? = this.propertyOf(unique.key);
+        let name: PropertyName? = unique.set;
+        var set: Link? = null;
+        var why: string = "";
+        if (field == null) { return 0; }
+        let type: Type = field.field.type;
+        if (type.kind == tyArray() || type.kind == kwFloat() || type.kind == kwDouble() || type.kind == kwStruct()) {
+            this.report(1, field.at.location(), "relation.key", key + " is '" + type.shortText() +
+                        "', which cannot be a unique key; use an integer, a string or a reference to an object", location);
+            return 0;
+        }
+        if (name != null) {
+            let property: DesignField? = this.propertyOf(name);
+            if (property == null) { return 0; }
+            let given: Link = this.link(name.type(), property);
+            if (!given.isArray || given.target != unique.key.type()) {
+                this.report(1, given.location(), "relation.type", given.text() + " is '" + given.type.shortText() +
+                            "', but 'invariant unique " + key + "' needs an array of " + unique.key.type(), location);
+                return 0;
+            }
+            set = given;
+        } else {
+            let sets: Array<Link> = this.arraysOf(unique.key.type());
+            why = "it can be in " + namesOfLinks(sets);
+            if (sets.length == 0) { why = "no property is an array of " + unique.key.type(); }
+            if (sets.length == 1) { set = sets[0]; }
+            why = ": " + why + ", so the set is not known; write 'in Type.property'";
+        }
+        if (set != null) {
+            // One object is always unique.
+            if (!set.allows(2) && !set.allows(3)) { return 0; }
+            why = " in " + set.text() + ": the contracts do not tell which objects are in " + set.text() + " after an update";
+        }
+        this.unprovedKeys.set(key, 1);
+        this.report(0, location, "relation.unproved", "cannot decide whether " + key + " is unique" + why, field.at.location());
+    }
+    // Null after an error.
+    func propertyOf(name: PropertyName) -> DesignField? {
+        if (!this.checkType(name.at)) { return null; }
+        let field: DesignField? = this.types.field(name.type(), name.name);
+        if (field == null) {
+            this.report(1, name.at.location(), "relation.missing", name.type() + " has no property '" + name.name + "' in its spec",
+                        this.types.location(name.type()));
+        }
+        return field;
+    }
+    func arraysOf(target: string) -> Array<Link> {
+        let names: Array<string> = this.types.names();
+        let arrays: Array<Link> = [];
+        var i: int = 0;
+        while (i < names.length) {
+            let links: Array<Link> = this.linksBetween(names[i], target);
+            var j: int = 0;
+            while (j < links.length) {
+                if (links[j].isArray) { arrays.push(links[j]); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return arrays;
+    }
+}
+
+// --- Relations ---
+
+// Two relations between the same types are the same one, unless `by` tells them apart.
+func isSameRelation(a: Relation, b: Relation) -> int {
+    let isStraight: int = a.left.name() == b.left.name() && a.right.name() == b.right.name();
+    let isTurned: int = a.left.name() == b.right.name() && a.right.name() == b.left.name();
+    var i: int = 0;
+    if (!isStraight && !isTurned) { return 0; }
+    if (a.by.length == 0 || b.by.length == 0) { return 1; }
+    while (i < a.by.length) {
+        var j: int = 0;
+        while (j < b.by.length) {
+            if (a.by[i].text() == b.by[j].text()) { return 1; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+func hasSameCounts(a: Relation, b: Relation) -> int {
+    return (isSameEnd(a.left, b.left) && isSameEnd(a.right, b.right)) || (isSameEnd(a.left, b.right) && isSameEnd(a.right, b.left));
+}
+func isSameEnd(a: RelationEnd, b: RelationEnd) -> int { return a.name() == b.name() && a.count.matches(b.count); }
+func fitsEnd(link: Link, end: RelationEnd) -> int { return link.isArray == end.count.isMany(); }
+// Of a relation between a type and itself, where the names do not tell which end a property is for.
+func pairOfItself(links: Array<Link>, relation: Relation) -> LinkPair {
+    let first: Link = links[0];
+    if (links.length == 1) {
+        if (!fitsEnd(first, relation.right) && fitsEnd(first, relation.left)) { return LinkPair(first, null); }
+        return LinkPair(null, first);
+    }
+    let second: Link = links[1];
+    if ((fitsEnd(first, relation.right) && fitsEnd(second, relation.left)) ||
+        !(fitsEnd(first, relation.left) && fitsEnd(second, relation.right))) {
+        return LinkPair(second, first);
+    }
+    return LinkPair(first, second);
+}
+
+// --- Shared objects ---
+
+// Two properties of different objects that the outcome makes the same object, such as "a.owner and
+// b.owner", or "".
+func sharedIn(outcome: Outcome, link: Link, reader: CountReader) -> string {
+    let same: SameObjects = SameObjects();
+    let objects: Array<string> = []; // what is certainly not null
+    let different: Array<CountCondition> = [];
+    var i: int = 0;
+    if (!reader.isPossible(outcome, CountedPlace("", 0), -1, -1)) { return ""; }
+    while (i < outcome.conditions.length) {
+        addFacts(outcome.conditions[i], reader, same, objects, different);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < different.length) {
+        let right: any Expression? = different[i].right;
+        if (right != null && isOwner(different[i].left, link, reader) && isOwner(right, link, reader)) {
+            let a: string = reader.keyOf(different[i].left, different[i].isOld) + "." + link.name();
+            let b: string = reader.keyOf(right, different[i].isOld) + "." + link.name();
+            let root: int = same.root(a);
+            if (root == same.root(b) && (!link.type.isNullable || hasRoot(same, objects, root))) { return a + " and " + b; }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+// `this` or a parameter of the type that has the property.
+func isOwner(node: any Expression, link: Link, reader: CountReader) -> int {
+    return classOf(reader.types.typeOf(reader.operation, node)) == link.owner;
+}
+func hasRoot(same: SameObjects, names: Array<string>, root: int) -> int {
+    var i: int = 0;
+    while (i < names.length) {
+        if (same.root(names[i]) == root) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func addFacts(condition: CountCondition, reader: CountReader, same: SameObjects, objects: Array<string>, different: Array<CountCondition>) {
+    let nowhere: CountedPlace = CountedPlace("", 0);
+    let left: any Expression = condition.left;
+    let right: any Expression? = condition.right;
+    if (right == null) { return 0; }
+    let a: string = reader.keyOf(left, condition.isOld);
+    let b: string = reader.keyOf(right, condition.isOld);
+    if (condition.operator == tkNe()) {
+        if ((left as NullLiteral) != null) { objects.push(b); }
+        if ((right as NullLiteral) != null) { objects.push(a); }
+        if (a != "" && b != "" && find(a + b, ".", 0) < 0) { different.push(condition); }
+    }
+    if (condition.operator != tkEq() || a == "" || b == "") { return 0; }
+    let first: KnownValue = reader.value(left, condition.isOld, nowhere, -1, -1);
+    let second: KnownValue = reader.value(right, condition.isOld, nowhere, -1, -1);
+    if (first.isKnown && first.isReference && first.number) { objects.push(a); }
+    if (second.isKnown && second.isReference && second.number) { objects.push(b); }
+    same.join(a, b);
+}
+
+// --- Numbers ---
+
+func maximalConstants() -> int { return 6; }
+func zeroAndOne() -> NumberSet {
+    let numbers: NumberSet = NumberSet();
+    numbers.add(0);
+    numbers.add(1);
+    return numbers;
+}
+func boundsOf(count: Multiplicity) -> NumberSet {
+    let numbers: NumberSet = zeroAndOne();
+    numbers.add(count.low);
+    if (!count.isUnbounded) { numbers.add(count.high); }
+    return numbers;
+}
+// Everything that the numbers can become when a contract adds or takes away one of its own numbers.
+func reachedBy(numbers: NumberSet, compared: NumberSet) -> NumberSet {
+    let all: NumberSet = NumberSet();
+    var i: int = 0;
+    all.addAll(numbers);
+    while (i < numbers.size()) {
+        var j: int = 0;
+        while (j < compared.size()) {
+            all.add(numbers.at(i) + compared.at(j));
+            all.add(numbers.at(i) - compared.at(j));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return all.around(1);
+}
+func allowedNumbers(numbers: NumberSet, link: Link) -> NumberSet {
+    let allowed: NumberSet = NumberSet();
+    var i: int = 0;
+    while (i < numbers.size()) {
+        if (link.allows(numbers.at(i))) { allowed.add(numbers.at(i)); }
+        i = i + 1;
+    }
+    return allowed;
+}
+func rightNumbers(numbers: NumberSet, link: Link, count: Multiplicity) -> NumberSet {
+    let right: NumberSet = NumberSet();
+    var i: int = 0;
+    while (i < numbers.size()) {
+        if (count.allows(numbers.at(i)) && link.allows(numbers.at(i))) { right.add(numbers.at(i)); }
+        i = i + 1;
+    }
+    return right;
+}

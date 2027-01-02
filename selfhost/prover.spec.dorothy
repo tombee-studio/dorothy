@@ -1,0 +1,4 @@
+// The design of the program that answers verification conditions. See #322 and #325.
+
+spec func runProver(argc: int, argv: pointer<string>, processes: any Processes) -> int;
+spec func usage() -> int { ensures result == 1; }

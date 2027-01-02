@@ -1,0 +1,389 @@
+// `dorothy lint`: reports code that is correct but does not follow the rules on how to write it, for
+// the compiler written in Dorothy. See docs/spec/lint.md.
+//
+//     let linter: Linter = Linter(0, comments, rules, FileNames(program, paths));  // the first file of it
+//     linter.run();  // linter.found has the findings in the order of their places
+//
+// The rules read the tokens of one file instead of its syntax tree, which has the methods that the
+// compiler adds as well. The parser has accepted the program before, so the code here can rely on
+// the syntax. Here are the declarations, lint_statements.dorothy has the statements and the variables,
+// and lint_imports.dorothy the imports.
+import "ctype.h";
+import "string.h";
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "diagnostics.dorothy";
+import "program.dorothy";
+import "comments.dorothy";
+import "lint_rules.dorothy";
+import "lint_names.dorothy";
+import "lint_statements.dorothy";
+import "lint_imports.dorothy";
+import "linter.spec.dorothy";
+
+// A variable or a parameter of the function that is read.
+class LintVariable {
+    var at: Token; // its name
+    var isParameter: int;
+    var canBeLet: int; // declared with `var` and a value
+    var isFixedArray: int; // declared as `T[n]`
+    var isRead: int;
+    var isWritten: int;
+
+    constructor(at: Token) {
+        this.at = at; this.isParameter = 0; this.canBeLet = 0; this.isFixedArray = 0; this.isRead = 0; this.isWritten = 0;
+    }
+}
+impl LintVariable {
+    func beParameter() { this.isParameter = 1; }
+    func setValue(canBeLet: int, isFixedArray: int) { this.canBeLet = canBeLet; this.isFixedArray = isFixedArray; }
+    func read() { this.isRead = 1; }
+    func write() { this.isWritten = 1; }
+}
+
+// What is known about the function that is read.
+class LintBody {
+    var target: string; // such as "Type.method"
+    var variables: Array<LintVariable>;
+    var scopes: Array<StringMap>; // each name -> its number in variables
+    // By name only, for what the scopes here do not decide: the compiler treats some things alike in
+    // the whole function.
+    var reassigned: StringMap;
+    var unresolved: StringMap;
+    var depth: int;
+    var isTooDeep: int; // and that is reported
+
+    constructor(target: string) {
+        this.target = target; this.variables = []; this.scopes = [StringMap()];
+        this.reassigned = StringMap(); this.unresolved = StringMap(); this.depth = 0; this.isTooDeep = 0;
+    }
+}
+impl LintBody {
+    func open() { this.scopes.push(StringMap()); }
+    func close() { this.scopes.remove(this.scopes[this.scopes.length - 1]); }
+    func declare(variable: LintVariable) {
+        this.scopes[this.scopes.length - 1].set(variable.at.text, this.variables.length);
+        this.variables.push(variable);
+    }
+    func find(name: string) -> LintVariable? {
+        var i: int = this.scopes.length - 1;
+        while (i >= 0) {
+            let number: int = this.scopes[i].get(name, -1);
+            if (number >= 0) { return this.variables[number]; }
+            i = i - 1;
+        }
+        return null;
+    }
+    func enter(change: int) { this.depth = this.depth + change; }
+    func setTooDeep() { this.isTooDeep = 1; }
+}
+
+// Something that the file imports.
+class LintImport {
+    var at: Token; // the word `import`
+    var name: string; // a function or a file
+    var isFile: int;
+
+    constructor(at: Token, name: string, isFile: int) { this.at = at; this.name = name; this.isFile = isFile; }
+}
+
+class Linter {
+    var number: int; // of the file in the program
+    var file: SourceFile;
+    var comments: Array<Comment>;
+    var rules: LintRules;
+    var names: FileNames;
+    // "<line> <rule>" for what a comment allows there, and "0 <rule>" for the whole file.
+    var ignored: StringMap;
+    var found: Array<Diagnostic>;
+    var places: Array<Token>; // of each finding
+    var imports: Array<LintImport>;
+    var headers: StringMap; // those of C that the file imports itself
+    var body: LintBody;
+    var at: int; // the number of the next token
+
+    constructor(number: int, comments: Array<Comment>, rules: LintRules, names: FileNames) {
+        this.number = number; this.file = names.program.files[number]; this.comments = comments; this.rules = rules; this.names = names;
+        this.ignored = StringMap(); this.found = []; this.places = []; this.imports = []; this.headers = StringMap();
+        this.body = LintBody(""); this.at = 0;
+    }
+}
+impl Linter {
+    func run() {
+        this.readIgnoreComments();
+        while (!this.isAt(tkEof())) { this.declaration(); }
+        this.checkImports();
+    }
+
+    // --- Internal: findings ---
+
+    func add(code: string, severity: string, at: Token, target: string, message: string) {
+        let found: Diagnostic = Diagnostic(severity, at.location(), "lint." + code, message);
+        var i: int = this.places.length;
+        found.setTarget(target);
+        this.found.push(found);
+        this.places.push(at);
+        // Behind those at the same place.
+        while (i > 0 && isEarlier(at, this.places[i - 1])) {
+            this.found[i] = this.found[i - 1];
+            this.places[i] = this.places[i - 1];
+            i = i - 1;
+        }
+        this.found[i] = found;
+        this.places[i] = at;
+    }
+    func report(rule: string, at: Token, target: string, message: string) {
+        let severity: string = this.rules.get(rule).severity;
+        if (severity == "off" || this.ignored.has("0 " + rule) || this.ignored.has(fromLong(at.line) + " " + rule)) { return 0; }
+        this.add(rule, severity, at, target, message);
+    }
+
+    // "lint:ignore <rule>, ...[: reason]" is for this line, or the next one with code, and
+    // "lint:ignore-file <rule>, ...[: reason]" for the whole file.
+    func readIgnoreComments() {
+        var next: int = 0;
+        var i: int = 0;
+        while (i < this.comments.length) {
+            let comment: Comment = this.comments[i];
+            let text: string = trim(comment.text);
+            let size: long = strcspn(text, " \t");
+            let word: string = substr(text, 0, size);
+            if (size > 5 && startsWith(word, "lint:")) {
+                let at: Token = Token(0, this.file.name, comment.line, comment.column);
+                while (this.kindAt(next) != tkEof() && this.file.tokens[next].line < comment.line) { next = next + 1; }
+                var line: int = comment.line;
+                if (this.kindAt(next) != tkEof()) { line = this.file.tokens[next].line; }
+                if (word == "lint:ignore-file") { line = 0; }
+                if (line > 0 && word != "lint:ignore") {
+                    this.rejectComment(at, "unknown comment '" + word + "'; write 'lint:ignore' or 'lint:ignore-file'");
+                } else {
+                    this.ignore(at, word, rest(text, size), line);
+                }
+            }
+            i = i + 1;
+        }
+    }
+    func ignore(at: Token, word: string, text: string, line: int) {
+        let names: string = substr(text, 0, strcspn(text, ":")) + ",";
+        var start: long = 0;
+        while (names[start] != 0) {
+            let end: long = find(names, ",", start);
+            let name: string = trim(substr(names, start, end - start));
+            if (name == "") {
+                this.rejectComment(at, "'" + word + "' needs the name of a rule");
+            } else if (this.rules.find(name) == null) {
+                this.rejectComment(at, "there is no rule '" + name + "'");
+            } else {
+                this.ignored.set(fromLong(line) + " " + name, 1);
+            }
+            start = end + 1;
+        }
+    }
+    func rejectComment(at: Token, message: string) { this.add("invalid_ignore", "warning", at, "", message); }
+
+    // --- Internal: tokens ---
+
+    // The end of the file is at every place behind it, too.
+    func kindAt(i: int) -> int {
+        if (i < 0 || i >= this.file.tokens.length) { return tkEof(); }
+        return this.file.tokens[i].kind;
+    }
+    func isAt(kind: int) -> int { return this.kindAt(this.at) == kind; }
+    func isWord(word: string) -> int { return this.isAt(tkId()) && this.token().text == word; }
+    func token() -> Token { return this.file.tokens[this.at]; }
+    func skip() { this.at = this.at + 1; }
+    func goTo(at: int) { this.at = at; }
+    func next() -> Token { this.at = this.at + 1; return this.file.tokens[this.at - 1]; }
+    func take(kind: int) -> int {
+        if (!this.isAt(kind)) { return 0; }
+        this.at = this.at + 1;
+        return 1;
+    }
+    // Where this kind is from `i` on, outside of any brackets opened there.
+    func seek(i: int, kind: int) -> int {
+        var depth: int = 0;
+        while (this.kindAt(i) != tkEof()) {
+            let now: int = this.kindAt(i);
+            if (depth == 0 && now == kind) { return i; }
+            if (now == '(' || now == '[' || now == '{') { depth = depth + 1; }
+            if (now == ')' || now == ']' || now == '}') { depth = depth - 1; }
+            i = i + 1;
+        }
+        return i;
+    }
+
+    // --- Internal: declarations ---
+
+    func declaration() {
+        if (this.isAt(kwImport())) {
+            this.importing();
+        } else if (this.take(kwClass()) || this.take(kwStruct())) {
+            this.typeBody(this.typeName());
+        } else if (this.take(kwTrait())) {
+            this.methods(this.typeName(), 1, 1);
+        } else if (this.take(kwImpl())) {
+            var name: string = this.next().text;
+            let isOfTrait: int = this.take(kwFor());
+            if (isOfTrait) { name = this.next().text; }
+            this.methods(name, !isOfTrait, isOfTrait);
+        } else if (this.isAt(kwFunc())) {
+            this.function("", 1, 0);
+        } else if (this.isWord("spec") || this.isWord("stereotype")) {
+            this.spec();
+        } else if (this.isWord("example")) {
+            this.example();
+        } else {
+            this.skip();
+        }
+    }
+    func importing() {
+        let keyword: Token = this.next();
+        let name: Token = this.next();
+        this.take(';');
+        if (name.kind == tkString() && !endsWith(name.text, ".dorothy")) { this.headers.set(name.text, 1); return 0; }
+        this.imports.push(LintImport(keyword, name.text, name.kind == tkString()));
+    }
+
+    func checkName(name: Token, what: string, isUpper: int, owner: string) {
+        let first: int = name.text[0];
+        var target: string = name.text;
+        var form: string = "lowerCamelCase";
+        if (isUpper) { form = "UpperCamelCase"; }
+        if (owner != "") { target = owner + "." + target; }
+        if (strchr(name.text, '_') == null && ((isUpper && isupper(first)) || (!isUpper && islower(first)))) { return 0; }
+        this.report("naming", name, target, what + " '" + name.text + "' is not in " + form);
+    }
+    func typeName() -> string {
+        let name: Token = this.next();
+        this.checkName(name, "type", 1, "");
+        return name.text;
+    }
+    func typeBody(type: string) {
+        this.take('{');
+        while (!this.take('}') && !this.isAt(tkEof())) {
+            if (this.isAt(kwConstructor())) {
+                let keyword: Token = this.next();
+                this.callable(keyword, type + ".constructor", 0, 1, keyword.line);
+            } else {
+                this.take(kwWeak());
+                this.take(kwVar());
+                this.checkName(this.token(), "property", 0, type);
+                this.goTo(this.seek(this.at, ';') + 1);
+            }
+        }
+    }
+    // hasOwnNames: the names are chosen here. isFixed: the parameters have to be there even if the body
+    // does not need them.
+    func methods(type: string, hasOwnNames: int, isFixed: int) {
+        this.take('{');
+        while (!this.take('}') && !this.isAt(tkEof())) { this.function(type, hasOwnNames, isFixed); }
+    }
+    func function(type: string, hasOwnName: int, isFixed: int) {
+        let keyword: Token = this.next();
+        let name: Token = this.next();
+        if (hasOwnName) { this.checkName(name, functionOr(type), 0, type); }
+        // The limit on parameters is reported where they are chosen.
+        this.callable(name, memberName(type, name.text), isFixed, hasOwnName, keyword.line);
+    }
+    // (name: type, ...)
+    func parameters(target: string) -> Array<Token> {
+        let names: Array<Token> = [];
+        let close: int = this.seek(this.at + 1, ')');
+        var i: int = this.at + 1;
+        while (i < close) {
+            if (this.kindAt(i) == tkId() && this.kindAt(i + 1) == ':') {
+                this.checkName(this.file.tokens[i], "parameter", 0, target);
+                names.push(this.file.tokens[i]);
+            }
+            i = i + 1;
+        }
+        this.goTo(close + 1);
+        return names;
+    }
+    // From '(' to the end of the body.
+    func callable(name: Token, target: string, isFixed: int, hasOwnNames: int, firstLine: int) {
+        this.body = LintBody(target);
+        let names: Array<Token> = this.parameters(target);
+        var i: int = 0;
+        while (i < names.length) {
+            let variable: LintVariable = LintVariable(names[i]);
+            variable.beParameter();
+            this.body.declare(variable);
+            i = i + 1;
+        }
+        if (hasOwnNames) { this.limit("max_parameters", name, names.length, " parameters"); }
+        while (!this.isAt('{') && !this.isAt(';')) { this.skip(); } // the return type
+        if (this.take(';')) { return 0; }
+        this.block(1);
+        this.limit("max_function_lines", name, this.file.tokens[this.at - 1].line - firstLine + 1, " lines");
+        this.checkVariables(isFixed);
+    }
+    func limit(rule: string, at: Token, count: int, what: string) {
+        let max: int = this.rules.get(rule).max;
+        let target: string = this.body.target;
+        if (count <= max) { return 0; }
+        this.report(rule, at, target, "'" + target + "' has " + fromLong(count) + what + "; the limit is " + fromLong(max));
+    }
+    func example() {
+        this.skip();
+        this.body = LintBody("example \"" + this.next().text + "\"");
+        this.block(1);
+        this.checkVariables(0);
+    }
+
+    // Only names and examples: the implementation is where the rest is checked.
+    func spec() {
+        let isStereotype: int = this.isWord("stereotype");
+        var isOfTrait: int = 0;
+        var depth: int = 0;
+        var type: string = "";
+        this.skip();
+        if (isStereotype || this.take(kwClass()) || this.take(kwStruct()) || this.take(kwTrait())) {
+            type = this.typeName();
+        } else if (this.take(kwImpl())) {
+            isOfTrait = 1;
+            type = this.file.tokens[this.at + 2].text;
+        }
+        while (!this.isAt(tkEof())) {
+            if (!this.specPart(type, isOfTrait)) {
+                if (this.isAt('{')) { depth = depth + 1; }
+                if (this.isAt('}')) { depth = depth - 1; }
+                let isEnd: int = depth == 0 && (this.isAt('}') || this.isAt(';'));
+                this.skip();
+                if (isEnd) { return 0; }
+            }
+        }
+    }
+    // 1 if something with a name, or an example, was here.
+    func specPart(type: string, isOfTrait: int) -> int {
+        let next: int = this.kindAt(this.at + 1);
+        if (this.isAt(kwFunc()) && next == tkId() && this.kindAt(this.at + 2) == '(') {
+            this.skip();
+            let name: Token = this.next();
+            if (!isOfTrait) { this.checkName(name, functionOr(type), 0, type); }
+            this.parameters(memberName(type, name.text));
+        } else if (this.isAt(kwConstructor()) && next == '(') {
+            this.skip();
+            this.parameters(type + ".constructor");
+        } else if (this.isAt(kwVar()) && next == tkId()) {
+            this.skip();
+            this.checkName(this.next(), "property", 0, type);
+        } else if (this.isWord("example") && next == tkString() && this.kindAt(this.at + 2) == '{') {
+            this.example();
+        } else {
+            return 0;
+        }
+        return 1;
+    }
+}
+
+func isEarlier(a: Token, b: Token) -> int { return a.line < b.line || (a.line == b.line && a.column < b.column); }
+func functionOr(type: string) -> string {
+    if (type == "") { return "function"; }
+    return "method";
+}
+func memberName(type: string, name: string) -> string {
+    if (type == "") { return name; }
+    return type + "." + name;
+}

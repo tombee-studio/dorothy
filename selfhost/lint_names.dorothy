@@ -1,0 +1,67 @@
+// What the files of a program declare, for the rule `unused_import` of `dorothy lint`. See linter.dorothy.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "paths.dorothy";
+import "program.dorothy";
+import "load.dorothy";
+import "lint_names.spec.dorothy";
+
+// Everything that some files declare outside of any brackets, and the headers of C that they import.
+class FoundNames {
+    var names: StringMap;
+    var headers: StringMap;
+    var visited: StringMap; // the number of each file
+
+    constructor() { this.names = StringMap(); this.headers = StringMap(); this.visited = StringMap(); }
+}
+
+class FileNames {
+    var program: Program;
+    var paths: any Paths;
+
+    constructor(program: Program, paths: any Paths) { this.program = program; this.paths = paths; }
+}
+impl FileNames {
+    // The full path of the file with this number.
+    func pathOf(number: int) -> string {
+        let paths: Array<string> = this.program.loaded.sorted();
+        var i: int = 0;
+        while (i < paths.length) {
+            if (this.program.loaded.get(paths[i], -1) == number) { return paths[i]; }
+            i = i + 1;
+        }
+        return "";
+    }
+    // The number of a file that this one imports, or -1.
+    func imported(file: SourceFile, path: string) -> int {
+        return this.program.loaded.get(importedPath(path, file.folder, this.paths), -1);
+    }
+    // Adds what the file with this number and everything that it imports declare.
+    func collect(number: int, found: FoundNames) {
+        if (number < 0 || found.visited.has(fromLong(number))) { return 0; }
+        let file: SourceFile = this.program.files[number];
+        var depth: int = 0;
+        var i: int = 0;
+        found.visited.set(fromLong(number), 1);
+        while (i + 1 < file.tokens.length) {
+            let now: Token = file.tokens[i];
+            let next: Token = file.tokens[i + 1];
+            if (now.kind == '{') { depth = depth + 1; }
+            if (now.kind == '}') { depth = depth - 1; }
+            if (depth == 0 && next.kind == tkId() && isDeclaring(now)) { found.names.set(next.text, 1); }
+            if (depth == 0 && now.kind == kwImport() && next.kind == tkString()) {
+                if (endsWith(next.text, ".dorothy")) { this.collect(this.imported(file, next.text), found); }
+                else { found.headers.set(next.text, 1); }
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// Whether a name after this token is one that the file declares.
+func isDeclaring(token: Token) -> int {
+    let kind: int = token.kind;
+    return kind == kwClass() || kind == kwStruct() || kind == kwTrait() || kind == kwImpl() || kind == kwFunc() || kind == kwFor() ||
+           kind == kwImport() || (kind == tkId() && token.text == "stereotype");
+}

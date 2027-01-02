@@ -1,0 +1,637 @@
+// The parts of the LLVM IR that are the same in every program: what the generated code calls for
+// strings, arrays, objects and mistakes while the program runs.
+//
+//     let declared: StringMap = StringMap();   // the C functions that the module has so far
+//     addStringRuntime(out, declared);         // in this order, before all functions
+//     addArrayRuntime(out, declared);
+//     addContractRuntime(out, declared, null); // only to check contracts
+//     addObjectRuntime(out);
+//
+// They call C functions, which are declared here unless a C header of the program already did it.
+// Chapter 5.11 of docs/spec/selfhost.md describes who owns a reference.
+import "string.h";
+import "text.dorothy";
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "c_headers.dorothy";
+import "runtime.spec.dorothy";
+
+func addStringRuntime(out: Buffer, declared: StringMap) {
+    declareOnce("malloc", "ptr", "i64", out, declared);
+    declareOnce("strlen", "i64", "ptr", out, declared);
+    declareOnce("strcpy", "ptr", "ptr, ptr", out, declared);
+    declareOnce("strcat", "ptr", "ptr, ptr", out, declared);
+    declareOnce("strcmp", "i32", "ptr, ptr", out, declared);
+    declareOnce("free", "void", "ptr", out, declared);
+    addStringJoining(out);
+    addStringCounting(out);
+    addStringComparison(out);
+}
+func addArrayRuntime(out: Buffer, declared: StringMap) {
+    // Clears fixed-size arrays.
+    out.add("declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n\n");
+    declareOnce("puts", "i32", "ptr", out, declared);
+    declareOnce("exit", "void", "i32", out, declared);
+    addNullCheck(out);
+    declareOnce("malloc", "ptr", "i64", out, declared);
+    declareOnce("free", "void", "ptr", out, declared);
+    declareOnce("realloc", "ptr", "ptr, i64", out, declared);
+    declareOnce("printf", "i32", "ptr, ...", out, declared);
+    addPanics(out);
+    addElementCounting(out, "retain");
+    addElementCounting(out, "release");
+    addArrayCreation(out);
+    addArrayCounting(out);
+    addArrayPush(out);
+    addArrayAccess(out);
+    addArrayRemoval(out);
+    addArrayShift(out);
+}
+// `write` is that of a C header of the program, or null.
+func addContractRuntime(out: Buffer, declared: StringMap, write: CFunction?) {
+    if (!declared.has("write")) { out.add("declare i64 @write(i32, ptr, i64)\n"); }
+    if (!declared.has("snprintf")) { out.add("declare i32 @snprintf(ptr, i64, ptr, ...)\n"); }
+    declared.set("write", 1);
+    declared.set("snprintf", 1);
+    addContractState(out);
+    addReports(out, write);
+}
+func addObjectRuntime(out: Buffer) {
+    addWeakCounting(out);
+    addObjectCounting(out);
+}
+// `declare` must come only once for each name, and only if the program does not say it itself.
+func declareOnce(name: string, result: string, parameters: string, out: Buffer, declared: StringMap) {
+    if (declared.has(name)) { return 0; }
+    declared.set(name, 1);
+    out.add("declare " + result + " @" + name + "(" + parameters + ")\n\n");
+}
+
+// --- Contracts ---
+
+// Nothing that a clause calls checks its contract or changes the place of the last call.
+func addContractState(out: Buffer) {
+    out.add("\n@.diag.none = private unnamed_addr constant [1 x i8] zeroinitializer\n");
+    out.add("@.diag.null = private unnamed_addr constant [5 x i8] c\"null\\00\"\n");
+    out.add("@.diag.int = private unnamed_addr constant [5 x i8] c\"%lld\\00\"\n");
+    out.add("@.diag.float = private unnamed_addr constant [6 x i8] c\"%.17g\\00\"\n");
+    out.add("@_dorothy_in_contract = internal global i64 0\n");
+    out.add("@_dorothy_call_site = internal global ptr @.diag.none\n");
+    out.add("define internal void @_dorothy_set_call_site(ptr %site) {\nentry:\n");
+    out.add("  %busy = load i64, ptr @_dorothy_in_contract\n");
+    out.add("  %free = icmp eq i64 %busy, 0\n");
+    out.add("  br i1 %free, label %set, label %end\nset:\n");
+    out.add("  store ptr %site, ptr @_dorothy_call_site\n");
+    out.add("  br label %end\nend:\n  ret void\n}\n");
+}
+// They write the parts of a report to stderr. The program could have a C header with another `write`.
+func addReports(out: Buffer, write: CFunction?) {
+    var result: string = "i64";
+    var type: string = "i64"; // of the number of bytes
+    var count: string = "%n";
+    var start: string = "%r = ";
+    if (write != null) {
+        result = write.result;
+        if (write.parameters.length == 3) { type = write.parameters[2]; }
+    }
+    if (result == "void") { start = ""; }
+    out.add("define internal void @_dorothy_diag_str(ptr %s) {\nentry:\n");
+    out.add("  %null = icmp eq ptr %s, null\n");
+    out.add("  %text = select i1 %null, ptr @.diag.null, ptr %s\n");
+    out.add("  %n = call i64 @strlen(ptr %text)\n");
+    if (type != "i64") { out.add("  %n.arg = trunc i64 %n to " + type + "\n"); count = "%n.arg"; }
+    out.add("  " + start + "call " + result + " @write(i32 2, ptr %text, " + type + " " + count + ")\n  ret void\n}\n");
+    addNumberReport(out, "int", "i64");
+    addNumberReport(out, "float", "double");
+    out.add("\n");
+}
+func addNumberReport(out: Buffer, name: string, type: string) {
+    out.add("define internal void @_dorothy_diag_" + name + "(" + type + " %v) {\nentry:\n");
+    out.add("  %b = alloca [64 x i8]\n");
+    out.add("  %r = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %b, i64 64, ptr @.diag." + name + ", " + type + " %v)\n");
+    out.add("  call void @_dorothy_diag_str(ptr %b)\n  ret void\n}\n");
+}
+
+// --- Strings ---
+//
+// Strings created at runtime carry a 24-byte header in front of their characters, so a `string` is
+// still a plain `char *` for C functions:
+//
+//     base + 0   (unused, keeps the characters at 8 mod 16)
+//     base + 8   i64 reference count      (chars - 16)
+//     base + 16  i64 magic number         (chars - 8)
+//     base + 24  characters, and a 0
+//
+// String literals and pointers that came from C have no header, and retain and release must leave
+// them alone. malloc returns 16-byte aligned memory, so runtime strings are the only ones that are
+// *guaranteed* to sit at 8 mod 16; anything else is skipped without reading memory. For a pointer
+// at 8 mod 16, chars - 8 is in the same page as chars, so checking the magic number never touches
+// an unmapped page.
+
+// `a + b`. The result belongs to the caller.
+func addStringJoining(out: Buffer) {
+    out.add("@.str.empty = private unnamed_addr constant [1 x i8] c\"\\00\", align 1\n\n");
+    out.add("define ptr @_dorothy_str_concat(ptr %s1, ptr %s2) {\nentry:\n");
+    out.add("  %s1_null = icmp eq ptr %s1, null\n");
+    out.add("  %s1_safe = select i1 %s1_null, ptr @.str.empty, ptr %s1\n");
+    out.add("  %s2_null = icmp eq ptr %s2, null\n");
+    out.add("  %s2_safe = select i1 %s2_null, ptr @.str.empty, ptr %s2\n");
+    out.add("  %l1 = call i64 @strlen(ptr %s1_safe)\n");
+    out.add("  %l2 = call i64 @strlen(ptr %s2_safe)\n");
+    out.add("  %tot = add i64 %l1, %l2\n");
+    out.add("  %tot1 = add i64 %tot, 25\n");
+    out.add("  %base = call ptr @malloc(i64 %tot1)\n");
+    out.add("  %rc_slot = getelementptr i8, ptr %base, i64 8\n");
+    out.add("  store i64 1, ptr %rc_slot\n");
+    out.add("  %magic_slot = getelementptr i8, ptr %base, i64 16\n");
+    out.add("  store i64 4931285939461059105, ptr %magic_slot\n");
+    out.add("  %mem = getelementptr i8, ptr %base, i64 24\n");
+    out.add("  %c1 = call ptr @strcpy(ptr %mem, ptr %s1_safe)\n");
+    out.add("  %c2 = call ptr @strcat(ptr %mem, ptr %s2_safe)\n");
+    out.add("  ret ptr %mem\n");
+    out.add("}\n\n");
+}
+
+// The first function tells whether there is a header. For a literal, the read before it is out of
+// bounds, which the optimizer may treat as undefined and then free the literal. The empty asm hides
+// where the pointer came from.
+func addStringCounting(out: Buffer) {
+    out.add("define i1 @_dorothy_str_is_managed(ptr %s) {\nentry:\n");
+    out.add("  %addr = ptrtoint ptr %s to i64\n");
+    out.add("  %low = and i64 %addr, 15\n");
+    out.add("  %aligned = icmp eq i64 %low, 8\n");
+    out.add("  br i1 %aligned, label %check, label %no\ncheck:\n");
+    out.add("  %opaque = call ptr asm \"\", \"=r,0\"(ptr %s)\n");
+    out.add("  %magic_slot = getelementptr i8, ptr %opaque, i64 -8\n");
+    out.add("  %magic = load i64, ptr %magic_slot\n");
+    out.add("  %ours = icmp eq i64 %magic, 4931285939461059105\n");
+    out.add("  ret i1 %ours\nno:\n");
+    out.add("  ret i1 false\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_str_retain(ptr %s) {\nentry:\n");
+    out.add("  %managed = call i1 @_dorothy_str_is_managed(ptr %s)\n");
+    out.add("  br i1 %managed, label %inc, label %done\ninc:\n");
+    out.add("  %rc_slot = getelementptr i8, ptr %s, i64 -16\n");
+    out.add("  %rc = load i64, ptr %rc_slot\n");
+    out.add("  %next = add i64 %rc, 1\n");
+    out.add("  store i64 %next, ptr %rc_slot\n");
+    out.add("  br label %done\ndone:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_str_release(ptr %s) {\nentry:\n");
+    out.add("  %managed = call i1 @_dorothy_str_is_managed(ptr %s)\n");
+    out.add("  br i1 %managed, label %dec, label %done\ndec:\n");
+    out.add("  %rc_slot = getelementptr i8, ptr %s, i64 -16\n");
+    out.add("  %rc = load i64, ptr %rc_slot\n");
+    out.add("  %next = sub i64 %rc, 1\n");
+    out.add("  store i64 %next, ptr %rc_slot\n");
+    out.add("  %is_zero = icmp eq i64 %next, 0\n");
+    out.add("  br i1 %is_zero, label %do_free, label %done\ndo_free:\n");
+    out.add("  %magic_slot = getelementptr i8, ptr %s, i64 -8\n");
+    out.add("  store i64 0, ptr %magic_slot\n");
+    out.add("  %base = getelementptr i8, ptr %s, i64 -24\n");
+    out.add("  call void @free(ptr %base)\n");
+    out.add("  br label %done\ndone:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// By the bytes, as in C. null is the same as "".
+func addStringComparison(out: Buffer) {
+    out.add("define i32 @_dorothy_str_cmp(ptr %s1, ptr %s2) {\nentry:\n");
+    out.add("  %s1_null = icmp eq ptr %s1, null\n");
+    out.add("  %s1_safe = select i1 %s1_null, ptr @.str.empty, ptr %s1\n");
+    out.add("  %s2_null = icmp eq ptr %s2, null\n");
+    out.add("  %s2_safe = select i1 %s2_null, ptr @.str.empty, ptr %s2\n");
+    out.add("  %res = call i32 @strcmp(ptr %s1_safe, ptr %s2_safe)\n");
+    out.add("  ret i32 %res\n");
+    out.add("}\n\n");
+}
+
+// --- Mistakes while the program runs ---
+
+// The use of a null reference. `alwaysinline`, here and below, is for the small functions that
+// programs call most. What they seldom need is in functions of its own, so that little code is
+// repeated.
+func addNullCheck(out: Buffer) {
+    out.add("@.str.npe = private unnamed_addr constant [57 x i8] c\"NullPointerException: Attempted to access null reference\\00\", align 1\n\n");
+    out.add("define void @_dorothy_panic_null() noreturn cold {\nentry:\n");
+    out.add("  call i32 @puts(ptr @.str.npe)\n");
+    out.add("  call void @exit(i32 1)\n");
+    out.add("  unreachable\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_check_null(ptr %obj) alwaysinline {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %err, label %ok\nerr:\n");
+    out.add("  call void @_dorothy_panic_null()\n");
+    out.add("  unreachable\nok:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// An index outside an array, and a division by 0. The header of an array comes first:
+//     0: ptr data, 1: i64 size, 2: i64 capacity, 3: i64 reference count, 4: i64 kind of the elements
+// Elements are untyped i64 slots. Their kind says which of them are references that the array owns:
+// 1 for strings, 2 for objects, 3 for arrays, and 0 while it is not known. An array starts with the
+// kind of the elements of its literal when it is known, and otherwise takes that of the first push
+// or set that knows it. An array that gets a number has the kind 4 from then on, and owns none of
+// its elements, because the type `Array` does not say which of them are references.
+func addPanics(out: Buffer) {
+    out.add("%struct._dorothy_array = type { ptr, i64, i64, i64, i64 }\n\n");
+    out.add("@.str.bounds_err = private unnamed_addr constant [38 x i8] c\"IndexOutOfBoundsException: index %ld\\0A\\00\", align 1\n\n");
+    out.add("define void @_dorothy_panic_bounds(i64 %idx) noreturn cold {\nentry:\n");
+    out.add("  %p = call i32 (ptr, ...) @printf(ptr @.str.bounds_err, i64 %idx)\n");
+    out.add("  call void @exit(i32 1)\n");
+    out.add("  unreachable\n");
+    out.add("}\n\n");
+    out.add("@.str.division_err = private unnamed_addr constant [39 x i8] c\"ArithmeticException: division by zero\\0A\\00\", align 1\n\n");
+    out.add("define void @_dorothy_panic_division() noreturn cold {\nentry:\n");
+    out.add("  %p = call i32 (ptr, ...) @printf(ptr @.str.division_err)\n");
+    out.add("  call void @exit(i32 1)\n");
+    out.add("  unreachable\n");
+    out.add("}\n\n");
+}
+
+// --- Arrays ---
+
+// Retains or releases one element by its kind. The name is "retain" or "release".
+func addElementCounting(out: Buffer, name: string) {
+    out.add("define void @_dorothy_array_" + name + "_elem(i64 %kind, i64 %val) {\nentry:\n");
+    out.add("  %p = inttoptr i64 %val to ptr\n");
+    out.add("  switch i64 %kind, label %done [ i64 1, label %str i64 2, label %cls i64 3, label %arr ]\nstr:\n");
+    out.add("  call void @_dorothy_str_" + name + "(ptr %p)\n");
+    out.add("  br label %done\ncls:\n");
+    out.add("  call void @_dorothy_" + name + "(ptr %p)\n");
+    out.add("  br label %done\narr:\n");
+    out.add("  call void @_dorothy_array_" + name + "(ptr %p)\n");
+    out.add("  br label %done\ndone:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// The first function updates the kind of the elements for a value that the array gets, and returns
+// the kind by which the value is retained. It is given 0 if the program does not say what the value
+// is. Then it is like the other elements, and in an array without a kind it can be a number.
+// An array without capacity has no buffer until the first push.
+func addArrayCreation(out: Buffer) {
+    out.add("define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind, i64 %val) {\nentry:\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %cur = load i64, ptr %kind_ptr\n");
+    out.add("  %unset = icmp eq i64 %cur, 0\n");
+    out.add("  %unknown = icmp eq i64 %kind, 0\n");
+    out.add("  %none = icmp eq i64 %val, 0\n");
+    out.add("  %guess = select i1 %none, i64 0, i64 4\n");
+    out.add("  %given = select i1 %unknown, i64 %guess, i64 %kind\n");
+    out.add("  %number = icmp eq i64 %kind, 4\n");
+    out.add("  %change = or i1 %unset, %number\n");
+    out.add("  %next = select i1 %change, i64 %given, i64 %cur\n");
+    out.add("  store i64 %next, ptr %kind_ptr\n");
+    out.add("  %res = select i1 %unknown, i64 %cur, i64 %kind\n");
+    out.add("  ret i64 %res\n");
+    out.add("}\n\n");
+    out.add("define ptr @_dorothy_array_new(i64 %cap, i64 %kind) {\nentry:\n");
+    out.add("  %arr = call ptr @malloc(i64 40)\n");
+    out.add("  %empty = icmp eq i64 %cap, 0\n");
+    out.add("  br i1 %empty, label %init, label %alloc\nalloc:\n");
+    out.add("  %bytes = mul i64 %cap, 8\n");
+    out.add("  %new_buf = call ptr @malloc(i64 %bytes)\n");
+    out.add("  br label %init\ninit:\n");
+    out.add("  %buf = phi ptr [ null, %entry ], [ %new_buf, %alloc ]\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  store ptr %buf, ptr %data_ptr\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  store i64 0, ptr %size_ptr\n");
+    out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
+    out.add("  store i64 %cap, ptr %cap_ptr\n");
+    out.add("  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n");
+    out.add("  store i64 1, ptr %rc_ptr\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  store i64 %kind, ptr %kind_ptr\n");
+    out.add("  ret ptr %arr\n");
+    out.add("}\n\n");
+}
+
+// When the last reference goes away, the array releases the elements it owns, and frees its memory.
+func addArrayCounting(out: Buffer) {
+    out.add("define void @_dorothy_array_retain(ptr %arr) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %arr, null\n");
+    out.add("  br i1 %is_null, label %done, label %inc\ninc:\n");
+    out.add("  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n");
+    out.add("  %rc = load i64, ptr %rc_ptr\n");
+    out.add("  %next = add i64 %rc, 1\n");
+    out.add("  store i64 %next, ptr %rc_ptr\n");
+    out.add("  br label %done\ndone:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_array_release(ptr %arr) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %arr, null\n");
+    out.add("  br i1 %is_null, label %done, label %dec\ndec:\n");
+    out.add("  %rc_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 3\n");
+    out.add("  %rc = load i64, ptr %rc_ptr\n");
+    out.add("  %next = sub i64 %rc, 1\n");
+    out.add("  store i64 %next, ptr %rc_ptr\n");
+    out.add("  %is_zero = icmp eq i64 %next, 0\n");
+    out.add("  br i1 %is_zero, label %destroy, label %done\ndestroy:\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %kind = load i64, ptr %kind_ptr\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %buf = load ptr, ptr %data_ptr\n");
+    out.add("  %owned = and i64 %kind, 3\n");
+    out.add("  %owns = icmp ne i64 %owned, 0\n");
+    out.add("  br i1 %owns, label %loop, label %free_buf\nloop:\n");
+    out.add("  %i = phi i64 [ 0, %destroy ], [ %next_i, %body ]\n");
+    out.add("  %more = icmp slt i64 %i, %size\n");
+    out.add("  br i1 %more, label %body, label %free_buf\nbody:\n");
+    out.add("  %slot = getelementptr i64, ptr %buf, i64 %i\n");
+    out.add("  %val = load i64, ptr %slot\n");
+    out.add("  call void @_dorothy_array_release_elem(i64 %kind, i64 %val)\n");
+    out.add("  %next_i = add i64 %i, 1\n");
+    out.add("  br label %loop\nfree_buf:\n");
+    out.add("  call void @free(ptr %buf)\n");
+    out.add("  call void @free(ptr %arr)\n");
+    out.add("  br label %done\ndone:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// The array takes its own reference to the value. Nothing has to be counted if both the array and the
+// value are of the kind 4. The first function makes room for more elements.
+func addArrayPush(out: Buffer) {
+    out.add("define void @_dorothy_array_grow(ptr %arr) {\nentry:\n");
+    out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
+    out.add("  %cap = load i64, ptr %cap_ptr\n");
+    out.add("  %first = icmp eq i64 %cap, 0\n");
+    out.add("  %twice = mul i64 %cap, 2\n");
+    out.add("  %new_cap = select i1 %first, i64 4, i64 %twice\n");
+    out.add("  store i64 %new_cap, ptr %cap_ptr\n");
+    out.add("  %new_bytes = mul i64 %new_cap, 8\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %old_buf = load ptr, ptr %data_ptr\n");
+    out.add("  %new_buf = call ptr @realloc(ptr %old_buf, i64 %new_bytes)\n");
+    out.add("  store ptr %new_buf, ptr %data_ptr\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) alwaysinline {\nentry:\n");
+    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %cur = load i64, ptr %kind_ptr\n");
+    out.add("  %both = and i64 %cur, %static_kind\n");
+    out.add("  %plain = icmp eq i64 %both, 4\n");
+    out.add("  br i1 %plain, label %add, label %own\nown:\n");
+    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind, i64 %val)\n");
+    out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
+    out.add("  br label %add\nadd:\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
+    out.add("  %cap = load i64, ptr %cap_ptr\n");
+    out.add("  %full = icmp sge i64 %size, %cap\n");
+    out.add("  br i1 %full, label %grow, label %store\ngrow:\n");
+    out.add("  call void @_dorothy_array_grow(ptr %arr)\n");
+    out.add("  br label %store\nstore:\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %buf = load ptr, ptr %data_ptr\n");
+    out.add("  %slot = getelementptr i64, ptr %buf, i64 %size\n");
+    out.add("  store i64 %val, ptr %slot\n");
+    out.add("  %new_size = add i64 %size, 1\n");
+    out.add("  store i64 %new_size, ptr %size_ptr\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// Setting retains the new element before it releases the old one, so `a[i] = a[i]` keeps it alive.
+// As in push, other elements need neither.
+func addArrayAccess(out: Buffer) {
+    out.add("define i64 @_dorothy_array_size(ptr %arr) alwaysinline {\nentry:\n");
+    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  ret i64 %size\n");
+    out.add("}\n\n");
+    out.add("define i64 @_dorothy_array_get(ptr %arr, i64 %idx) alwaysinline {\nentry:\n");
+    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  %neg = icmp slt i64 %idx, 0\n");
+    out.add("  %oob = icmp sge i64 %idx, %size\n");
+    out.add("  %bad = or i1 %neg, %oob\n");
+    out.add("  br i1 %bad, label %err, label %ok\nerr:\n");
+    out.add("  call void @_dorothy_panic_bounds(i64 %idx)\n");
+    out.add("  unreachable\nok:\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %buf = load ptr, ptr %data_ptr\n");
+    out.add("  %slot = getelementptr i64, ptr %buf, i64 %idx\n");
+    out.add("  %val = load i64, ptr %slot\n");
+    out.add("  ret i64 %val\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_array_set(ptr %arr, i64 %idx, i64 %val, i64 %static_kind) alwaysinline {\nentry:\n");
+    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  %neg = icmp slt i64 %idx, 0\n");
+    out.add("  %oob = icmp sge i64 %idx, %size\n");
+    out.add("  %bad = or i1 %neg, %oob\n");
+    out.add("  br i1 %bad, label %err, label %ok\nerr:\n");
+    out.add("  call void @_dorothy_panic_bounds(i64 %idx)\n");
+    out.add("  unreachable\nok:\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %buf = load ptr, ptr %data_ptr\n");
+    out.add("  %slot = getelementptr i64, ptr %buf, i64 %idx\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %cur = load i64, ptr %kind_ptr\n");
+    out.add("  %both = and i64 %cur, %static_kind\n");
+    out.add("  %plain = icmp eq i64 %both, 4\n");
+    out.add("  br i1 %plain, label %store, label %own\nstore:\n");
+    out.add("  store i64 %val, ptr %slot\n");
+    out.add("  ret void\nown:\n");
+    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind, i64 %val)\n");
+    out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
+    out.add("  %old = load i64, ptr %slot\n");
+    out.add("  store i64 %val, ptr %slot\n");
+    out.add("  call void @_dorothy_array_release_elem(i64 %cur, i64 %old)\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// Removes the first element that is equal to the value, and releases the reference to it. Strings are
+// compared by their contents; null is only equal to null. addArrayShift() adds the rest of it.
+func addArrayRemoval(out: Buffer) {
+    out.add("define i64 @_dorothy_array_remove(ptr %arr, i64 %val, i64 %static_kind) {\nentry:\n");
+    out.add("  call void @_dorothy_check_null(ptr %arr)\n");
+    out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
+    out.add("  %size = load i64, ptr %size_ptr\n");
+    out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
+    out.add("  %kind = load i64, ptr %kind_ptr\n");
+    out.add("  %strings = icmp eq i64 %kind, 1\n");
+    out.add("  %given = icmp ne i64 %val, 0\n");
+    out.add("  %text = icmp ne i64 %static_kind, 4\n");
+    out.add("  %maybe_text = and i1 %given, %text\n");
+    out.add("  %by_text = and i1 %strings, %maybe_text\n");
+    out.add("  br label %loop_cond\nloop_cond:\n");
+    out.add("  %i = phi i64 [ 0, %entry ], [ %next_i, %loop_step ]\n");
+    out.add("  %has_more = icmp slt i64 %i, %size\n");
+    out.add("  br i1 %has_more, label %loop_body, label %not_found\nloop_body:\n");
+    out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
+    out.add("  %buf = load ptr, ptr %data_ptr\n");
+    out.add("  %slot = getelementptr i64, ptr %buf, i64 %i\n");
+    out.add("  %cur_val = load i64, ptr %slot\n");
+    out.add("  %match = icmp eq i64 %cur_val, %val\n");
+    out.add("  br i1 %match, label %found, label %differ\ndiffer:\n");
+    out.add("  %present = icmp ne i64 %cur_val, 0\n");
+    out.add("  %texts = and i1 %by_text, %present\n");
+    out.add("  br i1 %texts, label %compare, label %loop_step\ncompare:\n");
+    out.add("  %cur_text = inttoptr i64 %cur_val to ptr\n");
+    out.add("  %val_text = inttoptr i64 %val to ptr\n");
+    out.add("  %diff = call i32 @_dorothy_str_cmp(ptr %cur_text, ptr %val_text)\n");
+    out.add("  %equal = icmp eq i32 %diff, 0\n");
+    out.add("  br i1 %equal, label %found, label %loop_step\nloop_step:\n");
+    out.add("  %next_i = add i64 %i, 1\n");
+    out.add("  br label %loop_cond\nfound:\n");
+}
+
+// Closes the gap after `found:` and returns whether there was such an element.
+func addArrayShift(out: Buffer) {
+    out.add("  %shift_start = add i64 %i, 1\n");
+    out.add("  br label %shift_cond\nshift_cond:\n");
+    out.add("  %si = phi i64 [ %shift_start, %found ], [ %next_si, %shift_body ]\n");
+    out.add("  %shift_more = icmp slt i64 %si, %size\n");
+    out.add("  br i1 %shift_more, label %shift_body, label %done_shift\nshift_body:\n");
+    out.add("  %src_slot = getelementptr i64, ptr %buf, i64 %si\n");
+    out.add("  %elem = load i64, ptr %src_slot\n");
+    out.add("  %prev_si = sub i64 %si, 1\n");
+    out.add("  %dst_slot = getelementptr i64, ptr %buf, i64 %prev_si\n");
+    out.add("  store i64 %elem, ptr %dst_slot\n");
+    out.add("  %next_si = add i64 %si, 1\n");
+    out.add("  br label %shift_cond\ndone_shift:\n");
+    out.add("  %new_size = sub i64 %size, 1\n");
+    out.add("  store i64 %new_size, ptr %size_ptr\n");
+    out.add("  call void @_dorothy_array_release_elem(i64 %kind, i64 %cur_val)\n");
+    out.add("  ret i64 1\nnot_found:\n");
+    out.add("  ret i64 0\n");
+    out.add("}\n\n");
+}
+
+// --- Objects ---
+//
+// An object starts with { ptr vtable, i64 strong, i64 weak }. The strong references together hold
+// one weak reference, so the weak count starts at 1. When the strong count reaches 0, the destructor
+// releases the fields, and that weak reference is dropped; the memory is freed when the weak count
+// reaches 0. Until then, weak references see strong == 0 and read null. Arrays refer to these
+// functions too, so they are there even without classes.
+
+// The last function reads a weak reference: null once the object has been destroyed.
+func addWeakCounting(out: Buffer) {
+    out.add("define void @_dorothy_weak_retain(ptr %obj) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %ret, label %inc\ninc:\n");
+    out.add("  %weak_slot = getelementptr { ptr, i64, i64 }, ptr %obj, i32 0, i32 2\n");
+    out.add("  %cnt = load i64, ptr %weak_slot\n");
+    out.add("  %next = add i64 %cnt, 1\n");
+    out.add("  store i64 %next, ptr %weak_slot\n");
+    out.add("  br label %ret\nret:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_weak_release(ptr %obj) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %ret, label %dec\ndec:\n");
+    out.add("  %weak_slot = getelementptr { ptr, i64, i64 }, ptr %obj, i32 0, i32 2\n");
+    out.add("  %cnt = load i64, ptr %weak_slot\n");
+    out.add("  %next = sub i64 %cnt, 1\n");
+    out.add("  store i64 %next, ptr %weak_slot\n");
+    out.add("  %is_zero = icmp eq i64 %next, 0\n");
+    out.add("  br i1 %is_zero, label %do_free, label %ret\ndo_free:\n");
+    out.add("  call void @free(ptr %obj)\n");
+    out.add("  br label %ret\nret:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define ptr @_dorothy_weak_load(ptr %obj) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %dead, label %check\ncheck:\n");
+    out.add("  %ref_slot = getelementptr { ptr, i64, i64 }, ptr %obj, i32 0, i32 1\n");
+    out.add("  %cnt = load i64, ptr %ref_slot\n");
+    out.add("  %alive = icmp sgt i64 %cnt, 0\n");
+    out.add("  br i1 %alive, label %live, label %dead\nlive:\n");
+    out.add("  ret ptr %obj\ndead:\n");
+    out.add("  ret ptr null\n");
+    out.add("}\n\n");
+}
+
+func addObjectCounting(out: Buffer) {
+    out.add("define void @_dorothy_retain(ptr %obj) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %ret, label %retain.body\nretain.body:\n");
+    out.add("  %ref_slot = getelementptr { ptr, i64 }, ptr %obj, i32 0, i32 1\n");
+    out.add("  %cnt = load i64, ptr %ref_slot\n");
+    out.add("  %next = add i64 %cnt, 1\n");
+    out.add("  store i64 %next, ptr %ref_slot\n");
+    out.add("  br label %ret\nret:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+    out.add("define void @_dorothy_release(ptr %obj) {\nentry:\n");
+    out.add("  %is_null = icmp eq ptr %obj, null\n");
+    out.add("  br i1 %is_null, label %ret, label %rel.body\nrel.body:\n");
+    out.add("  %ref_slot = getelementptr { ptr, i64 }, ptr %obj, i32 0, i32 1\n");
+    out.add("  %cnt = load i64, ptr %ref_slot\n");
+    out.add("  %next = sub i64 %cnt, 1\n");
+    out.add("  store i64 %next, ptr %ref_slot\n");
+    out.add("  %is_zero = icmp eq i64 %next, 0\n");
+    out.add("  br i1 %is_zero, label %do_dtor, label %ret\ndo_dtor:\n");
+    out.add("  %vtable_slot = getelementptr { ptr, i64 }, ptr %obj, i32 0, i32 0\n");
+    out.add("  %vtable_ptr = load ptr, ptr %vtable_slot\n");
+    out.add("  %dtor_slot = getelementptr ptr, ptr %vtable_ptr, i32 0\n");
+    out.add("  %dtor_fn = load ptr, ptr %dtor_slot\n");
+    out.add("  call void %dtor_fn(ptr %obj)\n");
+    out.add("  call void @_dorothy_weak_release(ptr %obj)\n");
+    out.add("  br label %ret\nret:\n");
+    out.add("  ret void\n");
+    out.add("}\n\n");
+}
+
+// --- OpenGL on Windows ---
+
+// opengl32.dll has only the functions of OpenGL 1.1. The newer ones belong to the driver, and a program
+// has to ask for their addresses while it runs. Linux and macOS link all of them directly.
+func isLookedUp(name: string) -> int {
+    return startsWith(name, "gl") && name[2] >= 'A' && name[2] <= 'Z';
+}
+// Each of these functions looks up the real one, and passes the arguments on as they are. It returns 0
+// if there is none.
+func addOpenGLLookup(out: Buffer, declared: StringMap, names: Array<string>) {
+    var i: int = 0;
+    addDriverLookup(out, declared);
+    while (i < names.length) {
+        let name: string = names[i];
+        out.addFilled("@_dorothy_gl_name.$ = private constant [$ x i8] c\"$\\00\"\n", [name, fromLong(strlen(name) + 1), name]);
+        out.addFilled("define internal i64 @$(...) {\n", [name]);
+        out.addFilled("  %f = call ptr @_dorothy_gl_lookup(ptr @_dorothy_gl_name.$)\n", [name]);
+        out.add("  %missing = icmp eq ptr %f, null\n");
+        out.add("  br i1 %missing, label %none, label %found\nnone:\n");
+        out.add("  ret i64 0\nfound:\n");
+        out.add("  %r = musttail call i64 (...) %f(...)\n");
+        out.add("  ret i64 %r\n");
+        out.add("}\n");
+        i = i + 1;
+    }
+}
+// Some drivers say 1, 2, 3 or -1 instead of null. The functions of OpenGL 1.1 are found only in
+// opengl32.dll.
+func addDriverLookup(out: Buffer, declared: StringMap) {
+    // The header of Windows may have declared them already.
+    if (declared.has("wglGetProcAddress") == 0) { out.add("declare ptr @wglGetProcAddress(ptr)\n"); }
+    if (declared.has("GetModuleHandleA") == 0) { out.add("declare ptr @GetModuleHandleA(ptr)\n"); }
+    if (declared.has("GetProcAddress") == 0) { out.add("declare ptr @GetProcAddress(ptr, ptr)\n"); }
+    out.add("@_dorothy_gl_library = private constant [13 x i8] c\"opengl32.dll\\00\"\n");
+    out.add("define internal ptr @_dorothy_gl_lookup(ptr %name) {\n");
+    out.add("  %f = call ptr @wglGetProcAddress(ptr %name)\n");
+    out.add("  %n = ptrtoint ptr %f to i64\n");
+    out.add("  %n1 = add i64 %n, 1\n");
+    out.add("  %found = icmp ugt i64 %n1, 4\n");
+    out.add("  br i1 %found, label %driver, label %library\ndriver:\n");
+    out.add("  ret ptr %f\nlibrary:\n");
+    out.add("  %dll = call ptr @GetModuleHandleA(ptr @_dorothy_gl_library)\n");
+    out.add("  %old = call ptr @GetProcAddress(ptr %dll, ptr %name)\n");
+    out.add("  ret ptr %old\n");
+    out.add("}\n");
+}

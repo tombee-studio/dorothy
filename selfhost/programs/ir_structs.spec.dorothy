@@ -1,0 +1,46 @@
+spec struct Empty { }
+spec struct Point { var x: int; var y: double; }
+spec struct Label { var text: string?; var at: Point; var sizes: Array<int>?; }
+spec struct Named {
+    var letter: char;
+    var name: string;
+    var label: Label;
+    writes {
+        Label.at
+        Point.x
+    }
+}
+spec struct Pair {
+    var left: Named;
+    var right: Named;
+    var ratio: float;
+    writes Named.name;
+}
+spec func moved(point: Point, by: int) -> Point {
+    writes {
+        Point.x
+    }
+}
+spec func named(text: string, early: int) -> Named;
+spec func swapped(pair: Pair) -> Pair {
+    writes {
+        Pair.left
+        Pair.right
+    }
+}
+spec func sum(a: Point, text: string, b: Point, none: Empty) -> int;
+spec func describe(label: Label) -> string;
+spec func copies() {
+    writes {
+        Label.at
+        Label.sizes
+        Label.text
+        Point.y
+    }
+}
+spec func constructors(n: int) -> int {
+    writes {
+        Pair.left
+        Pair.ratio
+    }
+}

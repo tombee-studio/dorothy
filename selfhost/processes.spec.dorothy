@@ -1,0 +1,34 @@
+// The design of what starts other programs. See #325.
+
+spec trait Processes {
+    func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run { }
+    func runHere(program: string, arguments: Array<string>) -> Run { }
+    func variable(name: string) -> string { }
+    func isProgram(path: string) -> int { }
+    func isAbsolute(path: string) -> int { }
+    func absolute(path: string) -> string { }
+    func pathIn(folder: string, name: string) -> string { }
+    func separatorInPath() -> int { }
+    func extension() -> string { }
+    func system() -> string { }
+    func newFolder(parent: string) -> string { }
+    func removeFolder(path: string) { }
+    func removeFile(path: string) { }
+}
+spec class Run {
+    var problem: string;
+    var status: int;
+    var output: Buffer;
+    var errors: Buffer;
+
+    func fail(problem: string);
+    func end(status: int);
+    func release();
+}
+spec func mostOutput() -> long { uses only none; }
+spec func notStarted() -> string { uses only none; }
+spec func notInTime() -> string { uses only none; }
+spec func outputTooLong() -> string { uses only none; }
+spec func crashed() -> string { uses only none; }
+spec func interrupted() -> string { uses only none; }
+spec func findProgram(name: string, processes: any Processes) -> string;

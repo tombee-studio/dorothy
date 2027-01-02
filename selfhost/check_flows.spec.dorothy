@@ -1,0 +1,44 @@
+// The design of the comparison of each `spec flow` with the contracts. See #321.
+
+spec func checkFlows(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics);
+spec class FlowPlace {
+    var path: string;
+    var owner: string;
+    var field: string;
+
+    func isOfThis() -> int { writes none; }
+}
+spec class FlowContract {
+    var requires: Array<any Expression>;
+    var ensures: Array<any Expression>;
+    var isFromStated: int;
+    var isToStated: int;
+
+    func addRequires(clause: any Expression);
+    func addEnsures(clause: any Expression, isBefore: int, isAfter: int);
+    func setFromStated() { ensures this.isFromStated; }
+}
+spec func flowNo() -> int;
+spec func flowMaybe() -> int;
+spec func flowYes() -> int;
+spec func answerOf(value: KnownValue) -> int;
+spec class StepUsers {
+    exposes only {
+        has
+        add
+        text
+    }
+
+    func has(step: int) -> int { writes none; }
+    func add(step: int, user: string);
+    func text(step: int) -> string { writes none; }
+}
+spec func listed(names: StringMap) -> string;
+spec class FlowChecker { exposes only run; }
+spec func joinedClauses(first: Array<any Expression>, second: Array<any Expression>) -> Array<any Expression>;
+spec func contractOf(operation: Operation, place: FlowPlace) -> FlowContract;
+spec func mentionsPlace(operation: Operation, clause: any Expression, place: FlowPlace, isOld: int, isBefore: int) -> int;
+spec func evaluated(operation: Operation, node: any Expression, place: FlowPlace, before: int, after: int, isOld: int) -> KnownValue;
+spec func writerOf(operation: Operation) -> Design;
+spec func mayWrite(operation: Operation, place: FlowPlace) -> int;
+spec func lists(list: NameList?, owner: string, name: string) -> int;

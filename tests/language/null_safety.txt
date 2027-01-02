@@ -1,0 +1,623 @@
+### Null safety.
+### docs/spec/language-tests.md describes this form.
+
+### 1. パーサーレベル（正常系）
+=== nullable var with null
+class Node { var val: int; }
+func main(): int {
+    var n: Node? = null;
+    return 0;
+}
+
+=== nullable var uninit
+class Node { var val: int; }
+func main(): int {
+    var n: Node?;
+    return 0;
+}
+
+=== nullable field and method
+class Node {
+    var next: Node?;
+    var val: int;
+}
+impl Node {
+    func getNext(): Node? {
+        return this.next;
+    }
+}
+func main(): int {
+    return 0;
+}
+
+### 2. コンパイル時エラー（Non-nullable安全検証）
+=== non nullable uninitialized throws
+class Node { var val: int; }
+func main(): int {
+    var n: Node;
+    return 0;
+}
+--- syntax error
+3:9: non-nullable variable 'n' of type 'Node' must be initialized
+
+=== non nullable assign null throws
+class Node { var val: int; }
+func main(): int {
+    var n: Node = null;
+    return 0;
+}
+--- syntax error
+3:9: cannot assign null to non-nullable variable 'n' of type 'Node'
+
+=== non nullable reassign null throws
+class Node {
+    var val: int;
+    constructor(v: int) { this.val = v; }
+}
+func main(): int {
+    var n: Node = Node(10);
+    n = null;
+    return 0;
+}
+--- error
+7:5: null safety in main: possibly null assignment target; check against null first
+
+### 3. 実行レベル（正常系）
+=== nullable var init null
+class Point {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) { this.x = x; this.y = y; }
+}
+func main(): int {
+    var p: Point? = null;
+    if (p == null) {
+        return 1;
+    }
+    return 0;
+}
+--- exit 1
+
+=== nullable var uninitialized is default null
+class Point {
+    var x: int;
+    var y: int;
+}
+func main(): int {
+    var p: Point?;
+    if (p == null) {
+        return 42;
+    }
+    return 0;
+}
+--- exit 42
+
+=== nullable reassign instance
+class Point {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) { this.x = x; this.y = y; }
+}
+func main(): int {
+    var p: Point? = null;
+    p = Point(10, 20);
+    if (p != null) {
+        return p.x + p.y;
+    }
+    return 0;
+}
+--- exit 30
+
+=== nullable reassign null and instance
+class Point {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) { this.x = x; this.y = y; }
+}
+func main(): int {
+    var p: Point? = Point(10, 20);
+    p = null;
+    if (p == null) {
+        p = Point(30, 40);
+        return p.x + p.y;
+    }
+    return 0;
+}
+--- exit 70
+
+=== nullable function param and return
+class Point {
+    var x: int;
+    var y: int;
+    constructor(x: int, y: int) { this.x = x; this.y = y; }
+}
+func makePoint(flag: int): Point? {
+    if (flag == 1) {
+        return Point(15, 25);
+    }
+    return null;
+}
+func getX(p: Point?): int {
+    if (p == null) {
+        return 0;
+    }
+    return p.x;
+}
+func main(): int {
+    var p1: Point? = makePoint(1);
+    var p2: Point? = makePoint(0);
+    var r1 = getX(p1);
+    var r2 = getX(p2);
+    return r1 + r2;
+}
+--- exit 15
+
+=== nullable linked list traversal
+class Node {
+    var val: int;
+    var next: Node?;
+    constructor(v: int) {
+        this.val = v;
+        this.next = null;
+    }
+}
+func main(): int {
+    var n1 = Node(10);
+    var n2 = Node(20);
+    var n3 = Node(30);
+    n1.next = n2;
+    n2.next = n3;
+
+    var sum = 0;
+    var cur: Node? = n1;
+    while (cur != null) {
+        sum = sum + cur.val;
+        cur = cur.next;
+    }
+    return sum;
+}
+--- exit 60
+
+### 4. Null参照をコンパイル時に拒否
+=== rejects null pointer member access
+class Point {
+    var x: int;
+    var y: int;
+}
+func main(): int {
+    var p: Point? = null;
+    var val = p.x;
+    return val;
+}
+--- error
+7:5: null safety in main: possibly null receiver of .x; check against null first
+
+=== rejects null pointer method call
+class Calculator {
+    var total: int;
+}
+impl Calculator {
+    func add(a: int): int {
+        return this.total + a;
+    }
+}
+func main(): int {
+    var c: Calculator? = null;
+    return c.add(10);
+}
+--- error
+11:5: null safety in main: possibly null receiver of method add; check against null first
+
+=== rejects nested unsafe expressions
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+func main() -> int { @ }
+--- @ var n: Node? = null; return 1 + n.x;
+--- error
+3:43: null safety in main: possibly null receiver of .x; check against null first
+--- @ var n: Node? = null; if(n.value() > 0) { return 1; } return 0;
+--- error
+3:43: null safety in main: possibly null receiver of method value; check against null first
+--- @ var n: Node? = null; var a: int[1] = {n.x}; return 0;
+--- error
+3:43: null safety in main: possibly null receiver of .x; check against null first
+--- @ var a: Array<int>? = null; return a[0];
+--- error
+3:49: null safety in main: possibly null array receiver; check against null first
+--- @ var a: Array<int>? = null; a.push(1); return 0;
+--- error
+3:49: null safety in main: possibly null receiver of method push; check against null first
+--- @ var n = Node(); return n.next.x;
+--- error
+3:38: null safety in main: possibly null receiver of .x; check against null first
+
+=== accepts guards and early returns
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+@
+func main() -> int { return 0; }
+--- @ func f(n: Node?) -> int { if(n != null) { return n.value(); } return 0; }
+--- @ func f(n: Node?) -> int { if(null == n) { return 0; } return n.x; }
+--- @ func f(n: Node?) -> int { if(n == null) { n = Node(); } return n.x; }
+--- @ func f(n: Node?) -> int { if(n != null) { var x = n.x; return x; } else { return 0; } }
+--- @ func f() -> int { var n: Node? = Node(); return n.x; }
+--- @ func f(n: Node?) -> int { var sum = 0; while(n != null) { sum = sum + n.x; n = n.next; } return sum; }
+--- exit 0
+
+=== joins branches and invalidates assignments
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+@
+func main() -> int { return 0; }
+--- @ func f(n: Node?, flag: int) -> int { if(flag) { n = Node(); } return n.x; }
+--- error
+3:63: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f(n: Node?) -> int { if(n != null) { n = null; return n.x; } return 0; }
+--- error
+3:53: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f(n: Node?, flag: int) -> int { if(n != null) { if(flag) { n = null; } return n.x; } return 0; }
+--- error
+3:77: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f() -> int { var n: Node? = Node(); { n = null; var n = Node(); } return n.x; }
+--- error
+3:72: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f() -> int { var n: Node? = null; { var n = Node(); n.x = 3; } if(n == null) { return 1; } return n.x; }
+--- exit 0
+
+=== loop back edges cannot keep stale proofs
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+@
+func main() -> int { return 0; }
+--- @ func f(flag: int) -> int { var n: Node? = Node(); while(flag) { var x = n.x; n = null; } return 0; }
+--- error
+3:65: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f(flag: int) -> int { var n: Node? = Node(); for(flag = 1; flag; flag = flag - 1) { var x = n.x; n = null; } return 0; }
+--- error
+3:90: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f(n: Node?) -> int { while(n != null) { n = n.next; } return n.x; }
+--- error
+3:60: null safety in f: possibly null receiver of .x; check against null first
+
+=== checks arguments and return contracts
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+@
+func main() -> int { return 0; }
+--- @ func need(n: Node) -> int { return n.x; } func f(n: Node?) -> int { return need(n); }
+--- error
+3:69: null safety in f: possibly null argument 'n' to need; check against null first
+--- @ func f(n: Node?) -> Node { return n; }
+--- error
+3:28: null safety in f: possibly null return value; check against null first
+--- @ func f() -> Node { return null; }
+--- error
+3:20: null safety in f: possibly null return value; check against null first
+--- @ func f(flag: int) -> Node { if(flag) { return Node(); } }
+--- error
+3:40: null safety in f: non-null return value is not provided on every path
+--- @ class Holder { constructor(n: Node) {} } func f(n: Node?) -> int { var h = Holder(n); return 0; }
+--- error
+3:68: null safety in f: possibly null argument 'n' to Holder; check against null first
+--- @ class Holder { } impl Holder { func set(n: Node) -> int { return n.x; } } func f(n: Node?) -> int { var h = Holder(); return h.set(n); }
+--- error
+3:119: null safety in f: possibly null argument 'n' to set; check against null first
+--- @ func maybe() -> Node? { return null; } func f() -> int { var n = maybe(); return n.x; }
+--- error
+3:75: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f(n: Node?) -> int { var sure: Node = n; return 0; }
+--- error
+3:27: null safety in f: possibly null variable 'sure'; check against null first
+--- @ func f() -> int { var n: Node? = 0; return 0; }
+--- error
+3:19: null safety in f: non-reference value cannot be used as variable 'n'; use null for nullable references
+--- @ func need(n: Node) -> Node { return n; } func f(n: Node?) -> Node { if(n == null) { return Node(); } return need(n); }
+--- exit 0
+
+=== fields and aliasing require fresh proofs
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { var node: Node?; }
+impl Box { func clear() { this.node = null; } }
+func f(b: Box) -> int { @ return 0; }
+func main() -> int { return 0; }
+--- @ if(b.node != null) { b.clear(); return b.node.x; }
+--- error
+5:57: null safety in f: possibly null receiver of .x; check against null first
+--- @ var alias = b; if(b.node != null) { alias.node = null; return b.node.x; }
+--- error
+5:80: null safety in f: possibly null receiver of .x; check against null first
+--- @ var n = b.node; if(n != null) { b.clear(); return n.x; }
+--- exit 0
+
+=== checks constructors and this escape (1)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { var node: Node; }
+func main() -> int { return 0; }
+--- error
+3:7: null safety in Box.constructor: a constructor must initialize non-null reference fields
+
+=== checks constructors and this escape (2)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { var node: Node; @ }
+func main() -> int { return 0; }
+--- @ constructor(flag: int) { if(flag) { this.node = Node(); } }
+--- error
+3:65: null safety in Box.constructor: non-null field 'node' is not initialized
+--- @ constructor() { this.node.x = 1; this.node = Node(); }
+--- error
+3:45: null safety in Box.constructor: field 'node' is read before initialization
+--- @ constructor() { var self = this; this.node = Node(); }
+--- error
+3:45: null safety in Box.constructor: non-null field 'node' is not initialized
+
+=== checks constructors and this escape (3)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { var node: Node; constructor() { this.fill(); } }
+impl Box { func fill() { this.node = Node(); } }
+func main() -> int { return 0; }
+--- error
+3:45: null safety in Box.constructor: non-null field 'node' is not initialized
+
+=== checks constructors and this escape (4)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { var node: Node; constructor(n: Node) { this.node = n; } }
+class Child { var box: Box; constructor(n: Node) { this.box = Box(n); } }
+func main() -> int { return 0; }
+
+=== checks array elements and mutable variance
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+@
+func main() -> int { return 0; }
+--- @ func f(n: Node?) -> int { var a: Array<Node> = [n]; return 0; }
+--- error
+3:27: null safety in f: possibly null array literal element; check against null first
+--- @ func f(n: Node?) -> int { var a: Array<Node> = []; a.push(n); return 0; }
+--- @ func f(n: Node?) -> int { var a: Array<Node> = []; a[0] = n; return 0; }
+--- error
+3:52: null safety in f: possibly null array element; check against null first
+--- @ func f() -> int { var a: Array<Node?> = [null]; return a[0].x; }
+--- error
+3:49: null safety in f: possibly null receiver of .x; check against null first
+--- @ func f() -> int { var a: Array<Node> = []; var b: Array<Node?> = a; return 0; }
+--- error
+3:44: null safety in f: array element nullability differs in variable 'b'
+--- @ func f() -> int { var a: Array<Node?> = [null]; var n = a[0]; if(n == null) { return 0; } return n.x; }
+--- exit 0
+
+=== impls preserve null contracts (1)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+trait A { func get() -> Node; }
+class B { }
+impl A for B { func get() -> Node? { return null; } }
+func main() -> int { return 0; }
+--- syntax error
+5:16: error[impl.signature]: 'func get() -> Node?' differs from 'func get() -> Node' at main.dorothy:3:11
+
+=== impls preserve null contracts (2)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+trait A { func put(n: Node?); }
+class B { }
+impl A for B { func put(n: Node) { } }
+func main() -> int { return 0; }
+--- syntax error
+5:16: error[impl.signature]: 'func put(n: Node) -> long' differs from 'func put(n: Node?) -> long' at main.dorothy:3:11
+
+=== rejects virtual dispatch during construction
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+trait Ready { func ready(); }
+class A { var node: Node; constructor() { this.ready(); this.node = Node(); } }
+impl Ready for A { func ready() { this.node.x = 1; } }
+func main() -> int { return 0; }
+--- error
+4:43: null safety in A.constructor: non-null field 'node' is not initialized
+
+=== nested struct references must be initialized (1)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+struct Inner { var node: Node; constructor(n: Node) { this.node = n; } }
+struct Outer { var inner: Inner; }
+func main() -> int { return 0; }
+--- error
+4:8: null safety in Outer.constructor: a constructor must initialize non-null reference fields
+
+=== nested struct references must be initialized (2)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+struct Inner { var node: Node; constructor(n: Node) { this.node = n; } }
+struct Outer { var inner: Inner; @ }
+func main() -> int { return 0; }
+--- @ constructor() { var copy = this.inner; this.inner.node = Node(); }
+--- error
+4:50: null safety in Outer.constructor: struct field is copied before initialization
+--- @ constructor(n: Node) { this.inner.node = n; }
+--- exit 0
+
+=== rejects missing reference arguments (1)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+@
+--- @ func need(n: Node) -> int { return n.x; } func main() -> int { return need(); }
+--- error
+3:64: null safety in main: incorrect argument count for need
+--- @ class Box { constructor(n: Node) {} } func main() -> int { var b = Box(); return 0; }
+--- error
+3:60: null safety in main: incorrect argument count for Box
+
+=== rejects missing reference arguments (2)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { }
+impl Box { func need(n: Node) -> int { return n.x; } }
+func main() -> int {
+    var b = Box();
+    return b.need();
+}
+--- error
+7:5: null safety in main: incorrect argument count for need
+
+=== empty array alias cannot erase element contracts
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+func main() -> int {
+    var a = [];
+    var b: Array<Node> = a;
+    return 0;
+}
+--- error
+5:5: null safety in main: array reference element types differ in variable 'b'
+
+=== inferred nullable return and alias
+class Node { var x: int; constructor(x: int) { this.x = x; } }
+func maybe(flag: int) -> Node? {
+    if(flag) { return Node(42); }
+    return null;
+}
+func main() -> int {
+    var n = maybe(1);
+    if(n == null) { return 0; }
+    var sure: Node = n;
+    n = null;
+    return sure.x;
+}
+--- exit 42
+
+=== nullable string null is not empty string
+func main() -> int {
+    var s: string? = "";
+    if(s == null) { return 1; }
+    s = null;
+    if(s != null) { return 2; }
+    return 42;
+}
+--- exit 42
+
+=== nullable array guard
+func length(a: Array<int>?) -> int {
+    if(a == null) { return 0; }
+    return a.length;
+}
+func main() -> int {
+    var a: Array<int>? = null;
+    a = [7, 8];
+    return length(a);
+}
+--- exit 2
+
+=== nullable constructor parameter and method return
+class Node { var x: int; constructor(x: int) { this.x = x; } }
+impl Node { func value() -> int { return this.x; } }
+class Box {
+    var node: Node?;
+    var copied: int;
+    constructor(n: Node?) {
+        this.node = n;
+        if(n != null) { this.copied = n.value(); }
+    }
+}
+impl Box { func get() -> Node? { return this.node; } }
+func main() -> int {
+    var b = Box(Node(21));
+    var n = b.get();
+    if(n == null) { return 0; }
+    return n.x + b.copied;
+}
+--- exit 42
+
+=== non null fields and constructor arguments reject nullable values (1)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { var node: Node; constructor(n: Node) { this.node = n; } }
+func f(b: Box, n: Node?) { b.node = n; }
+func main() -> int { return 0; }
+--- error
+4:28: null safety in f: possibly null assignment target; check against null first
+
+=== non null fields and constructor arguments reject nullable values (2)
+class Node { var x: int; var next: Node?; }
+impl Node { func value() -> int { return this.x; } }
+class Box { constructor(n: Node) { } }
+class Child { var box: Box; constructor(n: Node?) { this.box = Box(n); } }
+func main() -> int { return 0; }
+--- error
+4:53: null safety in Child.constructor: possibly null argument 'n' to Box; check against null first
+
+=== reports the first of two mistakes in an if and its else (1)
+func g(p: long) -> char {
+    if (p) {
+        var s: string;
+    } else {
+        return 255;
+    }
+    return 1;
+}
+func main() -> int { return 0; }
+--- error
+3:9: null safety in g: non-null variable 's' requires an initializer
+
+=== reports the first of two mistakes in an if and its else (2)
+class A { var next: A?; constructor() { this.next = null; } }
+func f(a: A, n: int) -> int {
+    if (n) { return a.next.f(); }
+    else { a.next.next = null; }
+    return 0;
+}
+func main() -> int { return 0; }
+--- error
+3:14: null safety in f: possibly null receiver of method f; check against null first
+
+### The last part of a `for` is checked also when the body always returns, as code is generated for it (#382).
+=== the last part of a for whose body always returns
+func main() -> int {
+    var i: int = 0;
+    for (i = 0; i < 3; @) { @BODY }
+    return 0;
+}
+--- @BODY: return 1;
+--- @ i = "a"
+--- error
+3:5: error[operand.type]: a string cannot be used as assignment target, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ 1 = i
+--- error
+3:5: error[assign.target]: only a variable, a field, an element or '*p' can be assigned; use '==' to compare (in main)
+--- @BODY: if (i > 1) { return 1; } else { return 2; }
+--- @ i = [1]
+--- error
+3:5: error[array.type]: a dynamic array cannot be used as assignment target, which is a number (in main)
+
+### It never runs, so a null there is not a mistake.
+=== null in the last part of a for whose body always returns
+class C { var n: int; var next: C?; constructor() { this.n = 1; this.next = null; } }
+func main() -> int {
+    var c: C = C();
+    var d: C? = null;
+    var i: int = 0;
+    for (i = 0; i < 3; @) { return 4; }
+    return 0;
+}
+--- @ i = d.n
+--- @ c = d
+--- @ d.next.n = 2
+--- @ i = c.next.n
+--- exit 4
+
+=== the last part of a for that returns in a constructor
+class C {
+    var name: string;
+    constructor(n: int) {
+        var i: int = 0;
+        for (i = 0; i < n; i = strlen(this.name)) { this.name = "a"; return 0; }
+        this.name = "bc";
+    }
+}
+func main() -> int { return strlen(C(1).name) + strlen(C(0).name); }
+--- exit 3
+--- memory

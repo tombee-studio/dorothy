@@ -1,0 +1,456 @@
+// The functions that C headers declare, for the compiler written in Dorothy. clang reads the
+// header and prints its syntax tree, in which the types are those of the output target.
+//
+//     let headers: CHeaders = CHeaders();  // one object for all parts of the compiler
+//     let printf: CFunction? = headers.find(["stdio.h"], "", "printf");
+//     if (printf != null) {
+//         printf.result;            // "i32", an LLVM type
+//         printf.parameters;        // ["ptr"]
+//         printf.isVariadic;        // 1
+//     }
+//     headers.open("stdio.h", "x86_64-w64-mingw32").get("printf");  // for Windows
+//     headers.open("stdio.h", "").names();                          // all, in the order of std::map
+//
+// The target "" is the one that clang has by default, which is this computer. Each header is
+// read once for each target, so asking again costs nothing. A header that clang cannot read has
+// the functions found before the error, which can be none.
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "unistd.h";
+import popen;
+import pclose;
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "c_headers.spec.dorothy";
+
+// All types are LLVM types: "void", "ptr", "i1" to "i64", "float", "double" and, for a
+// long double, "x86_fp80", "fp128" or "ppc_fp128".
+class CFunction {
+    var result: string;
+    // Without the "..." of a variadic function. Empty also for `int f();`.
+    var parameters: Array<string>;
+    // For each parameter, whether it is declared as `char *`.
+    var areTexts: Array<int>;
+    var isVariadic: int;
+    // 1 if the result is an unsigned integer, which is widened without a sign.
+    var isUnsigned: int;
+
+    constructor(result: string, isUnsigned: int) {
+        this.result = result; this.parameters = []; this.areTexts = []; this.isVariadic = 0; this.isUnsigned = isUnsigned;
+    }
+}
+
+impl CFunction {
+    // 1 if the result is a real number.
+    func returnsReal() -> int { return isRealType(this.result); }
+    // The line of --emit-c-functions, without the name: "unsigned i64 ptr ptr ...".
+    func text() -> string {
+        var text: string = this.result;
+        var i: int = 0;
+        if (this.isUnsigned) { text = "unsigned " + text; }
+        while (i < this.parameters.length) { text = text + " " + this.parameters[i]; i = i + 1; }
+        if (this.isVariadic) { text = text + " ..."; }
+        return text;
+    }
+    // --- Internal: a parameter of a C type such as "const char *" ---
+    func add(type: string, types: CTypes) {
+        let trimmed: string = trim(type);
+        if (trimmed == "...") { this.isVariadic = 1; return 0; }
+        this.parameters.push(types.toLlvm(trimmed));
+        this.areTexts.push(isText(trimmed));
+    }
+}
+
+// The functions of one header for one target.
+class CHeader {
+    // The index in functions.
+    var indices: StringMap;
+    var functions: Array<CFunction>;
+    // Whether clang could read all of it, so that it has no other functions.
+    var isComplete: int;
+
+    constructor() { this.indices = StringMap(); this.functions = []; this.isComplete = 0; }
+}
+
+impl CHeader {
+    func get(name: string) -> CFunction? {
+        let at: int = this.indices.get(name, -1);
+        if (at < 0) { return null; }
+        return this.functions[at];
+    }
+    func names() -> Array<string> { return this.indices.sorted(); }
+    // --- Internal ---
+    func add(name: string, function: CFunction) {
+        this.indices.set(name, this.functions.length);
+        this.functions.push(function);
+    }
+    func setComplete() { this.isComplete = 1; }
+}
+
+// The headers that were read.
+class CHeaders {
+    // The index in headers, by the target and the path.
+    var indices: StringMap;
+    var headers: Array<CHeader>;
+
+    constructor() { this.indices = StringMap(); this.headers = []; }
+}
+
+impl CHeaders {
+    // The path is the text of the import, such as "SDL2/SDL.h".
+    func open(path: string, target: string) -> CHeader {
+        let key: string = target + " " + path;
+        let at: int = this.indices.get(key, -1);
+        if (at >= 0) { return this.headers[at]; }
+        let header: CHeader = readHeader(path, target);
+        this.indices.set(key, this.headers.length);
+        this.headers.push(header);
+        return header;
+    }
+    // From the first of the headers that declares the function.
+    func find(paths: Array<string>, target: string, name: string) -> CFunction? {
+        var i: int = 0;
+        while (i < paths.length) {
+            let found: CFunction? = this.open(paths[i], target).get(name);
+            if (found != null) { return found; }
+            i = i + 1;
+        }
+        return null;
+    }
+}
+
+func isRealType(type: string) -> int {
+    return type == "float" || type == "double" || type == "x86_fp80" || type == "fp128" || type == "ppc_fp128";
+}
+
+// --- Types ---
+
+// The types that depend on the target: long, long double and every typedef.
+class CTypes {
+    // The index in llvm.
+    var indices: StringMap;
+    var llvm: Array<string>;
+    // The typedefs of unsigned integers.
+    var unsigned: StringMap;
+
+    constructor() { this.indices = StringMap(); this.llvm = []; this.unsigned = StringMap(); }
+}
+
+impl CTypes {
+    func define(name: string, llvm: string) {
+        this.indices.set(name, this.llvm.length);
+        this.llvm.push(llvm);
+    }
+    func defineTypedef(name: string, type: string) {
+        this.define(name, this.toLlvm(type));
+        if (this.isUnsigned(type)) { this.unsigned.set(name, 1); }
+    }
+    // From a C type such as "const char *restrict".
+    func toLlvm(type: string) -> string {
+        if (strpbrk(type, "*[^") != null) { return "ptr"; } // '^' is for a block of macOS
+        var name: string = trim(type);
+        let qualifiers: Array<string> = ["const ", "volatile ", "restrict ", "__restrict__ ", "__restrict ", "unsigned ", "signed "];
+        var i: int = 0;
+        while (i < qualifiers.length) { name = without(name, qualifiers[i]); i = i + 1; }
+        name = trim(name);
+        // A tag may have the same name as a typedef. It is not looked up.
+        if (startsWith(name, "struct ") || startsWith(name, "enum ") || startsWith(name, "union ")) { return "i32"; }
+        if (name == "long int") { name = "long"; }
+        let known: int = this.indices.get(name, -1);
+        if (known >= 0) { return this.llvm[known]; }
+        return fixedType(name);
+    }
+    // Whether a C type is an unsigned integer, also through a typedef.
+    func isUnsigned(type: string) -> int {
+        if (strpbrk(type, "*[(") != null) { return 0; }
+        var at: long = 0;
+        var start: long = 0;
+        var isTag: int = 0;
+        while (type[at] != 0) {
+            while (isBlank(type[at])) { at = at + 1; }
+            start = at;
+            while (type[at] != 0 && isBlank(type[at]) == 0) { at = at + 1; }
+            let word: string = substr(type, start, at - start);
+            if (word == "unsigned" || (isTag == 0 && this.unsigned.has(word))) { return 1; }
+            isTag = word == "struct" || word == "enum" || word == "union";
+        }
+        return 0;
+    }
+    // From the type of a function, such as "int (const char *, ...)".
+    func toFunction(type: string) -> CFunction {
+        let open: long = parametersIn(type);
+        // The name of a typedef. Its parameters are not known.
+        if (open < 0) { return CFunction("i64", this.isUnsigned(type)); }
+        // With the '*' of a pointer to a function or to an array, as in "void (*(int))(char)".
+        let result: string = substr(type, 0, open);
+        let function: CFunction = CFunction(this.toLlvm(result), this.isUnsigned(result));
+        // Attributes such as "__attribute__((cdecl))" may follow on Windows.
+        let close: long = closing(type, open);
+        if (close < 0) { return function; }
+        let parameters: string = trim(substr(type, open + 1, close - open - 1));
+        if (parameters == "void") { return function; }
+        var depth: int = 0;
+        var start: long = 0;
+        var i: long = 0;
+        while (parameters[i] != 0) {
+            let c: int = parameters[i];
+            if (c == '(' || c == '<') { depth = depth + 1; }
+            if (c == ')' || c == '>') { depth = depth - 1; }
+            if (c == ',' && depth == 0) {
+                function.add(substr(parameters, start, i - start), this);
+                start = i + 1;
+            }
+            i = i + 1;
+        }
+        if (start < i) { function.add(rest(parameters, start), this); }
+        return function;
+    }
+}
+
+// The position of the '(' before the parameters in the type of a function, or -1. A function that
+// returns a pointer to a function or to an array has them inside: "void (*(int, void (*)(int)))(int)"
+// takes an int and a pointer, and "int (*(*(char))(long))(int)" takes a char.
+func parametersIn(type: string) -> long {
+    var open: long = find(type, "(", 0);
+    while (open >= 0) {
+        var next: long = open + 1;
+        while (type[next] == ' ') { next = next + 1; }
+        if (type[next] != '*' && type[next] != '^') { return open; }
+        open = find(type, "(", next);
+    }
+    return -1;
+}
+// The LLVM type of a C type that is the same for every target.
+func fixedType(name: string) -> string {
+    if (name == "void") { return "void"; }
+    if (name == "_Bool" || name == "bool") { return "i1"; }
+    if (name == "char") { return "i8"; }
+    if (name == "short" || name == "short int") { return "i16"; }
+    if (name == "long long" || name == "long long int") { return "i64"; }
+    // Names that clang gives to the types of sizeof and of pointer differences.
+    if (name == "__size_t" || name == "__signed_size_t" || name == "__ptrdiff_t") { return "i64"; }
+    if (name == "float") { return "float"; }
+    if (name == "double" || name == "long double") { return "double"; }
+    return "i32"; // int, enums and unknown types
+}
+// The LLVM type of a long double whose mantissa has this many bits.
+func longDoubleType(digits: int) -> string {
+    if (digits == 64) { return "x86_fp80"; }
+    if (digits == 113) { return "fp128"; }
+    if (digits == 106) { return "ppc_fp128"; }
+    return "double";
+}
+// Whether a C type is `char *`, such as "const char *restrict". A typedef is not, because Windows
+// has names for it that also stand for a number, such as LPCSTR.
+func isText(type: string) -> int {
+    let star: long = find(type, "*", 0);
+    if (star < 0 || strpbrk(rest(type, star + 1), "*[(") != null) { return 0; }
+    let pointed: string = trim(without(without(substr(type, 0, star) + " ", "const "), "volatile "));
+    return pointed == "char";
+}
+// The text without every place where the part is.
+func without(text: string, part: string) -> string {
+    var left: string = text;
+    while (strstr(left, part) != null) {
+        let at: long = find(left, part, 0);
+        let start: string = substr(left, 0, at);
+        let end: string = rest(left, at + strlen(part));
+        left = start + end;
+    }
+    return left;
+}
+// The position of the ')' for the '(' at a position, or -1.
+func closing(text: string, open: long) -> long {
+    var depth: int = 0;
+    var i: long = open;
+    while (text[i] != 0) {
+        if (text[i] == '(') { depth = depth + 1; }
+        if (text[i] == ')') {
+            depth = depth - 1;
+            if (depth == 0) { return i; }
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// --- Reading ---
+
+// Typedefs with these names tell the size of a long and the digits of a long double.
+func longProbe() -> string { return "_dorothy_sizeof_long"; }
+func longDoubleProbe() -> string { return "_dorothy_long_double_digits"; }
+
+// The state while one header is read.
+class CHeaderReader {
+    var types: CTypes;
+    var header: CHeader;
+
+    constructor() { this.types = CTypes(); this.header = CHeader(); }
+}
+
+impl CHeaderReader {
+    // All lines of the output of clang.
+    func read(output: pointer) {
+        // As long as in the C++ version: a longer line is read as several lines.
+        var line: char[8192];
+        while (fgets(line, 8192, output) != null) {
+            // Most lines are about something else, and need no string.
+            if (strstr(line, "FunctionDecl") != null || strstr(line, "-TypedefDecl") != null || strchr(line, 27) != null) {
+                this.readLine(withoutColors("" + line));
+            }
+        }
+    }
+    // Such as "|-FunctionDecl 0x55 <stdio.h:1:1, col:9> col:5 puts 'int (const char *)'".
+    func readLine(line: string) {
+        // Only the typedefs of the file itself count. They come before their uses.
+        let isTypedef: int = startsWith(line, "|-TypedefDecl") || startsWith(line, "`-TypedefDecl");
+        var start: long = 2;
+        if (isTypedef == 0) { start = find(line, "FunctionDecl", 0); }
+        if (start < 0) { return 0; }
+        let quote: long = find(line, "'", start);
+        if (quote < 0) { return 0; }
+        let end: long = find(line, "'", quote + 1);
+        if (end < 0) { return 0; }
+        let type: string = substr(line, quote + 1, end - quote - 1);
+        // The name is the last word before the type.
+        var last: long = quote;
+        while (last > start && isBlank(line[last - 1])) { last = last - 1; }
+        var first: long = last;
+        while (first > start && isBlank(line[first - 1]) == 0) { first = first - 1; }
+        if (first == start) { return 0; }
+        let name: string = substr(line, first, last - first);
+        if (isTypedef) { this.addTypedef(name, type); return 0; }
+        // After an error, clang makes up the types.
+        if (strstr(substr(line, start, quote - start), " invalid ") != null) { return 0; }
+        // Names with a '_' at the start are private. The first declaration is the most general.
+        if (isPublicName(name) == 0 || this.header.indices.has(name)) { return 0; }
+        this.header.add(name, this.types.toFunction(type));
+    }
+    func addTypedef(name: string, type: string) {
+        // The number in "char[8]".
+        let bracket: long = find(type, "[", 0);
+        var number: int = 0;
+        if (bracket >= 0) { number = atoi(rest(type, bracket + 1)); }
+        if (strcmp(name, longProbe()) == 0) {
+            if (bracket >= 0) { this.types.define("long", "i" + fromLong(number * 8)); }
+        } else if (strcmp(name, longDoubleProbe()) == 0) {
+            if (bracket >= 0) { this.types.define("long double", longDoubleType(number)); }
+        } else {
+            this.types.defineTypedef(name, type);
+        }
+    }
+}
+
+func isBlank(byte: int) -> int { return byte == ' ' || byte == 9; }
+// ASCII letters, digits and '_', without a '_' at the start.
+func isPublicName(name: string) -> int {
+    var i: long = 0;
+    if (name[0] == 0 || name[0] == '_') { return 0; }
+    while (name[i] != 0) {
+        let c: int = name[i];
+        if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_') { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+// Without the codes that color a text in a terminal.
+func withoutColors(text: string) -> string {
+    var left: string = text;
+    while (strchr(left, 27) != null) {
+        let start: string = substr(left, 0, strcspn(left, fromByte(27)));
+        let code: string = rest(left, strlen(start));
+        let length: long = strcspn(code, "m");
+        // The 'm' ends the code. Without one, the code goes to the end of the text.
+        if (code[length] == 0) { return start; }
+        let end: string = rest(code, length + 1);
+        left = start + end;
+    }
+    return left;
+}
+
+// A small C file that includes the header.
+func headerProgram(path: string) -> string {
+    let sizes: string = "typedef char " + longProbe() + "[sizeof(long)];\ntypedef char " + longDoubleProbe() + "[__LDBL_MANT_DIG__];\n";
+    if (startsWith(path, "./") || startsWith(path, "../") || startsWith(path, "/")) {
+        return sizes + "#include \"" + path + "\"\n";
+    }
+    if (startsWith(path, "GL/") == 0) { return sizes + "#include <" + path + ">\n"; }
+    // macOS keeps the OpenGL headers in a framework: <OpenGL/gl.h>. The preprocessor decides,
+    // so this follows the output target.
+    let apple: string = "<OpenGL/" + rest(path, 3) + ">";
+    return sizes + "#if defined(__APPLE__) && __has_include(" + apple + ")\n#include " + apple + "\n#else\n#include <" + path + ">\n#endif\n";
+}
+func clangCommand(file: string, target: string) -> string {
+    var command: string = "clang -Xclang -ast-dump -fsyntax-only -I. -I./include";
+    var option: string = " -I";
+    let folders: Array<string> = ["/opt/homebrew/include", "/opt/homebrew/include/SDL2", "/usr/local/include",
+                                  "/usr/local/include/SDL2", "/usr/include"];
+    var i: int = 0;
+    if (target != "") {
+        command = command + " --target=" + target;
+        // The headers of the target come first: these folders may hold those of this computer.
+        option = " -idirafter ";
+    }
+    while (i < folders.length) { command = command + option + folders[i]; i = i + 1; }
+    command = command + " \"" + file + "\" 2>";
+    if (onWindows()) { return command + "NUL"; }
+    return command + "/dev/null";
+}
+func onWindows() -> int {
+    let system: pointer<char> = getenv("OS");
+    if (system == null) { return 0; }
+    return strcmp(system, "Windows_NT") == 0;
+}
+// The value of an environment variable, or "".
+func environment(name: string) -> string {
+    let value: pointer<char> = getenv(name);
+    if (value == null) { return ""; }
+    return "" + value;
+}
+func temporaryFolder() -> string {
+    var folder: string = "";
+    if (onWindows() == 0) { return "/tmp"; }
+    folder = environment("TEMP");
+    if (folder == "") { folder = environment("TMP"); }
+    if (folder == "") { return "."; }
+    return folder;
+}
+// Writes a new file with the text, and returns its path, or "" if that is not possible. The
+// name has the number of the process, because several compilers can run at the same time.
+func writeTemporary(text: string) -> string {
+    let start: string = temporaryFolder() + "/_dorothy_hdr_import_" + fromLong(getpid()) + "_";
+    var i: int = 0;
+    while (i < 100) {
+        let path: string = start + fromLong(i) + ".c";
+        // The x refuses a file or link that is there already.
+        let file: pointer = fopen(path, "wx");
+        if (file != null) {
+            fputs(text, file);
+            if (fclose(file) == 0) { return path; }
+            remove(path);
+            return "";
+        }
+        i = i + 1;
+    }
+    return "";
+}
+func readHeader(path: string, target: string) -> CHeader {
+    let reader: CHeaderReader = CHeaderReader();
+    let file: string = writeTemporary(headerProgram(path));
+    if (file == "") { return reader.header; }
+    let output: pointer = popen(clangCommand(file, target), "r");
+    var status: int = 0;
+    if (output != null) {
+        reader.read(output);
+        status = pclose(output);
+        if (status == 0) { reader.header.setComplete(); }
+    }
+    remove(file);
+    if (status != 0 && target != "") {
+        printError("warning: clang could not read all of '" + path + "' for target " + target +
+                   "; are the C headers of that target installed?\n");
+    }
+    return reader.header;
+}

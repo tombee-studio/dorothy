@@ -1,0 +1,50 @@
+// The design of what the generator keeps for a function. See #315.
+
+spec class Frame {
+    var name: string;
+    var result: Type;
+    var returns: string;
+    var self: Array<string>;
+    var results: Array<string>;
+    var end: string;
+    var kept: int;
+    var owned: References;
+    var temporaries: References;
+
+    exposes only {
+        setReturns
+        setEnd
+        bind
+        find
+    }
+
+    func setReturns(type: string);
+    func setEnd(block: string, kept: int);
+    func bind(variable: Variable, places: Array<string>);
+    func find(variable: Variable) -> Array<string>? { writes none; }
+}
+
+spec class References {
+    var registers: Array<string>;
+    var kinds: Array<int>;
+    var count: int;
+
+    exposes only {
+        add
+        cut
+    }
+
+    func add(register: string, kind: int);
+    func cut(count: int) { ensures this.count == count; }
+
+    example "references are released in blocks" {
+        let owned: References = References();
+        owned.add("%a", 1);
+        owned.add("%b", 2);
+        owned.cut(1);
+        owned.add("%c", 3);
+        expect owned.count == 2;
+        expect owned.registers[1] == "%c";
+        expect owned.kinds[1] == 3;
+    }
+}

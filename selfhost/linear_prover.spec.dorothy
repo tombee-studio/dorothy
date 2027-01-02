@@ -1,0 +1,52 @@
+// The design of the prover. See #322.
+
+spec class LinearProver {
+    var work: Work;
+    exposes only prove;
+}
+spec class Split {
+    var question: Condition;
+    var products: Array<int>;
+    var accesses: Array<ElementAccess>;
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var example: IdMap;
+    var never: Array<Facts>;
+
+    func beUnsure();
+    func answer() -> int { writes none; }
+}
+spec class Distances {
+    var ids: IdSet;
+
+    func select(question: Condition, among: IdSet);
+    func end() -> Wide;
+    func write(l: Lin, constant: Wide) -> Lin;
+    func writeAll(rows: Array<Lin>) -> Array<Lin>;
+    func writeAccess(access: ElementAccess) -> ElementAccess;
+    func valueOf(id: int, distance: long) -> Wide;
+}
+
+spec func tooComplex() -> string { uses only none; }
+spec func verdictOf(question: Condition, answer: int, involved: IdSet, example: IdMap) -> Verdict;
+spec func unprovedLike(answer: Verdict, reason: string) -> Verdict;
+spec func mostCases(question: Condition) -> int { ensures result > 0; }
+spec func productsIn(question: Condition, ids: IdSet) -> Array<int>;
+spec func isAbout(l: Lin, id: int) -> int;
+spec func isUsableFactor(value: Wide) -> int;
+
+example "a sum of two numbers below 10 is below 20" {
+    let facts: Facts = Facts();
+    let atoms: Array<Atom> = [integerAtom("", 0, 9), integerAtom("", 0, 9)];
+    let prover: LinearProver = LinearProver();
+    let sum: Lin = combine(prover.work, atomOf(0), atomOf(1), 1);
+    let within: Condition = Condition(atoms, facts);
+    within.setRange(sum, 0, 18);
+    expect prover.prove(within).kind == proved();
+    let outside: Condition = Condition(atoms, facts);
+    outside.setRange(sum, 0, 17);
+    let answer: Verdict = prover.prove(outside);
+    expect answer.kind == violated();
+    expect answer.example.get(0, 0) == 9;
+    expect answer.example.get(1, 0) == 9;
+}

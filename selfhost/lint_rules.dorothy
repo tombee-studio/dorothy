@@ -1,0 +1,97 @@
+// The rules of `dorothy lint` and their settings, for the compiler written in Dorothy. See docs/spec/lint.md.
+//
+//     let rules: LintRules = lintRulesFor(path, settings, errors);
+//     rules.get("naming").severity;      // "off", "warning" or "error"
+//     rules.get("max_parameters").max;   // 6, unless the settings say something else
+import "diagnostics.dorothy";
+import "json.dorothy";
+import "settings.dorothy";
+import "lint_rules.spec.dorothy";
+
+class LintRule {
+    var name: string; // without the "lint." of the code
+    var severity: string;
+    var max: int; // the limit, or 0 for a rule that has none
+
+    constructor(name: string, max: int) { this.name = name; this.severity = "warning"; this.max = max; }
+}
+impl LintRule {
+    func setSeverity(severity: string) { this.severity = severity; }
+    func setMax(max: int) { this.max = max; }
+}
+
+// Every rule, in the order of the names.
+class LintRules {
+    var rules: Array<LintRule>;
+
+    constructor() {
+        this.rules = [LintRule("empty_block", 0), LintRule("max_depth", 4), LintRule("max_function_lines", 60),
+                      LintRule("max_parameters", 6), LintRule("naming", 0), LintRule("prefer_let", 0),
+                      LintRule("unreachable", 0), LintRule("unused_import", 0), LintRule("unused_parameter", 0),
+                      LintRule("unused_variable", 0)];
+    }
+}
+impl LintRules {
+    func find(name: string) -> LintRule? {
+        var i: int = 0;
+        while (i < this.rules.length) {
+            if (this.rules[i].name == name) { return this.rules[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // For a rule that is there.
+    func get(name: string) -> LintRule {
+        let rule: LintRule? = this.find(name);
+        if (rule == null) { return LintRule(name, 0); }
+        return rule;
+    }
+    func names() -> Array<string> {
+        let names: Array<string> = [];
+        var i: int = 0;
+        while (i < this.rules.length) { names.push(this.rules[i].name); i = i + 1; }
+        return names;
+    }
+}
+
+// Those for a file, with the "lint" part of its settings:
+// {"lint": {"rules": {"<rule>": "<severity>" or {"severity": "<severity>", "max": <number>}}}}
+func lintRulesFor(file: string, finder: SettingsFinder, errors: Diagnostics) -> LintRules {
+    let rules: LintRules = LintRules();
+    let settings: Settings? = finder.find(file);
+    var i: int = 0;
+    if (settings == null) { return rules; }
+    let lint: JsonValue? = settings.root.member("lint", jsonObject(), "lint", errors);
+    if (lint == null) { return rules; }
+    lint.allowOnly(["rules"], "lint", errors);
+    let given: JsonValue? = lint.member("rules", jsonObject(), "lint.rules", errors);
+    if (given == null) { return rules; }
+    given.allowOnly(rules.names(), "lint.rules", errors);
+    while (i < given.items.length) { setRule(rules.get(given.items[i].key), given.items[i], errors); i = i + 1; }
+    return rules;
+}
+func setRule(rule: LintRule, item: JsonValue, errors: Diagnostics) {
+    let path: string = "lint.rules." + rule.name;
+    var severity: JsonValue? = item;
+    if (item.kind == jsonObject()) {
+        let keys: Array<string> = ["severity"];
+        if (rule.max > 0) { keys.push("max"); }
+        item.allowOnly(keys, path, errors);
+        severity = item.member("severity", jsonString(), path + ".severity", errors);
+        let max: JsonValue? = item.member("max", jsonNumber(), path + ".max", errors);
+        if (max != null) { rule.setMax(limitOf(max, path, errors)); }
+    }
+    if (severity == null) { return 0; }
+    if (severityOf(severity) < 0) {
+        errors.fail(severity.location, "settings.value", "the severity of '" + path + "' must be \"off\", \"warning\" or \"error\"");
+    }
+    rule.setSeverity(severity.text);
+}
+func limitOf(max: JsonValue, path: string, errors: Diagnostics) -> int {
+    var limit: int = 0;
+    if (max.number >= 1.0 && max.number <= 1000000.0) { limit = max.number; }
+    if (limit == 0 || max.number != limit) {
+        errors.fail(max.location, "settings.value", "'" + path + ".max' must be a whole number from 1 to 1000000");
+    }
+    return limit;
+}

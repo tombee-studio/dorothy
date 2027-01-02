@@ -28,6 +28,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/typechecker.cpp -o obj/typechecker.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/names.cpp -o obj/names.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/syntax_dump.cpp -o obj/syntax_dump.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/diagnostic.cpp -o obj/diagnostic.o
@@ -42,6 +43,7 @@ test: | obj dist
 		g++ -c --std=c++17 $(CXXFLAGS) src/linear.cpp -o obj/linear.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/condition.cpp -o obj/condition.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/linear_prover.cpp -o obj/linear_prover.o
+		g++ -c --std=c++17 $(CXXFLAGS) src/condition_text.cpp -o obj/condition_text.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/quantifiers.cpp -o obj/quantifiers.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/real_prover.cpp -o obj/real_prover.o
 		g++ -c --std=c++17 $(CXXFLAGS) src/lint.cpp -o obj/lint.o
@@ -50,32 +52,27 @@ test: | obj dist
 		g++ --std=c++17 $(CXXFLAGS) $(GTEST_CFLAGS) \
 			tests/gtest_code.cpp \
 			tests/gtest_lexer.cpp \
-			tests/gtest_pointer.cpp \
 			tests/gtest_parser.cpp \
-			tests/gtest_integration.cpp \
-			tests/gtest_struct.cpp \
-			tests/gtest_recursive_methods.cpp \
-			tests/gtest_class.cpp tests/gtest_impl_trait.cpp tests/gtest_spec.cpp \
-			tests/gtest_contract.cpp tests/gtest_condition.cpp tests/gtest_graph.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp tests/gtest_flow.cpp tests/gtest_relation.cpp tests/gtest_cases.cpp \
+			tests/gtest_typechecker.cpp \
+			tests/gtest_vm.cpp \
+			tests/gtest_spec.cpp \
+			tests/gtest_contract.cpp tests/gtest_condition.cpp tests/gtest_settings.cpp tests/gtest_lint.cpp \
 			tests/gtest_glinda.cpp \
 			tests/gtest_munchkin.cpp \
 			tests/gtest_munchkin_coroutine.cpp \
 			tests/gtest_munchkin_library.cpp \
 			tests/gtest_glinda_library.cpp \
-			tests/gtest_typechecker.cpp \
-			tests/gtest_null_safety.cpp \
-			tests/gtest_names.cpp \
-			tests/gtest_string.cpp \
-			tests/gtest_constants.cpp \
-			tests/gtest_array.cpp \
+			tests/gtest_selfhost.cpp \
 			tests/gtest_codegen_regressions.cpp \
-			tests/gtest_arc.cpp \
-			tests/gtest_array_ownership.cpp \
 			tests/gtest_z3.cpp tests/gtest_z3_prover.cpp \
 			obj/*.o $(GTEST_LIBS) -o dist/test_runner
 		./dist/test_runner
 		g++ --std=c++17 -o dist/dorothy cli/main.cpp obj/*.o
 		sh tests/cli_test.sh dist/dorothy
+		sh tests/language_test.sh dist/dorothy
+		sh tests/compare_test.sh dist/dorothy
+		sh tests/selfhost_test.sh dist/dorothy
+		sh tests/z3_process_test.sh dist/dorothy
 
 # Only the part that runs Z3. Unlike the other tests, these also run on Windows.
 test-z3: | dist
@@ -91,6 +88,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/llvm_gen.cpp -o obj/llvm_gen.o
 		g++ -c --std=c++17 src/typechecker.cpp -o obj/typechecker.o
 		g++ -c --std=c++17 src/names.cpp -o obj/names.o
+		g++ -c --std=c++17 src/syntax_dump.cpp -o obj/syntax_dump.o
 		g++ -c --std=c++17 src/null_safety.cpp -o obj/null_safety.o
 		g++ -c --std=c++17 src/spec.cpp -o obj/spec.o
 		g++ -c --std=c++17 src/diagnostic.cpp -o obj/diagnostic.o
@@ -105,6 +103,7 @@ lib: | obj Lib
 		g++ -c --std=c++17 src/linear.cpp -o obj/linear.o
 		g++ -c --std=c++17 src/condition.cpp -o obj/condition.o
 		g++ -c --std=c++17 src/linear_prover.cpp -o obj/linear_prover.o
+		g++ -c --std=c++17 src/condition_text.cpp -o obj/condition_text.o
 		g++ -c --std=c++17 src/quantifiers.cpp -o obj/quantifiers.o
 		g++ -c --std=c++17 src/real_prover.cpp -o obj/real_prover.o
 		g++ -c --std=c++17 src/lint.cpp -o obj/lint.o

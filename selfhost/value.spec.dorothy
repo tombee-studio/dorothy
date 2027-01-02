@@ -1,0 +1,125 @@
+// The design of what the checker knows about values and variables. See #312.
+
+spec func fromProgram() -> int;
+spec func fromC() -> int;
+spec func maybeAddress() -> int;
+
+spec class Value {
+    var type: Type;
+    var isNull: int;
+    var isNonNull: int;
+    var source: int;
+    var isRealFromC: int;
+    var untyped: Variable?;
+
+    func setNull();
+    func setNonNull(isNonNull: int);
+    func setSource(source: int, isRealFromC: int);
+    func setUntyped(variable: Variable?);
+    func convert(type: Type);
+    func isKind(kind: int) -> int { writes none; }
+    func isAddress() -> int { writes none; }
+    func isText() -> int { writes none; }
+    func isObject() -> int { writes none; }
+}
+spec func loaded(type: Type) -> Value;
+spec func valueOf(type: Type) -> Value;
+
+spec class FieldSet {
+    var paths: Array<string>;
+
+    func has(path: string) -> int { writes none; }
+    func with(path: string) -> FieldSet { writes none; }
+    func without(path: string) -> FieldSet { writes none; }
+    func withoutVariable(name: string) -> FieldSet { writes none; }
+    func common(other: FieldSet) -> FieldSet { writes none; }
+    func matches(other: FieldSet) -> int { writes none; }
+
+    example "a changed set is another one" {
+        let none: FieldSet = FieldSet([]);
+        let one: FieldSet = none.with("a.b").with("ab.c").with("a.b.c");
+        expect none.has("a.b") == 0;
+        expect one.has("a.b") && one.has("ab.c");
+        expect one.without("a.b").has("a.b") == 0;
+        expect one.without("a.b").has("a.b.c");
+        expect one.withoutVariable("a").has("a.b.c") == 0;
+        expect one.withoutVariable("a").has("ab.c");
+        expect one.common(none.with("ab.c")).matches(none.with("ab.c"));
+        expect one.matches(none.with("ab.c")) == 0;
+        expect one.matches(none.with("a.b.c").with("a.b").with("ab.c"));
+    }
+}
+
+spec class Facts {
+    var isLive: int;
+    var sources: Array<int>;
+    var nonNull: Array<int>;
+    var checked: FieldSet;
+    var assigned: FieldSet;
+
+    func copy() -> Facts;
+    func setLive(isLive: int);
+    func source(variable: Variable) -> int { writes none; }
+    func setSource(variable: Variable, source: int);
+    func isNonNull(variable: Variable) -> int { writes none; }
+    func setNonNull(variable: Variable, isNonNull: int);
+    func setChecked(fields: FieldSet);
+    func assign(field: string);
+    func joined(other: Facts) -> Facts;
+    func matches(other: Facts) -> int { writes none; }
+
+    example "two ways through a function meet" {
+        let text: Variable = Variable("text", simpleType(kwLong()), 0);
+        let inner: Variable = Variable("inner", simpleType(kwLong()), 0);
+        let one: Facts = noFacts();
+        text.setNumber(0);
+        inner.setNumber(1);
+        one.setSource(text, fromProgram());
+        let other: Facts = one.copy();
+        other.setSource(text, maybeAddress());
+        other.setSource(inner, fromC());
+        expect one.source(text) == fromProgram();
+        expect one.joined(other).source(text) == maybeAddress();
+        expect one.matches(other) == 0;
+        other.setLive(0);
+        expect one.joined(other).matches(one);
+    }
+    example "a copy does not change the other one" {
+        let text: Variable = Variable("text", simpleType(kwString()), 0);
+        let one: Facts = noFacts();
+        text.setNumber(0);
+        one.setSource(text, fromProgram());
+        let other: Facts = one.copy();
+        other.setNonNull(text, 1);
+        other.setChecked(other.checked.with("text.a"));
+        expect one.isNonNull(text) == 0;
+        expect one.checked.has("text.a") == 0;
+        expect one.joined(other).isNonNull(text) == 0;
+        expect one.joined(other).checked.has("text.a") == 0;
+        one.setNonNull(text, 1);
+        expect one.joined(other).isNonNull(text);
+        expect one.matches(other) == 0;
+        other.setChecked(one.checked);
+        expect one.matches(other);
+    }
+}
+spec func noFacts() -> Facts;
+spec func copied(list: Array<int>) -> Array<int>;
+spec func areEqual(a: Array<int>, b: Array<int>) -> int;
+
+spec func maximum(a: int, b: int) -> int { ensures result >= a && result >= b; }
+
+spec func isReference(type: Type) -> int;
+spec func isManaged(type: Type) -> int;
+spec func isReal(type: Type) -> int;
+spec func isInteger(type: Type) -> int;
+spec func isNumber(type: Type) -> int;
+spec func hasElement(type: Type) -> int;
+spec func pointerTo(element: Type) -> Type;
+spec func withNullable(type: Type, isNullable: int) -> Type;
+spec func canBeSame(a: Type, b: Type) -> int;
+spec func description(type: Type) -> string;
+spec func nameOf(type: Type) -> string;
+spec func hasPlace(expression: any Expression) -> int;
+spec func isInElement(expression: any Expression) -> int;
+spec func pathOf(expression: any Expression) -> string;

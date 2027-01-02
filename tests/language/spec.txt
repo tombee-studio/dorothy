@@ -1,0 +1,1082 @@
+### Specs: what a design requires of the code.
+### docs/spec/language-tests.md describes this form.
+
+=== file types.dorothy
+class Account {
+    var balance: int;
+    var log: Array<int>;
+    var pos: Point;
+    constructor(initial: int) {
+        this.balance = initial;
+        this.log = [];
+        this.pos = Point();
+    }
+}
+class Other { var x: int; constructor() { this.x = 0; } }
+struct Point { var x: int; constructor() { this.x = 0; } }
+trait Shape { func area() -> int; func twice() -> int { return this.area() * 2; } }
+
+=== file methods.dorothy
+import "types.dorothy";
+impl Account {
+    func withdraw(amount: int) -> int {
+        this.balance = this.balance - amount;
+        this.note();
+        return 1;
+    }
+    func note() { this.log.push(1); }
+}
+
+=== where declarations can be written (1)
+@
+--- verify
+--- @ class A { } spec class A { }
+--- syntax error
+1:13: error[spec.location]: 'spec' can only be written in a .spec.dorothy file
+--- @ stereotype S { }
+--- syntax error
+1:1: error[spec.location]: 'stereotype' can only be written in a .spec.dorothy file
+
+=== where declarations can be written (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- verify
+--- @ func f() { return 0; }
+--- syntax error
+main.spec.dorothy:1:1: error[spec.implementation]: a .spec.dorothy file cannot contain 'impl' or functions
+--- @ class A { } impl A { }
+--- syntax error
+main.spec.dorothy:1:13: error[spec.implementation]: a .spec.dorothy file cannot contain 'impl' or functions
+
+=== where declarations can be written (3)
+func f(spec: int, example: int, only: int) -> int { let uses: int = spec; return uses + only; }
+--- verify
+
+=== signatures and missing implementations (1)
+import "methods.dorothy";
+import "main.spec.dorothy";
+func go(x: Account) -> int { return 1; }
+--- file main.spec.dorothy
+spec class Account { constructor(i: int) { } func withdraw(n: int) -> int; func note(); }
+spec func go(a: Account) -> int;
+--- verify
+
+=== signatures and missing implementations (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Account {
+    exposes only {
+        withdraw
+        impl Shape
+    }
+    func withdraw(n: int) -> int;
+}
+spec class Ghost { }
+spec func go();
+spec impl Shape for Other { }
+--- verify
+--- error
+main.spec.dorothy:6:5: unimplemented: Account: func withdraw(n: int) -> int
+main.spec.dorothy:3:9: unimplemented: method 'withdraw' of Account
+main.spec.dorothy:4:9: unimplemented: impl Shape for Account
+main.spec.dorothy:8:1: unimplemented: class Ghost
+main.spec.dorothy:9:1: unimplemented: func go() -> long
+main.spec.dorothy:10:1: unimplemented: impl Shape for Other
+
+=== signatures and missing implementations (3)
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec class Account { func withdraw(n: long) -> int; }
+--- @ import "methods.dorothy"; import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:22: error[spec.signature]: 'func withdraw(n: long) -> int' differs from 'func withdraw(amount: int) -> int' at methods.dorothy:3:5
+--- @SPEC: spec class Account { constructor() { } }
+--- error
+main.spec.dorothy:1:22: error[spec.signature]: constructor() differs from constructor(initial: int) of Account
+--- @SPEC: spec trait Shape { func area() -> string { } }
+--- error
+main.spec.dorothy:1:20: error[spec.signature]: 'func area() -> string' differs from 'func area() -> int' at types.dorothy:13:15
+--- @SPEC: spec class Account { } spec class Account { }
+--- error
+main.spec.dorothy:1:24: error[spec.duplicate]: 'Account' already has a spec at main.spec.dorothy:1:1
+--- @SPEC: spec class Other { func area() -> int; }
+--- @ import "types.dorothy"; import "main.spec.dorothy"; impl Shape for Other { func area() -> int { return 1; } }
+--- error
+main.spec.dorothy:1:20: error[spec.trait_method]: 'area' belongs to trait Shape; write it in 'spec trait Shape' or 'spec impl Shape for Other'
+
+=== names the kind of type
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec Account { }
+--- @ import "types.dorothy"; import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:6: error[spec.kind]: write 'spec class Account' or 'spec struct Account'
+--- @SPEC: spec struct Account { }
+--- error
+main.spec.dorothy:1:1: error[spec.kind]: 'Account' is a class; write 'spec class Account'
+--- @SPEC: spec class Point { }
+--- error
+main.spec.dorothy:1:1: error[spec.kind]: 'Point' is a struct; write 'spec struct Point'
+--- @SPEC: spec class Shape { }
+--- error
+main.spec.dorothy:1:1: error[spec.kind]: 'Shape' is a trait; write 'spec trait Shape'
+### The program decides what a type is, wherever it is declared.
+--- @SPEC: spec class P { } spec func f(p: P);
+--- @ import "main.spec.dorothy"; struct P { constructor() { } } func f(p: P) { return 0; }
+--- error
+main.spec.dorothy:1:1: error[spec.kind]: 'P' is a struct; write 'spec struct P'
+
+### The type has the properties of the spec, and can have more.
+=== properties
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec class Node { var value: int; weak var parent: Node?; var names: Array<string>; constructor(v: int) { ensures this.value == v; } }
+--- @ import "main.spec.dorothy"; class Node { var hidden: int; var value: int; weak var parent: Node?; var names: Array<string>; constructor(v: int) { this.value = v; this.names = []; } }
+--- @SPEC: spec struct P { var x: int; }
+--- @ import "main.spec.dorothy"; struct P { var y: int; var x: int; constructor() { this.x = 0; this.y = 0; } }
+--- accepted
+--- @SPEC: spec class Node { var value: int; weak var parent: Node?; var names: Array<string>; constructor(v: int) { ensures this.value == v; } } spec struct P { var x: int; }
+--- @ import "main.spec.dorothy"; class Node { constructor(v: int) { } } struct P { constructor() { } }
+--- error
+main.spec.dorothy:1:19: unimplemented: Node: var value: int
+main.spec.dorothy:1:35: unimplemented: Node: weak var parent: Node?
+main.spec.dorothy:1:59: unimplemented: Node: var names: Array<string>
+main.spec.dorothy:1:152: unimplemented: P: var x: int
+--- @SPEC: spec class Node { var value: int; weak var parent: Node?; var names: Array<string>; constructor(v: int) { ensures this.value == v; } }
+--- @ import "main.spec.dorothy"; class Node { var value: long; weak var parent: Node?; var names: Array<string>; constructor(v: int) { this.value = v; this.names = []; } }
+--- error
+main.spec.dorothy:1:19: error[spec.signature]: 'var value: int' differs from 'var value: long' of Node
+--- @ import "main.spec.dorothy"; class Node { var value: int; var parent: Node?; var names: Array<string>; constructor(v: int) { this.value = v; this.names = []; } }
+--- error
+main.spec.dorothy:1:35: error[spec.signature]: 'weak var parent: Node?' differs from 'var parent: Node?' of Node
+### `ensures` checks what the implementation does with them.
+--- @ import "main.spec.dorothy"; class Node { var value: int; weak var parent: Node?; var names: Array<string>; constructor(v: int) { this.value = 0; this.names = []; } }
+--- error
+main.spec.dorothy:1:107: error[contract.ensures]: 'this.value == v' in Node.constructor does not hold when this.value = 0, v = 1 (implemented at main.dorothy:1:35)
+--- @SPEC: spec class A { var x: int; var x: long; }
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:28: error[spec.duplicate]: 'x' is already specified at main.spec.dorothy:1:16
+--- @SPEC: spec struct P { weak var p: P?; }
+--- error
+main.spec.dorothy:1:17: 'weak' cannot be used in a struct
+--- @SPEC: trait T { } spec trait T { var x: int; }
+--- error
+main.spec.dorothy:1:28: 'var' cannot be used here
+
+### Properties that are not in the spec can only be used by the type itself.
+=== properties from outside (1)
+import "main.spec.dorothy";
+class A {
+    var shown: int;
+    var hidden: int;
+    var pos: P;
+    constructor() {
+        this.shown = 0;
+        this.hidden = 0;
+        this.pos = P();
+    }
+}
+struct P { var x: int; var y: int; constructor() { this.x = 0; this.y = 0; } }
+impl A { func same(o: A) -> int { return this.hidden + o.hidden; } }
+@
+--- file main.spec.dorothy
+spec class A { var shown: int; var pos: P; }
+spec struct P { var x: int; }
+--- verify
+--- @ func f(a: A) -> int { return a.shown + a.pos.x; } func main() { let a = A(); return a.shown; }
+--- accepted
+--- @ func f(a: A) -> int { return a.hidden; }
+--- error
+14:23: error[property.access]: f refers to A.hidden, which is not in the spec of A at main.spec.dorothy:1:1
+--- @ func f(a: A) -> int { return a.pos.y; }
+--- error
+14:23: error[property.access]: f refers to P.y, which is not in the spec of P at main.spec.dorothy:2:1
+--- @ func main() { let a = A(); return a.hidden; }
+--- error
+14:28: error[property.access]: main refers to A.hidden, which is not in the spec of A at main.spec.dorothy:1:1
+--- @ class B { } impl B { func f(a: A) -> int { return a.hidden; } }
+--- error
+14:44: error[property.access]: B.f refers to A.hidden, which is not in the spec of A at main.spec.dorothy:1:1
+
+### `writes` does not make a property visible.
+=== properties from outside (2)
+import "main.spec.dorothy";
+class A {
+    var shown: int;
+    var hidden: int;
+    var pos: P;
+    constructor() {
+        this.shown = 0;
+        this.hidden = 0;
+        this.pos = P();
+    }
+}
+struct P { var x: int; var y: int; constructor() { this.x = 0; this.y = 0; } }
+impl A { func same(o: A) -> int { return this.hidden + o.hidden; } }
+func f(a: A) { a.hidden = 1; return 0; }
+--- file main.spec.dorothy
+spec class A { var shown: int; var pos: P; }
+spec struct P { var x: int; }
+spec func f(a: A) { writes A.hidden; }
+--- verify
+--- error
+14:16: error[property.access]: f refers to A.hidden, which is not in the spec of A at main.spec.dorothy:1:1
+
+=== properties from outside (3)
+import "main.spec.dorothy";
+class A {
+    var shown: int;
+    var hidden: int;
+    var pos: P;
+    constructor() {
+        this.shown = 0;
+        this.hidden = 0;
+        this.pos = P();
+    }
+}
+struct P { var x: int; var y: int; constructor() { this.x = 0; this.y = 0; } }
+impl A { func same(o: A) -> int { return this.hidden + o.hidden; } }
+--- file main.spec.dorothy
+spec class A { var shown: int; var pos: P; }
+spec struct P { var x: int; }
+example "e" { let a: A = A(); expect a.hidden == 0; }
+--- verify
+--- error
+main.spec.dorothy:3:31: error[property.access]: example "e" refers to A.hidden, which is not in the spec of A at main.spec.dorothy:1:1
+
+### The contracts of other code are outside too; those of the type are not.
+=== properties from outside (4)
+import "main.spec.dorothy";
+class A {
+    var shown: int;
+    var hidden: int;
+    var pos: P;
+    constructor() {
+        this.shown = 0;
+        this.hidden = 0;
+        this.pos = P();
+    }
+}
+struct P { var x: int; var y: int; constructor() { this.x = 0; this.y = 0; } }
+impl A { func same(o: A) -> int { return this.hidden + o.hidden; } }
+func f(a: A) { return 0; }
+--- file main.spec.dorothy
+spec class A { var shown: int; var pos: P; }
+spec struct P { var x: int; }
+spec func f(a: A) { requires a.hidden == 0; }
+--- verify
+--- error
+main.spec.dorothy:3:21: error[property.access]: contract refers to A.hidden, which is not in the spec of A at main.spec.dorothy:1:1
+
+=== properties from outside (5)
+import "main.spec.dorothy";
+class A { var hidden: int; constructor() { this.hidden = 0; } }
+--- file main.spec.dorothy
+spec class A { constructor() { ensures this.hidden == 0; } }
+--- verify
+
+### A design can be written before any of its types exist.
+=== types known only from their spec
+import "main.spec.dorothy";
+impl A { func go(b: B) -> int { return b.n; } }
+impl T for A { func t() { } }
+--- file main.spec.dorothy
+spec class A { var b: B; func go(b: B) -> int; example "e" { let a: A = A(); expect a.go(a.b); } }
+spec struct B { var n: int; }
+spec func f(a: A) -> B;
+spec impl T for A { }
+trait T { func t(); }
+--- verify
+--- error
+main.spec.dorothy:1:1: unimplemented: class A
+main.spec.dorothy:2:1: unimplemented: struct B
+main.spec.dorothy:3:1: unimplemented: func f(a: A) -> B
+
+=== uses only (1)
+import "types.dorothy";
+import "main.spec.dorothy";
+import "stdio.h";
+func helper() { return 0; }
+impl Other {
+    func f(a: Account) -> int {
+        let i = a.balance;
+        helper();
+        puts("");
+        return i;
+    }
+}
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account
+        helper
+        puts
+    }
+}
+--- verify
+--- warning
+main.spec.dorothy:3:9: warning[uses.unspecified]: 'Account' has no spec, so what it does is not checked
+main.spec.dorothy:4:9: warning[uses.unspecified]: 'helper' has no spec, so what it does is not checked
+
+=== uses only (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+import "stdio.h";
+func helper() { return 0; }
+impl Other {
+    func f(a: Account) -> int {
+        let i = a.balance;
+        helper();
+        puts("");
+        return i;
+    }
+}
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        helper
+        puts
+    }
+}
+--- verify
+--- error
+6:5: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:1:1
+7:9: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:1:1
+
+=== uses only (3)
+import "types.dorothy";
+import "main.spec.dorothy";
+import "stdio.h";
+func helper() { return 0; }
+impl Other {
+    func f(a: Account) -> int {
+        let i = a.balance;
+        helper();
+        puts("");
+        return i;
+    }
+}
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account
+        puts
+    }
+}
+--- verify
+--- error
+8:9: error[uses.violation]: Other.f uses 'helper', which is not in 'uses only' at main.spec.dorothy:1:1
+
+=== uses only (4)
+import "types.dorothy";
+import "main.spec.dorothy";
+import "stdio.h";
+func helper() { return 0; }
+impl Other {
+    func f(a: Account) -> int {
+        let i = a.balance;
+        helper();
+        puts("");
+        return i;
+    }
+}
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account
+        helper
+    }
+}
+--- verify
+--- error
+9:9: error[uses.violation]: Other.f uses 'puts', which is not in 'uses only' at main.spec.dorothy:1:1
+
+### Inferred types count, and a stereotype stands for the types that have it.
+=== uses only (5)
+import "types.dorothy";
+import "main.spec.dorothy";
+func make() -> Account { return Account(1); }
+impl Other {
+    func f() -> int { let a = make(); return a.balance; }
+}
+--- file main.spec.dorothy
+spec class Other { uses only make; }
+--- verify
+--- error
+5:39: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:1:1
+
+=== uses only (6)
+import "types.dorothy";
+import "main.spec.dorothy";
+func make() -> int { return 1; }
+impl Other { func f(a: Account) -> int { return a.balance; } }
+--- file main.spec.dorothy
+stereotype D {
+    uses only {
+        D
+        make
+        Point
+    }
+}
+spec class Account as D { var balance: int; }
+spec class Other as D { }
+--- verify
+--- warning
+main.spec.dorothy:4:9: warning[uses.unspecified]: 'make' has no spec, so what it does is not checked
+main.spec.dorothy:5:9: warning[uses.unspecified]: 'Point' has no spec, so what it does is not checked
+
+=== uses warnings (1)
+import "types.dorothy";
+import "main.spec.dorothy";
+import "stdio.h";
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account
+        fopen
+    }
+}
+--- verify
+--- warning
+main.spec.dorothy:3:9: warning[uses.unspecified]: 'Account' has no spec, so what it does is not checked
+main.spec.dorothy:4:9: warning[constraint.unknown]: 'fopen' is not in this program; it is taken to be a C function
+
+=== uses warnings (2)
+import "types.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec class Other { uses only Acount; }
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:30: error[constraint.unknown]: 'Acount' is not a type, function or stereotype
+--- @SPEC: spec func go() { uses only none; }
+--- @ import "main.spec.dorothy"; func go() { let o = Other(); return 0; }
+--- error
+2:41: error[uses.violation]: go uses 'Other', which is not in 'uses only' at main.spec.dorothy:1:1
+
+=== writes (1)
+import "types.dorothy";
+func poke(a: Account) { a.balance = 1; return 0; }
+--- verify
+
+=== writes (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec class Account { }
+--- @ func poke(a: Account) { a.balance = 1; return 0; }
+--- error
+3:25: error[writes.violation]: poke writes Account.balance without 'writes Account.balance'
+3:25: error[property.access]: poke refers to Account.balance, which is not in the spec of Account at main.spec.dorothy:1:1
+--- @SPEC: spec class Account { var balance: int; } spec func poke(a: Account) { writes Account.balance; }
+--- accepted
+--- @SPEC: spec class Account { }
+--- @ func f(a: Account) { a.log.push(1); return 0; }
+--- @ func f(a: Account) { a.log[0] = 1; return 0; }
+--- error
+3:22: error[writes.violation]: f writes Account.log without 'writes Account.log'
+3:22: error[property.access]: f refers to Account.log, which is not in the spec of Account at main.spec.dorothy:1:1
+--- @ func f(a: Account) { a.pos.x = 1; return 0; }
+--- error
+3:22: error[writes.violation]: f writes Account.pos without 'writes Account.pos'
+3:22: error[property.access]: f refers to Account.pos, which is not in the spec of Account at main.spec.dorothy:1:1
+--- @ impl Account { func f() { this.pos.x = 1; } }
+--- accepted
+--- @SPEC: spec class Other { }
+--- @ impl Other { func poke(a: Account) { a.balance = 1; return 0; } }
+--- error
+3:38: error[writes.violation]: Other.poke writes Account.balance without 'writes Account.balance' in its spec at main.spec.dorothy:1:1
+
+### Methods: calls on `this` count.
+=== writes (3)
+import "methods.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Account {
+    func withdraw(n: int) -> int {
+        writes {
+            this.balance
+            this.log
+        }
+    }
+}
+--- verify
+
+=== writes (4)
+import "methods.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Account { func withdraw(n: int) -> int { @ } }
+--- verify
+--- @ writes this.balance;
+--- error
+methods.dorothy:8:19: error[writes.violation]: Account.note (called by withdraw) writes this.log, which is not in 'writes' of withdraw at main.spec.dorothy:1:22
+--- @ writes none;
+--- error
+methods.dorothy:4:9: error[writes.violation]: Account.withdraw writes this.balance, which is not in 'writes' of withdraw at main.spec.dorothy:1:22
+methods.dorothy:8:19: error[writes.violation]: Account.note (called by withdraw) writes this.log, which is not in 'writes' of withdraw at main.spec.dorothy:1:22
+--- @ writes this.balanse;
+--- error
+main.spec.dorothy:1:60: error[constraint.unknown]: there is no field 'this.balanse'
+methods.dorothy:4:9: error[writes.violation]: Account.withdraw writes this.balance, which is not in 'writes' of withdraw at main.spec.dorothy:1:22
+methods.dorothy:8:19: error[writes.violation]: Account.note (called by withdraw) writes this.log, which is not in 'writes' of withdraw at main.spec.dorothy:1:22
+
+=== exposes only (1)
+@
+--- file main.spec.dorothy
+spec class Account { @SPEC }
+--- verify
+--- @SPEC: exposes only withdraw;
+--- @ import "methods.dorothy"; import "main.spec.dorothy"; func f(a: Account) { a.withdraw(1); return 0; }
+--- accepted
+--- @SPEC: exposes only note;
+--- error
+1:76: error[exposes.call]: f calls Account.withdraw, which is not in 'exposes only' at main.spec.dorothy:1:1
+--- @SPEC: exposes only none;
+--- @ import "types.dorothy"; import "main.spec.dorothy"; impl Shape for Account { func area() -> int { return 1; } }
+--- error
+1:58: error[exposes.trait]: Account cannot implement Shape, which is not in 'exposes only' at main.spec.dorothy:1:1
+
+=== exposes only (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+impl Shape for Account { func area() -> int { return 1; } }
+func f(s: any Shape) { return s.area(); }
+--- file main.spec.dorothy
+spec class Account { exposes only impl Shape; }
+--- verify
+
+=== stereotypes (1)
+import "types.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: stereotype S { exposes only impl Shape; } spec class Other as S { }
+--- @ import "main.spec.dorothy"; impl Shape for Other { func area() -> int { return 1; } }
+--- accepted
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:43: unimplemented: impl Shape for Other (stereotype S)
+--- @SPEC: spec class Other as Missing { }
+--- error
+main.spec.dorothy:1:21: error[stereotype.unknown]: 'Missing' is not a stereotype
+--- @SPEC: stereotype Other { }
+--- error
+main.spec.dorothy:1:12: redefinition of type 'Other'
+### Both must allow it: a stereotype is an upper bound, and does not grant a write.
+--- @SPEC: stereotype S { writes Account.balance; } spec class Other as S { }
+--- @ import "main.spec.dorothy"; impl Other { func f(a: Account) { a.balance = 1; } }
+--- error
+2:63: error[writes.violation]: Other.f writes Account.balance without 'writes Account.balance' in its spec at main.spec.dorothy:1:42
+
+=== stereotypes (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+impl Other { func f(a: Account) { a.balance = 1; } }
+--- file main.spec.dorothy
+stereotype S { @ }
+spec class Other as S { writes Account.balance; }
+--- verify
+--- @ writes Account.log;
+--- error
+3:35: error[writes.violation]: Other.f writes Account.balance, which stereotype S does not allow
+--- @ writes Account.balance;
+
+=== stereotypes (3)
+import "types.dorothy";
+import "main.spec.dorothy";
+impl Other { func f(a: Account) { a.balance = 1; } }
+--- file main.spec.dorothy
+stereotype S { uses only none; }
+spec class Other as S { uses only Account; writes Account.balance; }
+--- verify
+--- error
+3:14: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:1:1
+3:35: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:1:1
+
+=== stereotype kind
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: stereotype S for struct { } spec struct Point as S { }
+--- @ import "types.dorothy"; import "main.spec.dorothy";
+--- @SPEC: stereotype C for class { uses only none; } spec class Other as C { }
+--- accepted
+--- @SPEC: class Other { } stereotype S for struct { } spec class Other as S { }
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:65: error[stereotype.kind]: class Other cannot have stereotype S, which is for a struct at main.spec.dorothy:1:17
+--- @SPEC: stereotype C for class { } spec struct Point as C { }
+--- @ import "types.dorothy"; import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:49: error[stereotype.kind]: struct Point cannot have stereotype C, which is for a class at main.spec.dorothy:1:1
+### Before it is implemented.
+--- @SPEC: stereotype S for struct { } spec class Later as S { }
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:49: error[stereotype.kind]: class Later cannot have stereotype S, which is for a struct at main.spec.dorothy:1:1
+main.spec.dorothy:1:29: unimplemented: class Later
+--- @SPEC: stereotype S for trait { }
+--- error
+main.spec.dorothy:1:18: expected 'class' or 'struct' after 'for'
+
+=== stereotype properties
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+### The property is a part of the spec of each type, so other code can refer to it.
+--- @SPEC: stereotype S { var x: int; } spec class Other as S { } spec struct Point as S { }
+--- @ import "types.dorothy"; import "main.spec.dorothy"; func f(o: Other, p: Point) -> int { return o.x + p.x; }
+--- @SPEC: stereotype S { var x: int; } spec class Other as S { var x: int; }
+--- @ import "types.dorothy"; import "main.spec.dorothy";
+--- accepted
+--- @SPEC: stereotype S { var x: int; } spec class Account as S { }
+--- error
+main.spec.dorothy:1:30: unimplemented: Account: var x: int (stereotype S)
+--- @SPEC: stereotype S { var x: long; } spec class Other as S { }
+--- error
+main.spec.dorothy:1:31: error[spec.signature]: 'var x: long' of stereotype S at main.spec.dorothy:1:16 differs from 'var x: int' of Other
+--- @SPEC: stereotype S { weak var x: Account?; } spec class Other as S { }
+--- error
+main.spec.dorothy:1:40: error[spec.signature]: 'weak var x: Account?' of stereotype S at main.spec.dorothy:1:16 differs from 'var x: int' of Other
+--- @SPEC: stereotype S { var x: int; } spec class Other as S { } spec class Account { }
+--- @ import "types.dorothy"; import "main.spec.dorothy"; func f(a: Account) -> int { return a.balance; }
+--- error
+1:81: error[property.access]: f refers to Account.balance, which is not in the spec of Account at main.spec.dorothy:1:56
+--- @SPEC: stereotype S { var x: int; var x: int; }
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:28: error[spec.duplicate]: 'x' is already specified at main.spec.dorothy:1:16
+--- @SPEC: stereotype S for struct { weak var x: int; }
+--- error
+main.spec.dorothy:1:27: 'weak' cannot be used in a struct
+
+=== stereotype without properties
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: class Other { var x: int; constructor() { this.x = 0; } } stereotype S { var none; } spec class Other as S { }
+--- @ import "main.spec.dorothy";
+--- accepted
+--- @SPEC: class Other { var x: int; constructor() { this.x = 0; } } stereotype S { var none; } spec class Other as S { var x: int; }
+--- error
+main.spec.dorothy:1:110: error[stereotype.property]: Other cannot have the property 'x'; stereotype S has 'var none' at main.spec.dorothy:1:59
+--- @SPEC: stereotype S { var none; var x: int; }
+--- error
+main.spec.dorothy:1:12: 'var none' cannot be used together with a property
+--- @SPEC: stereotype S { var none; var none; }
+--- error
+main.spec.dorothy:1:26: 'var none' can only be written once
+### `none` is still a name.
+--- @SPEC: class N { var none: int; constructor() { this.none = 0; } } stereotype S { var none: int; } spec class N as S { }
+--- accepted
+--- @SPEC: spec class Other { var none; }
+--- @ import "types.dorothy"; import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:28: expected ':' in field declaration
+
+=== stereotype methods (1)
+import "types.dorothy";
+@
+--- file main.spec.dorothy
+stereotype S { func area() -> int; }
+spec class Other as S { }
+--- verify
+--- @ import "main.spec.dorothy"; impl Other { func area() -> int { return 1; } func more() { } }
+### The method of a trait counts.
+--- @ import "main.spec.dorothy"; impl Shape for Other { func area() -> int { return 1; } }
+--- accepted
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:2:1: unimplemented: Other: func area() -> int (stereotype S)
+--- @ import "main.spec.dorothy"; impl Other { func area(n: int) -> int { return n; } }
+--- error
+main.spec.dorothy:2:1: error[spec.signature]: 'func area() -> int' of stereotype S at main.spec.dorothy:1:16 differs from 'func area(n: int) -> int' at main.dorothy:2:42
+
+=== stereotype methods (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+stereotype S { @ }
+--- verify
+--- @ func f() { }
+--- error
+main.spec.dorothy:1:25: expected ';'; a stereotype only gives the signature of a method
+--- @ func f(); func f();
+--- error
+main.spec.dorothy:1:26: error[spec.duplicate]: 'f' is already specified at main.spec.dorothy:1:16
+--- @ requires 1;
+--- error
+main.spec.dorothy:1:16: 'requires' cannot be used here
+--- @ invariant 1;
+--- error
+main.spec.dorothy:1:16: 'invariant' cannot be used here
+
+=== used only by (1)
+import "types.dorothy";
+import "main.spec.dorothy";
+impl Other { func f() -> int { let a = Account(1); return a.balance; } }
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        Service
+        main
+    }
+}
+stereotype Service { }
+spec class Account as Store { var balance: int; }
+@
+--- verify
+--- @ spec class Other as Service { }
+--- accepted
+--- @ spec class Other { }
+### Another type of the same stereotype is not an exception, but the type itself is.
+--- @ spec class Other as Store { }
+--- error
+3:32: error[used.violation]: Other.f uses 'Account', but is not in 'used only by' of stereotype Store at main.spec.dorothy:1:1
+3:52: error[used.violation]: Other.f uses 'Account', but is not in 'used only by' of stereotype Store at main.spec.dorothy:1:1
+
+=== used only by (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+impl Account { func copy() -> Account { return Account(this.balance); } }
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        Service
+        main
+    }
+}
+stereotype Service { }
+spec class Account as Store { var balance: int; }
+--- verify
+
+=== used only by (3)
+import "types.dorothy";
+import "main.spec.dorothy";
+func boot() -> Account { return Account(1); }
+func main() -> int { return boot().balance; }
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        boot
+        main
+    }
+}
+spec class Account as Store { var balance: int; }
+--- verify
+
+=== used only by (4)
+import "types.dorothy";
+import "main.spec.dorothy";
+func other(a: Account) { }
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        Service
+        main
+    }
+}
+stereotype Service { }
+spec class Account as Store { var balance: int; }
+--- verify
+--- error
+3:6: error[used.violation]: other uses 'Account', but is not in 'used only by' of stereotype Store at main.spec.dorothy:1:1
+
+=== used only by (5)
+import "types.dorothy";
+import "main.spec.dorothy";
+func boot() -> Account { return Account(1); }
+func other() -> int { return boot().balance; }
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        boot
+        main
+    }
+}
+spec class Account as Store { var balance: int; }
+--- verify
+--- error
+4:23: error[used.violation]: other uses 'Account', but is not in 'used only by' of stereotype Store at main.spec.dorothy:1:1
+
+=== used only by (6)
+import "types.dorothy";
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        Service
+        main
+    }
+}
+stereotype Service { }
+spec class Account as Store { var balance: int; }
+--- verify
+### The type is inferred.
+--- @ class Holder { var a: Account; constructor(a: Account) { this.a = a; } }
+--- error
+3:7: error[used.violation]: Holder.constructor uses 'Account', but is not in 'used only by' of stereotype Store at main.spec.dorothy:1:1
+### Neither an example nor a use through a trait counts.
+--- @ example "e" { expect Account(1).balance == 1; }
+--- @ impl Shape for Account { func area() -> int { return 1; } } func f(s: any Shape) -> int { return s.area(); }
+
+### Both sides must allow it.
+=== used only by (7)
+import "types.dorothy";
+import "main.spec.dorothy";
+impl Other { func f() -> int { let a = Account(1); return a.balance; } }
+--- file main.spec.dorothy
+stereotype Store {
+    used only by {
+        Service
+        main
+    }
+}
+stereotype Service { }
+spec class Account as Store { var balance: int; }
+spec class Other as Service { uses only none; }
+--- verify
+--- error
+3:32: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:9:1
+3:52: error[uses.violation]: Other.f uses 'Account', which is not in 'uses only' at main.spec.dorothy:9:1
+
+=== used only by (8)
+@
+--- file main.spec.dorothy
+stereotype S { @SPEC }
+--- verify
+--- @SPEC: used only by Missing;
+--- @ import "types.dorothy"; import "main.spec.dorothy"; import "stdio.h"; func g() { puts(""); }
+--- error
+main.spec.dorothy:1:29: error[constraint.unknown]: 'Missing' is not a class, struct, function or stereotype
+--- @SPEC: used only by Shape;
+--- error
+main.spec.dorothy:1:29: error[constraint.unknown]: 'Shape' is not a class, struct, function or stereotype
+--- @SPEC: used only by puts;
+--- error
+main.spec.dorothy:1:29: error[constraint.unknown]: 'puts' is not a class, struct, function or stereotype
+--- @SPEC: used only by none;
+--- @ import "main.spec.dorothy";
+--- error
+main.spec.dorothy:1:29: 'none' cannot be used here; nothing could use the types of this stereotype
+--- @SPEC: used only by { }
+--- error
+main.spec.dorothy:1:31: expected a name
+--- @SPEC: used only A;
+--- error
+main.spec.dorothy:1:26: expected 'by' after 'used only'
+--- @SPEC: used by A;
+--- error
+main.spec.dorothy:1:21: expected 'only' after 'used'
+--- @SPEC: used only by A; used only by B;
+--- error
+main.spec.dorothy:1:32: 'used' can only be written once
+
+=== used only by (9)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other { used only by Account; }
+--- verify
+--- error
+main.spec.dorothy:1:20: 'used' cannot be used here
+
+### Several names are written in a block, one on each line.
+=== lists are blocks with one name per line (1)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other { @ }
+--- verify
+--- @ uses only Account, puts;
+--- error
+main.spec.dorothy:1:37: ',' cannot be used here; write the names in '{ }', one on each line
+--- @ exposes only f, impl Shape;
+--- error
+main.spec.dorothy:1:34: ',' cannot be used here; write the names in '{ }', one on each line
+--- @ writes this.a, this.b;
+--- error
+main.spec.dorothy:1:33: ',' cannot be used here; write the names in '{ }', one on each line
+
+=== lists are blocks with one name per line (2)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account,
+        puts
+    }
+}
+--- verify
+--- error
+main.spec.dorothy:3:16: ',' cannot be used here; write the names in '{ }', one on each line
+
+=== lists are blocks with one name per line (3)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other {
+    writes {
+        this.a,
+    }
+}
+--- verify
+--- error
+main.spec.dorothy:3:15: ',' cannot be used here; write the names in '{ }', one on each line
+
+=== lists are blocks with one name per line (4)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other { uses only { Account puts } }
+--- verify
+--- error
+main.spec.dorothy:1:40: expected a new line; write one name on each line
+
+=== lists are blocks with one name per line (5)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account;
+        puts;
+    }
+}
+--- verify
+--- error
+main.spec.dorothy:3:16: ';' cannot be used here; write the names in '{ }', one on each line
+
+=== lists are blocks with one name per line (6)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other { uses only { } }
+--- verify
+--- error
+main.spec.dorothy:1:32: expected a name; write 'none' to allow nothing
+
+=== lists are blocks with one name per line (7)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other {
+    writes {
+        none
+    }
+}
+--- verify
+--- error
+main.spec.dorothy:3:9: 'none' cannot be used in a block
+
+=== lists are blocks with one name per line (8)
+import "types.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Other {
+    uses only {
+        Account
+    }
+    uses only puts;
+}
+--- verify
+--- error
+main.spec.dorothy:5:5: 'uses' can only be written once
+
+=== lists are blocks with one name per line (9)
+import "methods.dorothy";
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec class Account { exposes only { withdraw } }
+--- verify
+
+### Every class, struct and function needs a spec, in all files. `main`, traits
+### and C functions do not.
+### In (1), nothing imports the spec.
+=== everything needs a spec (1)
+import "other.dorothy";
+import "stdio.h";
+class A { }
+struct S { var x: int; constructor() { this.x = 0; } }
+trait T { func t(); }
+func f() -> int { return 0; }
+func main() {
+    puts("");
+    return 0;
+}
+--- file other.dorothy
+class Other { }
+func other() -> int { return 1; }
+--- command check
+--- exit 1
+--- output
+main.dorothy:3:7: error[spec.required]: class A has no spec; write 'spec class A' in a .spec.dorothy file
+other.dorothy:1:7: error[spec.required]: class Other has no spec; write 'spec class Other' in a .spec.dorothy file
+main.dorothy:4:8: error[spec.required]: struct S has no spec; write 'spec struct S' in a .spec.dorothy file
+main.dorothy:6:6: error[spec.required]: function f has no spec; write 'spec func f' in a .spec.dorothy file
+other.dorothy:2:6: error[spec.required]: function other has no spec; write 'spec func other' in a .spec.dorothy file
+contracts: not verified because of the errors above
+5 errors, 0 of 0 examples passed
+
+=== everything needs a spec (2)
+import "main.spec.dorothy";
+import "other.dorothy";
+import "stdio.h";
+class A { }
+struct S { var x: int; constructor() { this.x = 0; } }
+trait T { func t(); }
+func f() -> int { return 0; }
+func main() {
+    puts("");
+    return 0;
+}
+--- file main.spec.dorothy
+spec class A { }
+spec struct S { }
+@
+--- file other.dorothy
+class Other { }
+func other() -> int { return 1; }
+--- @ spec func f() -> int;
+--- command check
+--- exit 1
+--- output
+other.dorothy:1:7: error[spec.required]: class Other has no spec; write 'spec class Other' in a .spec.dorothy file
+other.dorothy:2:6: error[spec.required]: function other has no spec; write 'spec func other' in a .spec.dorothy file
+contracts: not verified because of the errors above
+2 errors, 0 of 0 examples passed
+--- @ spec func f() -> int; spec class Other { } spec func other() -> int;
+--- command check
+--- output
+contracts: none; 3 of 3 functions without a contract
+0 errors, 0 of 0 examples passed
+
+=== everything needs a spec (3)
+func main() { return 0; }
+--- file other.dorothy
+class Other { }
+func other() -> int { return 1; }
+--- command check
+--- output
+contracts: none
+0 errors, 0 of 0 examples passed

@@ -1,0 +1,334 @@
+// The designs of a program, for the compiler written in Dorothy: each `spec` and `stereotype`, and
+// the nodes of the syntax tree that only they and an `example` have.
+//
+//     parser.parseDesigns();  // in parse_designs.dorothy
+//     program.designs;        // in the order of the source; Program has the flows and relations by themselves
+//     program.tests;          // the examples
+//
+// Chapter 5.12 of docs/spec/selfhost.md describes them.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.spec.dorothy";
+
+// --- The kinds of designs ---
+
+func dsType() -> int { return 0; }
+func dsTrait() -> int { return 1; }
+func dsImpl() -> int { return 2; }
+func dsFunction() -> int { return 3; }
+func dsStereotype() -> int { return 4; }
+
+class Design {
+    var at: Token; // the word `spec` or `stereotype`
+    var kind: int;
+    var isStruct: int; // of a dsType(): `spec struct`
+    var name: string; // of the type, trait, function or stereotype
+    var fromTrait: string; // of a dsImpl()
+    var stereotype: Token?; // after `as`
+    // Null if the design does not restrict it.
+    var uses: NameList?;
+    var writes: NameList?;
+    var exposes: NameList?;
+    var usedBy: NameList?;
+    var maker: DesignMethod?;
+    var fields: Array<DesignField>;
+    var invariants: Array<Clause>;
+    var methods: Array<DesignMethod>; // a dsFunction() has exactly one
+    // Only of a stereotype.
+    var onlyKind: string; // after `for`: "class", "struct", or "" for both
+    var hasNoFields: int; // `var none;`
+
+    constructor(at: Token, kind: int) {
+        this.at = at; this.kind = kind; this.isStruct = 0; this.name = ""; this.fromTrait = ""; this.stereotype = null;
+        this.uses = null; this.writes = null; this.exposes = null; this.usedBy = null;
+        this.maker = null; this.fields = []; this.invariants = []; this.methods = [];
+        this.onlyKind = ""; this.hasNoFields = 0;
+    }
+}
+impl Design {
+    func setName(name: string) { this.name = name; }
+    func setTrait(name: string) { this.fromTrait = name; }
+    func setStruct(isStruct: int) { this.isStruct = isStruct; }
+    func setStereotype(name: Token) { this.stereotype = name; }
+    func setOnlyKind(kind: string) { this.onlyKind = kind; }
+    func setNoFields() { this.hasNoFields = 1; }
+    func setMaker(maker: DesignMethod) { this.maker = maker; }
+    func addField(field: DesignField) { this.fields.push(field); }
+    func addInvariant(clause: Clause) { this.invariants.push(clause); }
+    func addMethod(method: DesignMethod) { this.methods.push(method); }
+    // What `uses only`, `writes`, `exposes only` or `used only by` lists, by its first word.
+    func list(word: string) -> NameList? {
+        if (word == "uses") { return this.uses; }
+        if (word == "writes") { return this.writes; }
+        if (word == "used") { return this.usedBy; }
+        return this.exposes;
+    }
+    func setList(word: string, list: NameList) {
+        if (word == "uses") {
+            this.uses = list;
+        } else if (word == "writes") {
+            this.writes = list;
+        } else if (word == "used") {
+            this.usedBy = list;
+        } else {
+            this.exposes = list;
+        }
+    }
+    func location() -> string { return this.at.location(); }
+}
+
+// A property that the type must have.
+class DesignField {
+    var at: Token; // the word `var` or `weak`
+    var field: Field;
+
+    constructor(at: Token, field: Field) { this.at = at; this.field = field; }
+}
+// A method, a constructor or a function.
+class DesignMethod {
+    var signature: Function; // without a body
+    var writes: NameList?;
+    var requires: Array<Clause>;
+    var ensures: Array<Clause>;
+
+    constructor(signature: Function) {
+        this.signature = signature; this.writes = null; this.requires = []; this.ensures = [];
+    }
+}
+impl DesignMethod {
+    func name() -> string { return this.signature.name; }
+    func location() -> string { return this.signature.at.location(); }
+    func isMaker() -> int { return this.signature.at.kind == kwConstructor(); }
+    func setWrites(writes: NameList) { this.writes = writes; }
+    func addRequires(clause: Clause) { this.requires.push(clause); }
+    func addEnsures(clause: Clause) { this.ensures.push(clause); }
+}
+
+// --- Names in a list ---
+
+class DesignName {
+    var at: Token;
+    var owner: string; // in `writes`: the type or "this"
+    var name: string; // the type, function, field, method or trait
+    var isImpl: int; // in `exposes only`: `impl Trait`
+
+    constructor(at: Token, owner: string, name: string, isImpl: int) {
+        this.at = at; this.owner = owner; this.name = name; this.isImpl = isImpl;
+    }
+}
+class NameList {
+    var names: Array<DesignName>; // empty for `none`
+
+    constructor() { this.names = []; }
+}
+impl NameList {
+    func add(name: DesignName) { this.names.push(name); }
+    func has(owner: string, name: string) -> int {
+        var i: int = 0;
+        while (i < this.names.length) {
+            if (this.names[i].owner == owner && this.names[i].name == name) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func hasTrait(name: string) -> int {
+        var i: int = 0;
+        while (i < this.names.length) {
+            if (this.names[i].isImpl && this.names[i].name == name) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+// --- Contracts ---
+
+func forRequires() -> int { return 0; }
+func forEnsures() -> int { return 1; }
+func forInvariant() -> int { return 2; }
+
+// `requires`, `ensures` or `invariant`. A stage that needs its own tree for each method can parse the
+// slice again with Parser.parseClause().
+class Clause {
+    var at: Token; // the word
+    var slice: Slice; // the expression
+    var text: string; // the same, with any white space as one space
+    var value: any Expression;
+
+    constructor(at: Token, slice: Slice, text: string, value: any Expression) {
+        this.at = at; this.slice = slice; this.text = text; this.value = value;
+    }
+}
+
+// What a clause can use.
+class ClauseScope {
+    var kind: int;
+    var self: string; // the type of `this`, or "" if it cannot be used
+    var isTrait: int;
+    var hasOld: int;
+    var parameters: Array<Variable>;
+    var result: Type?; // null if `result` cannot be used
+    // While the clause is parsed.
+    var isInOld: int;
+    var bound: Array<Variable>; // those of the quantifiers around this
+    var states: Array<State>; // without the name of their flow
+    // For the clause of a function that is checked while the program runs: the variables that the
+    // parameters stand for, and that of the result. Otherwise, the names have no variables.
+    var targets: Array<Variable>;
+    var output: Variable?;
+    // What the clauses with this scope have made, in the order of the source.
+    var olds: Array<Old>;
+    var made: Array<Variable>; // those of `olds` and of the quantifiers
+
+    constructor(kind: int, self: string) {
+        this.kind = kind; this.self = self; this.isTrait = 0; this.hasOld = 0; this.parameters = []; this.result = null;
+        this.isInOld = 0; this.bound = []; this.states = [];
+        this.targets = []; this.output = null; this.olds = []; this.made = [];
+    }
+}
+impl ClauseScope {
+    func setMethod(parameters: Array<Variable>, isTrait: int) { this.parameters = parameters; this.isTrait = isTrait; }
+    func setResult(result: Type?) { this.hasOld = 1; this.result = result; }
+    func setInOld(isInOld: int) { this.isInOld = isInOld; }
+    func setTargets(targets: Array<Variable>, output: Variable?) { this.targets = targets; this.output = output; }
+    func bind(variable: Variable) { this.bound.push(variable); this.made.push(variable); }
+    func unbind(variable: Variable) { this.bound.remove(variable); }
+    func addOld(old: Old) { this.olds.push(old); this.made.push(old.variable); }
+    func addState(state: State) { this.states.push(state); }
+    func parameter(name: string) -> Variable? {
+        let number: int = this.parameterNumber(name);
+        if (number < 0) { return null; }
+        return this.parameters[number];
+    }
+    // The name of a parameter in a clause. A trait and its impl may use different names for it.
+    func nameOf(at: Token) -> Name {
+        let number: int = this.parameterNumber(at.text);
+        if (number < 0 || number >= this.targets.length) { return Name(at, at.text); }
+        return nameFor(at, this.targets[number]);
+    }
+    func nameOfResult(at: Token) -> Name {
+        let output: Variable? = this.output;
+        if (output == null) { return Name(at, resultName()); }
+        return nameFor(at, output);
+    }
+    func quantified(name: string) -> Variable? {
+        var i: int = 0;
+        while (i < this.bound.length) {
+            if (sourceName(this.bound[i].name) == name) { return this.bound[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // The `old(...)` that a variable stands for.
+    func old(name: string) -> Old? {
+        var i: int = 0;
+        while (i < this.olds.length) {
+            if (this.olds[i].variable.name == name) { return this.olds[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    // --- Internal ---
+
+    func parameterNumber(name: string) -> int {
+        var i: int = 0;
+        while (i < this.parameters.length) {
+            if (this.parameters[i].name == name) { return i; }
+            i = i + 1;
+        }
+        return -1;
+    }
+}
+// What a clause of this method can use.
+func scopeOf(kind: int, design: Design, method: DesignMethod) -> ClauseScope {
+    let isEnsures: int = kind == forEnsures();
+    var self: string = design.name;
+    // There is no object before the constructor runs.
+    if (design.kind == dsFunction() || (method.isMaker() && !isEnsures)) { self = ""; }
+    let scope: ClauseScope = ClauseScope(kind, self);
+    scope.setMethod(method.signature.parameters, design.kind == dsTrait());
+    if (isEnsures && !method.isMaker()) { scope.setResult(method.signature.result); }
+    return scope;
+}
+
+// `result` and `old(...)` are variables in the tree of a clause, which no name in the source can be.
+func resultName() -> string { return "result$"; }
+func isOldName(name: string) -> int { return startsWith(name, "old$"); }
+func isQuantifierName(name: string) -> int { return find(name, "$q", 0) >= 0; }
+// A use of the variable. The text of the token is how messages show it.
+func nameFor(at: Token, variable: Variable) -> Name {
+    let name: Name = Name(at, variable.name);
+    name.setVariable(variable);
+    return name;
+}
+
+// old(value): the value that an expression had before the call. The clause has a Name for the variable.
+class Old {
+    var at: Token; // the word, with the source as its text, such as "old(this.count)"
+    var variable: Variable;
+    var value: any Expression;
+
+    constructor(at: Token, variable: Variable, value: any Expression) {
+        this.at = at; this.variable = variable; this.value = value;
+    }
+}
+// forall i in low..high : body
+class Quantifier {
+    var at: Token; // the word
+    var isAll: int; // `forall`, not `exists`
+    var variable: Variable; // its name is such as "i$q3", so no two are the same
+    var low: any Expression;
+    var high: any Expression; // the first number that does not count
+    var body: any Expression;
+    var type: Type?;
+
+    constructor(at: Token, variable: Variable, low: any Expression, high: any Expression, body: any Expression) {
+        this.at = at; this.isAll = at.text == "forall"; this.variable = variable;
+        this.low = low; this.high = high; this.body = body; this.type = null;
+    }
+}
+impl Expression for Quantifier {
+    func parts() -> Array<any Expression> { return [this.low, this.high, this.body]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// --- Properties ---
+
+// The names of the types of the properties in the designs. They are needed to read contracts, which
+// can be written before the properties.
+class DesignFields {
+    var numbers: StringMap; // "Type.field" -> its number in types
+    var types: Array<string>;
+
+    constructor() { this.numbers = StringMap(); this.types = []; }
+}
+impl DesignFields {
+    func set(owner: string, field: string, type: string) {
+        this.numbers.set(owner + "." + field, this.types.length);
+        this.types.push(type);
+    }
+    // "" if no design has the property, or if its type is not only a name.
+    func get(owner: string, field: string) -> string {
+        let number: int = this.numbers.get(owner + "." + field, -1);
+        if (number < 0) { return ""; }
+        return this.types[number];
+    }
+    // The names of those that have a type here, sorted.
+    func fieldsOf(owner: string) -> Array<string> {
+        let all: Array<string> = this.numbers.sorted();
+        let start: string = owner + ".";
+        let fields: Array<string> = [];
+        var i: int = 0;
+        while (i < all.length) {
+            if (startsWith(all[i], start)) { fields.push(rest(all[i], strlen(start))); }
+            i = i + 1;
+        }
+        return fields;
+    }
+}

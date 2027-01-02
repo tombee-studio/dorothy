@@ -1,0 +1,157 @@
+// The design of the syntax tree. See #310.
+
+spec trait Expression {
+    func parts() -> Array<any Expression> { }
+    func type() -> Type? { }
+    func setType(type: Type) { }
+}
+spec func typeOf(node: any Expression) -> Type;
+spec class IntLiteral {
+    var value: long;
+}
+spec class RealLiteral {
+    var value: double;
+}
+spec class StringLiteral {
+    var at: Token;
+}
+spec class NullLiteral {
+    var isPointer: int;
+}
+spec class This {
+    var at: Token;
+}
+spec class Name {
+    var at: Token;
+    var name: string;
+    var variable: Variable?;
+
+    func setVariable(variable: Variable);
+}
+spec class Binary {
+    var operator: int;
+    var at: Token;
+    var left: any Expression;
+    var right: any Expression;
+    var start: int;
+    var center: int;
+    var end: int;
+    var negates: int;
+
+    func setRange(start: int, center: int, end: int);
+    func setNegates();
+}
+spec func isEquality(operator: int) -> int;
+spec func isArithmetic(operator: int) -> int { ensures result == 0 || result == 1; }
+spec class Unary {
+    var operator: int;
+    var operand: any Expression;
+}
+spec class Assign {
+    var target: any Expression;
+    var value: any Expression;
+}
+spec class Call {
+    var at: Token;
+    var name: string;
+    var arguments: Array<any Expression>;
+}
+spec class CallMethod {
+    var at: Token;
+    var object: any Expression;
+    var name: string;
+    var arguments: Array<any Expression>;
+
+    func setName(name: string);
+}
+spec class Member {
+    var object: any Expression;
+    var name: string;
+}
+spec class Index {
+    var at: Token;
+    var object: any Expression;
+    var index: any Expression;
+    var start: int;
+    var center: int;
+    var end: int;
+
+    func setRange(start: int, center: int, end: int);
+}
+spec class NewClass {
+    var at: Token;
+    var name: string;
+    var arguments: Array<any Expression>;
+}
+spec class NewStruct {
+    var at: Token;
+    var name: string;
+    var arguments: Array<any Expression>;
+}
+spec class As {
+    var value: any Expression;
+    var name: string;
+}
+spec class ArrayLiteral {
+    var elements: Array<any Expression>;
+}
+spec class State {
+    var at: Token;
+    var flow: string;
+    var name: string;
+    var value: int;
+    var isShort: int;
+
+    func setShort();
+    func resolve(flow: string, value: int);
+}
+
+spec trait Statement {
+    func start() -> Token { }
+}
+spec class Variable {
+    var name: string;
+    var type: Type;
+    var written: Type;
+    var isConstant: int;
+    var number: int;
+
+    func setType(type: Type);
+    func setNumber(number: int);
+}
+spec class Declare {
+    var at: Token;
+    var variable: Variable;
+    var value: any Expression?;
+    var values: Array<any Expression>?;
+}
+spec class Block {
+    var at: Token;
+    var statements: Array<any Statement>;
+}
+spec class Evaluate {
+    var at: Token;
+    var value: any Expression;
+}
+spec class Return {
+    var at: Token;
+    var value: any Expression;
+}
+spec class If {
+    var at: Token;
+    var condition: any Expression;
+    var body: any Statement;
+    var otherwise: any Statement?;
+}
+spec class While {
+    var at: Token;
+    var condition: any Expression;
+    var body: any Statement;
+}
+spec class For {
+    var at: Token;
+    var first: any Expression;
+    var condition: any Expression;
+    var next: any Expression;
+    var body: any Statement;
+}

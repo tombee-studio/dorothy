@@ -1,0 +1,503 @@
+### Contracts: `--strict`.
+### docs/spec/language-tests.md describes this form.
+
+=== file account.spec.dorothy
+class Account { var balance: int; constructor(initial: int) { this.balance = initial; } }
+spec class Account {
+    var balance: int;
+    invariant this.balance >= 0;
+    constructor(initial: int) { requires initial >= 0; ensures this.balance == initial; }
+    func withdraw(amount: int) -> int {
+        requires amount > 0;
+        ensures result == 0 || this.balance == old(this.balance) - amount;
+    }
+}
+
+=== file account.dorothy
+import "account.spec.dorothy";
+impl Account {
+    func withdraw(amount: int) -> int {
+        if (amount > this.balance) return 0;
+        this.balance = this.balance - amount;
+        return 1;
+    }
+}
+
+=== an unproved contract is an error (1)
+import "main.spec.dorothy";
+func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[]) -> int { ensures result > 0; }
+--- command check
+--- output
+main.spec.dorothy:1:32: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: main.dorothy:2:6
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 0 of 1 function without a contract
+0 errors, 0 of 0 examples passed
+
+=== an unproved contract is an error (2)
+import "main.spec.dorothy";
+func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(a: int[]) -> int { ensures result > 0; }
+--- file .dorothy/settings.json
+@
+--- @ {}
+--- command check --strict
+--- exit 1
+--- output
+main.spec.dorothy:1:32: error[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: main.dorothy:2:6
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 0 of 1 function without a contract
+1 error, 0 of 0 examples passed
+--- @ {"verify": {"strict": true}}
+--- command check
+--- exit 1
+--- output
+main.spec.dorothy:1:32: error[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: main.dorothy:2:6
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 0 of 1 function without a contract
+1 error, 0 of 0 examples passed
+--- @ {"verify": {"strict": false}}
+--- command check
+--- output
+main.spec.dorothy:1:32: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: main.dorothy:2:6
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 0 of 1 function without a contract
+0 errors, 0 of 0 examples passed
+--- @ {"verify": {"strict": "yes"}}
+--- command check
+--- exit 1
+--- output
+.dorothy/settings.json:1:23: error[settings.value]: 'verify.strict' must be true or false, not a string
+contracts: not verified because of the errors above
+1 error, 0 of 0 examples passed
+
+=== a proved program passes
+import "account.dorothy";
+func main() {
+    let a: Account = Account(100);
+    a.withdraw(30);
+    return a.balance;
+}
+--- command check --strict
+--- output
+contracts: 5 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 2 functions without a contract
+0 errors, 0 of 0 examples passed
+
+=== a violation keeps its code
+import "main.spec.dorothy";
+func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; }
+func main() { return 0; }
+func g() -> int { return 2; }
+--- file main.spec.dorothy
+spec func f(a: int[]) -> int { ensures result > 0; }
+spec func g() -> int { ensures result == 1; }
+--- command check --strict
+--- exit 1
+--- output
+main.spec.dorothy:2:24: error[contract.ensures]: 'result == 1' in g does not hold when result = 2 (implemented at main.dorothy:4:6)
+  implemented at: main.dorothy:4:6
+main.spec.dorothy:1:32: error[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: main.dorothy:2:6
+contracts: 0 proved, 1 unproved, 0 may overflow, 1 violated (0% proved); 0 of 2 functions without a contract
+2 errors, 0 of 0 examples passed
+
+=== overflow (1)
+import "main.spec.dorothy";
+func f(n: int) -> int { return n + 1; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: int) -> int { ensures result > n; }
+--- file .dorothy/settings.json
+@
+--- @ {}
+--- @ {"verify": {"rules": {"overflow.range": "off"}}}
+--- @ {"verify": {"rules": {"overflow.range": "warning"}}}
+--- command check --strict
+--- exit 1
+--- output
+main.dorothy:2:34: error[overflow.range]: 'n + 1' in f does not fit in int when n = 2147483647, so 'result > n' of f will be checked when the program runs
+contracts: 0 proved, 0 unproved, 1 may overflow, 0 violated (0% proved); 0 of 1 function without a contract
+1 error, 0 of 0 examples passed
+
+=== overflow (2)
+import "main.spec.dorothy";
+func f(n: int) -> int { return n + 1; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func f(n: int) -> int { requires n < 2147483647; ensures result > n; }
+--- command check --strict
+--- output
+contracts: 2 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 1 function without a contract
+0 errors, 0 of 0 examples passed
+
+=== other rules stay the same
+import "main.spec.dorothy";
+@
+func main() { return 0; }
+--- file main.spec.dorothy
+@SPEC
+--- @SPEC: spec func f(a: int[], n: int) -> int { }
+--- @ func f(a: int[], n: int) -> int { return a[n] / a[0]; }
+--- command check --strict
+--- output
+main.dorothy:2:43: warning[array.bounds]: 'a[n]' in f is out of bounds when n = -1, a.length = 0
+main.dorothy:2:47: warning[division.unproved]: 'a[n] / a[0]' in f may divide by zero, because the value of 'a[0]' is not known
+contracts: none; 1 of 1 function without a contract
+0 errors, 0 of 0 examples passed
+--- @SPEC: spec func f(n: int) -> int { ensures result == 0; }
+--- @ func f(n: int) -> int { while (n != 0) { n = n - 2; } return 0; }
+--- command check --strict
+--- output
+main.dorothy:2:25: warning[termination.unproved]: 'f' may not return, because the loop at main.dorothy:2:25 may never end, and its 'ensures' only holds when it returns
+contracts: 1 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 1 function without a contract
+0 errors, 0 of 0 examples passed
+
+### Files with settings of their own follow those, and the exception is shown.
+=== libraries with their own settings (1)
+import "lib/l.dorothy";
+func main() { return 0; }
+--- file lib/.dorothy/settings.json
+@
+--- file lib/l.dorothy
+import "l.spec.dorothy";
+func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; }
+func g(n: int) -> int { return n + 1; }
+--- file lib/l.spec.dorothy
+spec func f(a: int[]) -> int { ensures result > 0; }
+spec func g(n: int) -> int { ensures result > n; }
+--- @ {"verify": {"rules": {"overflow.range": "off"}}}
+--- command check
+--- output
+lib/l.spec.dorothy:1:32: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: lib/l.dorothy:2:6
+contracts: 0 proved, 1 unproved, 1 may overflow, 0 violated (0% proved); 0 of 2 functions without a contract
+0 errors, 0 of 0 examples passed
+--- command check --strict
+--- output
+lib/l.spec.dorothy:1:32: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known; not an error, because lib/.dorothy/settings.json does not set 'verify.strict'
+  implemented at: lib/l.dorothy:2:6
+lib/l.dorothy:3:34: warning[overflow.range]: 'n + 1' in g does not fit in int when n = 2147483647, so 'result > n' of g will be checked when the program runs; not an error, because lib/.dorothy/settings.json does not set 'verify.strict'
+contracts: 0 proved, 1 unproved, 1 may overflow, 0 violated (0% proved); 0 of 2 functions without a contract
+0 errors, 0 of 0 examples passed
+### Whatever the command says.
+--- @ {"verify": {"strict": true}}
+--- command check
+--- exit 1
+--- output
+lib/l.spec.dorothy:1:32: error[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: lib/l.dorothy:2:6
+lib/l.dorothy:3:34: error[overflow.range]: 'n + 1' in g does not fit in int when n = 2147483647, so 'result > n' of g will be checked when the program runs
+contracts: 0 proved, 1 unproved, 1 may overflow, 0 violated (0% proved); 0 of 2 functions without a contract
+2 errors, 0 of 0 examples passed
+
+### Without settings of its own, a folder is a part of the project.
+=== libraries with their own settings (2)
+import "lib/l.dorothy";
+func main() { return 0; }
+--- file .dorothy/settings.json
+{}
+--- file lib/l.dorothy
+import "l.spec.dorothy";
+func f(a: int[]) -> int { if (a.length == 0) return 1; return a[0]; }
+func g(n: int) -> int { return n + 1; }
+--- file lib/l.spec.dorothy
+spec func f(a: int[]) -> int { ensures result > 0; }
+spec func g(n: int) -> int { ensures result > n; }
+--- command check --strict
+--- exit 1
+--- output
+lib/l.spec.dorothy:1:32: error[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[0]' is not known
+  implemented at: lib/l.dorothy:2:6
+lib/l.dorothy:3:34: error[overflow.range]: 'n + 1' in g does not fit in int when n = 2147483647, so 'result > n' of g will be checked when the program runs
+contracts: 0 proved, 1 unproved, 1 may overflow, 0 violated (0% proved); 0 of 2 functions without a contract
+2 errors, 0 of 0 examples passed
+
+### These are checked when the program runs without a warning in the normal mode.
+=== checks that normally give no warning
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- @SPEC: spec func main(n: int) { requires n > 0; }
+--- @ func main(n: int) { return 0; }
+--- command check
+--- output
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved)
+0 errors, 0 of 0 examples passed
+--- command check --strict
+--- exit 1
+--- output
+main.spec.dorothy:1:26: error[contract.unproved]: 'n > 0' in main will be checked when the program runs, because nothing in the program calls 'main'
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved)
+1 error, 0 of 0 examples passed
+--- @SPEC: spec class C { var a: int[]; invariant this.a.length > 0; func first() -> int { } }
+--- @ class C { var a: int[]; constructor() { this.a = [1]; } } impl C { func first() -> int { return 1; } } func main() { return 0; }
+--- command check
+--- output
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 0 of 2 functions without a contract
+0 errors, 0 of 0 examples passed
+--- command check --strict
+--- exit 1
+--- output
+main.spec.dorothy:1:30: error[contract.unproved]: 'this.a.length > 0' in C.first will be checked when the program runs, because other code may share the array and change its length
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 0 of 2 functions without a contract
+1 error, 0 of 0 examples passed
+
+=== too complex to follow
+import "main.spec.dorothy";
+class C { var n: int; constructor() { this.n = 0; } }
+impl C {
+    func f(a: int[]) -> int {
+        var r: int = 0;
+        if (a[0] > 0) r = r + a[1];
+        if (a[1] > 0) r = r + a[2];
+        if (a[2] > 0) r = r + a[3];
+        if (a[3] > 0) r = r + a[4];
+        if (a[4] > 0) r = r + a[5];
+        if (a[5] > 0) r = r + a[6];
+        if (a[6] > 0) r = r + a[7];
+        if (a[7] > 0) r = r + a[8];
+        if (a[8] > 0) r = r + a[9];
+        if (a[9] > 0) r = r + a[10];
+        if (a[10] > 0) r = r + a[11];
+        if (a[11] > 0) r = r + a[12];
+        if (a[12] > 0) r = r + a[13];
+        if (a[13] > 0) r = r + a[14];
+        if (a[14] > 0) r = r + a[15];
+        if (a[15] > 0) r = r + a[16];
+        return r;
+    }
+}
+func main() { return 0; }
+--- file main.spec.dorothy
+spec class C { func f(a: int[]) -> int { ensures result > 0; } }
+--- command check --strict
+--- exit 1
+--- output
+main.dorothy:6:14: warning[array.bounds]: 'a[0]' in C.f is out of bounds when a.length = 0
+main.dorothy:6:32: warning[array.unproved]: 'a[1]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:7:32: warning[array.unproved]: 'a[2]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:7:14: warning[array.unproved]: 'a[1]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:8:32: warning[array.unproved]: 'a[3]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:8:14: warning[array.unproved]: 'a[2]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:9:32: warning[array.unproved]: 'a[4]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:9:14: warning[array.unproved]: 'a[3]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:10:32: warning[array.unproved]: 'a[5]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:10:14: warning[array.unproved]: 'a[4]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:11:32: warning[array.unproved]: 'a[6]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:11:14: warning[array.unproved]: 'a[5]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:12:32: warning[array.unproved]: 'a[7]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:12:14: warning[array.unproved]: 'a[6]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:13:32: warning[array.unproved]: 'a[8]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:13:14: warning[array.unproved]: 'a[7]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:14:32: warning[array.unproved]: 'a[9]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:14:14: warning[array.unproved]: 'a[8]' in C.f may be out of bounds, because the value of 'a[0]' is not known
+main.dorothy:4:5: warning[array.unproved]: 'C.f' is too complex to follow, so its array indices are not checked at compile time
+error[contract.unproved]: 'C.f' is too complex to follow, so the contracts it uses will be checked when the program runs
+contracts: 0 proved, 1 unproved, 0 may overflow, 0 violated (0% proved); 1 of 2 functions without a contract
+1 error, 0 of 0 examples passed
+
+### A function that is too complex to follow only leaves the requirements of what it calls.
+=== too complex to follow keeps other contracts (1)
+import "main.spec.dorothy";
+func g(n: int) -> int { return n; }
+func h(n: int) -> int { return n; }
+func make() -> int[] {
+    let a: int[] = [1];
+    while (a.length < 30) { a.push(a.length); }
+    return a;
+}
+func main() {
+    h(2);
+    return g(1);
+}
+func f(a: int[]) -> int {
+    var r: int = 0;
+    if (a[0] > 0) r = r + a[1];
+    if (a[1] > 0) r = r + a[2];
+    if (a[2] > 0) r = r + a[3];
+    if (a[3] > 0) r = r + a[4];
+    if (a[4] > 0) r = r + a[5];
+    if (a[5] > 0) r = r + a[6];
+    if (a[6] > 0) r = r + a[7];
+    if (a[7] > 0) r = r + a[8];
+    if (a[8] > 0) r = r + a[9];
+    if (a[9] > 0) r = r + a[10];
+    if (a[10] > 0) r = r + a[11];
+    if (a[11] > 0) r = r + a[12];
+    if (a[12] > 0) r = r + a[13];
+    if (a[13] > 0) r = r + a[14];
+    if (a[14] > 0) r = r + a[15];
+    if (a[15] > 0) r = r + a[16];
+    @
+}
+--- file main.spec.dorothy
+spec func g(n: int) -> int { requires n > 0; }
+spec func h(n: int) -> int { requires n > 1; }
+spec func f(a: int[]) -> int { requires a.length > 20; }
+spec func make() -> int[] { }
+--- @ return r;
+--- command check --strict
+--- output
+main.dorothy:13:6: warning[array.unproved]: 'f' is too complex to follow, so its array indices are not checked at compile time
+contracts: 3 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 1 of 4 functions without a contract
+0 errors, 0 of 0 examples passed
+--- @ return g(r);
+--- command check --strict
+--- exit 1
+--- output
+main.dorothy:13:6: warning[array.unproved]: 'f' is too complex to follow, so its array indices are not checked at compile time
+main.dorothy:13:6: error[contract.unproved]: 'f' is too complex to follow, so the contracts it uses will be checked when the program runs
+contracts: 2 proved, 1 unproved, 0 may overflow, 0 violated (66% proved); 1 of 4 functions without a contract
+1 error, 0 of 0 examples passed
+
+=== too complex to follow keeps other contracts (2)
+import "main.spec.dorothy";
+func g(n: int) -> int { return n; }
+func h(n: int) -> int { return n; }
+func make() -> int[] {
+    let a: int[] = [1];
+    while (a.length < 30) { a.push(a.length); }
+    return a;
+}
+func main() {
+    h(2);
+    return g(1);
+}
+func f(a: int[]) -> int { return 1; }
+example "long" {
+    let a: int[] = make();
+    var r: int = 0;
+    if (a[0] > 0) r = r + a[1];
+    if (a[1] > 0) r = r + a[2];
+    if (a[2] > 0) r = r + a[3];
+    if (a[3] > 0) r = r + a[4];
+    if (a[4] > 0) r = r + a[5];
+    if (a[5] > 0) r = r + a[6];
+    if (a[6] > 0) r = r + a[7];
+    if (a[7] > 0) r = r + a[8];
+    if (a[8] > 0) r = r + a[9];
+    if (a[9] > 0) r = r + a[10];
+    if (a[10] > 0) r = r + a[11];
+    if (a[11] > 0) r = r + a[12];
+    if (a[12] > 0) r = r + a[13];
+    if (a[13] > 0) r = r + a[14];
+    if (a[14] > 0) r = r + a[15];
+    if (a[15] > 0) r = r + a[16];
+    expect g(r) == 1;
+}
+--- file main.spec.dorothy
+spec func g(n: int) -> int { requires n > 0; }
+spec func h(n: int) -> int { requires n > 1; }
+spec func f(a: int[]) -> int { requires a.length > 20; }
+spec func make() -> int[] { }
+--- command check --strict
+--- exit 1
+--- output
+main.dorothy:17:10: warning[array.unproved]: 'a[0]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:17:28: warning[array.unproved]: 'a[1]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:18:28: warning[array.unproved]: 'a[2]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:18:10: warning[array.unproved]: 'a[1]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:19:28: warning[array.unproved]: 'a[3]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:19:10: warning[array.unproved]: 'a[2]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:20:28: warning[array.unproved]: 'a[4]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:20:10: warning[array.unproved]: 'a[3]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:21:28: warning[array.unproved]: 'a[5]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:21:10: warning[array.unproved]: 'a[4]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:22:28: warning[array.unproved]: 'a[6]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:22:10: warning[array.unproved]: 'a[5]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:23:28: warning[array.unproved]: 'a[7]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:23:10: warning[array.unproved]: 'a[6]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:24:28: warning[array.unproved]: 'a[8]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:24:10: warning[array.unproved]: 'a[7]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:25:28: warning[array.unproved]: 'a[9]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+main.dorothy:25:10: warning[array.unproved]: 'a[8]' in example "long" may be out of bounds, because 'make' may change a value and its contract does not say how
+warning[array.unproved]: example "long" is too complex to follow, so its array indices are not checked at compile time
+main.dorothy:14:1: error[contract.unproved]: example "long" is too complex to follow, so the contracts it uses will be checked when the program runs
+contracts: 2 proved, 1 unproved, 0 may overflow, 0 violated (66% proved); 1 of 4 functions without a contract
+1 error, 0 of 0 examples passed
+
+### Nothing checks the `requires` for a call in a contract, so nothing says that.
+=== calls in contracts (1)
+import "main.spec.dorothy";
+func s(n: int) -> double { return 3.0; }
+func f(a: int[]) -> double { return 3.0; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func s(n: int) -> double { requires n > 0; }
+spec func f(a: int[]) -> double { requires a.length > 0; ensures result == s(a[0]); }
+--- command check
+--- output
+main.spec.dorothy:2:76: warning[contract.unproved]: 'n > 0' of s is not proved for this call in a contract, because the value of 'a[0]' is not known, and it is not checked when the program runs
+  required at: main.spec.dorothy:1:33
+main.spec.dorothy:2:58: warning[contract.unproved]: 'result == s(a[0])' in f will be checked when the program runs, because it uses floating-point numbers
+  implemented at: main.dorothy:3:6
+contracts: 1 proved, 2 unproved, 0 may overflow, 0 violated (33% proved); 0 of 2 functions without a contract
+0 errors, 0 of 0 examples passed
+
+=== calls in contracts (2)
+import "main.spec.dorothy";
+func s(n: int) -> double { return 3.0; }
+func f(a: int[]) -> double { return s(a[0]); }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func s(n: int) -> double { requires n > 0; }
+spec func f(a: int[]) -> double { requires a.length > 0; }
+--- command check
+--- output
+main.dorothy:3:37: warning[contract.unproved]: 'n > 0' of s will be checked when the program runs, because the value of 'a[0]' is not known
+  required at: main.spec.dorothy:1:33
+contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 2 functions without a contract
+0 errors, 0 of 0 examples passed
+
+=== calls in contracts (3)
+import "main.spec.dorothy";
+func s(n: int) -> double { return 3.0; }
+func f(a: int[]) -> double { return 3.0; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func s(n: int) -> double { requires n > 0; }
+spec func f(a: int[]) -> double { requires a.length > 0; ensures result == s(a[0]); }
+--- command check --strict
+--- exit 1
+--- output
+main.spec.dorothy:2:76: error[contract.unproved]: 'n > 0' of s is not proved for this call in a contract, because the value of 'a[0]' is not known, and it is not checked when the program runs
+  required at: main.spec.dorothy:1:33
+main.spec.dorothy:2:58: error[contract.unproved]: 'result == s(a[0])' in f will be checked when the program runs, because it uses floating-point numbers
+  implemented at: main.dorothy:3:6
+contracts: 1 proved, 2 unproved, 0 may overflow, 0 violated (33% proved); 0 of 2 functions without a contract
+2 errors, 0 of 0 examples passed
+
+=== calls in contracts (4)
+import "main.spec.dorothy";
+func s(n: int) -> double { return 3.0; }
+func f(a: int[]) -> double { return s(a[0]); }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func s(n: int) -> double { requires n > 0; }
+spec func f(a: int[]) -> double { requires a.length > 0; }
+--- command check --strict
+--- exit 1
+--- output
+main.dorothy:3:37: error[contract.unproved]: 'n > 0' of s will be checked when the program runs, because the value of 'a[0]' is not known
+  required at: main.spec.dorothy:1:33
+contracts: 1 proved, 1 unproved, 0 may overflow, 0 violated (50% proved); 0 of 2 functions without a contract
+1 error, 0 of 0 examples passed
+
+=== calls in contracts (5)
+import "main.spec.dorothy";
+func s(n: int) -> double { return 3.0; }
+func f(a: int[]) -> double { return 3.0; }
+func main() { return 0; }
+--- file main.spec.dorothy
+spec func s(n: int) -> double { requires n > 0; }
+spec func f(a: int[]) -> double { requires a.length > 0; ensures result == s(a[0]); }
+--- command check --json
+--- output
+{"code":"contract.unproved","severity":"warning","target":"s","message":"'n > 0' of s is not proved for this call in a contract, because the value of 'a[0]' is not known, and it is not checked when the program runs","location":"main.spec.dorothy:2:76","clause":"n > 0","blame":"caller","related":["main.spec.dorothy:1:33"]}
+{"code":"contract.unproved","severity":"warning","target":"f","message":"'result == s(a[0])' in f will be checked when the program runs, because it uses floating-point numbers","location":"main.spec.dorothy:2:58","clause":"result == s(a[0])","blame":"implementation","related":["main.dorothy:3:6"]}
+{"code":"contract.summary","severity":"info","message":"contracts: 1 proved, 2 unproved, 0 may overflow, 0 violated (33% proved); 0 of 2 functions without a contract","contracts":{"proved":1,"unproved":2,"overflow":0,"violated":0,"percent":33,"functions":2,"withoutContract":0,"units":[{"name":"f","proved":1,"unproved":1,"overflow":0,"violated":0,"percent":50,"functions":1,"withoutContract":0},{"name":"s","proved":0,"unproved":1,"overflow":0,"violated":0,"percent":0,"functions":1,"withoutContract":0}]}}

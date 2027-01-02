@@ -1,0 +1,344 @@
+### Contracts: the cases that a contract describes.
+### docs/spec/language-tests.md describes this form.
+
+### ===== Cases that cover every input =====
+=== complete (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func discount(total: int, member: int) -> int { requires total >= 0; @ }
+--- @ ensures member != 0 && total >= 10000 ==> result == 20; ensures member != 0 && total < 10000 ==> result == 10; ensures member == 0 ==> result == 0;
+--- @ ensures (member != 0 ==> result == 1) && (member == 0 ==> result == 2);
+--- @ ensures member != 0 ==> (total > 5 ==> result == 1) && (total <= 5 ==> result == 2); ensures member == 0 ==> result == 0;
+--- design
+
+=== complete (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+### Overlapping cases that agree
+--- @ spec func min(a: int, b: int) -> int { ensures a <= b ==> result == a; ensures a >= b ==> result == b; }
+--- @ spec func f(n: int) -> int { requires n >= 0; ensures n % 3 == 0 ==> result == 7; ensures n % 3 == 1 ==> result == 8; ensures n % 3 == 2 ==> result == 9; }
+--- @ spec func f(n: int) -> int { ensures n / 2 > 3 ==> result == 1; ensures n < 8 ==> result == 0; }
+--- design
+
+=== uses what the contract assumes (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class T { var n: int; constructor() { this.n = 0; } }
+spec class T { var n: int; invariant this.n >= 0; func f() -> int { @ } }
+--- @ ensures old(this.n) > 0 ==> result == 1; ensures old(this.n) == 0 ==> result == 0;
+--- @ ensures this.n > 0 ==> result == 1; ensures this.n == 0 ==> result == 0;
+--- @ requires this.n < 9; writes none; ensures this.n > 3 && this.n < 9 ==> result == 1; ensures this.n <= 3 ==> result == 0;
+--- @ ensures this.n == old(this.n) + 1; ensures this.n > 1 ==> result == 1; ensures this.n == 1 ==> result == 0;
+--- design
+
+=== uses what the contract assumes (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class P { var hp: int; constructor() { this.hp = 1; } }
+spec class P { var hp: int; }
+spec func f(p: P) -> int {
+    requires p.hp > 0;
+    ensures p.hp > 50 ==> result == 1;
+    ensures p.hp > 0 && p.hp <= 50 ==> result == 2;
+}
+--- design
+
+=== states (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec flow F {
+    initial A;
+    A -> B;
+    B -> C;
+    terminal C;
+}
+class O { var s: F; constructor() { this.s = F.A; } }
+spec class O {
+    var s: F;
+    constructor() { ensures this.s == A; }
+    func next() {
+        @
+        ensures old(this.s) == A ==> this.s == B;
+        ensures old(this.s) == B ==> this.s == C;
+    }
+}
+--- @ requires this.s != C; writes this.s;
+--- design
+--- @ writes this.s;
+--- design
+main.spec.dorothy:11:5: warning[flow.unproved]: cannot decide how O.next changes this.s: the contract depends on something other than the state; it may go C -> A, C -> B, which F does not allow
+main.spec.dorothy:13:9: warning[contract.incomplete]: the cases of O.next do not decide 'this.s' when old(this.s) = C
+
+### A property that `writes` does not list can change through another operation.
+=== states (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec flow F {
+    initial A;
+    A -> B;
+    B -> C;
+    terminal C;
+}
+class O { var s: F; constructor() { this.s = F.A; } }
+spec class O { var s: F; constructor() { ensures this.s == A; } func next() { } }
+spec func move(o: O) { requires o.s == A; ensures o.s == B; }
+--- design
+main.spec.dorothy:8:65: warning[flow.unproved]: the contract of O.next does not say how it changes this.s; write its state in 'requires' and 'ensures', or leave it out of 'writes'
+main.spec.dorothy:3:5: error[flow.missing]: no operation takes A -> B of F; move promises it, but 'writes' does not allow it to change the state
+main.spec.dorothy:4:5: error[flow.missing]: no operation takes B -> C of F
+
+### ===== Gaps =====
+=== gaps
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec func discount(total: int, member: int) -> int { requires total >= 0; ensures member != 0 && total > 10000 ==> result == 20; ensures member != 0 && total < 10000 ==> result == 10; ensures member == 0 ==> result == 0; }
+--- design
+main.spec.dorothy:1:75: warning[contract.incomplete]: the cases of discount do not decide 'result' when total = 10000, member = -1
+--- @ spec func f(n: int) -> int { ensures n > 0 ==> result == 1; ensures n < 0 ==> result == -1; }
+--- design
+main.spec.dorothy:1:30: warning[contract.incomplete]: the cases of f do not decide 'result' when n = 0
+--- @ spec func f(s: string) -> int { ensures s == "a" ==> result == 1; ensures s == "b" ==> result == 2; }
+--- design
+main.spec.dorothy:1:33: warning[contract.incomplete]: the cases of f do not decide 'result' when s = another string
+--- @ class P { var hp: int; constructor() { this.hp = 1; } } spec class P { var hp: int; } spec func f(p: P?) -> int { ensures p == null ==> result == 0; ensures p != null && p.hp > 0 ==> result == 1; }
+--- design
+main.spec.dorothy:1:115: warning[contract.incomplete]: the cases of f do not decide 'result' when p = not null, p.hp = 0
+--- @ spec trait T { func f(n: int) -> int { ensures n > 0 ==> result == 1; ensures n < 0 ==> result == 2; } } trait T { func f(n: int) -> int; }
+--- design
+main.spec.dorothy:1:40: warning[contract.incomplete]: the cases of T.f do not decide 'result' when n = 0
+
+=== a gap is a warning
+import "main.spec.dorothy";
+func f(n: int) -> int { if (n < 0) return 2; return 1; }
+--- file main.spec.dorothy
+spec func f(n: int) -> int { ensures n > 0 ==> result == 1; ensures n < 0 ==> result == 2; }
+--- command check --json
+--- output
+{"code":"contract.incomplete","severity":"warning","target":"f","message":"the cases of f do not decide 'result' when n = 0","location":"main.spec.dorothy:1:30","values":{"n":"0"}}
+{"code":"contract.summary","severity":"info","message":"contracts: 2 proved, 0 unproved, 0 may overflow, 0 violated (100% proved); 0 of 1 function without a contract","contracts":{"proved":2,"unproved":0,"overflow":0,"violated":0,"percent":100,"functions":1,"withoutContract":0,"units":[{"name":"f","proved":2,"unproved":0,"overflow":0,"violated":0,"percent":100,"functions":1,"withoutContract":0}]}}
+
+=== partial contracts
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec func f(n: int) -> int { ensures n > 0 ==> result == 1; }
+--- @ spec func f(n: int) -> int { ensures n > 0 ==> result > 1; ensures n < 0 ==> result < 1; }
+### Separate properties with the same result
+--- @ spec func mul(a: int, b: int) -> int { ensures a == 0 ==> result == 0; ensures b == 0 ==> result == 0; }
+### The rest is open on purpose
+--- @ spec func f(n: int) -> int { ensures n > 0 ==> result == 1; ensures n < 0 ==> result == 2; ensures n == 0 ==> 1; }
+--- @ spec func f(n: int) -> int { ensures n > 0 ==> result == 1; ensures n < 0 ==> result == 2; ensures n == 0 ==> result >= 1 && result <= 2; }
+--- design
+
+### ===== Conflicts =====
+=== conflicts (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func f(n: int) -> int { @ }
+--- @ ensures n >= 0 ==> result == 1; ensures n <= 0 ==> result == 2;
+--- design
+main.spec.dorothy:1:62: error[contract.conflict]: 'n >= 0 ==> result == 1' and 'n <= 0 ==> result == 2' of f cannot hold together when n = 0
+### They agree for some of the inputs
+--- @ ensures n >= 5 ==> result == n; ensures n <= 6 ==> result == 5;
+--- design
+main.spec.dorothy:1:62: error[contract.conflict]: 'n >= 5 ==> result == n' and 'n <= 6 ==> result == 5' of f cannot hold together when n = 6
+--- @ ensures n > 0 ==> result > 3; ensures n > 1 ==> result < 3;
+--- design
+main.spec.dorothy:1:60: error[contract.conflict]: 'n > 0 ==> result > 3' and 'n > 1 ==> result < 3' of f cannot hold together when n = 2
+--- @ ensures result == 0; ensures n == 4 ==> result == 1;
+--- design
+main.spec.dorothy:1:51: error[contract.conflict]: 'result == 0' and 'n == 4 ==> result == 1' of f cannot hold together when n = 4
+--- @ ensures result == 0; ensures result == 1;
+--- design
+main.spec.dorothy:1:51: error[contract.conflict]: 'result == 0' and 'result == 1' of f cannot hold together
+--- @ ensures n > 0 ==> result == 1 && result == 2;
+--- design
+main.spec.dorothy:1:30: error[contract.conflict]: 'n > 0 ==> result == 1 && result == 2' of f cannot hold when n = 1
+
+=== conflicts (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func f(n: int) -> string {
+    ensures n > 0 ==> result == "a";
+    ensures n > 1 ==> result == "b";
+    ensures n <= 0 ==> result == "";
+}
+--- design
+main.spec.dorothy:3:5: error[contract.conflict]: 'n > 0 ==> result == "a"' and 'n > 1 ==> result == "b"' of f cannot hold together when n = 2
+
+=== three clauses in conflict
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func f(a: int, b: int, c: int) -> int {
+    ensures a > 0 ==> result > 0;
+    ensures b > 0 ==> result < 2;
+    ensures c > 0 ==> result != 1;
+}
+--- design
+main.spec.dorothy:4:5: error[contract.conflict]: 'a > 0 ==> result > 0', 'b > 0 ==> result < 2' and 'c > 0 ==> result != 1' of f cannot hold together when a = 1, b = 1, c = 1
+
+=== conflicts with properties
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class T { var n: int; constructor() { this.n = 0; } }
+spec class T { var n: int; invariant this.n >= 0; @ }
+--- @ func f(a: int) { ensures a > 0 ==> this.n == 0 - a; }
+--- design
+main.spec.dorothy:2:68: error[contract.conflict]: 'a > 0 ==> this.n == 0 - a' of T.f cannot hold when a = 1
+--- @ func f(a: int) { ensures a > 0 ==> this.n == 1; ensures a > 1 ==> this.n == 2; }
+--- design
+main.spec.dorothy:2:68: warning[contract.incomplete]: the cases of T.f do not decide 'this.n' when a = 0
+main.spec.dorothy:2:99: error[contract.conflict]: 'a > 0 ==> this.n == 1' and 'a > 1 ==> this.n == 2' of T.f cannot hold together when a = 2
+--- @ constructor(a: int) { ensures a > 0 ==> this.n == 1; ensures a > 1 ==> this.n == 2; }
+--- design
+main.spec.dorothy:2:73: warning[contract.incomplete]: the cases of T.constructor do not decide 'this.n' when a = 0
+main.spec.dorothy:2:104: error[contract.conflict]: 'a > 0 ==> this.n == 1' and 'a > 1 ==> this.n == 2' of T.constructor cannot hold together when a = 2
+main.spec.dorothy:2:51: error[spec.signature]: constructor(a: int) differs from constructor() of T
+### A statement about the state after the call is not a case of the input.
+--- @ func f() { ensures this.n > 0 ==> this.n == 0; }
+--- @ func f(a: int) -> int { ensures result == this.n; ensures a == 0 ==> result == 0; }
+--- @ func f(a: int) { requires a > 0; ensures this.n == old(this.n) + a; }
+--- design
+
+=== a clause can restrict the input
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class T { var n: int; constructor() { this.n = 0; } }
+spec class T { var n: int; func f() { @ } }
+--- @ ensures old(this.n) == 1 && this.n == 2;
+--- @ ensures (old(this.n) == 1 && this.n == 2) || (old(this.n) == 2 && this.n == 3);
+--- design
+--- @ ensures old(this.n) == 1 && this.n == 2; ensures old(this.n) > 0 ==> this.n == 3;
+--- design
+main.spec.dorothy:2:80: error[contract.conflict]: 'old(this.n) == 1 && this.n == 2' and 'old(this.n) > 0 ==> this.n == 3' of T.f cannot hold together when old(this.n) = 1
+
+=== properties of the result
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class R { var x: int; var y: int; constructor() { this.x = 1; this.y = 1; } }
+spec class R { var x: int; var y: int; }
+@
+### The implementation can choose an x for which they agree.
+--- @ spec func f() -> R { ensures result.x > 3 ==> result.y == 1; ensures result.x > 1 ==> result.y > 1; }
+--- design
+--- @ spec func f(n: int) -> R { ensures n > 3 ==> result.y == 1; ensures n > 1 ==> result.y > 1; }
+--- design
+main.spec.dorothy:3:61: error[contract.conflict]: 'n > 3 ==> result.y == 1' and 'n > 1 ==> result.y > 1' of f cannot hold together when n = 4
+
+=== traits and impls
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+trait S { func f(k: int) -> int; }
+class T { var n: int; constructor() { this.n = 0; } }
+spec trait S { func f(k: int) -> int { ensures k > 0 ==> result == 1; } }
+spec impl S for T { func f(m: int) -> int { ensures m > 3 ==> result == 2; } }
+--- design
+main.spec.dorothy:3:40: warning[contract.incomplete]: the cases of T.f do not decide 'result' when m = 0
+main.spec.dorothy:4:45: error[contract.conflict]: 'k > 0 ==> result == 1' and 'm > 3 ==> result == 2' of T.f cannot hold together when m = 4
+main.spec.dorothy:2:7: error[spec.required]: class T has no spec; write 'spec class T' in a .spec.dorothy file
+
+### ===== What cannot be decided =====
+=== undecided (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func f(a: int, b: int) -> int {
+    ensures a * b > 3 ==> result == 1;
+    ensures a * b < 3 ==> result == 2;
+}
+--- design
+main.spec.dorothy:2:5: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it multiplies two values that are not constant
+
+=== undecided (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+class P { var hp: int; constructor() { this.hp = 1; } }
+spec class P { var hp: int; func vip() -> int; func f() -> int { @ } }
+--- @ ensures this.vip() ==> result == 1; ensures this.hp > 3 ==> result == 2;
+--- design
+main.spec.dorothy:2:66: warning[contract.undecided]: cannot decide whether the cases of P.f decide 'result' for every input, because it depends on the result of 'this.vip()'
+main.spec.dorothy:2:102: warning[contract.undecided]: cannot decide whether 'this.vip() ==> result == 1' and 'this.hp > 3 ==> result == 2' of P.f can hold together for every input, because it depends on the result of 'this.vip()'
+### `hp` is not in `old`, and the method may change it.
+--- @ ensures this.hp > 0 ==> result == 1; ensures this.hp < 5 ==> result == 2;
+--- design
+main.spec.dorothy:2:103: warning[contract.undecided]: cannot decide whether 'this.hp > 0 ==> result == 1' and 'this.hp < 5 ==> result == 2' of P.f can hold together for every input, because the call may change 'this.hp'
+--- @ ensures old(this.hp) > 0 ==> result == 1; ensures old(this.hp) < 5 ==> result == 2;
+--- design
+main.spec.dorothy:2:108: error[contract.conflict]: 'old(this.hp) > 0 ==> result == 1' and 'old(this.hp) < 5 ==> result == 2' of P.f cannot hold together when old(this.hp) = 1
+
+=== unknown values can still be covered
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+### NaN is neither at least 1.5 nor below it.
+--- @ spec func f(x: double) -> int { ensures x >= 1.5 ==> result == 1; ensures x < 1.5 ==> result == 2; }
+--- design
+main.spec.dorothy:1:33: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it uses floating-point numbers
+main.spec.dorothy:1:67: warning[contract.undecided]: cannot decide whether 'x >= 1.5 ==> result == 1' and 'x < 1.5 ==> result == 2' of f can hold together for every input, because it uses floating-point numbers
+--- @ spec func f(x: double) -> int { ensures x >= 1.5 ==> result == 1; ensures !(x >= 1.5) ==> result == 2; }
+--- @ spec func f(a: int, b: int) -> int { ensures a * b > 3 ==> result == 1; ensures a * b <= 3 ==> result == 2; }
+--- @ class P { var hp: int; constructor() { this.hp = 1; } } spec class P { var hp: int; func vip() -> int; func f() -> int { ensures this.vip() ==> result == 1; ensures !this.vip() ==> result == 2; } }
+--- design
+
+### Real constants are only the same if they have the same value. (#378)
+=== cases with real constants
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+@
+--- @ spec func f(x: double) -> int { ensures x >= 0.0000002 ==> result == 1; ensures !(x >= 0.0000001) ==> result == 2; }
+--- design
+main.spec.dorothy:1:33: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it uses floating-point numbers
+main.spec.dorothy:1:73: warning[contract.undecided]: cannot decide whether 'x >= 2e-07 ==> result == 1' and '!(x >= 1e-07 ) ==> result == 2' of f can hold together for every input, because it uses floating-point numbers
+--- @ spec func f(x: double) -> int { ensures x >= 0.30000000000000004 ==> result == 1; ensures !(x >= 0.3) ==> result == 2; }
+--- design
+main.spec.dorothy:1:33: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it uses floating-point numbers
+main.spec.dorothy:1:83: warning[contract.undecided]: cannot decide whether 'x >= 0.3 ==> result == 1' and '!(x >= 0.3) ==> result == 2' of f can hold together for every input, because it uses floating-point numbers
+--- @ spec func g(x: double) -> int; spec func f() -> int { ensures g(0.0000001) == 1 ==> result == 1; ensures g(0.0000002) != 1 ==> result == 2; }
+--- design
+main.spec.dorothy:1:55: warning[contract.undecided]: cannot decide whether the cases of f decide 'result' for every input, because it depends on the result of 'g(1e-07)'
+main.spec.dorothy:1:98: warning[contract.undecided]: cannot decide whether 'g(1e-07 ) == 1 ==> result == 1' and 'g(2e-07 ) != 1 ==> result == 2' of f can hold together for every input, because it depends on the result of 'g(1e-07)'
+### The same value, also when it is written in another way.
+--- @ spec func f(x: double) -> int { ensures x >= 0.0000001 ==> result == 1; ensures !(x >= 0.0000001) ==> result == 2; }
+--- @ spec func f(x: double) -> int { ensures x >= 0.50 ==> result == 1; ensures !(x >= 0.5) ==> result == 2; }
+--- @ spec func f(x: double) -> int { ensures x >= 0.1 ==> result == 1; ensures !(x >= 0.10000000000000001) ==> result == 2; }
+--- design
+
+=== many clauses (1)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func f(a0: int, a1: int, a2: int, a3: int, a4: int, a5: int, a6: int, a7: int, a8: int, a9: int) -> int {
+    ensures a0 > 0 ==> result > 0;
+    ensures a1 > 0 ==> result > 1;
+    ensures a2 > 0 ==> result > 2;
+    ensures a3 > 0 ==> result > 3;
+    ensures a4 > 0 ==> result > 4;
+    ensures a5 > 0 ==> result > 5;
+    ensures a6 > 0 ==> result > 6;
+    ensures a7 > 0 ==> result > 7;
+    ensures a8 > 0 ==> result > 8;
+    ensures a9 > 0 ==> result > 9;
+}
+--- design
+
+=== many clauses (2)
+import "main.spec.dorothy";
+--- file main.spec.dorothy
+spec func f(n: int) -> int {
+    @
+    ensures n == 0 ==> result == 0;
+    ensures n == 1 ==> result == 1;
+    ensures n == 2 ==> result == 4;
+    ensures n == 3 ==> result == 9;
+    ensures n == 4 ==> result == 16;
+    ensures n == 5 ==> result == 25;
+    ensures n == 6 ==> result == 36;
+    ensures n == 7 ==> result == 49;
+    ensures n == 8 ==> result == 64;
+    ensures n == 9 ==> result == 81;
+}
+--- @ requires n >= 0 && n < 10;
+--- design
+--- @ requires n >= 0;
+--- design
+main.spec.dorothy:3:5: warning[contract.incomplete]: the cases of f do not decide 'result' when n = 10

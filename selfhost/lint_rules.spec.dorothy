@@ -1,0 +1,32 @@
+// The design of the rules of `dorothy lint`. See #326.
+
+spec class LintRule {
+    var name: string;
+    var severity: string;
+    var max: int;
+
+    func setSeverity(severity: string) { ensures this.severity == severity; }
+    func setMax(max: int) { ensures this.max == max; }
+}
+spec class LintRules {
+    exposes only {
+        find
+        get
+        names
+    }
+
+    func find(name: string) -> LintRule? { writes none; }
+    func get(name: string) -> LintRule { writes none; }
+    func names() -> Array<string> { writes none; }
+
+    example "the limits that apply without settings" {
+        let rules: LintRules = LintRules();
+        expect rules.get("max_depth").max == 4;
+        expect rules.get("max_function_lines").max == 60;
+        expect rules.get("naming").severity == "warning";
+        expect rules.find("no_rule") == null;
+    }
+}
+spec func lintRulesFor(file: string, finder: SettingsFinder, errors: Diagnostics) -> LintRules;
+spec func setRule(rule: LintRule, item: JsonValue, errors: Diagnostics);
+spec func limitOf(max: JsonValue, path: string, errors: Diagnostics) -> int;

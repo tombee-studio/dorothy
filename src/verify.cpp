@@ -17,6 +17,7 @@
 #include <tuple>
 
 #include "../include/condition.hpp"
+#include "../include/condition_text.hpp"
 #include "../include/linear_prover.hpp"
 #include "../include/real_prover.hpp"
 
@@ -200,12 +201,15 @@ struct Application {
     Value result;
 };
 
-struct State : Facts { // what is known on a path
-    map<string, Value> vars, entry; // entry: the parameters when the function was called
-    map<Slot, Value> heap;
-    std::set<int> replaced_; // atoms that are now written as others
-    map<pair<string, string>, string> lost; // fields that a call or loop may have changed, with the reason
-    std::set<Lin> valid; // objects whose invariants are already assumed
+// What is known on a path. It is copied at every expression, so the large parts are
+// shared with the copies until one of them changes. What is usually empty is not.
+struct State : Facts {
+    Shared<map<string, Value>> vars, entry; // entry: the parameters when the function was called
+    Shared<map<Slot, Value>> heap;
+    Shared<std::set<int>> replaced_; // atoms that are now written as others
+    Shared<std::set<Lin>> implied;   // those of the facts that follow from others; see same_fields()
+    Shared<map<pair<string, string>, string>> lost; // fields that a call or loop may have changed, with the reason
+    Shared<std::set<Lin>> valid; // objects whose invariants are already assumed
     string vague;        // why the path is not known exactly, or ""
     int overflow = 0;    // the same for what is known here; the first one
     bool returned = false;
@@ -264,6 +268,7 @@ class Verifier {
     mutable vector<Atom> atoms;
     mutable vector<Role> roles; // of the atoms
     mutable map<vector<int>, int> products; // the atoms that are products, by factors
+    map<Lin, int> same_arrays; // the atoms of same_array(), by the difference of the references
     map<std::tuple<int, bool, uint64_t, int, int, Lin>, int> reals; // floating-point atoms, by what they are made of
     map<string, long long> literals;
     long long objects = kNewObject;
@@ -290,7 +295,7 @@ class Verifier {
     string statement;      // the location of the one that is executed
     map<string, VarType> narrow; // the units that return an int, a char or a floating-point number
     bool relating = false, simple = false; // what loop_invariants() looks for in inner loops
-    bool loops = false;    // the unit has a loop
+    bool loops = false;    // the unit has a loop, or a call that tell_all_apart() is for; a second look may prove more
     std::set<string> following; // the methods being followed
     map<string, std::set<string>> mentions; // what assigned() finds in a unit
     Universal *describing = nullptr; // see universal()
@@ -408,6 +413,13 @@ class Verifier {
         } catch (const TooComplex &) { return false; }
     }
     bool is_product(int id) const { return !atoms[id].factors.empty(); }
+    bool has_atom(const Lin &l, int id) const { // also inside of products
+        for (auto &term : l.terms) {
+            const auto &factors = atoms[term.first].factors;
+            if (term.first == id || std::find(factors.begin(), factors.end(), id) != factors.end()) return true;
+        }
+        return false;
+    }
     // Writes the value instead of the atom, also inside of products.
     Lin rewritten(const Lin &l, int id, const Lin &value) const {
         Lin out = replaced(l, id, value);
@@ -502,7 +514,9 @@ class Verifier {
     }
     // The result of arithmetic where at least one operand is a floating-point number.
     Value calculated(const Expression *e, const Value &x, const Value &y) {
-        const int a = real_of(x), b = real_of(y);
+        // -x is -0.0 - x, which changes the sign of every number. 0.0 - 0.0 would not.
+        auto difference = dynamic_cast<const SubExp *>(e);
+        const int a = difference && difference->negates ? real_constant(-0.0) : real_of(x), b = real_of(y);
         Real r;
         r.kind = dynamic_cast<const AddExp *>(e) ? Real::ADD : dynamic_cast<const SubExp *>(e) ? Real::SUB :
                  dynamic_cast<const MulExp *>(e) ? Real::MUL : dynamic_cast<const DivExp *>(e) ? Real::DIV : Real::ANY;
@@ -598,24 +612,40 @@ class Verifier {
         c.wants_example = false;
         return ask(c).kind != Verdict::PROVED;
     }
-    void substitute(State &s, int id, const Lin &value) const {
-        auto change = [&](Value &v) { v.e = rewritten(v.e, id, value); };
-        for (auto &v : s.vars) change(v.second);
-        for (auto &v : s.entry) change(v.second);
+    // Two objects may become the same one, which has each field only once. `twice`
+    // gets both values of such fields.
+    void substitute(State &s, int id, const Lin &value, vector<pair<Value, Value>> *twice = nullptr) const {
+        auto has = [&](const Lin &l) { return has_atom(l, id); };
+        auto change = [&](Value &v) { if (has(v.e)) v.e = rewritten(v.e, id, value); };
+        // Only what has the atom is changed, so that the rest stays shared with other states.
+        for (auto values : {&s.vars, &s.entry})
+            if (std::any_of(values->begin(), values->end(), [&](auto &v) { return has(v.second.e); }))
+                for (auto &v : values->change()) change(v.second);
         change(s.result);
-        map<Slot, Value> heap;
-        for (auto &entry : s.heap) {
-            Slot slot = entry.first;
-            slot.object = rewritten(slot.object, id, value);
-            change(entry.second);
-            heap[slot] = entry.second;
+        if (std::any_of(s.heap.begin(), s.heap.end(), [&](auto &entry) { return has(entry.first.object) || has(entry.second.e); })) {
+            map<Slot, Value> heap;
+            for (auto &entry : s.heap) {
+                Slot slot = entry.first;
+                slot.object = rewritten(slot.object, id, value);
+                auto place = heap.emplace(slot, entry.second);
+                Value &now = place.first->second;
+                if (!place.second) {
+                    if (twice && !(slot.object == Lin())) twice->push_back({now, entry.second}); // null has no fields
+                    now = entry.second;
+                }
+                change(now);
+            }
+            s.heap = heap;
+            if (twice) for (auto &both : *twice) change(both.second);
         }
-        s.heap = heap;
-        std::set<Lin> valid;
-        for (auto &l : s.valid) valid.insert(rewritten(l, id, value));
-        s.valid = valid;
-        for (auto &l : s.le) l = rewritten(l, id, value);
-        for (auto &l : s.ne) l = rewritten(l, id, value);
+        if (std::any_of(s.valid.begin(), s.valid.end(), has)) {
+            std::set<Lin> valid;
+            for (auto &l : s.valid) valid.insert(rewritten(l, id, value));
+            s.valid = valid;
+        }
+        for (auto facts : {&s.le, &s.ne})
+            if (std::any_of(facts->begin(), facts->end(), has))
+                for (auto &l : facts->change()) if (has(l)) l = rewritten(l, id, value);
         std::shared_ptr<Accesses> elements; // a copy, if something changes
         for (size_t i = 0; s.elements && i < s.elements->size(); ++i)
             for (auto part : {&ElementAccess::array, &ElementAccess::index, &ElementAccess::value}) {
@@ -670,16 +700,32 @@ class Verifier {
         long long sign = rest.terms.at(chosen);
         rest.terms.erase(chosen);
         Lin value = scaled(rest, -sign);
-        substitute(s, chosen, value);
+        vector<pair<Value, Value>> twice;
+        substitute(s, chosen, value, &twice);
         // Values computed before this still use the atom.
         Lin same = combine(atom(chosen), value, -1);
         s.le.push_back(same);
         s.le.push_back(scaled(same, -1));
-        s.replaced_.insert(chosen);
+        s.replaced_.change().insert(chosen);
         if (atoms[chosen].low > kNoLow) s.le.push_back(combine(number(atoms[chosen].low), value, -1));
         if (atoms[chosen].high < kNoHigh) s.le.push_back(combine(number(-atoms[chosen].high), value, 1));
-        if (value.is_constant()) return value.constant >= atoms[chosen].lowest() && value.constant <= atoms[chosen].highest() && possible(s, l);
-        return possible(s, value);
+        if (value.is_constant() && (value.constant < atoms[chosen].lowest() || value.constant > atoms[chosen].highest())) return false;
+        return possible(s, value.is_constant() ? l : value) && same_fields(s, twice);
+    }
+    // Assumes that the two values of each field are the same. They are fields of one object, so
+    // this is not something that a clause assumes: judge() leaves these facts out.
+    bool same_fields(State &s, const vector<pair<Value, Value>> &twice) const {
+        for (auto &both : twice) {
+            if (no_integer(both.first) || no_integer(both.second)) continue;
+            Lin difference;
+            try { difference = combine(both.first.e, both.second.e, -1); } catch (const TooComplex &) { continue; }
+            if (difference == Lin()) continue;
+            rely(s, both.first); rely(s, both.second);
+            const size_t before = s.le.size();
+            if (!can_equal(s, difference)) return false;
+            for (size_t i = before; i < s.le.size(); ++i) s.implied.change().insert(s.le[i]);
+        }
+        return true;
     }
     bool always_le(const State &s, const Lin &l) const {
         if (l.is_constant()) return l.constant <= 0;
@@ -840,7 +886,7 @@ class Verifier {
     }
     bool same_possible(const State &s, const Lin &a, const Lin &b) const {
         State equal = s;
-        return can_equal(equal, combine(a, b, -1));
+        return can_equal(equal, combine(a, b, -1)) || (equal.overflow && !s.overflow); // it may only be impossible without a limit
     }
     // A struct value has no owner type: its slots belong to the object it is in.
     static Slot slot_of(const Value &object, const string &field) {
@@ -854,9 +900,9 @@ class Verifier {
             if (entry.first.path == slot.path && !(entry.first.object == slot.object) &&
                 !(entry.first.owner.empty() && slot.owner.empty()) && same_possible(s, entry.first.object, slot.object))
                 tag = "two references may be to the same object";
-        auto lost = s.lost.find({slot.owner, slot.path.substr(0, slot.path.find('.'))});
+        auto lost = s.lost.find(pair<string, string>(slot.owner, slot.path.substr(0, slot.path.find('.'))));
         if (tag.empty() && lost != s.lost.end()) tag = lost->second;
-        return s.heap[slot] = unknown(t, tag);
+        return s.heap.change()[slot] = unknown(t, tag);
     }
     Value read_field(State &s, const Value &object, const string &name) {
         auto fields = fields_of(object.type);
@@ -875,14 +921,15 @@ class Verifier {
         throw TooComplex();
     }
     void write_slot(State &s, const Slot &slot, const Value &value) {
+        map<Slot, Value> changed{{slot, value}};
         if (slot.object.is_constant() || !slot.owner.empty())
             for (auto &entry : s.heap)
                 if (entry.first.path == slot.path && !(entry.first.object == slot.object) &&
                     !(entry.first.object.is_constant() && slot.object.is_constant()) &&
                     same_possible(s, entry.first.object, slot.object))
-                    entry.second = unknown(entry.second.base, entry.second.type, true, "two references may be to the same object",
-                                           entry.second.info);
-        s.heap[slot] = value;
+                    changed[entry.first] = unknown(entry.second.base, entry.second.type, true, "two references may be to the same object",
+                                                   entry.second.info);
+        for (auto &entry : changed) s.heap.change()[entry.first] = entry.second;
     }
     void write_field(State &s, const Value &object, const string &name, const Value &value) {
         auto fields = fields_of(object.type);
@@ -903,7 +950,7 @@ class Verifier {
         if (!fields) throw TooComplex();
         for (auto &f : *fields) {
             if (f.type == VarType::STRUCT) forget_fields(s, read_field(s, object, f.name), tag);
-            else s.heap[slot_of(object, f.name)] = unknown(field_type(f), tag);
+            else s.heap.change()[slot_of(object, f.name)] = unknown(field_type(f), tag);
         }
     }
     Value copied(State &s, const Value &v) {
@@ -924,9 +971,116 @@ class Verifier {
             t.base_type = VarType::INT;
             auto v = read_slot(s, slot, t);
             assume_le(s, scaled(v.e, -1));
-            return s.heap[slot] = v;
+            return s.heap.change()[slot] = v;
         }
-        return s.heap[slot];
+        return s.heap.at(slot);
+    }
+    // For code and clauses that use the length as a number. That there is no memory for more
+    // elements is only assumed here, and not when the length changes: it has to do with whether
+    // arrays are the same, and would leave violations uncertain that do not.
+    Value used_length(State &s, const Value &array) {
+        const Value v = read_length(s, array);
+        const Lin most = combine(v.e, number(INT_MAX), -1);
+        if (!v.e.is_constant() && (v.e.constant > 0 || v.e.terms.size() > 1) &&
+            std::find(s.le.begin(), s.le.end(), most) == s.le.end()) s.le.push_back(most);
+        return v;
+    }
+    // How a contract can name the array: a parameter, a field of `this`, or "".
+    static string array_name(const State &s, const Lin &array) {
+        for (auto &v : s.entry)
+            if (v.second.base == VarType::ARRAY && v.second.e == array && v.first.find('$') == string::npos) return v.first;
+        auto self = s.entry.find("this");
+        if (self != s.entry.end())
+            for (auto &entry : s.heap)
+                if (entry.second.base == VarType::ARRAY && entry.second.e == array && entry.first.object == self->second.e &&
+                    entry.first.owner == self->second.type) return "this." + entry.first.path;
+        return "";
+    }
+    static Lin either_way(const Lin &difference) { return std::min(difference, scaled(difference, -1)); }
+    // 1 if two arrays are the same one, and otherwise 0. The same question is the
+    // same atom, so that both cases are told apart without following each of them.
+    Lin same_array(const State &s, const Lin &a, const Lin &b) {
+        const Lin d = combine(a, b, -1);
+        auto known = same_arrays.insert({either_way(d), 0});
+        if (known.second) {
+            const string x = array_name(s, a), y = array_name(s, b);
+            string tag = "two references may be to the same object";
+            if (!x.empty() && !y.empty()) tag += ", unless a contract requires '" + std::min(x, y) + " != " + std::max(x, y) + "'";
+            known.first->second = new_atom(tag, 0, 1);
+        }
+        return atom(known.first->second);
+    }
+    // The state where the difference of two references is 0, or is not. Returns false if that is impossible.
+    bool assume_same(State &s, const Lin &difference, bool same) const {
+        auto known = same_arrays.find(either_way(difference));
+        if (known != same_arrays.end()) substitute(s, known->second, number(same)); // it follows, so this is no fact of its own
+        return same ? assume_eq(s, difference) : assume_ne(s, difference);
+    }
+    // Whether two arrays may be the same one. If not, their lengths may be what shows it. They may
+    // become equal later, so that is kept as a fact.
+    bool may_be_same(State &s, const Lin &a, const Lin &b) const {
+        if (a.is_constant() && b.is_constant()) return a == b;
+        const Lin d = either_way(combine(a, b, -1));
+        if (std::any_of(s.ne.begin(), s.ne.end(), [&](const Lin &l) { return either_way(l) == d; })) return false;
+        if (same_possible(s, a, b)) return true;
+        s.ne.push_back(d);
+        s.implied.change().insert(d);
+        return false;
+    }
+    // Whether two lengths can surely be equal, as nothing is known about them but that they are not
+    // negative. Then all numbers in the difference can be 0, or one of them is the rest.
+    bool surely_equal(const State &s, const Lin &difference) const {
+        const long long rest = difference.constant;
+        bool found = rest == 0;
+        for (auto &term : difference.terms) {
+            const Atom &a = atoms[term.first];
+            if (is_product(term.first) || a.lowest() > 0 || a.highest() < 0) return false;
+            found = found || (std::abs(term.second) == 1 && (term.second < 0) == (rest > 0) && a.highest() >= std::abs(rest));
+        }
+        auto about = [&](const Lin &l) {
+            if (l.constant == 0 && l.terms.size() == 1 && l.terms.begin()->second < 0) return false;
+            return std::any_of(difference.terms.begin(), difference.terms.end(), [&](auto &term) { return has_atom(l, term.first); });
+        };
+        return found && std::none_of(s.le.begin(), s.le.end(), about) && std::none_of(s.ne.begin(), s.ne.end(), about);
+    }
+    // Keeps which of the arrays are not the same one, before their lengths change.
+    void tell_apart(State &s, const vector<pair<Lin, Lin>> &arrays) const { // and their lengths
+        size_t questions = kMostCompared;
+        for (size_t i = 0; i < arrays.size(); ++i)
+            for (size_t j = 0; j < i && questions; ++j) {
+                if (arrays[i].first.is_constant() && arrays[j].first.is_constant()) continue;
+                if (surely_equal(s, combine(arrays[i].second, arrays[j].second, -1))) continue;
+                may_be_same(s, arrays[i].first, arrays[j].first);
+                --questions;
+            }
+    }
+    // The same before a loop or a call, which may change all lengths. This takes time, so it is
+    // left for when something is not proved without it; see check_unit().
+    void tell_all_apart(State &s) {
+        vector<pair<Lin, Lin>> arrays;
+        for (auto &entry : s.heap)
+            if (entry.first.owner == "Array" && entry.first.path == "length") arrays.push_back({entry.first.object, entry.second.e});
+        if (arrays.size() < 2) return;
+        loops = true;
+        if (thorough) tell_apart(s, arrays);
+    }
+    // Adds `change` to the length of the array, and to those of others if they are the same one.
+    void resize(State &s, const Value &array, const Lin &change) {
+        map<Slot, Value> changed;
+        vector<pair<Lin, Lin>> others; // and their lengths
+        for (auto &entry : s.heap) {
+            const Slot &other = entry.first;
+            if (other.owner != "Array" || other.path != "length") continue;
+            Lin more = change;
+            if (!(other.object == array.e)) {
+                if (!may_be_same(s, other.object, array.e)) continue;
+                if (!multiply(same_array(s, other.object, array.e), change, more)) throw TooComplex();
+                others.push_back({other.object, entry.second.e});
+            }
+            (changed[other] = entry.second).e = combine(entry.second.e, more, 1);
+        }
+        tell_apart(s, others);
+        for (auto &entry : changed) s.heap.change()[entry.first] = entry.second;
     }
 
     // ----- Elements of arrays -----
@@ -976,6 +1130,10 @@ class Verifier {
         elements->push_back(access);
         s.elements = elements;
     }
+    static void lose(State &s, const pair<string, string> &field, const string &tag) {
+        auto known = s.lost.find(field);
+        if (known == s.lost.end() || known->second != tag) s.lost.change()[field] = tag;
+    }
     // Nothing is known about any element, for the reason in the tag.
     static void forget_elements(State &s, const string &tag) {
         s.elements = nullptr;
@@ -983,7 +1141,7 @@ class Verifier {
             known.position = 0;
             if (has_reads(*known.fact)) known.usable = false;
         }
-        s.lost[{"Array", "[]"}] = tag;
+        lose(s, {"Array", "[]"}, tag);
     }
     enum Place { SAME, DIFFERENT, UNCLEAR };
     Place compare(const State &s, const ElementAccess &access, const Lin &array, const Lin &index, size_t &questions) const {
@@ -1032,7 +1190,7 @@ class Verifier {
             if (access.kind == ElementAccess::WRITE && tag.empty())
                 tag = combine(array.e, access.array, -1) == Lin() ? "two indices of an array may be the same" : "two references may be to the same array";
         }
-        auto reason = s.lost.find({"Array", "[]"});
+        auto reason = s.lost.find(pair<string, string>("Array", "[]"));
         if (mixed) tag = "the array is also used with elements of another type";
         if (tag.empty() && reason != s.lost.end()) tag = reason->second;
         if (tag.empty()) tag = text.empty() ? "the value of an element is not known" : "the value of '" + text + "' is not known";
@@ -1078,7 +1236,8 @@ class Verifier {
         if (object.base != VarType::CLASS && object.base != VarType::STRUCT) return {s};
         auto info = in.contracts.find(object.type + ".constructor");
         if (info == in.contracts.end() || info->second.exit.empty() || object.type == unit_type || !object.prefix.empty() ||
-            !s.valid.insert(object.e).second) return {s};
+            s.valid.count(object.e)) return {s};
+        s.valid.change().insert(object.e);
         return assuming({s}, info->second.exit, {{"this", object}});
     }
 
@@ -1152,7 +1311,8 @@ class Verifier {
         for (auto fact : it->second) {
             vector<string> called;
             bool here = names.count("()" + fact->name) > 0;
-            if ((fact->kind == CodeFact::WRITE_FIELD || fact->kind == CodeFact::FIELD_CALL) && names.count("." + fact->name))
+            if ((fact->kind == CodeFact::WRITE_FIELD && names.count("." + fact->name)) ||
+                (fact->kind == CodeFact::FIELD_CALL && names.count(".()" + fact->name))) // of a struct, and not of an array
                 w.fields.insert({fact->type, fact->name});
             if (fact->kind == CodeFact::IMPURE && fact->name == "changes a field or an array") w.arrays = w.arrays || resizes(names);
             if (fact->kind == CodeFact::USE_FUNCTION && here) called = {fact->name};
@@ -1165,6 +1325,7 @@ class Verifier {
         return w;
     }
     void forget(State &s, const Written &w, const Value *receiver, const string &tag, bool structs = false) {
+        map<Slot, Value> changes;
         for (auto &entry : s.heap) {
             auto &slot = entry.first;
             string top = slot.path.substr(0, slot.path.find('.'));
@@ -1178,12 +1339,13 @@ class Verifier {
                                                                            receiver->prefix + f.second) == 0) changed = true;
             }
             if (!changed) continue;
-            auto &v = entry.second;
-            v = unknown(v.base, v.type, true, tag, v.info);
+            const Value v = unknown(entry.second.base, entry.second.type, true, tag, entry.second.info);
+            changes[slot] = v;
             if (slot.owner == "Array") s.le.push_back(scaled(v.e, -1));
         }
-        for (auto &field : w.fields) s.lost[field] = tag;
-        if (w.arrays) s.lost[{"Array", "length"}] = tag;
+        for (auto &entry : changes) s.heap.change()[entry.first] = entry.second;
+        for (auto &field : w.fields) lose(s, field, tag);
+        if (w.arrays) lose(s, {"Array", "length"}, tag);
         if (w.elements) forget_elements(s, tag);
         s.valid.clear();
     }
@@ -1232,7 +1394,7 @@ class Verifier {
         Lin d = combine(a.e, b.e, -1);
         bool can_be = true, can_fail = true;
         if (op == 1 || op == 2) {
-            bool equal = assume_eq(op == 1 ? t : f, d), differs = assume_ne(op == 1 ? f : t, d);
+            bool equal = assume_same(op == 1 ? t : f, d, true), differs = assume_same(op == 1 ? f : t, d, false);
             can_be = op == 1 ? equal : differs; can_fail = op == 1 ? differs : equal;
         } else {
             // A number that is too large for the solver makes a path unknown.
@@ -1270,7 +1432,7 @@ class Verifier {
             // `all`: the body has the same result for all numbers. `some`: it does not for one of them.
             States all, some;
             if (!expanded(q, state, lows[i].e, highs[i].second.e, all, some) && !constant(q, state, lows[i].e, highs[i].second.e, all, some)) general(q, state, lows[i].e, highs[i].second.e, all, some);
-            for (auto &end : all) { end.vars.erase(q->id); (q->all ? yes : no).push_back(end); }
+            for (auto &end : all) { end.vars.change().erase(q->id); (q->all ? yes : no).push_back(end); }
             for (auto &end : some) (q->all ? no : yes).push_back(end); // with the number, for the message
         }
         limit(yes.size() + no.size());
@@ -1280,14 +1442,14 @@ class Verifier {
         const Lin length = combine(high, low, -1);
         if (!length.is_constant() || length.constant > kMostExpanded) return false;
         States now{s}, decided;
-        now[0].vars[q->id] = integer(low);
+        now[0].vars.change()[q->id] = integer(low);
         try {
             for (long long i = 0; i < length.constant; ++i) {
                 States next;
                 for (auto &state : now) branch(q->getBody(), state, q->all ? next : decided, q->all ? decided : next);
                 if (next.size() + decided.size() > 16) return false;
                 for (auto &state : next) {
-                    Value &number_ = state.vars.at(q->id);
+                    Value &number_ = state.vars.change().at(q->id);
                     number_.e = combine(number_.e, number(1), 1);
                 }
                 now = next;
@@ -1305,7 +1467,7 @@ class Verifier {
         State none = s, any = s;
         if (assume_le(none, combine(high, low, -1))) all.push_back(none);
         if (!assume_le(any, combine(combine(low, high, -1), number(1), 1))) return true;
-        any.vars[q->id] = integer(low);
+        any.vars.change()[q->id] = integer(low);
         branch(q->getBody(), any, q->all ? all : some, q->all ? some : all);
         return true;
     }
@@ -1319,7 +1481,7 @@ class Verifier {
             return;
         }
         if (describing) { describing->bound.push_back(chosen); describing->ranges.push_back({low, high}); }
-        one.vars[q->id] = integer(atom(chosen));
+        one.vars.change()[q->id] = integer(atom(chosen));
         States same;
         branch(q->getBody(), one, q->all ? same : some, q->all ? some : same);
         for (auto list : {&same, &some}) for (auto &state : *list) if (!s.overflow) s.overflow = state.overflow;
@@ -1378,7 +1540,9 @@ class Verifier {
         // What else was assumed is only true if the body gets here.
         if (r.size() != 1 || r[0].first.replaced_.size() != s.replaced_.size()) return;
         for (auto &entry : r[0].first.heap) {
-            if (!s.heap.insert(entry).second || entry.first.owner != "Array") continue;
+            if (s.heap.count(entry.first)) continue;
+            s.heap.change().insert(entry);
+            if (entry.first.owner != "Array") continue;
             s.le.push_back(scaled(entry.second.e, -1));
         }
     }
@@ -1400,7 +1564,7 @@ class Verifier {
         const int variable = new_atom("", kNoLow, kNoHigh);
         fact->bound = {variable};
         fact->ranges = {{low, high}};
-        inner.vars[q->id] = integer(atom(variable));
+        inner.vars.change()[q->id] = integer(atom(variable));
         Universal *const outer = describing;
         const size_t before = approximated;
         States same, other;
@@ -1516,9 +1680,23 @@ class Verifier {
         return states;
     }
     // The names of a clause replace those of the code. The old ones are kept
-    // under other names so that substitutions still reach them.
+    // under other names so that substitutions still reach them. They may not have
+    // reached the scope, which is used for several clauses, but can_equal() adds
+    // an equation for each of them.
     void enter(State &s, const map<string, Value> &scope) {
         map<string, Value> vars = scope;
+        for (auto &v : vars) {
+            const Lin given = v.second.e;
+            for (auto &term : given.terms) {
+                if (!s.replaced_.count(term.first)) continue;
+                for (size_t i = 0; i + 1 < s.le.size(); ++i) {
+                    auto now = s.le[i].terms.find(term.first);
+                    if (now == s.le[i].terms.end() || now->second != 1 || !(s.le[i + 1] == scaled(s.le[i], -1))) continue;
+                    v.second.e = rewritten(v.second.e, term.first, combine(atom(term.first), s.le[i], -1));
+                    break;
+                }
+            }
+        }
         string mark = "|";
         for (auto &v : s.vars) vars[mark + v.first] = v.second;
         s.vars = vars;
@@ -1535,12 +1713,12 @@ class Verifier {
     static string pin(State &s, const Value &v) {
         string name = "#" + to_string(s.vars.size());
         while (s.vars.count(name)) name += "#";
-        s.vars[name] = v;
+        s.vars.change()[name] = v;
         return name;
     }
     static Value unpin(State &s, const string &name) {
         Value v = s.vars.at(name);
-        s.vars.erase(name);
+        s.vars.change().erase(name);
         return v;
     }
     Results eval_both(const Expression *a, const Expression *b, const State &s, vector<Value> &lefts) {
@@ -1640,7 +1818,7 @@ class Verifier {
                 State state = object.first;
                 Value o = object.second;
                 if (o.base == VarType::ARRAY) {
-                    auto length = read_length(state, o);
+                    auto length = used_length(state, o);
                     out.push_back({state, length});
                     continue;
                 }
@@ -1677,7 +1855,9 @@ class Verifier {
             for (auto &r : eval_all(x->getElements(), s)) {
                 Value v = integer(number(objects++));
                 v.base = VarType::ARRAY;
-                r.first.heap[length_of(v)] = integer(number((long long)x->getElements().size()));
+                Value length = integer(number((long long)x->getElements().size()));
+                length.base = VarType::INT;
+                r.first.heap.change()[length_of(v)] = length;
                 if (x->getElementType().base_type != VarType::INFERRED) {
                     v.info.base_type = VarType::ARRAY;
                     v.info.generic_args = {x->getElementType()};
@@ -1842,7 +2022,7 @@ class Verifier {
                     TypeInfo t = it->second.info;
                     t.base_type = it->second.base; t.type_name = it->second.type;
                     v = converted(r.first, v, t, x->getExpr());
-                    r.first.vars[variable->getVarName()] = local(variable->getVarName(), v);
+                    r.first.vars.change()[variable->getVarName()] = local(variable->getVarName(), v);
                 }
                 out.push_back({r.first, v});
             }
@@ -1924,7 +2104,7 @@ class Verifier {
         enter(inner, scope);
         string saved_unit = unit, saved_type = unit_type, saved_location = location, saved_statement = statement;
         unit = name; unit_type = name.find('.') == string::npos ? "" : name.substr(0, name.find('.'));
-        for (auto &v : scope) inner.vars[v.first] = local(v.first, v.second);
+        for (auto &v : scope) inner.vars.change()[v.first] = local(v.first, v.second);
         quiet++; depth++;
         following.insert(name);
         Results out;
@@ -2005,9 +2185,10 @@ class Verifier {
                 Written w;
                 for (auto &u : units) w.add(written(u));
                 string text = "'" + name + "'";
+                if (w.arrays && !quiet) tell_all_apart(before); // loop() has done it for what it looks for
                 forget(before, w, self, text + " may change a value and its contract does not say how");
                 Value result = rounded_unknown(unknown(type, open_end.empty() ? "the contract of " + text + " does not say enough about its result" : open_end));
-                before.vars["result$"] = result;
+                before.vars.change()["result$"] = result;
                 States after{before};
                 auto inside = [&](const vector<ContractSt *> &clauses) {
                     for (auto clause : clauses) {
@@ -2047,7 +2228,7 @@ class Verifier {
                 const string tag = "it depends on the C function '" + x->getId() + "'";
                 forget_elements(r.first, tag); // it may have a pointer to one
                 const auto result = x == ignored ? CResult::OTHER : c_function_result(c_headers, x->getId());
-                out.push_back({r.first, unknown(result == CResult::REAL ? VarType::DOUBLE : result == CResult::OTHER ? VarType::LONG : VarType::INFERRED, "", true, tag)});
+                out.push_back({r.first, unknown(result == CResult::REAL ? VarType::DOUBLE : result == CResult::UNKNOWN ? VarType::INFERRED : VarType::LONG, "", true, tag)});
                 continue;
             }
             auto f = it->second;
@@ -2071,9 +2252,7 @@ class Verifier {
                 auto length = read_length(state, object);
                 Value result = integer(number(0));
                 if (name == "push") {
-                    Lin longer = combine(length.e, number(1), 1);
-                    state.le.push_back(combine(longer, number(INT_MAX), -1)); // there is no memory for more
-                    write_slot(state, length_of(object), integer(longer));
+                    resize(state, object, number(1));
                     if (args.empty()) throw TooComplex();
                     write_element(state, object, length, args[0], object.info.get_element_type(), x->getArgs()[0]);
                 }
@@ -2081,11 +2260,11 @@ class Verifier {
                     // At most one element goes away.
                     const string tag = "it is not known whether 'remove' finds the value";
                     Lin removed = atom(new_atom(tag, 0, 1));
-                    write_slot(state, length_of(object), integer(combine(length.e, removed, -1)));
+                    resize(state, object, scaled(removed, -1));
                     result = unknown(VarType::LONG, "", true, tag);
                     if (memory_of(object)) remember(state, {ElementAccess::LOSE, object.e, {}, {}, memory_of(object), 0, object.overflow});
                     else forget_elements(state, tag);
-                } else result = length;
+                } else result = used_length(state, object);
                 out.push_back({state, result});
                 continue;
             }
@@ -2147,11 +2326,11 @@ class Verifier {
                     if (bodies.count(name)) forget_elements(ready, "the constructor of " + type + " is not followed");
                     if (bodies.count(name)) for (auto &f : *fields_of(type))
                         if (f.type != VarType::STRUCT)
-                            ready.heap[slot_of(object, f.name)] = unknown(field_type(f), "the constructor of " + type + " is not followed");
+                            ready.heap.change()[slot_of(object, f.name)] = unknown(field_type(f), "the constructor of " + type + " is not followed");
                     ends.push_back({ready, object});
                 }
                 for (auto &end : ends) {
-                    end.first.valid.insert(object.e);
+                    end.first.valid.change().insert(object.e);
                     if (found == in.contracts.end()) { out.push_back({end.first, object}); continue; }
                     auto clauses = found->second.ensures;
                     clauses.insert(clauses.end(), found->second.exit.begin(), found->second.exit.end());
@@ -2168,7 +2347,7 @@ class Verifier {
             auto t = field_type(f);
             Value v = is_float_type(t.base_type) ? real_value(real_constant(0)) : integer(number(0));
             v.base = t.base_type; v.type = t.type_name; v.info = t;
-            s.heap[slot_of(object, f.name)] = v;
+            s.heap.change()[slot_of(object, f.name)] = v;
         }
     }
 
@@ -2200,7 +2379,7 @@ class Verifier {
         c.doubt = s.doubt; // the path itself may be impossible
         if (c.doubt.empty() && without_invariants()) c.doubt = "an invariant of " + unit_type + " may not hold when '" + unit + "' is called";
         if (c.doubt.empty() && describing) c.doubt = kQuantified;
-        c.replaced = &s.replaced_;
+        c.replaced = &s.replaced_.get();
     }
     // Makes the condition depend on everything that is known on the path.
     static void add_path(Condition &c, const State &s) {
@@ -2301,10 +2480,13 @@ class Verifier {
         }
         std::set<Lin> known(before.le.begin(), before.le.end());
         known.insert(before.ne.begin(), before.ne.end());
-        for (auto list : {&failing.le, &failing.ne})
-            for (auto &l : *list) {
-                if (!known.count(l)) collect(l, c.subject);
-            }
+        known.insert(failing.implied.begin(), failing.implied.end());
+        // The first facts are those of `before`, which may be written in another way now.
+        auto assumed = [&](const Shared<vector<Lin>> &facts, size_t first) {
+            for (size_t i = first; i < facts.size(); ++i) if (!known.count(facts[i])) collect(facts[i], c.subject);
+        };
+        assumed(failing.le, before.le.size());
+        assumed(failing.ne, before.ne.size());
         for (size_t i = before.universals.size(); i < failing.universals.size(); ++i)
             c.subject.insert(failing.universals[i].fact->outer.begin(), failing.universals[i].fact->outer.end());
         for (auto &fact : failing.reals)
@@ -2510,13 +2692,13 @@ class Verifier {
             for (auto child : x->getStatements())
                 if (auto d = dynamic_cast<const DeclVarSt *>(child)) names.insert(d->getDecl()->getId());
             string mark = "^" + to_string((long long)(size_t)x) + "^";
-            for (auto &name : names) if (s.vars.count(name)) s.vars[mark + name] = s.vars.at(name);
+            for (auto &name : names) if (s.vars.count(name)) s.vars.change()[mark + name] = s.vars.at(name);
             States states{s};
             for (auto child : x->getStatements()) states = exec(child, states);
             for (auto &end : states)
                 for (auto &name : names) {
-                    end.vars.erase(name);
-                    if (end.vars.count(mark + name)) { end.vars[name] = end.vars.at(mark + name); end.vars.erase(mark + name); }
+                    end.vars.change().erase(name);
+                    if (end.vars.count(mark + name)) { end.vars.change()[name] = end.vars.at(mark + name); end.vars.change().erase(mark + name); }
                 }
             return states;
         }
@@ -2530,8 +2712,8 @@ class Verifier {
                 else if (is_float_type(t.base_type)) v = real_value(real_constant(0));
                 v.base = dynamic_cast<const DeclArrayVar *>(d) ? VarType::POINTER : t.base_type;
                 auto array = dynamic_cast<const DeclArrayVar *>(d);
-                s.vars[d->getId()] = array ? v : local(d->getId(), v); // no pointer changes where an array is
-                if (array) s.heap[size_of(v)] = integer(number(array->getNum()));
+                s.vars.change()[d->getId()] = array ? v : local(d->getId(), v); // no pointer changes where an array is
+                if (array) s.heap.change()[size_of(v)] = integer(number(array->getNum()));
                 if (auto x = dynamic_cast<const InitializedDeclArrayVar *>(d)) return without_lists(eval_all(x->getValues(), s));
                 return {s};
             }
@@ -2542,7 +2724,7 @@ class Verifier {
                 else if (v.base == VarType::STRUCT) v = copied(r.first, v);
                 else if (v.base == VarType::INT || v.base == VarType::CHAR) v.base = VarType::LONG;
                 else if (v.base == VarType::FLOAT) v.base = VarType::DOUBLE;
-                r.first.vars[d->getId()] = local(d->getId(), v);
+                r.first.vars.change()[d->getId()] = local(d->getId(), v);
                 out.push_back(r.first);
             }
             return out;
@@ -2594,13 +2776,13 @@ class Verifier {
         throw TooComplex();
     }
     // Collects the assigned variables, and also ".field" for assigned fields,
-    // "()name" for calls, "[]" for what may change an array, "[]=" for what may
-    // change an element of one, maybe through a pointer, "&name" for a
-    // variable that a pointer may refer to and "&name." for one of its fields.
-    // "a loop" stands for one.
-    static void changed_members(const Expression *e, std::set<string> &names) {
+    // ".()field" for those that a method is called on, "()name" for calls, "[]"
+    // for what may change an array, "[]=" for what may change an element of one,
+    // maybe through a pointer, "&name" for a variable that a pointer may refer to
+    // and "&name." for one of its fields. "a loop" stands for one.
+    static void changed_members(const Expression *e, std::set<string> &names, const string &mark = ".") {
         for (auto m = dynamic_cast<const MemberAccess *>(e); m; m = dynamic_cast<const MemberAccess *>(m->getObject()))
-            names.insert("." + m->getMember());
+            names.insert(mark + m->getMember());
     }
     // Whether arithmetic uses a floating-point number for sure. Otherwise it
     // does if one of the `variables`, each followed by a space, is one.
@@ -2650,7 +2832,7 @@ class Verifier {
         }
         if (auto x = dynamic_cast<const CallMethodExp *>(e)) {
             names.insert("()" + x->getMethodName()); names.insert("[]");
-            changed_members(x->getObject(), names);
+            changed_members(x->getObject(), names, ".()");
         }
         if (auto x = dynamic_cast<const CallFuncExp *>(e)) names.insert("()" + x->getId());
         if (auto x = dynamic_cast<const ClassInit *>(e)) names.insert("()" + x->getClassName());
@@ -2783,7 +2965,7 @@ class Verifier {
         }
         compared(body.first, all);
         State names;
-        for (auto &p : params) names.vars[p];
+        for (auto &p : params) names.vars.change()[p];
         auto usable = [&](const Expression *e) {
             try { return !e || steady(e, names); } catch (const TooComplex &) { return false; } // the types are not known here
         };
@@ -2865,7 +3047,7 @@ class Verifier {
         const Expression *step;
         string location;
         std::set<string> names = {};  // what assigned() finds
-        vector<string> numbers = {};  // those that are integers
+        vector<string> numbers = {};  // those that are integers, and then arrays whose lengths are; see add_lengths()
         string text() const { return location.empty() ? "a loop" : "the loop at " + location; }
     };
     // Gives an expression that is always <= 0 where the condition of a loop is
@@ -2887,27 +3069,58 @@ class Verifier {
         vector<Filling> fillings;
         int overflow = 0;           // only true as long as this does not wrap around; see State::overflow
     };
+    // A loop may also change the lengths of arrays. Each array has a variable here, with a name
+    // that the code cannot use, as the references to it may change.
+    static bool is_length(const string &name) { return name[0] == '#'; }
+    static const Value &number_in(const State &s, const string &name) {
+        const Value &v = s.vars.at(name);
+        if (!is_length(name)) return v;
+        auto length = s.heap.find(length_of(v));
+        if (length == s.heap.end()) throw TooComplex();
+        return length->second;
+    }
+    void add_lengths(Loop &l, State &s) {
+        if (!thorough || !written_in_loop(l.names).arrays) return;
+        map<string, Value> added;
+        vector<Value> used; // some may not have been asked for their length yet
+        for (auto &v : s.vars) if (v.second.base == VarType::ARRAY) used.push_back(v.second);
+        for (auto &v : s.heap) if (v.second.base == VarType::ARRAY) used.push_back(v.second);
+        for (size_t i = 0; i < used.size() && i < kMostRelated; ++i) if (!(used[i].e == Lin())) read_length(s, used[i]);
+        for (auto &entry : s.heap) {
+            if (entry.first.owner != "Array" || entry.first.path != "length" || l.numbers.size() >= kMostRelated) continue;
+            Value array = integer(entry.first.object);
+            array.base = VarType::ARRAY;
+            l.numbers.push_back("#" + std::to_string(s.vars.size() + added.size()));
+            added[l.numbers.back()] = array;
+        }
+        for (auto &array : added) s.vars.change().insert(array);
+        tell_all_apart(s);
+    }
     // Simple facts that may hold in every iteration: a variable only grows or
     // only shrinks, two variables change together, and `i <= n` for `i < n`.
     vector<Bound> guesses(const Loop &l, const State &start) {
         vector<Bound> out;
         auto &numbers = l.numbers;
         auto add_bound = [&](const string &a, const string &b, int sign) {
-            Lin first = start.vars.at(a).e;
-            if (!b.empty()) first = combine(first, start.vars.at(b).e, -1);
+            Lin first = number_in(start, a).e;
+            if (!b.empty()) first = combine(first, number_in(start, b).e, -1);
             out.push_back([=](State &s, Lin &l) {
-                Lin now = s.vars.at(a).e;
-                if (!b.empty()) now = combine(now, s.vars.at(b).e, -1);
+                Lin now = number_in(s, a).e;
+                if (!b.empty()) now = combine(now, number_in(s, b).e, -1);
                 l = scaled(combine(now, first, -1), sign);
                 return true;
             });
         };
-        for (auto &name : numbers)
+        const size_t variables = std::count_if(numbers.begin(), numbers.end(), [](auto &name) { return !is_length(name); });
+        const size_t paired = numbers.size() <= 6 ? numbers.size() : variables <= 6 ? variables : 0;
+        for (size_t i = 0; i < variables; ++i) {
+            const string name = numbers[i];
             out.push_back([=](State &s, Lin &l) { l = scaled(s.vars.at(name).e, -1); return true; }); // never negative
+        }
         for (size_t i = 0; i < numbers.size(); ++i)
             for (int sign : {1, -1}) {
                 add_bound(numbers[i], "", sign);
-                for (size_t j = i + 1; j < numbers.size() && numbers.size() <= 6; ++j) add_bound(numbers[i], numbers[j], sign);
+                for (size_t j = i + 1; j < paired; ++j) add_bound(numbers[i], numbers[j], sign);
             }
         const Expression *low = nullptr, *high = nullptr;
         if (auto x = dynamic_cast<const LTExp *>(l.cond)) { low = x->getLeft(); high = x->getRight(); }
@@ -2943,7 +3156,7 @@ class Verifier {
     // An expression that is 0 in the states where the relation holds.
     static Lin difference(const Loop &l, const State &s, const Relation &relation) {
         Lin sum = scaled(relation.is, -1);
-        for (auto &term : relation.of.terms) sum = combine(sum, s.vars.at(l.numbers[term.first]).e, term.second);
+        for (auto &term : relation.of.terms) sum = combine(sum, number_in(s, l.numbers[term.first]).e, term.second);
         return sum;
     }
     bool related(const Loop &l, const State &s, const Relation &relation) const { return always_zero(s, difference(l, s, relation)); }
@@ -2964,12 +3177,12 @@ class Verifier {
         for (auto &name : l.names) {
             auto it = s.vars.find(name);
             if (it == s.vars.end()) continue;
-            auto &v = it->second;
-            v = unknown(v.base, v.type, true, l.text() + " changes '" + name + "'", v.info);
-            v = local(name, v);
+            const Value &v = it->second;
+            const Value changed = local(name, unknown(v.base, v.type, true, l.text() + " changes '" + name + "'", v.info));
+            s.vars.change()[name] = changed;
         }
-        for (auto &name : l.numbers) roles[s.vars.at(name).e.terms.begin()->first].loop = true;
         forget(s, written_in_loop(l.names), nullptr, l.text() + " may change a value", true);
+        for (auto &name : l.numbers) roles[number_in(s, name).e.terms.begin()->first].loop = true;
         for (auto &relation : known.relations)
             if (!assume_eq(s, difference(l, s, relation))) return false;
         for (auto &bound : known.bounds) {
@@ -2984,14 +3197,14 @@ class Verifier {
     // first value". Each iteration leaves only the combinations that it
     // respects, so `i = i + 1; s = s + 2;` leaves `s - 2 * i`.
     static int relied_on(const Loop &l, const State &s) {
-        for (auto &name : l.numbers) if (s.vars.at(name).overflow) return s.vars.at(name).overflow;
+        for (auto &name : l.numbers) if (number_in(s, name).overflow) return number_in(s, name).overflow;
         return s.overflow;
     }
     Invariants inductive(const Loop &l, const State &start, bool with_relations) {
         Invariants known;
         for (auto &bound : guesses(l, start)) if (bounded(start, bound)) known.bounds.push_back(bound);
         if (with_relations)
-            for (size_t i = 0; i < l.numbers.size(); ++i) known.relations.push_back({atom((int)i), start.vars.at(l.numbers[i]).e});
+            for (size_t i = 0; i < l.numbers.size(); ++i) known.relations.push_back({atom((int)i), number_in(start, l.numbers[i]).e});
         while (!known.bounds.empty() || !known.relations.empty()) {
             State s = start;
             s.overflow = 0; s.uncertain = false; // nothing is reported from here
@@ -3099,7 +3312,7 @@ class Verifier {
             for (auto &result : names) {
                 out.push_back({q, result, "", false, 0});
                 for (auto &number : l.numbers)
-                    for (auto end : {pair<bool, long long>{true, 0}, {false, 0}, {false, 1}}) out.push_back({q, result, number, end.first, end.second});
+                    if (!is_length(number)) for (auto end : {pair<bool, long long>{true, 0}, {false, 0}, {false, 1}}) out.push_back({q, result, number, end.first, end.second});
             }
         }
         if (out.size() > kMostFillings) out.resize(kMostFillings);
@@ -3177,9 +3390,10 @@ class Verifier {
         vector<Bound> out;
         if (!resizes(l.names)) return out;
         for (auto &v : start.vars) {
-            if (v.second.base != VarType::ARRAY || v.second.shared || out.size() >= 24) continue;
+            if (v.second.base != VarType::ARRAY || v.second.shared || is_length(v.first) || out.size() >= 24) continue;
             const string array = v.first;
             for (auto &name : l.numbers) {
+                if (is_length(name)) break;
                 State s = start;
                 const Lin first = combine(read_length(s, s.vars.at(array)).e, s.vars.at(name).e, -1);
                 for (int sign : {1, -1})
@@ -3348,6 +3562,8 @@ class Verifier {
                     it->second.base != VarType::STRUCT && !everywhere.count("&" + name))
                     l.numbers.push_back(name);
             }
+            const size_t variables = l.numbers.size(), paths = out.size();
+            add_lengths(l, s);
             auto known = loop_invariants(l, s);
             const State before = s;
             bool left = false;
@@ -3380,6 +3596,8 @@ class Verifier {
                 }
                 out.push_back(end);
             }
+            for (size_t i = variables; i < l.numbers.size(); ++i)
+                for (size_t j = paths; j < out.size(); ++j) out[j].vars.change().erase(l.numbers[i]);
         }
         return out;
     }
@@ -3618,7 +3836,7 @@ class Verifier {
         State s = start;
         enter(s, scope_for(info, args, nullptr));
         States states = exec_olds(info.olds, s);
-        for (auto &state : states) state.vars["result$"] = unknown(returned_by(name), open_end.empty() ? "the contract of '" + name + "' does not say enough about its result" : open_end);
+        for (auto &state : states) state.vars.change()["result$"] = unknown(returned_by(name), open_end.empty() ? "the contract of '" + name + "' does not say enough about its result" : open_end);
         for (auto clause : info.ensures) {
             if (!open_end.empty()) break;
             States next;
@@ -3706,7 +3924,7 @@ class Verifier {
             }
             for (auto &s : states) {
                 const Value v = inner ? unpin(s, result) : call.second;
-                for (auto &arg : pinned) s.vars.erase(arg);
+                for (auto &arg : pinned) s.vars.change().erase(arg);
                 out.push_back({s, v});
             }
         }
@@ -3742,7 +3960,7 @@ class Verifier {
             limit(now.size() + out.size());
         }
         for (auto &one : now) differ(one.first, claim, one.second, out);
-        for (size_t i = first; i < out.size(); ++i) for (auto &name : own) out[i].vars.erase(name);
+        for (size_t i = first; i < out.size(); ++i) for (auto &name : own) out[i].vars.change().erase(name);
     }
     // The states where one of the facts is wrong, without doing so twice.
     void differ(State s, const Claim &claim, const Names &names, States &out) {
@@ -4062,11 +4280,11 @@ class Verifier {
                 self.type = type;
                 self.e = constructor || is_struct ? number(objects++) : atom(new_atom("", 1, kNewObject - 1));
                 if (constructor) clear_fields(s, self);
-                s.vars["this"] = s.entry["this"] = self;
+                s.vars.change()["this"] = s.entry.change()["this"] = self;
             }
             for (auto p : body.second) {
                 Value v = rounded_unknown(unknown(declared(p), ""));
-                s.vars[p->getId()] = s.entry[p->getId()] = v;
+                s.vars.change()[p->getId()] = s.entry.change()[p->getId()] = v;
             }
             States states{s};
             if (!without_invariants()) states = assuming(states, info.entry, s.vars, OWN_CLAUSE);
@@ -4077,8 +4295,8 @@ class Verifier {
                 Evaluating clause_mode(checking, OWN_CLAUSE);
                 for (auto &before : exec_olds(info.olds, state)) {
                     State begin = before;
-                    for (auto &v : before.vars) begin.entry[v.first] = v.second;
-                    for (auto p : body.second) begin.vars[p->getId()] = local(p->getId(), before.vars.at(p->getId()));
+                    for (auto &v : before.vars) begin.entry.change()[v.first] = v.second;
+                    for (auto p : body.second) begin.vars.change()[p->getId()] = local(p->getId(), before.vars.at(p->getId()));
                     ready.push_back(begin);
                 }
             }
@@ -4712,7 +4930,7 @@ void verify_contracts(const VerifyInput &in) {
     const LinearProver linear;
     const Z3Prover z3(in.z3);
     const ProverPair prover(linear, z3);
-    Verifier verifier(in, linear, prover);
+    Verifier verifier(in, linear, condition_log ? (const Prover &)linear : prover);
     for (auto &entry : g_class_defs) verifier.add_constructor(entry.first, entry.second.constructor);
     for (auto &entry : g_struct_defs) verifier.add_constructor(entry.first, entry.second.constructor);
     verifier.run();

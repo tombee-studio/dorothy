@@ -1,0 +1,413 @@
+// What a program contains besides statements and expressions: its files, functions and types.
+//
+// There is one Program for all stages of the compiler, instead of the global variables of the C++
+// version. Chapter 5.5 of docs/spec/selfhost.md describes it.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "designs.dorothy";
+import "relations.dorothy";
+import "program.spec.dorothy";
+
+// --- Files ---
+
+class SourceFile {
+    var name: string; // as the errors show it
+    var folder: string; // where the files that it imports are looked for first
+    var tokens: Array<Token>; // the last one is always tkEof()
+
+    constructor(name: string, folder: string, tokens: Array<Token>) {
+        this.name = name; this.folder = folder; this.tokens = tokens;
+    }
+}
+impl SourceFile {
+    // Whether it only has designs, which the program does not need to run.
+    func isSpec() -> int { return endsWith(this.name, ".spec.dorothy"); }
+}
+
+// Some tokens that are parsed later: those from the number first, and before the number end.
+class Slice {
+    var file: SourceFile;
+    var first: int;
+    var end: int;
+    var hasBody: int; // whether there is a '{'
+
+    constructor(file: SourceFile, first: int, end: int, hasBody: int) {
+        this.file = file; this.first = first; this.end = end; this.hasBody = hasBody;
+    }
+}
+impl Slice {
+    func start() -> Token { return this.file.tokens[this.first]; }
+}
+
+// --- What a file contains besides types ---
+
+trait Item {
+    // The name that it declares, or the path of a header.
+    func label() -> string;
+}
+
+// A function, a method or a constructor.
+class Function {
+    var at: Token; // the name, or the word `func` of a method, or `constructor`
+    var name: string;
+    var owner: string; // the class, struct or trait of a method or a constructor, or ""
+    var fromTrait: string; // the trait whose impl a method is from, or ""
+    var parameters: Array<Variable>;
+    var result: Type?; // null if the source does not have it, which means `long`
+    var body: any Statement?; // null for a method that a trait only declares
+    var variables: int; // how many it has with its parameters, after the names are checked
+    // Not written by the user: the code around it checks the contract of another function. See
+    // weave.dorothy.
+    var isGenerated: int;
+
+    constructor(at: Token, name: string, owner: string, parameters: Array<Variable>, result: Type?) {
+        this.at = at; this.name = name; this.owner = owner; this.fromTrait = "";
+        this.parameters = parameters; this.result = result; this.body = null;
+        this.variables = 0; this.isGenerated = 0;
+    }
+}
+impl Item for Function {
+    func label() -> string { return this.name; }
+}
+impl Function {
+    func setBody(body: any Statement?) { this.body = body; }
+    func setTrait(name: string) { this.fromTrait = name; }
+    func setName(name: string) { this.name = name; }
+    func setVariables(count: int) { this.variables = count; }
+    func setGenerated(isGenerated: int) { this.isGenerated = isGenerated; }
+    // What a diagnostic is about: "Account.withdraw", or "two items" for `example "two items"`.
+    func target() -> string {
+        if (this.owner != "") { return this.owner + "." + this.name; }
+        if (this.name[strlen(this.name) - 1] == '"') { return substr(this.name, 9, strlen(this.name) - 10); }
+        return this.name;
+    }
+    // For messages, such as "func add(a: int, b: pointer) -> long".
+    func signature() -> string {
+        return "func " + this.name + this.parametersText() + " -> " + this.resultText();
+    }
+    // Such as "(a: int, b: pointer)".
+    func parametersText() -> string {
+        var text: string = "(";
+        var i: int = 0;
+        while (i < this.parameters.length) {
+            let parameter: Variable = this.parameters[i];
+            if (i > 0) { text = text + ", "; }
+            text = text + parameter.name + ": " + parameter.type.shortText();
+            i = i + 1;
+        }
+        return text + ")";
+    }
+    // Whether both have the same types. The names of the parameters can differ.
+    func matches(other: Function) -> int {
+        var i: int = 0;
+        if (this.parameters.length != other.parameters.length) { return 0; }
+        while (i < this.parameters.length) {
+            let type: string = this.parameters[i].type.shortText();
+            if (type != other.parameters[i].type.shortText()) { return 0; }
+            i = i + 1;
+        }
+        let result: string = this.resultText();
+        return result == other.resultText();
+    }
+    // --- Internal ---
+    func resultText() -> string {
+        let result: Type? = this.result;
+        if (result == null) { return "long"; }
+        return result.shortText();
+    }
+}
+
+// `name$body` is what the source calls `name`.
+func sourceName(name: string) -> string {
+    let end: long = find(name, "$", 0);
+    if (end < 0) { return name; }
+    return substr(name, 0, end);
+}
+
+// `import puts;`
+class ImportFunction {
+    var at: Token; // the name
+
+    constructor(at: Token) { this.at = at; }
+}
+impl Item for ImportFunction {
+    func label() -> string { return this.at.text; }
+}
+
+// `import "stdio.h";`
+class ImportHeader {
+    var at: Token; // the path
+
+    constructor(at: Token) { this.at = at; }
+}
+impl Item for ImportHeader {
+    func label() -> string { return this.at.text; }
+}
+
+// --- Types ---
+
+class Field {
+    var at: Token; // the name
+    var type: Type;
+    var isWeak: int;
+
+    constructor(at: Token, type: Type, isWeak: int) { this.at = at; this.type = type; this.isWeak = isWeak; }
+}
+
+// A class, a struct or a trait.
+class Definition {
+    var at: Token; // the name
+    var kind: int; // kwClass(), kwStruct() or kwTrait()
+    var fields: Array<Field>;
+    var maker: Function?; // the constructor
+    // In the order of the source. Those of the traits that a class implements are included, and
+    // those of a trait have no body.
+    var methods: Array<Function>;
+    var numbers: StringMap; // the name of a method -> its number in methods
+    // The vtable of a class or a trait. It starts with all methods of all traits, so that each has
+    // the same place in every class; null is the place of a trait that the class does not have.
+    var slots: Array<Function?>;
+    // The traits that it implements, where their impl names them.
+    var traits: Array<Token>;
+    // Only of a trait, for each method: the tokens of its default, or null. Each type that uses a
+    // default has its own tree of it. The trees in defaults are only there to be checked.
+    var bodies: Array<Slice?>;
+    var defaults: Array<Function>;
+
+    constructor(at: Token, kind: int) {
+        this.at = at; this.kind = kind; this.fields = []; this.maker = null;
+        this.methods = []; this.numbers = StringMap(); this.slots = [];
+        this.traits = []; this.bodies = []; this.defaults = [];
+    }
+}
+impl Definition {
+    func name() -> string { return this.at.text; }
+    func field(name: string) -> Field? {
+        var i: int = 0;
+        while (i < this.fields.length) {
+            if (this.fields[i].at.text == name) { return this.fields[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    func method(name: string) -> Function? {
+        let number: long = this.numbers.get(name, -1);
+        if (number < 0) { return null; }
+        return this.methods[number];
+    }
+    func addField(field: Field) { this.fields.push(field); }
+    func setMaker(maker: Function?) { this.maker = maker; }
+    // Whether its values are written as `Point(x=1)`. A maker may only be there to check the contract.
+    func hasLabels() -> int {
+        let maker: Function? = this.maker;
+        return maker == null || maker.isGenerated;
+    }
+    func addMethod(method: Function) {
+        this.numbers.set(method.name, this.methods.length);
+        this.methods.push(method);
+    }
+    func setMethods(methods: Array<Function>) {
+        var i: int = 0;
+        this.methods = []; this.numbers = StringMap();
+        while (i < methods.length) { this.addMethod(methods[i]); i = i + 1; }
+    }
+    // A method of a trait, with the tokens of its default or null.
+    func addDeclaration(method: Function, body: Slice?) {
+        if (body != null) { this.defaults.push(method); }
+        this.bodies.push(body);
+        this.addMethod(Function(method.at, method.name, method.owner, method.parameters, method.result));
+    }
+    func addTrait(name: Token) { this.traits.push(name); }
+    func addSlot(method: Function?) { this.slots.push(method); }
+    // Where the impl of this trait names it, or null if there is none.
+    func implementation(name: string) -> Token? {
+        var i: int = 0;
+        while (i < this.traits.length) {
+            if (this.traits[i].text == name) { return this.traits[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+}
+
+// An `impl`, before its methods are given to the type.
+class Implementation {
+    var fromTrait: Token?;
+    var type: Token;
+    var methods: Array<Slice>;
+
+    constructor(fromTrait: Token?, type: Token, methods: Array<Slice>) {
+        this.fromTrait = fromTrait; this.type = type; this.methods = methods;
+    }
+}
+
+// --- Designs that the program itself uses ---
+
+// A `spec flow`: the states of a value, and how it can change.
+class Flow {
+    var at: Token; // the word `spec`
+    var name: string;
+    var states: Array<Token>; // where each is named first; the first initial state is the number 0
+    var initials: Array<Token>;
+    var terminals: Array<Token>;
+    var transitions: Array<Transition>;
+
+    constructor(at: Token, name: string) {
+        this.at = at; this.name = name; this.states = []; this.initials = []; this.terminals = []; this.transitions = [];
+    }
+}
+impl Flow {
+    func addState(state: Token) { if (numberOf(this.states, state.text) < 0) { this.states.push(state); } }
+    func addTransition(transition: Transition) { this.transitions.push(transition); }
+}
+class Transition {
+    var from: Token;
+    var to: Token;
+
+    constructor(from: Token, to: Token) { this.from = from; this.to = to; }
+}
+
+// The number of the token with this text, or -1.
+func numberOf(list: Array<Token>, text: string) -> int {
+    var i: int = 0;
+    while (i < list.length) {
+        if (list[i].text == text) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// --- Everything ---
+
+class Program {
+    // In the order of the source, which is also that of the LLVM IR. The methods of the structs
+    // are functions too, and come last.
+    var items: Array<any Item>;
+    var functions: StringMap; // the name of each function with a body -> its number in items
+    // The name of each type -> kwClass(), kwStruct(), kwTrait() or tyFlow(). It is known before
+    // its definition is parsed.
+    var types: StringMap;
+    var onlySpecs: StringMap; // the names in types that only a spec declares
+    var definitions: Array<Definition>;
+    var defined: StringMap; // the name -> its number in definitions, or -1 for a flow
+    var flows: Array<Flow>;
+    var relations: Array<RelationDesign>;
+    var implementations: Array<Implementation>;
+    // The files in the order in which they were read, with the specs.
+    var files: Array<SourceFile>;
+    var loaded: StringMap; // the full path of each of them -> its number in files
+    // The tokens of every `spec` and `stereotype`, and of every `example`.
+    var specs: Array<Slice>;
+    var examples: Array<Slice>;
+    // What Parser.parseDesigns() makes of them.
+    var designs: Array<Design>;
+    var designFields: DesignFields;
+    var tests: Array<Function>; // each example
+    // How many `old(...)` and quantifiers have a name, because no two have the same.
+    var oldCount: int;
+    var quantifierCount: int;
+    // Whether the functions check their contracts, and the functions, methods and types whose calls
+    // have to say where they are because of a `requires`. See weave.dorothy.
+    var isChecked: int;
+    // Whether a check that fails writes a record for `dorothy check` instead of a text.
+    var isRecorded: int;
+    var required: StringMap;
+
+    constructor() {
+        this.items = []; this.functions = StringMap();
+        this.types = StringMap(); this.onlySpecs = StringMap();
+        this.definitions = []; this.defined = StringMap(); this.flows = []; this.relations = [];
+        this.implementations = [];
+        this.files = []; this.loaded = StringMap(); this.specs = []; this.examples = [];
+        this.designs = []; this.designFields = DesignFields(); this.tests = [];
+        this.oldCount = 0; this.quantifierCount = 0; this.isChecked = 0; this.isRecorded = 0; this.required = StringMap();
+    }
+}
+impl Program {
+    func definition(name: string) -> Definition? {
+        let number: long = this.defined.get(name, -1);
+        if (number < 0) { return null; }
+        return this.definitions[number];
+    }
+    func add(item: any Item) { this.items.push(item); }
+    func addFunction(function: Function) {
+        this.functions.set(function.name, this.items.length);
+        this.add(function);
+    }
+    func setItems(items: Array<any Item>) {
+        var i: int = 0;
+        this.items = items;
+        this.functions = StringMap();
+        while (i < items.length) {
+            let function: Function? = items[i] as Function;
+            if (function != null && function.owner == "") { this.functions.set(function.name, i); }
+            i = i + 1;
+        }
+    }
+    func setChecked(isChecked: int) { this.isChecked = isChecked; }
+    func setRecorded(isRecorded: int) { this.isRecorded = isRecorded; }
+    func require(name: string) { this.required.set(name, 1); }
+    func nextOld() -> int { this.oldCount = this.oldCount + 1; return this.oldCount - 1; }
+    func nextQuantifier() -> int { this.quantifierCount = this.quantifierCount + 1; return this.quantifierCount - 1; }
+    func addFile(file: SourceFile, full: string) {
+        this.loaded.set(full, this.files.length);
+        this.files.push(file);
+    }
+    func addImplementation(implementation: Implementation) { this.implementations.push(implementation); }
+    func addSpec(spec: Slice) { this.specs.push(spec); }
+    func addExample(example: Slice) { this.examples.push(example); }
+    func addDesign(design: Design) { this.designs.push(design); }
+    func addTest(example: Function) { this.tests.push(example); }
+    func addFlow(flow: Flow) {
+        this.types.set(flow.name, tyFlow());
+        this.defined.set(flow.name, -1);
+        this.flows.push(flow);
+    }
+    // Its name is not a type, but no type can have it.
+    func addRelation(relation: RelationDesign) {
+        this.defined.set(relation.name, -1);
+        this.relations.push(relation);
+    }
+    func relation(name: string) -> RelationDesign? {
+        var i: int = 0;
+        while (i < this.relations.length) {
+            if (this.relations[i].name == name) { return this.relations[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // The first design of this kind with the name, or null.
+    func design(kind: int, name: string) -> Design? {
+        var i: int = 0;
+        while (i < this.designs.length) {
+            if (this.designs[i].kind == kind && this.designs[i].name == name) { return this.designs[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // The name of the type of a property, or "". The designs come first, because the program may not
+    // have the type yet.
+    func typeNameOf(owner: string, field: string) -> string {
+        let type: string = this.designFields.get(owner, field);
+        let definition: Definition? = this.definition(owner);
+        if (type != "" || definition == null) { return type; }
+        let found: Field? = definition.field(field);
+        if (found == null) { return ""; }
+        return found.type.name;
+    }
+    func define(type: Definition) {
+        this.defined.set(type.name(), this.definitions.length);
+        this.definitions.push(type);
+    }
+    func flow(name: string) -> Flow? {
+        var i: int = 0;
+        while (i < this.flows.length) {
+            if (this.flows[i].name == name) { return this.flows[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+}

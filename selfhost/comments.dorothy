@@ -1,0 +1,44 @@
+// The comments of a source file, for the compiler written in Dorothy. The lexer drops them, so only
+// `dorothy lint` looks for them.
+import "buffer.dorothy";
+import "comments.spec.dorothy";
+
+class Comment {
+    var line: int;
+    var column: int; // of the first slash
+    var text: string; // after the slashes
+
+    constructor(line: int, column: int, text: string) { this.line = line; this.column = column; this.text = text; }
+}
+
+// For a source without a mistake.
+func findComments(source: Buffer) -> Array<Comment> {
+    let comments: Array<Comment> = [];
+    var line: int = 1;
+    var start: long = 0; // of the line
+    var i: long = 0;
+    var isInString: int = 0;
+    while (i < source.length) {
+        let byte: int = source.at(i);
+        if (byte == 10) {
+            line = line + 1;
+            start = i + 1;
+        } else if (isInString) {
+            // The next byte can be a line break, which counts.
+            if (byte == '\' && source.at(i + 1) != 10) { i = i + 1; }
+            if (byte == '"') { isInString = 0; }
+        } else if (byte == '"') {
+            isInString = 1;
+        } else if (byte == ''') {
+            if (source.at(i + 1) == 10) { line = line + 1; start = i + 2; }
+            i = i + 2;
+        } else if (byte == '/' && source.at(i + 1) == '/') {
+            var end: long = i;
+            while (end < source.length && source.at(end) != 10) { end = end + 1; }
+            comments.push(Comment(line, i - start + 1, source.part(i + 2, end - i - 2)));
+            i = end - 1;
+        }
+        i = i + 1;
+    }
+    return comments;
+}

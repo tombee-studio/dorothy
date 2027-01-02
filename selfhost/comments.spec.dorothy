@@ -1,0 +1,21 @@
+// The design of finding comments. See #326.
+
+spec class Comment {
+    var line: int;
+    var column: int;
+    var text: string;
+}
+spec func findComments(source: Buffer) -> Array<Comment>;
+
+example "comments are not in strings and characters" {
+    let source: Buffer = Buffer();
+    source.add("a // one\n\"// \\\" no\" '\"' // two\n\"x\ny\" //");
+    let found: Array<Comment> = findComments(source);
+    expect found.length == 3;
+    expect found[0].text == " one";
+    expect found[0].column == 3;
+    expect found[1].text == " two";
+    expect found[1].line == 2;
+    expect found[2].text == "";
+    expect found[2].line == 4;
+}

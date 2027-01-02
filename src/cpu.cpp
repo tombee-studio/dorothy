@@ -197,6 +197,9 @@ void CPU::run(Code code) {
         case Code::FMOD:
             reg[2] = cell(std::fmod(real(reg[2]), real(reg[3])));
             break;
+        case Code::FNEG:
+            reg[2] = cell(-real(reg[2]));
+            break;
         case Code::FEQ:
             reg[2] = real(reg[2]) == real(reg[3]);
             break;

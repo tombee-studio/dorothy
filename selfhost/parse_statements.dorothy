@@ -1,0 +1,214 @@
+// The part of the parser for the statements of a function. See parser.dorothy.
+//
+// Each method returns null if the tokens are not what it looks for, without moving over them.
+import "buffer.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // --- Internal: statements ---
+
+    func parseBlock() -> any Statement? {
+        let at: Token = this.token();
+        let statements: Array<any Statement> = [];
+        if (!this.accept('{')) { return null; }
+        while (!this.accept('}')) {
+            let statement: any Statement? = this.parseStatement();
+            if (statement == null) { this.failWithNumber("position: "); return null; }
+            statements.push(statement);
+        }
+        return Block(at, statements);
+    }
+    func parseStatement() -> any Statement? {
+        let at: Token = this.token();
+        if (this.expects >= 0 && this.atWord("expect")) { return this.parseExpect(); }
+        if (this.kind == kwVar() || this.kind == kwLet()) { return this.parseDeclaration(at); }
+        if (this.kind == '{') { return this.parseBlock(); }
+        if (this.kind == kwIf()) { return this.parseIf(at); }
+        if (this.kind == kwFor()) { return this.parseFor(at); }
+        if (this.kind == kwWhile()) { return this.parseWhile(at); }
+        if (this.accept(kwReturn())) {
+            let result: any Expression = this.expression();
+            this.expect(';', "expected ';'");
+            return Return(at, result);
+        }
+        let value: any Expression? = this.parseExpression();
+        if (value == null) { return null; }
+        this.expect(';', "expected ';'");
+        return Evaluate(at, value);
+    }
+    // The code of a branch or a loop. A declaration without braces is a block, so that the variable
+    // does not hide one outside.
+    func parseBody() -> any Statement? {
+        let body: any Statement? = this.parseStatement();
+        let declaration: Declare? = body as Declare;
+        if (declaration == null) { return body; }
+        return Block(declaration.at, [declaration]);
+    }
+    func body() -> any Statement {
+        let body: any Statement? = this.parseBody();
+        if (body == null) { this.fail("expected a statement"); return Block(this.token(), []); }
+        return body;
+    }
+    // '(' and a condition, without the ')'.
+    func parseCondition() -> any Expression {
+        this.advance();
+        this.expectAt('(', "expected '(' at ");
+        return this.expression();
+    }
+    func parseIf(at: Token) -> any Statement {
+        let condition: any Expression = this.parseCondition();
+        var otherwise: any Statement? = null;
+        this.expectAt(')', "expected ')' at ");
+        let body: any Statement? = this.parseBody();
+        if (body == null) { this.failWithNumber("exprected 'statement' at "); return Return(at, condition); }
+        if (this.accept(kwElse())) { otherwise = this.body(); }
+        return If(at, condition, body, otherwise);
+    }
+    func parseWhile(at: Token) -> any Statement {
+        let condition: any Expression = this.parseCondition();
+        this.expectAt(')', "expected ')' at ");
+        return While(at, condition, this.body());
+    }
+    // That an expression is missing is only reported after the last one.
+    func parseFor(at: Token) -> any Statement {
+        this.advance();
+        this.expectAt('(', "expected '(' at ");
+        let first: any Expression? = this.parseExpression();
+        this.expectAt(';', "expected ';' at ");
+        let condition: any Expression? = this.parseExpression();
+        this.expectAt(';', "expected ';' at ");
+        let next: any Expression? = this.parseExpression();
+        if (first == null || condition == null || next == null) {
+            this.failWithNumber("exprected 'expression' at ");
+            return Block(at, []);
+        }
+        this.expectAt(')', "expected ')' at ");
+        return For(at, first, condition, next, this.body());
+    }
+
+    // --- Internal: declarations of variables ---
+
+    // var name: type = value;
+    func parseDeclaration(at: Token) -> any Statement {
+        let isConstant: int = this.kind == kwLet();
+        this.advance();
+        let name: Token = this.token();
+        this.expectAt(tkId(), "expected identifier at ");
+        if (this.accept('=')) { return this.parseUntyped(at, name.text, isConstant); }
+        this.expect(':', "expected ':' or '=' after variable name");
+        if (isTypeWord(this.kind) && this.kindAfter(1) == '[' && this.kindAfter(2) == tkInt()) {
+            return this.parseFixedArray(at, name.text, isConstant);
+        }
+        let type: Type = this.parseType();
+        let value: any Expression? = this.parseInitialValue(name, type, isConstant);
+        return Declare(at, Variable(name.text, type, isConstant), value, null);
+    }
+    // The type is what the parser can tell from the value; #312 finds the others.
+    func parseUntyped(at: Token, name: string, isConstant: int) -> any Statement {
+        let isText: int = this.kind == tkString() && this.kindAfter(1) == ';';
+        let value: any Expression? = this.parseExpression();
+        if (value == null) { this.fail("expected expression after '='"); return Block(at, []); }
+        this.expect(';', "expected ';'");
+        if (isText) { return Declare(at, Variable(name, simpleType(kwString()), isConstant), value, null); }
+        return Declare(at, Variable(name, typeOfValue(value), isConstant), value, null);
+    }
+    // What follows the type, up to the ';'. A variable without a value gets null or an empty array.
+    func parseInitialValue(name: Token, type: Type, isConstant: int) -> any Expression? {
+        let isArray: int = type.kind == tyArray();
+        let isClass: int = type.kind == kwClass();
+        if (this.accept('=')) { return this.parseGivenValue(name, type); }
+        if (type.kind == kwStruct()) { this.fail("struct variable requires an initializer"); }
+        if (isConstant) { this.failConstant(type); }
+        this.expect(';', "expected ';'");
+        if (isClass && !type.isNullable) {
+            this.failAt(name, "non-nullable variable '" + name.text + "' of type '" + type.name + "' must be initialized");
+        }
+        if (!isArray && !isClass) { return null; }
+        if (type.isNullable) { return NullLiteral(0); }
+        return ArrayLiteral([]);
+    }
+    func failConstant(type: Type) {
+        if (type.kind == tyArray()) { this.fail("'let' array variable requires an initializer"); }
+        if (type.kind == kwClass()) { this.fail("'let' class variable requires an initializer"); }
+        this.fail("'let' declaration requires an initializer");
+    }
+    func parseGivenValue(name: Token, type: Type) -> any Expression? {
+        let value: any Expression? = this.parseExpression();
+        if (value == null) { this.fail(missingValue(type)); return null; }
+        this.expect(';', "expected ';'");
+        if (!type.isNullable && (value as NullLiteral) != null) {
+            if (type.kind == tyArray()) { this.failAt(name, "cannot assign null to non-nullable array '" + name.text + "'"); }
+            if (type.kind == kwClass()) {
+                this.failAt(name, "cannot assign null to non-nullable variable '" + name.text + "' of type '" + type.name + "'");
+            }
+        }
+        return value;
+    }
+    // var name: type[3] = { ... };
+    func parseFixedArray(at: Token, name: string, isConstant: int) -> any Statement {
+        let element: int = this.kind;
+        var values: Array<any Expression>? = null;
+        this.advance();
+        this.advance();
+        let size: long = this.take().number;
+        this.expect(']', "expected ']'");
+        if (this.accept('=')) {
+            values = this.parseValues(element);
+        } else if (isConstant) {
+            this.fail("'let' array requires an initializer");
+        }
+        this.expect(';', "expected ';'");
+        let length: int = size;
+        if (length != size) { this.errors.fail("", "", "array is too large: " + name); }
+        return Declare(at, Variable(name, fixedArrayOf(simpleType(element), length), isConstant), null, values);
+    }
+    // The values of a fixed array: "text", or { ... }.
+    func parseValues(element: int) -> Array<any Expression> {
+        if (this.kind == tkString()) { return bytesOf(this.take(), element == kwChar()); }
+        this.expect('{', "expected '{'");
+        let values: Array<any Expression> = this.parseList();
+        this.expect('}', "expected '}'");
+        return values;
+    }
+}
+
+func missingValue(type: Type) -> string {
+    if (type.kind == tyArray()) { return "expected array initializer expression"; }
+    if (type.kind == kwClass()) { return "expected class initializer expression"; }
+    if (type.kind == kwStruct()) { return "expected struct initializer expression"; }
+    return "expected expression after '='";
+}
+
+// The type of a variable with this value, which is not a string literal.
+func typeOfValue(value: any Expression) -> Type {
+    let object: NewClass? = value as NewClass;
+    let list: ArrayLiteral? = value as ArrayLiteral;
+    if (object != null) { return Type(kwClass(), object.name, 0, 0, null); }
+    if (list != null && list.elements.length > 0) {
+        let element: NewStruct? = list.elements[0] as NewStruct;
+        if (element != null) { return arrayOf(Type(kwStruct(), element.name, 0, 0, null)); }
+    }
+    if (list != null) { return simpleType(tyArray()); }
+    let record: NewStruct? = value as NewStruct;
+    if (record != null) { return Type(kwStruct(), record.name, 0, 0, null); }
+    return simpleType(tyAuto());
+}
+
+// The bytes of a string literal and a 0. A `char` has a sign.
+func bytesOf(literal: Token, areChars: int) -> Array<any Expression> {
+    let text: Buffer = Buffer();
+    let values: Array<any Expression> = [];
+    var i: long = 0;
+    literal.addValue(text);
+    while (i < text.length) {
+        let byte: int = text.at(i);
+        if (areChars && byte > 127) { values.push(IntLiteral(byte - 256)); } else { values.push(IntLiteral(byte)); }
+        i = i + 1;
+    }
+    values.push(IntLiteral(0));
+    text.release();
+    return values;
+}

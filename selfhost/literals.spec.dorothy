@@ -1,0 +1,15 @@
+// The design of the string literals in LLVM IR. See #315. An example is in generator_examples.spec.dorothy.
+
+spec class Literals {
+    exposes only {
+        declare
+        address
+        declareReport
+        report
+    }
+
+    func declare(literal: StringLiteral, out: Buffer);
+    func address(literal: StringLiteral) -> string;
+    func declareReport(text: string, out: Buffer);
+    func report(text: string) -> string;
+}

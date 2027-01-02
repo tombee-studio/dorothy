@@ -1,0 +1,132 @@
+// The part of the checker for most expressions. See checker.dorothy.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "names.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: expressions ---
+
+    // `expected` is the type that the value is used as, or null. An array literal takes the type
+    // of its elements from it, and a C function that returns an address the type `pointer`.
+    func value(node: any Expression, expected: Type?) -> Value {
+        let value: Value = this.compute(node, expected);
+        node.setType(value.type);
+        return value;
+    }
+    func compute(node: any Expression, expected: Type?) -> Value {
+        let name: Name? = node as Name;
+        if (name != null) { return this.name(name); }
+        let member: Member? = node as Member;
+        if (member != null) { return this.fieldValue(member); }
+        let call: Call? = node as Call;
+        if (call != null) { return this.call(call, expected); }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { return this.callMethod(method); }
+        let binary: Binary? = node as Binary;
+        if (binary != null) { return this.binary(binary); }
+        let assign: Assign? = node as Assign;
+        if (assign != null) { return this.assign(assign); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.element(element); }
+        let unary: Unary? = node as Unary;
+        if (unary != null) { return this.unary(unary); }
+        return this.otherValue(node, expected);
+    }
+    func otherValue(node: any Expression, expected: Type?) -> Value {
+        if ((node as StringLiteral) != null) { return Value(simpleType(kwString())); }
+        if ((node as RealLiteral) != null) { return Value(simpleType(kwDouble())); }
+        if ((node as This) != null) { return this.selfValue(); }
+        let none: NullLiteral? = node as NullLiteral;
+        if (none != null) { return nullValue(none); }
+        let object: NewClass? = node as NewClass;
+        if (object != null) { return this.newClass(object); }
+        let record: NewStruct? = node as NewStruct;
+        if (record != null) { return this.newStruct(record); }
+        let list: ArrayLiteral? = node as ArrayLiteral;
+        if (list != null) { return this.arrayLiteral(list, expected); }
+        let cast: As? = node as As;
+        if (cast != null) { return this.cast(cast); }
+        let quantifier: Quantifier? = node as Quantifier;
+        if (quantifier != null) { return this.quantifier(quantifier); }
+        // An integer, a character or the state of a flow.
+        return Value(simpleType(kwLong()));
+    }
+    func name(node: Name) -> Value {
+        let variable: Variable? = node.variable;
+        if (variable == null) { return Value(simpleType(kwLong())); }
+        // As in C, the value of a fixed-size array is the address of its first element.
+        if (variable.type.kind == tyFixedArray()) { return Value(pointerTo(variable.type.element())); }
+        let value: Value = valueOf(variable.type);
+        value.setSource(this.facts.source(variable), 0);
+        if (isUntypedArray(variable)) { value.setUntyped(variable); }
+        this.readVariable(variable, value);
+        return value;
+    }
+    // Inside of a constructor, `this` can only be used for its fields.
+    func selfValue() -> Value {
+        if (this.isMaker) {
+            this.demandFields();
+            if (this.self.kind == kwClass()) { this.failExposed(); }
+        }
+        return Value(this.self);
+    }
+    func cast(node: As) -> Value {
+        let source: Value = this.value(node.value, null);
+        let target: Type = withNullable(this.classType(node.name), 1);
+        if (source.isNull || !source.type.isAny) {
+            this.failType("as.source", "the left side of 'as' must be an 'any' value");
+        }
+        if (this.implements(target.name, source.type.name) == 0) {
+            this.failType("as.target", "class " + target.name + " does not implement " + source.type.name);
+        }
+        return valueOf(target);
+    }
+    func implements(name: string, target: string) -> int {
+        let type: Definition? = this.program.definition(name);
+        return type != null && type.implementation(target) != null;
+    }
+    func unary(node: Unary) -> Value {
+        if (node.operator == '&') { return Value(pointerTo(this.addressed(node.operand))); }
+        if (node.operator == '!') {
+            this.operand(node.operand);
+            return Value(simpleType(kwLong()));
+        }
+        let address: Value = this.value(node.operand, null);
+        if (address.isNull) { this.fail("null is only valid as a nullable reference or in a null comparison"); }
+        if (isReference(address.type)) { this.demand(address, "operand", ""); }
+        return loaded(this.pointee(address));
+    }
+    // Of '!', '&&', '||' and '==>'.
+    func operand(node: any Expression) {
+        let value: Value = this.value(node, null);
+        if (value.isNull || isReference(value.type) || value.type.kind == kwStruct()) {
+            this.fail("operands of logical operators must be numbers; compare references with null");
+        }
+    }
+    func logical(node: Binary) -> Value {
+        this.operand(node.left);
+        // The right side may not run.
+        let skipped: Facts = this.facts.copy();
+        this.refine(node.left, node.operator == tkAnd());
+        this.operand(node.right);
+        this.facts = skipped.joined(this.facts);
+        return Value(simpleType(kwLong()));
+    }
+}
+
+func nullValue(node: NullLiteral) -> Value {
+    var kind: int = kwClass();
+    if (node.isPointer) { kind = kwPointer(); }
+    let value: Value = Value(Type(kind, "", 0, 1, null));
+    value.setNull();
+    return value;
+}
+// Whether the program does not say what the elements of the array are. `let a = b` does not count.
+func isUntypedArray(variable: Variable) -> int {
+    return variable.written.kind == tyArray() && hasElement(variable.written) == 0;
+}

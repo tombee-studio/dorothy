@@ -1,0 +1,294 @@
+// Writes the LLVM IR of a program, for the compiler written in Dorothy.
+//
+//     checkTypes(program, functions, errors);  // first: in checker.dorothy
+//     generate(program, functions, out, errors);
+//
+// The text is the same as that of the C++ version, with the same numbers. Chapter 5.11 of
+// docs/spec/selfhost.md describes what is kept while a function is written. Here are the order of
+// the module and the functions, and what the other parts share:
+//     generate_statements.dorothy    statements and declarations
+//     generate_expressions.dorothy   literals, variables, assignments and addresses
+//     generate_operators.dorothy     arithmetic and comparisons
+//     generate_calls.dorothy         calls of functions of the program and of C
+//     generate_structs.dorothy       structs, and their constructors and methods
+//     generate_arrays.dorothy        arrays, and structs in them
+//     generate_classes.dorothy       classes: their vtables, objects, fields and methods, and `as`
+//     generate_contracts.dorothy     contracts that are checked while the program runs
+//     generate_references.dorothy    who owns a reference, and when it is released
+//     generate_types.dorothy         how values are stored and computed
+//     code.dorothy, frame.dorothy, layouts.dorothy, literals.dorothy, runtime.dorothy
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "c_headers.dorothy";
+import "c_functions.dorothy";
+import "checker.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "layouts.dorothy";
+import "literals.dorothy";
+import "runtime.dorothy";
+import "generate_types.dorothy";
+import "generate_references.dorothy";
+import "generate_statements.dorothy";
+import "generate_expressions.dorothy";
+import "generate_operators.dorothy";
+import "generate_calls.dorothy";
+import "generate_structs.dorothy";
+import "generate_arrays.dorothy";
+import "generate_classes.dorothy";
+import "generate_contracts.dorothy";
+import "generator.spec.dorothy";
+
+class Generator {
+    var program: Program;
+    var functions: CFunctions;
+    var errors: Diagnostics;
+    var code: Code;
+    var literals: Literals;
+    var layouts: Layouts;
+    var boxes: StringMap; // the structs that are in arrays -> whether what releases them is written
+    var declared: StringMap; // the C functions that the module declares
+    var lookups: Array<string>; // those of OpenGL that the program looks up while it runs
+    var frame: Frame; // of the function that is written now
+
+    constructor(program: Program, functions: CFunctions, errors: Diagnostics, code: Code, frame: Frame) {
+        this.program = program; this.functions = functions; this.errors = errors;
+        this.code = code; this.literals = Literals(); this.layouts = Layouts(program); this.boxes = StringMap();
+        this.declared = StringMap(); this.lookups = [];
+        this.frame = frame;
+    }
+}
+
+func generate(program: Program, functions: CFunctions, out: Buffer, errors: Diagnostics) {
+    let none: Function = Function(program.files[0].tokens[0], "", "", [], null);
+    Generator(program, functions, errors, Code(out), Frame(none)).generate();
+}
+
+impl Generator {
+    func generate() {
+        var hasRuntime: int = 0;
+        var i: int = 0;
+        // Every function needs to know which names the headers take.
+        while (i < this.program.items.length) { this.declareHeader(this.program.items[i]); i = i + 1; }
+        i = 0;
+        while (i < this.program.items.length) {
+            let item: any Item = this.program.items[i];
+            if (hasRuntime == 0 && (item as ImportHeader) == null) { this.startModule(); hasRuntime = 1; }
+            let function: Function? = item as Function;
+            if (function != null) { this.function(function); this.writeBoxes(); }
+            let imported: ImportFunction? = item as ImportFunction;
+            if (imported != null) { this.declareImport(imported.at.text); }
+            i = i + 1;
+        }
+        if (this.lookups.length > 0) { addOpenGLLookup(this.code.module, this.declared, this.lookups); }
+    }
+    // For an expression without IR. tests/language_test.sh looks for the end of this message.
+    func refuse() { this.errors.fail("", "", "the LLVM IR of this expression is not supported yet"); }
+
+    // --- Internal: declarations ---
+
+    // What comes before the first function: the runtime, and what the types need.
+    func startModule() {
+        let classes: Array<Definition> = sortedDefinitions(this.program, 0);
+        let structs: Array<Definition> = sortedDefinitions(this.program, 1);
+        var i: int = 0;
+        addStringRuntime(this.code.module, this.declared);
+        addArrayRuntime(this.code.module, this.declared);
+        this.declareClassLiterals(classes);
+        if (this.program.isChecked) { addContractRuntime(this.code.module, this.declared, this.functions.find("write")); }
+        addObjectRuntime(this.code.module);
+        this.writeClasses(classes);
+        // Their constructors are functions, which come here.
+        while (i < structs.length) {
+            let maker: Function? = structs[i].maker;
+            if (maker != null) { this.function(maker); this.writeBoxes(); }
+            i = i + 1;
+        }
+        this.writeBoxes();
+    }
+
+    func declareHeader(item: any Item) {
+        let imported: ImportHeader? = item as ImportHeader;
+        if (imported == null) { return 0; }
+        let out: Buffer = this.code.module;
+        let header: CHeader = this.functions.header(imported.at.text);
+        let names: Array<string> = header.names();
+        var i: int = 0;
+        while (i < names.length) {
+            let function: CFunction? = header.get(names[i]);
+            if (function != null && this.declared.has(names[i]) == 0) {
+                this.declared.set(names[i], 1);
+                out.addFilled("declare $ @$($)\n", [function.result, names[i], parametersOf(function)]);
+            }
+            i = i + 1;
+        }
+        out.add("\n");
+    }
+    // `import puts;`
+    func declareImport(name: string) {
+        if (this.declared.has(name)) { return 0; }
+        this.declared.set(name, 1);
+        if (this.functions.isForWindows() && isLookedUp(name)) {
+            this.lookups.push(name);
+        } else {
+            this.code.module.addFilled("declare i64 @$(...)\n", [name]);
+        }
+        this.code.module.add("\n");
+    }
+
+    // --- Internal: functions ---
+
+    func function(node: Function) {
+        let body: any Statement? = node.body;
+        if (body == null) { return 0; }
+        this.frame = Frame(node);
+        this.frame.setReturns(this.resultOf(node));
+        this.declareLiterals(body);
+        this.code.startFunction(this.signature(node));
+        this.bindParameters(node.parameters);
+        this.statement(body);
+        this.endScope(0);
+        if (this.code.isOpen) {
+            let type: string = this.frame.returns;
+            if (type == "void") {
+                this.code.end("ret void", []);
+            } else {
+                this.code.end("ret $ $", [type, llvmZero(resultKind(this.frame.result.kind))]);
+            }
+        }
+        this.code.endFunction();
+    }
+    // How LLVM returns the result. A constructor has none.
+    func resultOf(node: Function) -> string {
+        if (this.frame.name == "main") { return "i32"; }
+        if (node.name == "constructor") { return "void"; }
+        return returnType(this.frame.result.kind);
+    }
+    func isClass(name: string) -> int {
+        let type: Definition? = this.program.definition(name);
+        return type != null && type.kind != kwStruct();
+    }
+    // Such as "i64 @twice(i32 %param.0)".
+    func signature(node: Function) -> string {
+        let parameters: Array<string> = [];
+        let result: Type = this.frame.result;
+        let kinds: Array<int> = this.leafKinds(node.parameters);
+        var i: int = 0;
+        if (this.isClass(node.owner)) { parameters.push("ptr %this"); }
+        if (result.kind == kwStruct()) { this.addPlaces(parameters, this.frame.results, "%sret.", result.name); }
+        if (node.owner != "" && this.isClass(node.owner) == 0) { this.addPlaces(parameters, this.frame.self, "%receiver.", node.owner); }
+        while (i < kinds.length) {
+            parameters.push(llvmType(kinds[i]) + " %param." + fromLong(i));
+            i = i + 1;
+        }
+        return this.frame.returns + " @" + this.symbol(this.frame.name) + "(" + joined(parameters) + ")";
+    }
+    // Parameters with the addresses of the leaves of a struct. The function keeps them as its places.
+    func addPlaces(parameters: Array<string>, places: Array<string>, name: string, type: string) {
+        let count: int = this.layouts.get(type).kinds.length;
+        var i: int = 0;
+        while (i < count) {
+            places.push(name + fromLong(i));
+            parameters.push("ptr " + places[i]);
+            i = i + 1;
+        }
+    }
+    // A struct is passed as its leaves.
+    func leafKinds(parameters: Array<Variable>) -> Array<int> {
+        let kinds: Array<int> = [];
+        var i: int = 0;
+        while (i < parameters.length) {
+            let type: Type = parameters[i].type;
+            if (type.kind == kwStruct()) {
+                let inner: Array<int> = this.layouts.get(type.name).kinds;
+                var j: int = 0;
+                while (j < inner.length) { kinds.push(inner[j]); j = j + 1; }
+            } else {
+                kinds.push(type.kind);
+            }
+            i = i + 1;
+        }
+        return kinds;
+    }
+    // A parameter is a variable that starts with the value of the caller, and has its own reference to it.
+    func bindParameters(parameters: Array<Variable>) {
+        var i: int = 0;
+        var register: int = 0;
+        while (i < parameters.length) {
+            let type: Type = parameters[i].type;
+            if (type.kind == kwStruct()) {
+                this.bindStruct(parameters[i], register);
+                register = register + this.layouts.get(type.name).kinds.length;
+            } else {
+                this.bindParameter(parameters[i], "%param." + fromLong(register));
+                register = register + 1;
+            }
+            i = i + 1;
+        }
+    }
+    func bindParameter(variable: Variable, value: string) {
+        let kind: int = variable.type.kind;
+        let place: string = this.code.variable(variable.name, llvmType(kind));
+        this.code.line("store $ $, ptr $", [llvmType(kind), value, place]);
+        this.frame.bind(variable, [place]);
+        this.retain(kind, value);
+        if (isCounted(kind)) { this.frame.owned.add(place, kind); }
+    }
+
+    // --- Internal: string literals ---
+
+    // Those of a function come before it, also those that no way through the function reaches.
+    func declareLiterals(node: any Statement) {
+        let evaluated: Evaluate? = node as Evaluate;
+        if (evaluated != null) { this.declareLiteralsIn(evaluated.value); return 0; }
+        let declaration: Declare? = node as Declare;
+        if (declaration != null) { this.declareInitial(declaration); return 0; }
+        let chosen: If? = node as If;
+        if (chosen != null) {
+            let otherwise: any Statement? = chosen.otherwise;
+            this.declareLiteralsIn(chosen.condition);
+            this.declareLiterals(chosen.body);
+            if (otherwise != null) { this.declareLiterals(otherwise); }
+            return 0;
+        }
+        let returned: Return? = node as Return;
+        if (returned != null) { this.declareLiteralsIn(returned.value); return 0; }
+        let block: Block? = node as Block;
+        if (block != null) {
+            var i: int = 0;
+            while (i < block.statements.length) { this.declareLiterals(block.statements[i]); i = i + 1; }
+            return 0;
+        }
+        let repeated: While? = node as While;
+        if (repeated != null) { this.declareLiteralsIn(repeated.condition); this.declareLiterals(repeated.body); return 0; }
+        let counted: For? = node as For;
+        if (counted != null) {
+            this.declareLiteralsIn(counted.first);
+            this.declareLiteralsIn(counted.condition);
+            this.declareLiteralsIn(counted.next);
+            this.declareLiterals(counted.body);
+            return 0;
+        }
+        this.declareReports(node);
+    }
+    func declareInitial(node: Declare) {
+        let value: any Expression? = node.value;
+        let values: Array<any Expression>? = node.values;
+        var i: int = 0;
+        if (value != null) { this.declareLiteralsIn(value); }
+        while (values != null && i < values.length) { this.declareLiteralsIn(values[i]); i = i + 1; }
+    }
+    func declareLiteralsIn(node: any Expression) {
+        let literal: StringLiteral? = node as StringLiteral;
+        if (literal != null) { this.literals.declare(literal, this.code.module); return 0; }
+        let parts: Array<any Expression> = node.parts();
+        var i: int = 0;
+        this.declareMark(node);
+        while (i < parts.length) { this.declareLiteralsIn(parts[i]); i = i + 1; }
+    }
+}

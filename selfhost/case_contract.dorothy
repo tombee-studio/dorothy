@@ -1,0 +1,418 @@
+// One contract as the check of cases reads it, for the compiler written in Dorothy. See cases.dorothy.
+//
+//     let contract: CaseContract = CaseContract(program, design, method, work);
+//     contract.addClauses(parser, design, method, 0);
+//     contract.textOf(node);         // two values with the same text are the same
+//     contract.typeOfValue(node);    // also if the program has no implementation yet
+//     contract.places(node, 1);      // what the call may change in it
+//
+// The types are not checked yet, so a clause can have a mistake in them. Nothing here finds it, and
+// what cannot be read makes the contract too complex (see Work in wide.dorothy).
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "wide.dorothy";
+import "checker.dorothy";
+import "value.dorothy";
+import "parser.dorothy";
+import "case_contract.spec.dorothy";
+
+// A clause with its own tree.
+class CaseClause {
+    var number: int; // no other clause of the contract has the same
+    var value: any Expression;
+    var text: string;
+    var location: string;
+    var isInherited: int; // from the trait, which is checked by itself
+
+    constructor(number: int, value: any Expression, clause: Clause, isInherited: int) {
+        this.number = number; this.value = value; this.text = clause.text;
+        this.location = clause.at.location(); this.isInherited = isInherited;
+    }
+}
+// A property, an element, a call or `result` in a clause: what can differ before and after the call.
+// `old(...)` and `requires` read it before.
+class Place {
+    var node: any Expression;
+    var text: string;
+    var isAfter: int;
+
+    constructor(node: any Expression, text: string, isAfter: int) { this.node = node; this.text = text; this.isAfter = isAfter; }
+}
+// What a clause such as `x ==> result == 1` decides.
+class Decision {
+    var target: string; // "result" or a property
+    var value: string;
+
+    constructor(target: string, value: string) { this.target = target; this.value = value; }
+}
+
+class CaseContract {
+    var program: Program;
+    var design: Design;
+    var method: DesignMethod;
+    var work: Work;
+    var self: string; // the type of `this`, or ""
+    var requires: Array<CaseClause>;
+    var ensures: Array<CaseClause>;
+    var invariants: Array<CaseClause>;
+    var olds: Array<Old>;
+    var count: int; // of the clauses
+
+    constructor(program: Program, design: Design, method: DesignMethod, work: Work) {
+        this.program = program; this.design = design; this.method = method; this.work = work;
+        this.self = design.name; this.requires = []; this.ensures = []; this.invariants = []; this.olds = []; this.count = 0;
+        if (design.kind == dsFunction()) { this.self = ""; }
+    }
+}
+
+impl CaseContract {
+    // `declared` is the method, or that of the trait, whose parameters may have other names.
+    func addClauses(parser: Parser, from: Design, declared: DesignMethod, isInherited: int) {
+        let before: ClauseScope = scopeOf(forRequires(), from, declared);
+        let after: ClauseScope = scopeOf(forEnsures(), from, declared);
+        var i: int = 0;
+        before.setTargets(this.method.signature.parameters, null);
+        after.setTargets(this.method.signature.parameters, null);
+        this.parse(parser, this.requires, declared.requires, before, isInherited);
+        this.parse(parser, this.ensures, declared.ensures, after, isInherited);
+        while (i < after.olds.length) { this.olds.push(after.olds[i]); i = i + 1; }
+    }
+    func addInvariants(parser: Parser, type: Design) {
+        this.parse(parser, this.invariants, type.invariants, ClauseScope(forInvariant(), type.name), 0);
+    }
+    func isMaker() -> int { return this.method.isMaker(); }
+    // Such as "Account.withdraw".
+    func target() -> string {
+        if (this.design.kind == dsFunction()) { return this.design.name; }
+        return this.design.name + "." + this.method.name();
+    }
+
+    // --- Types ---
+
+    func typeOfValue(node: any Expression) -> Type {
+        let name: Name? = node as Name;
+        if (name != null) { return this.typeOfName(name); }
+        if ((node as This) != null) { return Type(kwClass(), this.self, 0, 0, null); }
+        let member: Member? = node as Member;
+        if (member != null) { return this.typeOfMember(member); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.typeOfValue(element.object).element(); }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { return this.typeOfMethod(this.typeOfValue(method.object).name, method.name); }
+        let call: Call? = node as Call;
+        if (call != null) { return this.typeOfCall(call.name); }
+        if ((node as RealLiteral) != null) { return simpleType(kwDouble()); }
+        if ((node as StringLiteral) != null) { return simpleType(kwString()); }
+        if ((node as NullLiteral) != null) { return simpleType(kwPointer()); }
+        let cast: As? = node as As;
+        if (cast != null) { return Type(kwClass(), cast.name, 0, 1, null); }
+        let binary: Binary? = node as Binary;
+        if (binary != null && isArithmetic(binary.operator)) {
+            let left: Type = this.typeOfValue(binary.left);
+            let right: Type = this.typeOfValue(binary.right);
+            if (left.kind == kwString() || right.kind == kwString()) { return simpleType(kwString()); }
+            if (isReal(left) || isReal(right)) { return simpleType(kwDouble()); }
+        }
+        return simpleType(kwLong());
+    }
+    // The implementation may not exist yet, so the designs come first.
+    func field(owner: string, name: string) -> Field? {
+        let design: Design? = this.program.design(dsType(), owner);
+        if (design != null) {
+            let own: Field? = fieldIn(design, name);
+            let role: Token? = design.stereotype;
+            if (own != null) { return own; }
+            if (role != null) {
+                let stereotype: Design? = this.program.design(dsStereotype(), role.text);
+                if (stereotype != null) {
+                    let required: Field? = fieldIn(stereotype, name);
+                    if (required != null) { return required; }
+                }
+            }
+        }
+        let type: Definition? = this.program.definition(owner);
+        if (type == null) { return null; }
+        return type.field(name);
+    }
+
+    // --- Text ---
+
+    func textOf(node: any Expression) -> string {
+        let number: IntLiteral? = node as IntLiteral;
+        if (number != null) { return fromLong(number.value); }
+        let state: State? = node as State;
+        if (state != null) { return fromLong(state.value); }
+        if ((node as This) != null) { return "this"; }
+        if ((node as NullLiteral) != null) { return "null"; }
+        let text: StringLiteral? = node as StringLiteral;
+        if (text != null) { return "\"" + text.at.text + "\""; }
+        let real: RealLiteral? = node as RealLiteral;
+        if (real != null) { return toExact(real.value); }
+        let name: Name? = node as Name;
+        if (name != null) {
+            let old: Old? = this.old(name.name);
+            if (old != null) { return "old(" + this.textOf(old.value) + ")"; }
+            return sourceName(name.name);
+        }
+        let member: Member? = node as Member;
+        if (member != null) { return this.innerText(member.object) + "." + member.name; }
+        let element: Index? = node as Index;
+        if (element != null) { return this.innerText(element.object) + "[" + this.textOf(element.index) + "]"; }
+        let call: Call? = node as Call;
+        if (call != null) { return call.name + this.textOfList(call.arguments); }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { return this.innerText(method.object) + "." + method.name + this.textOfList(method.arguments); }
+        let cast: As? = node as As;
+        if (cast != null) { return "(" + this.textOf(cast.value) + " as " + cast.name + ")"; }
+        return this.textOfOperator(node);
+    }
+
+    // --- Places ---
+
+    func places(node: any Expression, isAfter: int) -> Array<Place> {
+        let places: Array<Place> = [];
+        this.addPlaces(places, node, isAfter);
+        return places;
+    }
+    // Whether the design lets the call change the value of a place.
+    func isWritable(node: any Expression) -> int {
+        let writes: NameList? = this.method.writes;
+        let member: Member? = node as Member;
+        if (this.isMaker()) { return 1; }
+        if (member != null) { return this.isWritableField(member) || this.isWritable(member.object); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.isWritable(element.object); }
+        if ((node as CallMethod) == null && (node as Call) == null) { return 0; }
+        if (this.self != "") { return writes == null || writes.names.length > 0; }
+        let all: NameList? = this.design.writes;
+        return all != null && all.names.length > 0;
+    }
+    // Whether it is `result`, or something in it.
+    func isOfResult(node: any Expression) -> int {
+        let name: Name? = node as Name;
+        if (name != null) { return name.name == resultName(); }
+        let member: Member? = node as Member;
+        if (member != null) { return this.isOfResult(member.object); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.isOfResult(element.object); }
+        let cast: As? = node as As;
+        if (cast != null) { return this.isOfResult(cast.value); }
+        if ((node as Call) == null && (node as CallMethod) == null) { return 0; }
+        let parts: Array<any Expression> = node.parts();
+        var i: int = 0;
+        while (i < parts.length) {
+            if (this.isOfResult(parts[i])) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    // `==` with `result` or a property on one side, and a value without it on the other.
+    func decision(node: any Expression) -> Decision? {
+        let equal: Binary? = node as Binary;
+        if (equal == null || equal.operator != tkEq()) { return null; }
+        if (isResult(equal.left) && this.canDecide(equal.left, equal.right)) { return this.decisionOf(equal.left, equal.right); }
+        if (isResult(equal.right) && this.canDecide(equal.right, equal.left)) { return this.decisionOf(equal.right, equal.left); }
+        if ((equal.left as Member) != null && this.canDecide(equal.left, equal.right)) { return this.decisionOf(equal.left, equal.right); }
+        if ((equal.right as Member) != null && this.canDecide(equal.right, equal.left)) { return this.decisionOf(equal.right, equal.left); }
+        return null;
+    }
+    // The `old(...)` that a variable stands for.
+    func old(name: string) -> Old? {
+        var i: int = 0;
+        while (i < this.olds.length) {
+            if (this.olds[i].variable.name == name) { return this.olds[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    // --- Internal: clauses ---
+
+    func parse(parser: Parser, out: Array<CaseClause>, clauses: Array<Clause>, scope: ClauseScope, isInherited: int) {
+        var i: int = 0;
+        while (i < clauses.length) {
+            out.push(CaseClause(this.count, parser.parseClause(clauses[i].slice, scope), clauses[i], isInherited));
+            this.count = this.count + 1;
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: types ---
+
+    func typeOfName(node: Name) -> Type {
+        let parameters: Array<Variable> = this.method.signature.parameters;
+        let old: Old? = this.old(node.name);
+        var i: int = 0;
+        if (old != null) { return this.typeOfValue(old.value); }
+        if (node.name == resultName()) { return resultType(this.method.signature); }
+        while (i < parameters.length) {
+            if (parameters[i].name == node.name) {
+                let type: Type = parameters[i].type;
+                // The C++ version ignores the `?` of a struct here, because a struct is never null.
+                if (type.kind == kwStruct()) { return withNullable(type, 0); }
+                return type;
+            }
+            i = i + 1;
+        }
+        return simpleType(kwLong());
+    }
+    func typeOfMember(node: Member) -> Type {
+        let owner: Type = this.typeOfValue(node.object);
+        if (owner.kind == tyArray()) { return simpleType(kwInt()); }
+        let field: Field? = this.field(owner.name, node.name);
+        if (field == null) { return simpleType(kwLong()); }
+        return field.type;
+    }
+    func typeOfMethod(owner: string, name: string) -> Type {
+        let designs: Array<Design> = this.program.designs;
+        var i: int = 0;
+        while (i < designs.length) {
+            let isType: int = designs[i].kind == dsType() || designs[i].kind == dsTrait() || designs[i].kind == dsImpl();
+            var j: int = 0;
+            while (isType && designs[i].name == owner && j < designs[i].methods.length) {
+                if (designs[i].methods[j].name() == name) { return resultType(designs[i].methods[j].signature); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        let type: Definition? = this.program.definition(owner);
+        if (type == null) { return simpleType(kwLong()); }
+        let method: Function? = type.method(name);
+        if (method == null) { return simpleType(kwLong()); }
+        return resultType(method);
+    }
+    func typeOfCall(name: string) -> Type {
+        let design: Design? = this.program.design(dsFunction(), name);
+        let number: int = this.program.functions.get(name, -1);
+        if (design != null) { return resultType(design.methods[0].signature); }
+        if (number < 0) { return simpleType(kwLong()); }
+        let function: Function? = this.program.items[number] as Function;
+        if (function == null) { return simpleType(kwLong()); }
+        return resultType(function);
+    }
+
+    // --- Internal: text ---
+
+    func innerText(node: any Expression) -> string {
+        let unary: Unary? = node as Unary;
+        let isCompound: int = (node as Binary) != null || (node as Quantifier) != null || (unary != null && unary.operator == '!');
+        if (isCompound) { return "(" + this.textOf(node) + ")"; }
+        return this.textOf(node);
+    }
+    func textOfList(arguments: Array<any Expression>) -> string {
+        var text: string = "(";
+        var i: int = 0;
+        while (i < arguments.length) {
+            if (i > 0) { text = text + ", "; }
+            text = text + this.textOf(arguments[i]);
+            i = i + 1;
+        }
+        return text + ")";
+    }
+    func textOfOperator(node: any Expression) -> string {
+        let quantifier: Quantifier? = node as Quantifier;
+        if (quantifier != null) {
+            return quantifier.at.text + " " + sourceName(quantifier.variable.name) + " in " + this.textOf(quantifier.low) + ".." +
+                   this.textOf(quantifier.high) + " : " + this.textOf(quantifier.body);
+        }
+        let unary: Unary? = node as Unary;
+        if (unary != null && unary.operator == '!') { return "!" + this.innerText(unary.operand); }
+        let binary: Binary? = node as Binary;
+        if (binary == null) { this.work.giveUp(); return ""; }
+        // Not the same as `0 - x` if x is 0.0.
+        if (binary.negates) { return "-" + this.innerText(binary.right); }
+        var operator: int = binary.operator;
+        if (operator == tkImplies()) { operator = tkOr(); }
+        return this.innerText(binary.left) + " " + spellingOf(operator) + " " + this.innerText(binary.right);
+    }
+
+    // --- Internal: places ---
+
+    func addPlaces(out: Array<Place>, node: any Expression, isAfter: int) {
+        let name: Name? = node as Name;
+        let call: Call? = node as Call;
+        if (name != null) {
+            let old: Old? = this.old(name.name);
+            if (old != null) { this.addPlaces(out, old.value, 0); return 0; }
+            if (name.name == resultName()) { out.push(Place(node, "result", isAfter)); }
+            return 0;
+        }
+        if (call != null) {
+            this.addAllPlaces(out, call.arguments, isAfter);
+            // A function can only see what it gets.
+            if (this.hasReference(call.arguments)) { out.push(Place(node, this.textOf(node), isAfter)); }
+            return 0;
+        }
+        let method: CallMethod? = node as CallMethod;
+        let element: Index? = node as Index;
+        if (method == null && element == null && (node as Member) == null) { this.addAllPlaces(out, node.parts(), isAfter); return 0; }
+        out.push(Place(node, this.textOf(node), isAfter));
+        if (method != null) { this.addAllPlaces(out, method.arguments, isAfter); }
+        if (element != null) { this.addPlaces(out, element.index, isAfter); }
+    }
+    func addAllPlaces(out: Array<Place>, nodes: Array<any Expression>, isAfter: int) {
+        var i: int = 0;
+        while (i < nodes.length) { this.addPlaces(out, nodes[i], isAfter); i = i + 1; }
+    }
+    func hasReference(nodes: Array<any Expression>) -> int {
+        var i: int = 0;
+        while (i < nodes.length) {
+            if (valueKind(this.typeOfValue(nodes[i])) == isObjectValue()) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func isWritableField(node: Member) -> int {
+        let writes: NameList? = this.method.writes;
+        let owner: string = this.typeOfValue(node.object).name;
+        var isListed: int = writes == null || writes.has(owner, node.name);
+        if (owner == this.self && owner != "") { return isListed || (writes != null && writes.has("this", node.name)); }
+        var type: Design? = this.design;
+        if (this.self != "") { type = this.program.design(dsType(), this.self); }
+        if (type == null) { return 0; }
+        let all: NameList? = type.writes;
+        return all != null && all.has(owner, node.name) && isListed;
+    }
+    func canDecide(target: any Expression, value: any Expression) -> int {
+        let text: string = this.textOf(target);
+        let places: Array<Place> = this.places(value, 1);
+        var i: int = 0;
+        while (i < places.length) {
+            if (places[i].isAfter && places[i].text == text) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func decisionOf(target: any Expression, value: any Expression) -> Decision { return Decision(this.textOf(target), this.textOf(value)); }
+}
+
+func fieldIn(design: Design, name: string) -> Field? {
+    var i: int = 0;
+    while (i < design.fields.length) {
+        if (design.fields[i].field.at.text == name) { return design.fields[i].field; }
+        i = i + 1;
+    }
+    return null;
+}
+func isResult(node: any Expression) -> int {
+    let name: Name? = node as Name;
+    return name != null && name.name == resultName();
+}
+
+// --- The kinds of values ---
+
+func isNumberValue() -> int { return 0; }
+func isRealValue() -> int { return 1; }
+func isTextValue() -> int { return 2; }
+func isObjectValue() -> int { return 3; } // or any other address
+func valueKind(type: Type) -> int {
+    if (isReal(type)) { return isRealValue(); }
+    if (type.kind == kwString()) { return isTextValue(); }
+    if (type.kind == kwClass() || type.kind == tyArray() || type.kind == kwPointer() || type.kind == kwStruct()) { return isObjectValue(); }
+    return isNumberValue();
+}

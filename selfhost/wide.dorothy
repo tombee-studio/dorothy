@@ -1,0 +1,198 @@
+// Integers with 128 bits, for the compiler written in Dorothy. The prover adds and multiplies
+// numbers that may be as large as a long, and has to know when a result does not fit.
+//
+//     let work: Work = Work();
+//     let sum: Wide = addWide(work, wide(9223372036854775807), wide(1));
+//     fitsLong(sum);      // 0
+//     work.isTooComplex;  // 0; 1 after a result that does not fit, until work.recovers()
+//
+// The functions with a Work check their result. The others never have one that is too large, or
+// say what they return then. Dorothy has no unsigned integers, so a long that holds the lower
+// 64 bits is negative when the highest of these bits is set.
+import "wide.spec.dorothy";
+
+// What the prover has done, and whether it has to give up. This replaces the exception
+// TooComplex of the C++ version: see chapter 5.2 of docs/spec/selfhost.md. Whoever called
+// something with a Work has to look at it before using the result.
+class Work {
+    // How many numbers solve() has gone through. It limits the work, so it has to be the same as
+    // in the C++ version.
+    var numbers: long;
+    var isTooComplex: int;
+
+    constructor() { this.numbers = 0; this.isTooComplex = 0; }
+}
+
+impl Work {
+    func giveUp() { this.isTooComplex = 1; }
+    func count(numbers: long) { this.numbers = this.numbers + numbers; }
+    // Like catching the exception: 1 if there was one.
+    func recovers() -> int {
+        let result: int = this.isTooComplex;
+        this.isTooComplex = 0;
+        return result;
+    }
+}
+
+func longMost() -> long { return 9223372036854775807; }
+func longLeast() -> long { return -9223372036854775807 - 1; }
+
+// --- Long ---
+
+func addLong(work: Work, a: long, b: long) -> long {
+    let sum: long = a + b;
+    if ((a < 0) == (b < 0) && (sum < 0) != (a < 0)) { work.giveUp(); }
+    return sum;
+}
+func multiplyLong(work: Work, a: long, b: long) -> long {
+    if (isSmall(a) && isSmall(b)) { return a * b; }
+    let product: Wide = multiplyLongs(a, b);
+    if (fitsLong(product) == 0) { work.giveUp(); }
+    return product.low;
+}
+func negateLong(work: Work, a: long) -> long {
+    if (a == longLeast()) { work.giveUp(); }
+    return 0 - a;
+}
+// Rounded down. The divisor is above 0.
+func divideLong(a: long, b: long) -> long {
+    if (a % b < 0) { return (a / b) - 1; }
+    return a / b;
+}
+// Whether the product of two such numbers fits in a long.
+func isSmall(a: long) -> int { return a >= -2147483648 && a <= 2147483647; }
+
+// --- Wide ---
+
+// high * 2^64 + low, where low is unsigned.
+struct Wide { var high: long; var low: long; }
+
+func wide(value: long) -> Wide {
+    if (value < 0) { return Wide(high=-1, low=value); }
+    return Wide(high=0, low=value);
+}
+func fitsLong(a: Wide) -> int { return (a.high == 0 && a.low >= 0) || (a.high == -1 && a.low < 0); }
+// Gives up if it does not fit.
+func toLongOr(work: Work, a: Wide) -> long {
+    if (fitsLong(a) == 0) { work.giveUp(); }
+    return a.low;
+}
+func isZero(a: Wide) -> int { return a.high == 0 && a.low == 0; }
+func isNegative(a: Wide) -> int { return a.high < 0; }
+func isPositive(a: Wide) -> int { return a.high > 0 || (a.high == 0 && a.low != 0); }
+func isEqual(a: Wide, b: Wide) -> int { return a.high == b.high && a.low == b.low; }
+func isLess(a: Wide, b: Wide) -> int { return a.high < b.high || (a.high == b.high && isLower(a.low, b.low)); }
+func smaller(a: Wide, b: Wide) -> Wide {
+    if (isLess(b, a)) { return b; }
+    return a;
+}
+func larger(a: Wide, b: Wide) -> Wide {
+    if (isLess(a, b)) { return b; }
+    return a;
+}
+
+// The lowest 128 bits of the sum.
+func sumOf(a: Wide, b: Wide) -> Wide {
+    let low: long = a.low + b.low;
+    return Wide(high=a.high + b.high + isLower(low, a.low), low=low);
+}
+func addWide(work: Work, a: Wide, b: Wide) -> Wide {
+    let sum: Wide = sumOf(a, b);
+    if ((a.high < 0) == (b.high < 0) && (sum.high < 0) != (a.high < 0)) { work.giveUp(); }
+    return sum;
+}
+// The smallest number, which has no opposite, stays as it is.
+func opposite(a: Wide) -> Wide {
+    if (a.low == 0) { return Wide(high=0 - a.high, low=0); }
+    return Wide(high=-1 - a.high, low=0 - a.low);
+}
+func negateWide(work: Work, a: Wide) -> Wide {
+    if (a.low == 0 && a.high == longLeast()) { work.giveUp(); }
+    return opposite(a);
+}
+// The product of two numbers of type long always fits.
+func multiplyLongs(a: long, b: long) -> Wide {
+    if (isSmall(a) && isSmall(b)) { return wide(a * b); }
+    // As unsigned numbers, a negative one is too large by 2^64.
+    var product: Wide = multiplyUnsigned(a, b);
+    if (a < 0) { product = Wide(high=product.high - b, low=product.low); }
+    if (b < 0) { product = Wide(high=product.high - a, low=product.low); }
+    return product;
+}
+func multiplyWide(work: Work, a: Wide, b: Wide) -> Wide {
+    if (fitsLong(a) && fitsLong(b)) { return multiplyLongs(a.low, b.low); }
+    let isOpposite: int = (a.high < 0) != (b.high < 0);
+    let left: Wide = magnitude(a);
+    let right: Wide = magnitude(b);
+    var product: Wide = multiplyUnsigned(left.low, right.low);
+    var cross: Wide = wide(0);
+    // Two upper halves would give at least 2^128. One is added to the upper half.
+    if (left.high != 0 && right.high != 0) { work.giveUp(); }
+    if (left.high != 0) { cross = multiplyUnsigned(left.high, right.low); }
+    if (right.high != 0) { cross = multiplyUnsigned(left.low, right.high); }
+    let high: long = product.high + cross.low;
+    if (cross.high != 0 || isLower(high, product.high)) { work.giveUp(); }
+    product = Wide(high=high, low=product.low);
+    // Up to 2^127 - 1, or 2^127 for a negative number.
+    if (high < 0 && (isOpposite == 0 || high != longLeast() || product.low != 0)) { work.giveUp(); }
+    if (isOpposite) { return opposite(product); }
+    return product;
+}
+// Rounded down. The divisor is from 1 to 2^63.
+func divideWide(a: Wide, b: Wide) -> Wide {
+    if (b.high == 0 && b.low == 1) { return a; }
+    if (fitsLong(a) && b.low > 0) { return wide(divideLong(a.low, b.low)); }
+    let size: Wide = magnitude(a);
+    let divisor: long = b.low;
+    // One bit after the other, as in a division on paper.
+    var high: long = size.high;
+    var low: long = size.low;
+    var left: long = 0;
+    var i: int = 0;
+    while (i < 128) {
+        let carry: int = high < 0;
+        high = (high * 2) + (low < 0);
+        low = low * 2;
+        // The rest is below 2^63, so it fits without its sign.
+        left = (left * 2) + carry;
+        if (isLower(left, divisor) == 0) { left = left - divisor; low = low + 1; }
+        i = i + 1;
+    }
+    let quotient: Wide = Wide(high=high, low=low);
+    if (a.high >= 0) { return quotient; }
+    if (left == 0) { return opposite(quotient); }
+    return sumOf(opposite(quotient), wide(-1));
+}
+
+// --- Internal: numbers without a sign ---
+
+func isLower(a: long, b: long) -> int {
+    if ((a < 0) == (b < 0)) { return a < b; }
+    return b < 0;
+}
+func lowerHalf(a: long) -> long {
+    let half: long = a % 4294967296;
+    if (half < 0) { return half + 4294967296; }
+    return half;
+}
+func upperHalf(a: long) -> long {
+    let half: long = (a - lowerHalf(a)) / 4294967296;
+    if (half < 0) { return half + 4294967296; }
+    return half;
+}
+func multiplyUnsigned(a: long, b: long) -> Wide {
+    let aHigh: long = upperHalf(a);
+    let aLow: long = lowerHalf(a);
+    let bHigh: long = upperHalf(b);
+    let bLow: long = lowerHalf(b);
+    let lowest: long = aLow * bLow;
+    // None of these sums needs more than 64 bits.
+    let first: long = (aHigh * bLow) + upperHalf(lowest);
+    let second: long = (aLow * bHigh) + lowerHalf(first);
+    return Wide(high=(aHigh * bHigh) + upperHalf(first) + upperHalf(second), low=(lowerHalf(second) * 4294967296) + lowerHalf(lowest));
+}
+// The number without its sign, up to 2^127.
+func magnitude(a: Wide) -> Wide {
+    if (a.high < 0) { return opposite(a); }
+    return a;
+}

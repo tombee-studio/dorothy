@@ -1,0 +1,6 @@
+// Every kind of token, in an order that is not a program.
+if else while for return func import var let weak struct class abstract override constructor
+this super trait impl null int long char float double string String pointer
+iffy if_ int8 x_1 Strings spec as any
+<= >= == != && || ! & ; = , + - * / % > < { } ( ) [ ] : . ? -> .. ==> ===> ... --> 1..2 1.5.2 a.b
+"text"'c'name 12name//comment

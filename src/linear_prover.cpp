@@ -1,5 +1,6 @@
 /* Copyright 2026(Tomoya Bansho@tomoya-kwansei) */
 #include "../include/linear_prover.hpp"
+#include "../include/condition_text.hpp"
 #include "../include/quantifiers.hpp"
 #include "../include/real_prover.hpp"
 
@@ -498,6 +499,7 @@ static Verdict without_universals(const Condition &c) {
 }
 
 Verdict LinearProver::prove(const Condition &c) const {
+    if (condition_log) write_condition(*condition_log, c);
     const Verdict plain = without_universals(c);
     if (c.known.universals.empty() || c.ignores_universals || plain.kind == Verdict::PROVED) return plain;
     try { return with_universals(c, plain); } catch (const TooComplex &) {} // the numbers became too large

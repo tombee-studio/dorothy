@@ -1,0 +1,56 @@
+// The design of what is known about the contracts. See #326. The verifier (#323 and #324) will replace most of it.
+
+spec class Proofs {
+    exposes only {
+        text
+        lines
+        json
+        solverText
+        solverJson
+    }
+
+    func text() -> string;
+    func lines() -> Array<string>;
+    func json() -> string;
+    func solverText() -> string;
+    func solverJson() -> string;
+}
+spec func countText(functions: long) -> string;
+spec func countJson(functions: long) -> string;
+spec func prove(program: Program, record: CodeRecord, processes: any Processes, errors: Diagnostics) -> Proofs;
+spec func unitsOf(program: Program) -> StringMap;
+spec func countFunctions(type: Definition) -> int;
+spec func needsVerifier(program: Program, record: CodeRecord) -> int;
+spec func hasOperator(tokens: Array<Token>) -> int;
+spec func kindAt(tokens: Array<Token>, i: int) -> int;
+spec func isTextAt(tokens: Array<Token>, i: int) -> int;
+spec func isValueEnd(tokens: Array<Token>, i: int) -> int;
+spec func isRecursive(record: CodeRecord) -> int;
+spec func nodeOf(unit: string) -> string;
+spec class Calls {
+    exposes only {
+        add
+        hasCircle
+    }
+
+    func add(caller: string, callee: string);
+    func hasCircle() -> int;
+}
+
+example "a function that can call itself" {
+    let calls: Calls = Calls();
+    calls.add("main", "a");
+    calls.add("a", "b");
+    calls.add("main", "b");
+    expect calls.hasCircle() == 0;
+    let more: Calls = Calls();
+    more.add("main", "a");
+    more.add("a", "b");
+    more.add("b", "a");
+    expect more.hasCircle();
+}
+example "a constructor belongs to its type" {
+    expect nodeOf("Account.constructor") == "Account";
+    expect nodeOf("Account.withdraw") == "withdraw";
+    expect nodeOf("main") == "main";
+}

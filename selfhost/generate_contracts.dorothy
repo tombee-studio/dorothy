@@ -1,0 +1,165 @@
+// The part of the generator for contracts that are checked while the program runs. See generator.dorothy
+// and weave.dorothy.
+//
+// A check that fails writes its report in parts, which are constants outside the functions. Each call
+// that a `requires` can reject stores its own place first, as the function does not know its caller.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "literals.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: checks ---
+
+    func check(node: Check) { this.checkValue(node.value, node.report(this.program.isRecorded), 1); }
+    // Nothing that a contract calls checks another one, but what an example calls does.
+    func checkValue(node: any Expression, report: Array<ReportPart>, isContract: int) {
+        let temporaries: int = this.frame.temporaries.count;
+        let fails: string = this.code.block("contract.fails");
+        let holds: string = this.code.block("contract.holds");
+        if (isContract) { this.setContract(1); }
+        let value: string = this.value(node);
+        if (isContract) { this.setContract(0); }
+        let test: string = this.code.value("contract", "icmp ne i64 $, 0", [value]);
+        this.endStatement(temporaries);
+        this.code.branch(test, holds, fails);
+        this.code.start(fails);
+        this.report(report);
+        // The program ends here, so nothing is released.
+        this.frame.temporaries.cut(temporaries);
+        this.code.line("call void @exit(i32 1)", []);
+        this.code.end("unreachable", []);
+        this.code.start(holds);
+    }
+    func report(parts: Array<ReportPart>) {
+        var i: int = 0;
+        while (i < parts.length) {
+            let value: any Expression? = parts[i].value;
+            if (value != null) {
+                this.reportValue(value);
+            } else if (parts[i].text != "") {
+                this.code.line("call void @_dorothy_diag_str(ptr $)", [this.literals.report(parts[i].text)]);
+            } else {
+                let site: string = this.code.value("site", "load ptr, ptr @_dorothy_call_site", []);
+                this.code.line("call void @_dorothy_diag_str(ptr $)", [site]);
+            }
+            i = i + 1;
+        }
+    }
+    func reportValue(node: any Expression) {
+        let value: string = this.value(node);
+        if (typeOf(node).kind == kwString()) {
+            let text: string = this.code.value("text", "inttoptr i64 $ to ptr", [value]);
+            this.code.line("call void @_dorothy_diag_str(ptr $)", [text]);
+        } else if (computedKind(node) == kwDouble()) {
+            this.code.line("call void @_dorothy_diag_float(double $)", [value]);
+        } else {
+            this.code.line("call void @_dorothy_diag_int(i64 $)", [value]);
+        }
+    }
+    func checks(node: Checks) {
+        var i: int = 0;
+        while (i < node.checks.length) { this.statement(node.checks[i]); i = i + 1; }
+    }
+    // Nothing that runs while this is 1 checks a contract.
+    func setContract(isInside: int) { this.code.line("store i64 $, ptr @_dorothy_in_contract", [fromLong(isInside)]); }
+    func contractStatement(node: any Statement) {
+        let check: Check? = node as Check;
+        if (check != null) { this.check(check); return 0; }
+        let checks: Checks? = node as Checks;
+        if (checks != null) { this.checks(checks); return 0; }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.checkValue(expect.value, expect.report(), 0); return 0; }
+        let change: SetContract? = node as SetContract;
+        if (change != null) { this.setContract(change.isInside); }
+    }
+
+    // --- Internal: the places of calls ---
+
+    // The name is that of the function, the method or the type.
+    func markCall(name: string, at: Token) {
+        if (this.isMarked(name, at)) {
+            this.code.line("call void @_dorothy_set_call_site(ptr $)", [this.literals.report(at.location())]);
+        }
+    }
+    func isMarked(name: string, at: Token) -> int {
+        return this.program.isChecked && at.line > 0 && this.program.required.has(name);
+    }
+
+    // --- Internal: constants ---
+
+    func declareReports(node: any Statement) {
+        let check: Check? = node as Check;
+        let checks: Checks? = node as Checks;
+        var i: int = 0;
+        while (checks != null && i < checks.checks.length) { this.declareReports(checks.checks[i]); i = i + 1; }
+        if (check != null) { this.declareReport(check.value, check.report(this.program.isRecorded)); }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.declareReport(expect.value, expect.report()); }
+    }
+    func declareReport(value: any Expression, parts: Array<ReportPart>) {
+        var i: int = 0;
+        this.declareLiteralsIn(value);
+        while (i < parts.length) {
+            if (parts[i].text != "") { this.literals.declareReport(parts[i].text, this.code.module); }
+            i = i + 1;
+        }
+    }
+    func declareMark(node: any Expression) {
+        let call: Call? = node as Call;
+        if (call != null) { this.declareMarkOf(call.name, call.at); return 0; }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { this.declareMarkOf(method.at.text, method.at); return 0; }
+        let made: NewStruct? = node as NewStruct;
+        if (made != null) { this.declareMarkOf(made.name, made.at); return 0; }
+        let object: NewClass? = node as NewClass;
+        if (object != null) { this.declareMarkOf(object.name, object.at); }
+    }
+    func declareMarkOf(name: string, at: Token) {
+        if (this.isMarked(name, at)) { this.literals.declareReport(at.location(), this.code.module); }
+    }
+
+    // --- Internal: expressions ---
+
+    // A loop that ends as soon as the result is known.
+    func quantifier(node: Quantifier) -> string {
+        let low: string = this.value(node.low);
+        let high: string = this.value(node.high);
+        let place: string = this.code.register("quantifier");
+        let slot: string = this.code.register("quantifier.slot");
+        let condition: string = this.code.block("quantifier.cond");
+        let body: string = this.code.block("quantifier.body");
+        let next: string = this.code.block("quantifier.next");
+        let decided: string = this.code.block("quantifier.decided");
+        let end: string = this.code.block("quantifier.end");
+        var yes: string = decided;
+        var no: string = next;
+        if (node.isAll) { yes = next; no = decided; }
+        this.code.reserve(place, "i64");
+        this.code.reserve(slot, "i64");
+        this.frame.bind(node.variable, [place]);
+        this.code.line("store i64 $, ptr $", [low, place]);
+        this.code.line("store i64 $, ptr $", [fromLong(node.isAll), slot]);
+        this.code.jump(condition);
+        this.code.start(condition);
+        let now: string = this.code.value("quantifier.now", "load i64, ptr $", [place]);
+        this.code.branch(this.code.value("quantifier.inside", "icmp slt i64 $, $", [now, high]), body, end);
+        this.code.start(body);
+        this.code.branch(this.condition(node.body), yes, no);
+        this.code.start(next);
+        let more: string = this.code.value("quantifier.more", "add i64 $, 1", [now]);
+        this.code.line("store i64 $, ptr $", [more, place]);
+        this.code.jump(condition);
+        this.code.start(decided);
+        this.code.line("store i64 $, ptr $", [fromLong(!node.isAll), slot]);
+        this.code.jump(end);
+        this.code.start(end);
+        return this.code.value("quantifier.value", "load i64, ptr $", [slot]);
+    }
+}

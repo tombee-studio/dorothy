@@ -1,0 +1,174 @@
+// What the designs say about each operation, for the checks of flows and relations: every constructor,
+// method and function with the clauses of its contract. The types of the clauses are not checked yet.
+//
+//     let all: Array<Operation> = operations(program, parser);
+//     all[0].target();             // such as "Order.pay"
+//     all[0].visits(clause, 0);    // everything in a clause, and whether it is read before the call
+//
+// The clauses are parsed again, because the C++ version does that too. Each time, `old(...)` gets other
+// names, which the LLVM IR shows.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "parser.dorothy";
+import "operations.spec.dorothy";
+
+class Operation {
+    var design: Design; // the type, impl or function
+    var type: Design?; // the design of the type of `this`
+    var method: DesignMethod?; // null for a constructor that the design leaves out
+    var isMaker: int;
+    var requires: Array<any Expression>;
+    var ensures: Array<any Expression>;
+    var invariants: Array<any Expression>;
+    var olds: Array<Old>;
+
+    constructor(design: Design, type: Design?, method: DesignMethod?) {
+        this.design = design; this.type = type; this.method = method;
+        this.isMaker = method == null;
+        if (method != null) { this.isMaker = method.isMaker(); }
+        this.requires = []; this.ensures = []; this.invariants = []; this.olds = [];
+    }
+}
+// An expression in a clause.
+class Visit {
+    var node: any Expression;
+    var isOld: int; // it has the value from before the call
+
+    constructor(node: any Expression, isOld: int) { this.node = node; this.isOld = isOld; }
+}
+
+impl Operation {
+    func target() -> string {
+        let method: DesignMethod? = this.method;
+        if (this.design.kind == dsFunction()) { return this.design.name; }
+        if (this.isMaker || method == null) { return this.design.name + ".constructor"; }
+        return this.design.name + "." + method.name();
+    }
+    func location() -> string {
+        let method: DesignMethod? = this.method;
+        if (method == null) { return this.design.location(); }
+        return method.location();
+    }
+    // The name of the type of `this`, or "".
+    func self() -> string {
+        let type: Design? = this.type;
+        if (type == null) { return ""; }
+        return type.name;
+    }
+    func parameters() -> Array<Variable> {
+        let method: DesignMethod? = this.method;
+        if (method == null) { return []; }
+        return method.signature.parameters;
+    }
+    // Null for anything that is not a parameter.
+    func typeOf(name: string) -> Type? {
+        let parameters: Array<Variable> = this.parameters();
+        var i: int = 0;
+        while (i < parameters.length) {
+            if (parameters[i].name == name) { return parameters[i].type; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // What a variable of `old(...)` stands for, or null.
+    func old(node: any Expression) -> any Expression? {
+        let name: Name? = node as Name;
+        var i: int = 0;
+        while (name != null && i < this.olds.length) {
+            if (this.olds[i].variable.name == name.name) { return this.olds[i].value; }
+            i = i + 1;
+        }
+        return null;
+    }
+    func visits(node: any Expression, isOld: int) -> Array<Visit> {
+        let found: Array<Visit> = [];
+        this.addVisits(found, node, isOld);
+        return found;
+    }
+    func addClauses(parser: Parser, method: DesignMethod) {
+        let after: ClauseScope = scopeOf(forEnsures(), this.design, method);
+        addParsed(this.requires, parser, method.requires, scopeOf(forRequires(), this.design, method));
+        addParsed(this.ensures, parser, method.ensures, after);
+        this.olds = after.olds;
+    }
+    func addInvariants(parser: Parser, type: Design) {
+        addParsed(this.invariants, parser, type.invariants, ClauseScope(forInvariant(), type.name));
+    }
+
+    // --- Internal ---
+
+    func addVisits(found: Array<Visit>, node: any Expression, isOld: int) {
+        let saved: any Expression? = this.old(node);
+        found.push(Visit(node, isOld));
+        if (saved != null) { this.addVisits(found, saved, 1); }
+        // As in the C++ version, nothing looks into the index of an element.
+        if ((node as Index) != null || (node as ArrayLiteral) != null) { return 0; }
+        let parts: Array<any Expression> = node.parts();
+        var i: int = 0;
+        while (i < parts.length) { this.addVisits(found, parts[i], isOld); i = i + 1; }
+    }
+}
+
+func operations(program: Program, parser: Parser) -> Array<Operation> {
+    let designs: Array<Design> = program.designs;
+    let all: Array<Operation> = [];
+    var i: int = 0;
+    while (i < designs.length) {
+        let design: Design = designs[i];
+        var j: int = 0;
+        if (design.kind == dsType()) { all.push(operation(program, parser, design, design.maker)); }
+        // The contract of a trait cannot use the fields of a type.
+        while (design.kind != dsTrait() && design.kind != dsStereotype() && j < design.methods.length) {
+            all.push(operation(program, parser, design, design.methods[j]));
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return all;
+}
+func operation(program: Program, parser: Parser, design: Design, method: DesignMethod?) -> Operation {
+    var type: Design? = null;
+    if (design.kind != dsFunction()) { type = program.design(dsType(), design.name); }
+    let made: Operation = Operation(design, type, method);
+    if (method != null) { made.addClauses(parser, method); }
+    if (type != null) { made.addInvariants(parser, type); }
+    return made;
+}
+func addParsed(out: Array<any Expression>, parser: Parser, clauses: Array<Clause>, scope: ClauseScope) {
+    var i: int = 0;
+    while (i < clauses.length) { out.push(parser.parseClause(clauses[i].slice, scope)); i = i + 1; }
+}
+
+// --- Values ---
+
+// The value of a part of a clause as far as the state or the number of references decides it.
+class KnownValue {
+    var isKnown: int;
+    var number: long;
+    var isReference: int; // null is 0, and any object is 1
+
+    constructor(isKnown: int, number: long, isReference: int) {
+        this.isKnown = isKnown; this.number = number; this.isReference = isReference;
+    }
+}
+func unknownValue() -> KnownValue { return KnownValue(0, 0, 0); }
+func knownNumber(number: long) -> KnownValue { return KnownValue(1, number, 0); }
+// The value of a number or a state, or null.
+func statedValue(node: any Expression) -> KnownValue? {
+    let literal: IntLiteral? = node as IntLiteral;
+    if (literal != null) { return knownNumber(literal.value); }
+    let state: State? = node as State;
+    if (state != null) { return knownNumber(state.value); }
+    return null;
+}
+func holdsBetween(a: long, operator: int, b: long) -> int {
+    if (operator == tkEq()) { return a == b; }
+    if (operator == tkNe()) { return a != b; }
+    if (operator == '<') { return a < b; }
+    if (operator == tkLe()) { return a <= b; }
+    if (operator == '>') { return a > b; }
+    return a >= b;
+}

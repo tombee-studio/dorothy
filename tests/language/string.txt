@@ -1,0 +1,920 @@
+### Strings.
+### docs/spec/language-tests.md describes this form.
+
+### 1. Lexer tests
+=== the keyword string and a literal
+var s: string = "hello world";
+--- command --emit-tokens
+--- output
+1:1 var
+1:5 ID s
+1:6 :
+1:8 string
+1:15 =
+1:17 STRING "hello world"
+1:30 ;
+2:1 EOF
+
+### 2. Parser tests
+=== string declaration
+func main(): int {
+    var msg: string = "dorothy";
+    return 0;
+}
+
+### 3. Typechecker tests
+=== typechecker valid string
+func main(): int {
+    var a: string = "hello";
+    var b: string = "world";
+    var c: string = a + b;
+    return 0;
+}
+
+=== typechecker reject int to string
+func main(): int {
+    var a: string = 123;
+    return 0;
+}
+--- error
+2:5: null safety in main: non-reference value cannot be used as variable 'a'; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+
+### 4. LLVM IR generation & Execution tests
+=== string literal and variable
+func main(): int {
+    var s: string = "apple";
+    if (s == "apple") {
+        return 10;
+    }
+    return 20;
+}
+--- exit 10
+
+=== string type inference
+func main(): int {
+    var s = "banana";
+    if (s == "banana") {
+        return 42;
+    }
+    return 0;
+}
+--- exit 42
+
+=== string reassignment
+func main(): int {
+    var s: string = "one";
+    s = "two";
+    if (s == "two") {
+        return 1;
+    }
+    return 0;
+}
+--- exit 1
+
+=== string concatenation
+func main(): int {
+    var a: string = "hello ";
+    var b: string = "world";
+    var c: string = a + b;
+    if (c == "hello world") {
+        return 100;
+    }
+    return 0;
+}
+--- exit 100
+
+=== string chained concatenation
+func main(): int {
+    var full: string = "a" + "b" + "c" + "d";
+    if (full == "abcd") {
+        return 7;
+    }
+    return 0;
+}
+--- exit 7
+
+### #338: an expression can follow the literal, also without a declared type.
+=== inferred value that starts with a literal
+func main() -> int {
+    let b: string = "b";
+    let joined = "a" + b + "c";
+    let equal = "b" == b;
+    let first = "a"[0];
+    var changed = "a" + b;
+    changed = "d";
+    let text: string = joined;
+    let number: int = equal + first;
+    if (text == "abc" && changed == "d" && number == 98) { return 7; }
+    return 0;
+}
+--- exit 7
+
+=== string comparison, not equal
+func main(): int {
+    var a: string = "cat";
+    var b: string = "dog";
+    if (a != b) {
+        return 1;
+    }
+    return 0;
+}
+--- exit 1
+
+=== string comparison ordering
+func main(): int {
+    var a: string = "abc";
+    var b: string = "xyz";
+    var ok: int = 0;
+    if (a < b) { ok = ok + 1; }
+    if (b > a) { ok = ok + 1; }
+    if (a <= "abc") { ok = ok + 1; }
+    if (b >= "xyz") { ok = ok + 1; }
+    return ok;
+}
+--- exit 4
+
+=== string function param and return
+func greet(name: string): string {
+    return "Hello, " + name;
+}
+func main(): int {
+    var res: string = greet("Dorothy");
+    if (res == "Hello, Dorothy") {
+        return 55;
+    }
+    return 0;
+}
+--- exit 55
+
+=== string class field
+class Person {
+    var name: string;
+    var age: int;
+    constructor(n: string, a: int) {
+        this.name = n;
+        this.age = a;
+    }
+}
+impl Person {
+    func getGreeting(): string {
+        return "I am " + this.name;
+    }
+}
+func main(): int {
+    var p: Person = Person("Alice", 20);
+    if (p.name == "Alice") {
+        if (p.getGreeting() == "I am Alice") {
+            return 88;
+        }
+    }
+    return 0;
+}
+--- exit 88
+
+=== string empty string
+func main(): int {
+    var empty: string = "";
+    var res: string = empty + "nonempty";
+    if (res == "nonempty") {
+        if (empty != "nonempty") {
+            return 99;
+        }
+    }
+    return 0;
+}
+--- exit 99
+
+=== string temporaries and locals are released
+func main(): int {
+    var s: string = "a" + "b";
+    return 0;
+}
+--- memory
+--- ir
+call void @_dorothy_str_release(ptr %str.concat
+call void @_dorothy_str_retain(ptr %init.str
+call void @_dorothy_str_release(ptr %rel.str
+
+=== class destructor releases string fields
+class Person {
+    var name: string;
+    var age: int;
+    constructor(n: string) { this.name = n; }
+}
+func main(): int {
+    let p = Person("a" + "b");
+    return p.name[1];
+}
+--- exit 98
+--- memory
+
+### Every string that is dropped is freed.
+=== dropped strings are freed
+import "string.h";
+class Holder { var name: string; constructor(n: string) { this.name = n; } }
+func label(n: int): string { var s: string = "item-" + "x"; return s; }
+func main(): int {
+    var h: Holder = Holder("start");
+    var length: int = 0;
+    var i: int = 0;
+    while (i < 3) {
+        // A local variable declared in the loop body.
+        var s: string = "abcdef" + "ghijkl";
+        length = length + strlen(s);
+        // A temporary that is only passed to a C function.
+        length = length + strlen("abc" + "def");
+        // A string returned from a function and then dropped.
+        length = length + strlen(label(i));
+        // A class field that is overwritten.
+        h.name = "field-" + "value";
+        length = length + strlen(h.name);
+        i = i + 1;
+    }
+    return length;
+}
+--- exit 105
+--- memory
+
+=== strings shared between owners stay alive
+class Person {
+    var name: string;
+    constructor(n: string) {
+        this.name = n;
+    }
+}
+impl Person {
+    func getName(): string {
+        return this.name;
+    }
+}
+func ident(s: string): string {
+    return s;
+}
+func pick(c: int, a: string, b: string): string {
+    if (c == 1) {
+        var x: string = a + "1";
+        return x;
+    }
+    return b + "2";
+}
+func main(): int {
+    var ok: int = 0;
+    var a: string = "he" + "llo";
+    var b: string = a;
+    a = "other" + "";
+    if (b == "hello") { ok = ok + 1; }
+    var p: Person = Person(b + "!");
+    var n: string = p.getName();
+    p.name = "changed" + "";
+    if (n == "hello!") { ok = ok + 2; }
+    p = Person("x");
+    if (n == "hello!") { ok = ok + 4; }
+    var c: string = ident(ident(b + "?"));
+    c = c + c;
+    if (c == "hello?hello?") { ok = ok + 8; }
+    if (pick(1, b, c) == "hello1") { ok = ok + 16; }
+    if (pick(0, b, c) == "hello?hello?2") { ok = ok + 32; }
+    return ok;
+}
+--- exit 63
+
+### Struct fields, array elements and non-string variables do not track
+### references, so a string stored there must never be freed.
+=== strings in untracked storage stay alive
+import "string.h";
+struct Box {
+    var label: string;
+    var n: int;
+    constructor(l: string, n: int) {
+        this.label = l;
+        this.n = n;
+    }
+}
+func makeBox(s: string) -> Box {
+    var b: Box = Box(s + "!", 1);
+    return b;
+}
+func inferred(s: string) {
+    var t: string = s + "?";
+    return t;
+}
+func main(): int {
+    var ok: int = 0;
+    var list: Array<string> = ["a" + "b", "c"];
+    list.push("d" + "e");
+    list[1] = "f" + "g";
+    var raw: long = "h" + "i";
+    var box: Box = makeBox("j");
+    var copy: Box = box;
+    box.label = "k" + "l";
+    var inf = inferred("m");
+    var filler: string = "";
+    var i: int = 0;
+    while (i < 100) {
+        filler = "xxxxxxxxxxxxxxxx" + "yy";
+        i = i + 1;
+    }
+    if (list[0] == "ab") { ok = ok + 1; }
+    if (list[1] == "fg") { ok = ok + 2; }
+    if (list[2] == "de") { ok = ok + 4; }
+    if (strcmp(raw, "hi") == 0) { ok = ok + 8; }
+    if (copy.label == "j!") { ok = ok + 16; }
+    if (box.label == "kl") { ok = ok + 32; }
+    if (strcmp(inf, "m?") == 0) { ok = ok + 64; }
+    return ok;
+}
+--- exit 127
+
+### A string is joined and compared only with text (#306)
+=== only text can be added to text
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @V 65 n xs[0] a.x strlen(s) atoi(s) size
+--- @ t = s + @V;
+--- @ t = @V + s;
+--- @ t = s + (size + 1);
+--- @ t = (size + 1) + s;
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer' (in main)
+--- @V c s[1]
+--- @ t = s + @V;
+--- @ t = @V + s;
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the character to a 'char[2]', with a 0 after it, and add that to a string, as in '"" + buffer' (in main)
+--- @V l length(s)
+--- @ t = s + @V;
+--- @ t = @V + s;
+--- @ t = s + (n + 1);
+--- @ t = (n + 1) + s;
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'. If it is the address of a text from C, declare it as 'pointer<char>' (in main)
+--- @V d f 1.5 half() atof(s)
+--- @ t = s + @V;
+--- @ t = @V + s;
+--- error
+29:5: error[operand.type]: a real number cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer' (in main)
+--- @V q numbers
+--- @ t = s + @V;
+--- @ t = @V + s;
+--- error
+29:5: error[operand.type]: a pointer to something other than 'char' cannot be added to a string (in main)
+--- @V xs ss list()
+--- @ t = s + @V;
+--- error
+29:5: error[operand.type]: a dynamic array cannot be used in arithmetic (in main)
+--- @V a
+--- @ t = s + @V;
+--- error
+29:5: error[operand.type]: an instance of class 'Node' cannot be used in arithmetic (in main)
+--- @V named
+--- @ t = s + @V;
+--- error
+29:5: error[operand.type]: 'any Named' cannot be used in arithmetic (in main)
+--- @V p
+--- @ t = s + @V;
+--- error
+29:5: error[struct.type]: struct Point cannot be used as an operand (in main)
+
+=== only text can be compared with text
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @OP == != < <= > >=
+--- @V 65 n c s[1] xs[0] a.x strlen(s) atoi(s) size
+--- @ if (s @OP @V) { }
+--- @ n = @V @OP "a";
+--- @ if (s @OP (size + 1)) { }
+--- @ n = (size + 1) @OP "a";
+--- error
+29:5: error[operand.type]: an integer cannot be compared with a string; to compare one byte of the string, use an index, such as 's[0]' (in main)
+--- @V l length(s)
+--- @ if (s @OP @V) { }
+--- @ n = @V @OP "a";
+--- @ if (s @OP (n + 1)) { }
+--- @ n = (n + 1) @OP "a";
+--- error
+29:5: error[operand.type]: an integer cannot be compared with a string; to compare one byte of the string, use an index, such as 's[0]'. If it is the address of a text from C, declare it as 'pointer<char>' (in main)
+--- @V d f 1.5 half() atof(s)
+--- @ if (s @OP @V) { }
+--- @ n = @V @OP "a";
+--- error
+29:5: error[operand.type]: a real number cannot be compared with a string (in main)
+--- @V q numbers
+--- @ if (s @OP @V) { }
+--- @ n = @V @OP "a";
+--- error
+29:5: error[operand.type]: a pointer to something other than 'char' cannot be compared with a string (in main)
+--- @V xs ss list()
+--- @ if (s == @V) { }
+--- @ while (@V < s) { }
+--- error
+29:5: error[operand.type]: a dynamic array cannot be compared with a string (in main)
+--- @V a
+--- @ if (s == @V) { }
+--- @ while (@V < s) { }
+--- error
+29:5: error[operand.type]: an instance of class 'Node' cannot be compared with a string (in main)
+--- @V named
+--- @ if (s == @V) { }
+--- @ while (@V < s) { }
+--- error
+29:5: error[operand.type]: 'any Named' cannot be compared with a string (in main)
+--- @ if (p == s) { }
+--- error
+29:5: error[struct.type]: struct Point cannot be used as an operand (in main)
+
+=== the error tells what to write
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @ t = t + s[1];
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the character to a 'char[2]', with a 0 after it, and add that to a string, as in '"" + buffer' (in main)
+--- @ t = t + n;
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer' (in main)
+--- @ if (s == 65) { }
+--- error
+29:5: error[operand.type]: an integer cannot be compared with a string; to compare one byte of the string, use an index, such as 's[0]' (in main)
+--- @ t = t + l;
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'. If it is the address of a text from C, declare it as 'pointer<char>' (in main)
+--- @ t = t + 65;
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer' (in main)
+--- @ t = getenv("A");
+--- error
+29:5: null safety in main: non-reference value cannot be used as assignment target; to copy the text at an address, write '"" + buffer'
+--- @ var b: char[2] = "b"; t = b;
+--- error
+29:27: null safety in main: reference types differ in assignment target; to copy the text at an address, write '"" + buffer'
+--- @ var u: string = getenv("A");
+--- error
+29:5: null safety in main: non-reference value cannot be used as variable 'u'; to copy the text at an address, write '"" + buffer'
+--- @ t = s[1];
+--- error
+29:5: null safety in main: non-reference value cannot be used as assignment target; write the character to a 'char[2]', with a 0 after it, and add that to a string, as in '"" + buffer'
+
+=== other arithmetic is an error
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @ l = s - 1;
+--- @ l = 1 - s;
+--- @ l = s - t;
+--- @ l = s * 2;
+--- @ l = s / n;
+--- @ l = s % 2;
+--- @ l = -s;
+--- @ l = s - 1.5;
+--- @ l = s - getenv("A");
+--- error
+29:5: error[operand.type]: a string cannot be used in arithmetic; only '+' can join it with another string (in main)
+
+=== a string is not a number
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @ n = s;
+--- @ c = s;
+--- @ d = s;
+--- @ f = s;
+--- error
+29:5: error[operand.type]: a string cannot be used as assignment target, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ var m: int = s;
+--- @ var m: double = s;
+--- error
+29:5: error[operand.type]: a string cannot be used as variable 'm', which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ a.x = s;
+--- @ p.x = s;
+--- error
+29:5: error[operand.type]: a string cannot be used as assignment target, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ p = Point(x=s);
+--- error
+29:5: error[operand.type]: a string cannot be used as field 'x' of Point, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ xs[0] = s;
+--- @ ds[0] = s;
+--- @ xs.push(s);
+--- error
+29:5: error[operand.type]: a string cannot be used as array element, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ xs = [s];
+--- error
+29:5: error[operand.type]: a string cannot be used as array literal element, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ numbers[0] = s;
+--- error
+29:5: error[operand.type]: a string cannot be used as array element, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ var m: char[2] = {s, 0};
+--- error
+29:5: error[operand.type]: a string cannot be used as fixed array element, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ *q = s;
+--- error
+29:5: error[operand.type]: a string cannot be used as assignment target, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ s[0] = t;
+--- error
+29:5: error[operand.type]: a string cannot be used as a byte of a string, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ take(s, 1);
+--- error
+29:5: error[operand.type]: a string cannot be used as argument 'n' to take, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ take(1, s);
+--- error
+29:5: error[operand.type]: a string cannot be used as argument 'd' to take, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ return s;
+--- error
+29:5: error[operand.type]: a string cannot be used as return value, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ xs.remove(s);
+--- @ ds.remove(s);
+--- error
+29:5: error[operand.type]: a string cannot be used as argument to remove, which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)
+--- @ n = a;
+--- @ d = a;
+--- error
+29:5: error[operand.type]: an instance of class 'Node' cannot be used as assignment target, which is a number (in main)
+--- @ xs[0] = a;
+--- error
+29:5: error[operand.type]: an instance of class 'Node' cannot be used as array element, which is a number (in main)
+--- @ take(a, 1);
+--- error
+29:5: error[operand.type]: an instance of class 'Node' cannot be used as argument 'n' to take, which is a number (in main)
+--- @ return named;
+--- error
+29:5: error[operand.type]: 'any Named' cannot be used as return value, which is a number (in main)
+--- @ l = s;
+--- exit 0
+--- @ ss.remove(5);
+--- error
+29:5: null safety in main: non-reference value cannot be used as argument to remove; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+--- @ ss.remove(s[0]);
+--- error
+29:5: null safety in main: non-reference value cannot be used as argument to remove; write the character to a 'char[2]', with a 0 after it, and add that to a string, as in '"" + buffer'
+--- @ ss.remove(1.5);
+--- error
+29:5: null safety in main: non-reference value cannot be used as argument to remove; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+--- @ ss.remove(xs);
+--- error
+29:5: null safety in main: reference types differ in argument to remove
+--- @ ss[0] = 5;
+--- @ ss.push(5);
+--- error
+29:5: null safety in main: non-reference value cannot be used as array element; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+--- @ t = 5;
+--- error
+29:5: null safety in main: non-reference value cannot be used as assignment target; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+
+=== a string is not a condition
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @ if (s) { }
+--- @ while (s) { }
+--- @ for (i = 0; s; i = i + 1) { }
+--- @ if (s + t) { }
+--- @ if ("") { }
+--- error
+29:5: error[operand.type]: a string cannot be used as a condition; compare it, as in 's != ""' or 's != null' (in main)
+
+=== the step of a loop has the position of the loop
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    for (i = 0; i < 2; t = t + i) { i = i + 1; }
+    return 0;
+}
+--- error
+29:5: error[operand.type]: an integer cannot be added to a string; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer' (in main)
+
+=== a real number is not compared with null
+import "stdlib.h";
+import "string.h";
+trait Named { func name() -> int; }
+class Node { var x: int; constructor() { this.x = 1; } }
+impl Named for Node { func name() -> int { return 1; } }
+struct Point { var x: int; }
+func half() -> double { return 0.5; }
+func list() -> int[] { return [1]; }
+func length(s: string) -> long { return 1; }
+func take(n: int, d: double) -> int { return 0; }
+func main() -> int {
+    var s: string = "abc";
+    var t: string = "b";
+    var n: int = 5;
+    var c: char = 65;
+    var l: long = 7;
+    var d: double = 1.5;
+    var f: float = 2;
+    var xs: int[] = [1];
+    var ss: string[] = ["a"];
+    var ds: double[] = [1.5];
+    var a = Node();
+    var named: any Named = Node();
+    var p: Point = Point(x=1);
+    var numbers: int[3] = {1, 2, 3};
+    var q: pointer<int> = &n;
+    var size: long = strlen(s);
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @ if (d == null) { }
+--- @ if (null != f) { }
+--- @ if (atof(s) == null) { }
+--- error
+29:5: error[operand.type]: a real number cannot be compared with null (in main)
+
+=== text from c is accepted
+import "stdlib.h";
+import "string.h";
+class Keep { var at: pointer; constructor() { this.at = null; } }
+func join(a: string?, b: pointer<char>) -> string {
+    if (a == null || b == null) { return ""; }
+    return a + b;
+}
+func main() -> int {
+    var b: char[4] = "xyz";
+    var s: string = "" + b;
+    if (s != "xyz" || s != b || b != s) { return 1; }
+    let first: pointer<char> = &b[1];
+    s = "a" + first + b;
+    if (s != "ayzxyz") { return 2; }
+    s = "" + strstr("hello", "l");
+    if (s != "llo" || s != strstr("hello", "l") || s > strstr("hello", "lo")) { return 3; }
+    s = "" + (strstr("hello", "l") + 1);
+    if (s != "lo") { return 4; }
+    let found = strstr("hello", "e");
+    if ("" + found != "ello") { return 5; }
+    var made: long = calloc(4, 1);
+    made[0] = 65;
+    made[1] = s[0];
+    s = "" + made;
+    free(made);
+    if (s != "Al") { return 6; }
+    var late: long = 0;
+    if (late == 0) { late = strstr("hello", "h"); }
+    if ("" + late != "hello") { return 7; }
+    var i: int = 0;
+    var at: long = strstr("ab", "a");
+    s = "";
+    while (i < 2) {
+        s = s + at;
+        at = at + 1;
+        i = i + 1;
+    }
+    if (s != "abb") { return 8; }
+    var k = Keep();
+    k.at = strstr("hello", "o");
+    let kept = k.at;
+    if (kept == null) { return 9; }
+    if ("" + kept != "o") { return 10; }
+    let none: string? = null;
+    if (none != null || s == null || null == s) { return 11; }
+    if (join("a", b) != "axyz" || join(null, b) != "") { return 12; }
+    let names: string?[] = ["a", null, "b"];
+    names.remove("b");
+    names.remove(null);
+    if (names.length != 1) { return 13; }
+    return 42;
+}
+--- exit 42
+
+### Strings returned by functions are text, also when both operands are calls (#334)
+=== calls are compared by their text
+import "string.h";
+func f(a: string) -> string { return a + ""; }
+func maybe(n: int) -> string? {
+    if (n == 0) { return null; }
+    return f("m");
+}
+func main() -> int {
+    if (!(f("x") == f("x")) || f("x") == f("y")) { return 1; }
+    if (f("x") != f("x") || !(f("x") != f("y"))) { return 2; }
+    if (!(f("a") < f("b")) || f("b") < f("a") || f("a") < f("a")) { return 3; }
+    if (!(f("b") > f("a")) || f("a") > f("b") || f("a") > f("a")) { return 4; }
+    if (!(f("a") <= f("a")) || f("b") <= f("a") || !(f("a") >= f("a")) || f("a") >= f("b")) {
+        return 5;
+    }
+    if (f("x") + f("y") != f("xy") || f("x") + f("y") + f("z") != f("x") + (f("y") + f("z"))) {
+        return 6;
+    }
+    if (maybe(0) != null || maybe(1) == null || maybe(0) == maybe(1) || maybe(1) != maybe(1) || maybe(0) != maybe(0)) {
+        return 7;
+    }
+    // Text from C, which has the type of a number
+    var b: char[4] = "xyz";
+    let p: pointer<char> = &b[1];
+    var at: long = strstr("hello", "lo");
+    if (f("xyz") != b || b != f("xyz") || f("yz") != p || f("lo") != at || strstr("hello", "lo") != f("lo")) {
+        return 8;
+    }
+    if (f("a") + b != "axyz" || p + f("a") != "yza" || f("a") + at != "alo" || strstr("hello", "lo") + f("a") != "loa") {
+        return 9;
+    }
+    return 42;
+}
+--- exit 42
+
+=== a string is not a real argument
+import "math.h";
+func f(a: string) -> string { return a; }
+func main() -> int {
+    let s: string = "1";
+    @
+    return 0;
+}
+--- @ let r = sqrt(s);
+--- @ let r = sqrt(f(s));
+--- @ let r = sqrt(s + s);
+--- error
+5:13: error[operand.type]: a string cannot be used as argument 1 of the C function 'sqrt', which is a number; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof' (in main)

@@ -1,0 +1,25 @@
+// The design of the prover that asks Z3. See #325.
+
+spec func realWork() -> int { uses only none; }
+spec func mostCalculations() -> int { uses only none; }
+spec func mostAsked() -> int { uses only none; }
+spec func mostUnknown() -> int { uses only none; }
+spec func mostRealsUnknown() -> int { uses only none; }
+spec class Z3Usage {
+    func setSeconds(seconds: double);
+    func z3() -> Solver;
+    func addOpen();
+    func allows(isReal: int, calculations: int) -> int;
+    func count(reply: Reply, isCertain: int, isReal: int);
+    func text() -> string;
+    func json() -> string;
+}
+spec class Z3Prover { exposes only prove; }
+spec func involvedIn(work: Work, question: Condition) -> IdSet;
+spec func hasCalculation(atoms: Array<Atom>, ids: IdSet) -> int;
+spec func violatedBy(question: Condition, ids: IdSet, reply: Reply, unsure: Verdict) -> Verdict;
+spec class ProverPair { exposes only prove; }
+
+example "a text in JSON" {
+    expect jsonText("a \"b\" \\ \n\t") == "\"a \\\"b\\\" \\\\ \\n\\u0009\"";
+}

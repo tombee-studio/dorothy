@@ -1,0 +1,783 @@
+// Proves verification conditions with the solver of linear.dorothy, for the compiler written in
+// Dorothy.
+//
+//     let prover: LinearProver = LinearProver();  // one object for all questions
+//     let answer: Verdict = conclude(question, prover.prove(question));
+//     answer.kind;          // proved(), violated() or unproved()
+//     prover.work.numbers;  // how much was calculated so far; the verifier limits it
+//
+// The examples, the reasons and the work are the same as those of src/linear_prover.cpp.
+import "condition.dorothy";
+import "real_prover.dorothy";
+import "quantifiers.dorothy";
+import "linear_prover.spec.dorothy";
+
+class LinearProver {
+    var work: Work;
+    // For the values of exact(), which are not a part of the work.
+    var exactness: Work;
+    // How much may still be solved for one question because elements may be the same.
+    var cases: int;
+    // Whether the last solveProducts() found an example. Unless its answer is possible(), the
+    // example is wrong about a product.
+    var isFound: int;
+    // What wrongRead() found.
+    var before: int;
+    var now: int;
+
+    constructor() { this.work = Work(); this.exactness = Work(); this.cases = 0; this.isFound = 0; this.before = 0; this.now = 0; }
+}
+
+impl LinearProver {
+    func prove(question: Condition) -> Verdict {
+        let plain: Verdict = this.withoutUniversals(question);
+        if (question.known.universals.length == 0 || question.ignoresUniversals || plain.kind == proved()) { return plain; }
+        let answer: Verdict = this.withUniversals(question, plain);
+        if (this.work.recovers()) { return unprovedLike(plain, tooComplex()); }
+        return answer;
+    }
+
+    // --- Internal: products ---
+
+    // The solver treats a product as a number that has nothing to do with its factors. So it is
+    // told some of what is true for every product, and what it finds is only a counterexample if
+    // the numbers really are products.
+
+    // The limits of an atom, as far as facts about nothing else tell.
+    func knownLimits(atoms: Array<Atom>, le: Array<Lin>, ne: Array<Lin>, id: int) -> Limits {
+        let atom: Atom = atoms[id];
+        var low: Wide = wide(atom.lowest());
+        var high: Wide = wide(atom.highest());
+        var i: int = 0;
+        if (atom.isProduct()) {
+            let limits: Array<Limits> = [];
+            while (i < atom.factors.length) { limits.push(this.knownLimits(atoms, le, ne, atom.factors[i])); i = i + 1; }
+            let all: Limits = limitsOfProduct(this.work, atom.factors, limits);
+            low = all.low;
+            high = all.high;
+        }
+        i = 0;
+        while (i < le.length) {
+            // factor * number + constant <= 0
+            if (isAbout(le[i], id)) {
+                let factor: Wide = wide(le[i].factor(0));
+                let down: Wide = divideWide(opposite(wide(le[i].constant)), magnitude(factor));
+                if (isPositive(factor)) { high = smaller(high, down); } else { low = larger(low, opposite(down)); }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < ne.length) {
+            if (isAbout(ne[i], id)) {
+                let factor: Wide = wide(ne[i].factor(0));
+                let constant: Wide = wide(ne[i].constant);
+                if (isZero(sumOf(multiplyWide(this.work, factor, low), constant))) { low = sumOf(low, wide(1)); }
+                if (isZero(sumOf(multiplyWide(this.work, factor, high), constant))) { high = sumOf(high, wide(-1)); }
+            }
+            i = i + 1;
+        }
+        return Limits(low, high);
+    }
+    // Whether the rows are impossible together with the others. 0 if that is too complex.
+    func areImpossible(rows: Array<Lin>, others: Array<Lin>) -> int {
+        if (this.work.isTooComplex) { return 0; }
+        let answer: int = solve(this.work, joinedRows(rows, others), [], IdMap(), 0);
+        return this.work.recovers() == 0 && answer == impossible();
+    }
+    // The limits of each factor, by the place that `places` has for it.
+    func factorLimits(question: Condition, products: Array<int>, rows: Array<Lin>, different: Array<Lin>, places: IdMap) -> Array<Limits> {
+        let result: Array<Limits> = [];
+        var i: int = 0;
+        while (i < products.length) {
+            let factors: Array<int> = question.atoms[products[i]].factors;
+            var j: int = 0;
+            while (j < factors.length) {
+                let factor: int = factors[j];
+                if (places.has(factor) == 0) {
+                    var known: Limits = this.knownLimits(question.atoms, rows, different, factor);
+                    if (isNegative(known.low) && isPositive(known.high) && this.areImpossible(rows, [plusLong(this.work, atomOf(factor), 1)])) { known = Limits(wide(0), known.high); }
+                    if (isNegative(known.low) && isPositive(known.high) && this.areImpossible(rows, [oneMinus(this.work, atomOf(factor))])) { known = Limits(known.low, wide(0)); }
+                    places.set(factor, result.length);
+                    result.push(known);
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return result;
+    }
+    // What follows from the limits of the factors. The rows are the other facts.
+    func productFacts(question: Condition, products: Array<int>, rows: Array<Lin>, different: Array<Lin>) -> Array<Lin> {
+        let places: IdMap = IdMap();
+        let limits: Array<Limits> = this.factorLimits(question, products, rows, different, places);
+        let result: Array<Lin> = [];
+        // Larger numbers would make the condition too complex.
+        let most: Wide = wide(1099511627776);
+        var i: int = 0;
+        while (i < products.length && this.work.isTooComplex == 0) {
+            let id: int = products[i];
+            let factors: Array<int> = question.atoms[id].factors;
+            let mine: Array<Limits> = [];
+            var j: int = 0;
+            while (j < factors.length) { mine.push(limits[places.get(factors[j], 0)]); j = j + 1; }
+            let all: Limits = limitsOfProduct(this.work, factors, mine);
+            if (isLess(all.low, opposite(most)) == 0) { let low: Wide = smaller(all.low, most); result.push(combine(this.work, number(low.low), atomOf(id), -1)); }
+            if (isLess(most, all.high) == 0) { let high: Wide = larger(all.high, opposite(most)); result.push(combine(this.work, atomOf(id), number(high.low), -1)); }
+            if (factors.length == 2) {
+                let a: Lin = atomOf(factors[0]);
+                let b: Lin = atomOf(factors[1]);
+                // The product is not smaller than a without its sign.
+                if (factors[0] == factors[1]) {
+                    result.push(combine(this.work, a, atomOf(id), -1));
+                    result.push(combine(this.work, scaled(this.work, a, -1), atomOf(id), -1));
+                }
+                this.addCorner(result, id, a, mine[0].low, b, mine[1].low, 1);
+                this.addCorner(result, id, a, mine[0].high, b, mine[1].high, 1);
+                this.addCorner(result, id, a, mine[0].low, b, mine[1].high, -1);
+                this.addCorner(result, id, a, mine[0].high, b, mine[1].low, -1);
+            }
+            i = i + 1;
+        }
+        return result;
+    }
+    // sign * (a - p) * (b - q) >= 0
+    func addCorner(to: Array<Lin>, id: int, a: Lin, p: Wide, b: Lin, q: Wide, sign: long) {
+        if (isUsableFactor(p) == 0 || isUsableFactor(q) == 0) { return 0; }
+        let sum: Lin = combine(this.work, scaled(this.work, b, p.low), a, q.low);
+        let other: Lin = plusLong(this.work, sum, 0 - (p.low * q.low));
+        to.push(scaled(this.work, combine(this.work, other, atomOf(id), -1), sign));
+    }
+
+    // The value of l in the example, which can have any size. exactness.recovers() tells whether
+    // even a Wide was too small. Unless it is real, the value of a product is the one that is in
+    // the example.
+    func exact(atoms: Array<Atom>, l: Lin, example: IdMap, isReal: int) -> Wide {
+        var sum: Wide = wide(l.constant);
+        var i: int = 0;
+        while (i < l.count()) {
+            let factors: Array<int> = atoms[l.id(i)].factors;
+            var value: Wide = wide(l.factor(i));
+            if (factors.length == 0 || isReal == 0) {
+                value = multiplyWide(this.exactness, value, wide(example.get(l.id(i), 0)));
+            } else {
+                var j: int = 0;
+                while (j < factors.length) { value = multiplyWide(this.exactness, value, wide(example.get(factors[j], 0))); j = j + 1; }
+            }
+            sum = addWide(this.exactness, sum, value);
+            i = i + 1;
+        }
+        return sum;
+    }
+    func holdLe(atoms: Array<Atom>, rows: Array<Lin>, example: IdMap, isReal: int) -> int {
+        var i: int = 0;
+        while (i < rows.length) {
+            let value: Wide = this.exact(atoms, rows[i], example, isReal);
+            if (this.exactness.recovers() || isPositive(value)) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func holdNe(atoms: Array<Atom>, rows: Array<Lin>, example: IdMap, isReal: int) -> int {
+        var i: int = 0;
+        while (i < rows.length) {
+            let value: Wide = this.exact(atoms, rows[i], example, isReal);
+            if (this.exactness.recovers() || isZero(value)) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func areSatisfied(atoms: Array<Atom>, rows: Array<Lin>, different: Array<Lin>, example: IdMap) -> int {
+        return this.holdLe(atoms, rows, example, 1) && this.holdNe(atoms, different, example, 1);
+    }
+
+    // Like solve(), for conditions with these products. Sets isFound.
+    func solveProducts(question: Condition, products: Array<int>, rows: Array<Lin>, different: Array<Lin>, example: IdMap) -> int {
+        var answer: int = unsure();
+        this.isFound = 0;
+        if (products.length == 0) {
+            answer = solve(this.work, rows, different, example, 0);
+            this.isFound = answer == possible();
+            return answer;
+        }
+        let more: Array<Lin> = this.productFacts(question, products, rows, different);
+        if (this.work.isTooComplex == 0) {
+            addRows(more, rows);
+            answer = solve(this.work, more, different, example, 0);
+        }
+        if (this.work.recovers()) { answer = unsure(); }
+        if (answer == unsure()) {
+            answer = solve(this.work, rows, different, example, 0);
+            if (this.work.recovers()) { answer = unsure(); }
+        }
+        this.isFound = answer == possible();
+        if (answer == impossible()) { return answer; }
+        if (question.wantsExample == 0) { return unsure(); }
+        let first: IdMap = IdMap();
+        if (answer == possible()) {
+            first.copyFrom(example);
+            if (this.areSatisfied(question.atoms, rows, different, first)) { return possible(); }
+        }
+        // With numbers for all factors but one, a product is not special anymore.
+        var attempt: int = 0;
+        while (attempt < 4) {
+            let fixed: Array<Lin> = this.fixFactors(question, products, rows, first, attempt);
+            if (this.work.isTooComplex == 0) {
+                answer = solve(this.work, fixed, different, example, 0);
+                if (this.work.isTooComplex == 0 && answer == possible() && this.areSatisfied(question.atoms, rows, different, example)) { this.isFound = 1; return possible(); }
+            }
+            this.work.recovers();
+            attempt = attempt + 1;
+        }
+        example.copyFrom(first);
+        return unsure();
+    }
+    // The rows, and those that give all factors but one a number: the one in the example, or the
+    // same one for all.
+    func fixFactors(question: Condition, products: Array<int>, rows: Array<Lin>, example: IdMap, attempt: int) -> Array<Lin> {
+        let fixed: Array<Lin> = joinedRows(rows, []);
+        let numbers: IdMap = IdMap();
+        let same: Array<long> = [0, 1, -1, 2];
+        var i: int = 0;
+        while (i < products.length) {
+            let factors: Array<int> = question.atoms[products[i]].factors;
+            var known: long = 1;
+            var open: int = -1;
+            var j: int = 0;
+            while (j < factors.length) {
+                let factor: int = factors[j];
+                if (numbers.has(factor) == 0 && j + 1 == factors.length) {
+                    open = factor;
+                } else {
+                    if (numbers.has(factor) == 0) {
+                        var value: long = same[attempt];
+                        if (attempt == 0) { value = example.get(factor, 0); }
+                        numbers.set(factor, value);
+                        this.addEqual(fixed, combine(this.work, atomOf(factor), number(value), -1));
+                    }
+                    known = multiplyLong(this.work, known, numbers.get(factor, 0));
+                }
+                if (this.work.isTooComplex) { return fixed; }
+                j = j + 1;
+            }
+            var product: Lin = number(known);
+            if (open >= 0) { product = scaled(this.work, atomOf(open), known); }
+            this.addEqual(fixed, combine(this.work, atomOf(products[i]), product, -1));
+            if (this.work.isTooComplex) { return fixed; }
+            i = i + 1;
+        }
+        return fixed;
+    }
+    // Two rows that say that l is 0.
+    func addEqual(to: Array<Lin>, l: Lin) {
+        to.push(l);
+        to.push(scaled(this.work, l, -1));
+    }
+
+    // --- Internal: elements of arrays ---
+
+    // Looks for the first read whose value in the example is not the one of the element, and for
+    // the access that gives the element its value. Returns 0 if all are right. Gives up if the
+    // numbers are too large.
+    func wrongRead(question: Condition, accesses: Array<ElementAccess>, example: IdMap, isReal: int) -> int {
+        let atoms: Array<Atom> = question.atoms;
+        let arrays: Array<Wide> = [];
+        let indices: Array<Wide> = [];
+        var i: int = 0;
+        while (i < accesses.length) {
+            arrays.push(this.exact(atoms, accesses[i].array, example, isReal));
+            indices.push(this.exact(atoms, accesses[i].index, example, isReal));
+            i = i + 1;
+        }
+        if (this.exactness.recovers()) { this.work.giveUp(); return 0; }
+        i = 0;
+        while (i < accesses.length) {
+            if (accesses[i].kind == readElement()) {
+                var isOpen: int = 1;
+                var known: int = -1;
+                var j: int = i - 1;
+                while (j >= 0 && isOpen) {
+                    if (accesses[j].memory == accesses[i].memory && isEqual(arrays[j], arrays[i])) {
+                        if (accesses[j].kind == loseAll()) { isOpen = 0; }
+                        else if (isEqual(indices[j], indices[i])) { known = j; isOpen = 0; }
+                    }
+                    j = j - 1;
+                }
+                if (known >= 0) {
+                    let value: Wide = this.exact(atoms, accesses[known].value, example, isReal);
+                    let other: Wide = this.exact(atoms, accesses[i].value, example, isReal);
+                    if (this.exactness.recovers()) { this.work.giveUp(); return 0; }
+                    if (isEqual(value, other) == 0) { this.before = known; this.now = i; return 1; }
+                }
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+
+    // Like solveProducts(), but each read must also give the value that the element has. Cases
+    // are only told apart where the example is wrong about it. That also helps if the example is
+    // wrong about a product. The facts of one of `never` do not hold together.
+    func solveWith(question: Condition, products: Array<int>, accesses: Array<ElementAccess>, rows: Array<Lin>, different: Array<Lin>, example: IdMap, never: Array<Facts>) -> int {
+        if (this.cases <= 0) { return unsure(); }
+        // With products, each time takes longer.
+        if (products.length == 0) { this.cases = this.cases - 1; } else { this.cases = this.cases - 4; }
+        let answer: int = this.solveProducts(question, products, rows, different, example);
+        if (this.work.isTooComplex || answer == impossible() || this.isFound == 0) { return answer; }
+        let isReal: int = answer == possible();
+        let isWrong: int = this.wrongRead(question, accesses, example, isReal);
+        if (this.work.isTooComplex) { return unsure(); }
+        let split: Split = Split(question, products, accesses, rows, different, example, never);
+        if (isWrong) { return this.splitAccesses(split, accesses[this.before], accesses[this.now], this.before, this.now); }
+        var i: int = 0;
+        while (i < never.length) {
+            if (this.holdLe(question.atoms, never[i].le, example, isReal) && this.holdNe(question.atoms, never[i].ne, example, isReal)) { return this.splitFacts(split, never[i]); }
+            i = i + 1;
+        }
+        return answer;
+    }
+    // One of the facts has to be wrong.
+    func splitFacts(split: Split, facts: Facts) -> int {
+        var i: int = 0;
+        while (i < facts.le.length) {
+            if (this.isPossible(split, [oneMinus(this.work, facts.le[i])], [])) { return possible(); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < facts.ne.length) {
+            if (this.isPossible(split, [facts.ne[i], scaled(this.work, facts.ne[i], -1)], [])) { return possible(); }
+            i = i + 1;
+        }
+        return split.answer();
+    }
+    // Either the values are equal, or the places are not, or the element was changed in between.
+    // There is no other case.
+    func splitAccesses(split: Split, a: ElementAccess, b: ElementAccess, before: int, now: int) -> int {
+        let array: Lin = combine(this.work, a.array, b.array, -1);
+        let index: Lin = combine(this.work, a.index, b.index, -1);
+        let equal: Array<Lin> = [];
+        var i: int = before + 1;
+        this.addEqual(equal, combine(this.work, a.value, b.value, -1));
+        if (this.isPossible(split, equal, [])) { return possible(); }
+        if (array.isConstant() == 0) { if (this.isPossible(split, [], [array])) { return possible(); } }
+        if (index.isConstant() == 0) { if (this.isPossible(split, [], [index])) { return possible(); } }
+        while (i < now) {
+            let change: ElementAccess = split.accesses[i];
+            if (change.kind != readElement() && change.memory == b.memory) {
+                let same: Array<Lin> = [];
+                this.addEqual(same, combine(this.work, change.array, b.array, -1));
+                if (change.kind == writeElement()) { this.addEqual(same, combine(this.work, change.index, b.index, -1)); }
+                if (this.isPossible(split, same, [])) { return possible(); }
+            }
+            i = i + 1;
+        }
+        return split.answer();
+    }
+    func isPossible(split: Split, rows: Array<Lin>, different: Array<Lin>) -> int {
+        if (this.work.isTooComplex) { return 0; }
+        let answer: int = this.solveWith(split.question, split.products, split.accesses, joinedRows(split.rows, rows), joinedRows(split.different, different), split.example, split.never);
+        if (answer == unsure()) { split.beUnsure(); }
+        return answer == possible() && this.work.isTooComplex == 0;
+    }
+
+    // --- Internal: questions ---
+
+    // Solves it for the atoms in ids, to which those of related facts are added.
+    func ask(question: Condition, ids: IdSet, accesses: Array<ElementAccess>, example: IdMap) -> int {
+        let rows: Array<Lin> = [];
+        let different: Array<Lin> = [];
+        question.relevant(this.work, ids, rows, different);
+        this.cases = mostCases(question);
+        return this.solveWith(question, productsIn(question, ids), accesses, rows, different, example, []);
+    }
+    // Whether the number can be larger than the range (or smaller, if isBelow). It is tried with
+    // the limits of each atom first. Adds the atoms that the answer depends on to ids.
+    func exceeds(question: Condition, range: Lin, isBelow: int, ids: IdSet, example: IdMap) -> int {
+        var limit: Wide = wide(question.high);
+        var answer: int = unsure();
+        if (isBelow) { limit = wide(question.low); }
+        if (this.isWithin(question, range, isBelow, limit)) { return impossible(); }
+        ids.addAll(question.aboutAndShown());
+        // The limits of a long are too large to calculate with. So where they matter, each such
+        // atom is written as its distance to the limit.
+        answer = this.exceedsWith(question, range, isBelow, limit, 0, ids, example);
+        if (this.work.recovers()) { answer = unsure(); }
+        if (answer != unsure()) { return answer; }
+        answer = this.exceedsWith(question, range, isBelow, limit, 1, ids, example);
+        if (this.work.recovers()) { answer = unsure(); }
+        if (answer != unsure()) { return answer; }
+        if (question.wantsExample == 0 || productsIn(question, ids).length == 0) { return unsure(); }
+        return this.tryLimits(question, range, isBelow, limit, ids, example);
+    }
+    // Whether the limits of the atoms alone keep the number in the range.
+    func isWithin(question: Condition, range: Lin, isBelow: int, limit: Wide) -> int {
+        var extreme: Wide = wide(range.constant);
+        var isLimited: int = 1;
+        var i: int = 0;
+        while (i < range.count()) {
+            let known: Limits = this.knownLimits(question.atoms, question.known.le, question.known.ne, range.id(i));
+            var end: Wide = known.high;
+            if ((range.factor(i) > 0) == isBelow) { end = known.low; }
+            if (isLess(opposite(unlimited()), end) == 0 || isLess(end, unlimited()) == 0) { isLimited = 0; }
+            extreme = sumOf(extreme, multiplyWide(this.work, wide(range.factor(i)), end));
+            i = i + 1;
+        }
+        // The sum says nothing then, and it may not have fit.
+        this.work.recovers();
+        if (isLimited == 0) { return 0; }
+        if (isBelow) { return isLess(extreme, limit) == 0; }
+        return isLess(limit, extreme) == 0;
+    }
+    func exceedsWith(question: Condition, range: Lin, isBelow: int, limit: Wide, asDistances: int, ids: IdSet, example: IdMap) -> int {
+        var answer: int = this.askRange(question, range, isBelow, limit, asDistances, ids, [], example);
+        if (this.work.isTooComplex || answer == impossible()) { return answer; }
+        if (answer == possible() || productsIn(question, ids).length > 0) {
+            let all: IdSet = ids.copy();
+            let accesses: Array<ElementAccess> = question.relevantAccesses(all);
+            if (accesses.length > 0) { answer = this.askRange(question, range, isBelow, limit, asDistances, all, accesses, example); }
+        }
+        return answer;
+    }
+    func askRange(question: Condition, range: Lin, isBelow: int, limit: Wide, asDistances: int, ids: IdSet, accesses: Array<ElementAccess>, example: IdMap) -> int {
+        let le: Array<Lin> = [];
+        let ne: Array<Lin> = [];
+        let far: Distances = Distances(this.work, isBelow);
+        let rewritten: Array<ElementAccess> = [];
+        var i: int = 0;
+        question.relevant(this.work, ids, le, ne);
+        let products: Array<int> = productsIn(question, ids);
+        if (asDistances) { far.select(question, ids); }
+        if (asDistances && (far.ids.size() == 0 || products.length > 0)) { return unsure(); }
+        let rows: Array<Lin> = far.writeAll(le);
+        let different: Array<Lin> = far.writeAll(ne);
+        while (i < far.ids.size()) { rows.push(scaled(this.work, atomOf(far.ids.at(i)), -1)); i = i + 1; }
+        // Above the limit, or below it.
+        let constant: Wide = wide(range.constant);
+        if (isBelow) { rows.push(far.write(range, sumOf(sumOf(constant, opposite(limit)), wide(1)))); }
+        else { rows.push(far.write(scaled(this.work, range, -1), sumOf(sumOf(limit, wide(1)), opposite(constant)))); }
+        i = 0;
+        while (i < accesses.length) { rewritten.push(far.writeAccess(accesses[i])); i = i + 1; }
+        if (this.work.isTooComplex) { return unsure(); }
+        this.cases = mostCases(question);
+        let answer: int = this.solveWith(question, products, rewritten, rows, different, example, []);
+        if (this.work.isTooComplex || answer != possible()) { return answer; }
+        i = 0;
+        while (i < ids.size()) {
+            if (question.atoms[ids.at(i)].isProduct() == 0) {
+                let value: Wide = far.valueOf(ids.at(i), example.get(ids.at(i), 0));
+                if (fitsLong(value) == 0) { return unsure(); }
+                example.set(ids.at(i), value.low);
+            }
+            i = i + 1;
+        }
+        return answer;
+    }
+    // Tries the limits themselves: all factors large, all small, or some of each.
+    func tryLimits(question: Condition, range: Lin, isBelow: int, limit: Wide, ids: IdSet, example: IdMap) -> int {
+        let all: IdSet = ids.copy();
+        let accesses: Array<ElementAccess> = question.relevantAccesses(all);
+        let rows: Array<Lin> = [];
+        let different: Array<Lin> = [];
+        var attempt: int = 0;
+        question.relevant(this.work, all, rows, different);
+        while (attempt < 3) {
+            var isLarge: int = attempt != 1;
+            var i: int = 0;
+            example.clear();
+            while (i < all.size()) {
+                if (question.atoms[all.at(i)].isProduct() == 0) {
+                    let known: Limits = this.knownLimits(question.atoms, rows, different, all.at(i));
+                    var value: Wide = known.low;
+                    if (isLarge) { value = known.high; }
+                    // The facts are impossible.
+                    if (fitsLong(value) == 0) { return unsure(); }
+                    example.set(all.at(i), value.low);
+                    if (attempt == 2) { isLarge = isLarge == 0; }
+                }
+                i = i + 1;
+            }
+            if (this.areSatisfied(question.atoms, rows, different, example) && this.isOutside(question, range, isBelow, limit, example)) {
+                let isWrong: int = this.wrongRead(question, accesses, example, 1);
+                if (this.work.recovers() == 0 && isWrong == 0) { return possible(); }
+            }
+            attempt = attempt + 1;
+        }
+        return unsure();
+    }
+    func isOutside(question: Condition, range: Lin, isBelow: int, limit: Wide, example: IdMap) -> int {
+        let value: Wide = this.exact(question.atoms, range, example, 1);
+        if (this.exactness.recovers()) { return 0; }
+        if (isBelow) { return isLess(value, limit); }
+        return isLess(limit, value);
+    }
+
+    func proveRange(question: Condition, range: Lin) -> Verdict {
+        var found: Verdict = Verdict(proved(), "");
+        var isBelow: int = 0;
+        while (isBelow < 2) {
+            let ids: IdSet = IdSet();
+            let example: IdMap = IdMap();
+            let answer: int = this.exceeds(question, range, isBelow, ids, example);
+            if (answer == possible()) { return verdictOf(question, answer, ids, example); }
+            if (answer == unsure() && found.kind == proved()) { found = verdictOf(question, answer, ids, example); }
+            isBelow = isBelow + 1;
+        }
+        return found;
+    }
+    func proveIntegers(question: Condition) -> Verdict {
+        let range: Lin? = question.range;
+        if (range != null) { return this.proveRange(question, range); }
+        let ids: IdSet = question.aboutAndShown();
+        let example: IdMap = IdMap();
+        var answer: int = this.ask(question, ids, [], example);
+        if (this.work.isTooComplex == 0 && (answer == possible() || (answer == unsure() && productsIn(question, ids).length > 0))) {
+            // The elements of arrays may still rule out every example. They do not become
+            // involved: there is an example with them.
+            let all: IdSet = ids.copy();
+            let accesses: Array<ElementAccess> = question.relevantAccesses(all);
+            if (accesses.length > 0) { answer = this.ask(question, all, accesses, example); }
+        }
+        // The numbers became too large.
+        if (this.work.recovers()) { answer = unsure(); }
+        return verdictOf(question, answer, ids, example);
+    }
+
+    // --- Internal: universal facts ---
+
+    func withoutUniversals(question: Condition) -> Verdict {
+        if (isAboutReals(question) == 0) { return this.proveIntegers(question); }
+        let ids: IdSet = question.about();
+        let rows: Array<Lin> = [];
+        let different: Array<Lin> = [];
+        let reals: Array<RealFact> = relevantReals(this.work, question, ids, rows, different);
+        if (areImpossible(this.work, question.atoms, reals, rows, different)) { return Verdict(proved(), ""); }
+        let found: Verdict = this.proveIntegers(question);
+        if (found.kind != violated()) { return found; }
+        // The example says nothing about the floating-point numbers.
+        let result: Verdict = Verdict(unproved(), "it uses floating-point numbers");
+        result.involve(found.involved);
+        return result;
+    }
+    // Most of the facts in `never` have only one that is not known to hold. That one is wrong,
+    // which needs no cases. Returns 0 if the rows are impossible.
+    func useCertain(grounded: Grounded) -> int {
+        let open: Array<Facts> = [];
+        var i: int = 0;
+        while (i < grounded.never.length) {
+            let facts: Facts = grounded.never[i];
+            let left: Facts = Facts();
+            var j: int = 0;
+            while (j < facts.le.length) {
+                if (this.areImpossible(grounded.rows, [oneMinus(this.work, facts.le[j])]) == 0) { left.addLe(facts.le[j]); }
+                if (this.work.isTooComplex) { return 0; }
+                j = j + 1;
+            }
+            j = 0;
+            while (j < facts.ne.length) {
+                if (this.areImpossible(grounded.rows, [facts.ne[j], scaled(this.work, facts.ne[j], -1)]) == 0) { left.addNe(facts.ne[j]); }
+                if (this.work.isTooComplex) { return 0; }
+                j = j + 1;
+            }
+            if (left.le.length + left.ne.length > 1) { open.push(left); }
+            else if (left.le.length == 1) { grounded.addRow(oneMinus(this.work, left.le[0])); }
+            else if (left.ne.length == 1) { grounded.addRow(left.ne[0]); grounded.addRow(scaled(this.work, left.ne[0], -1)); }
+            else { return 0; }
+            if (this.work.isTooComplex) { return 0; }
+            i = i + 1;
+        }
+        grounded.replaceNever(open);
+        return 1;
+    }
+    // The ways in which the goal fails. A number that does not fit cannot be asked here.
+    func questionsOf(question: Condition, range: Lin?) -> Array<Array<Lin>> {
+        if (range == null) { return [[]]; }
+        let constant: Wide = wide(range.constant);
+        let below: long = toLongOr(this.work, sumOf(sumOf(constant, opposite(wide(question.low))), wide(1)));
+        let above: long = toLongOr(this.work, sumOf(sumOf(wide(question.high), wide(1)), opposite(constant)));
+        let first: Lin = range.withConstant(below);
+        let second: Lin = scaled(this.work, range, -1);
+        return [[first], [second.withConstant(above)]];
+    }
+    // `plain` is the answer without the universal facts. Gives up if a number is too large.
+    func withUniversals(question: Condition, plain: Verdict) -> Verdict {
+        let grounder: Grounder = Grounder(this.work, question);
+        if (grounder.run() == 0) { return plain; }
+        if (this.work.isTooComplex) { return plain; }
+        let grounded: Grounded = grounder.result;
+        let compact: Condition = Condition(grounded.atoms, Facts());
+        let products: Array<int> = [];
+        let questions: Array<Array<Lin>> = this.questionsOf(question, grounded.range);
+        let rows: Array<Lin> = joinedRows(grounded.rows, []);
+        var reason: string = plain.reason;
+        var i: int = 0;
+        if (this.work.isTooComplex) { return plain; }
+        while (i < grounded.atoms.length) { if (grounded.atoms[i].isProduct()) { products.push(i); } i = i + 1; }
+        if (plain.kind == violated()) { reason = "it depends on a 'forall' or 'exists' that the compiler cannot decide"; }
+        var isProved: int = this.useCertain(grounded) == 0;
+        if (this.work.isTooComplex) { return plain; }
+        // What is known about all numbers of a range may be about an integer that became a
+        // floating-point number.
+        if (isProved == 0 && grounded.reals.length > 0) { isProved = areImpossible(this.work, grounded.atoms, grounded.reals, grounded.rows, grounded.different); }
+        if (isProved == 0) {
+            isProved = 1;
+            i = 0;
+            while (i < questions.length && isProved) {
+                // These have more facts.
+                this.cases = mostCases(question) / 2;
+                let answer: int = this.solveWith(compact, products, grounded.elements, joinedRows(grounded.rows, questions[i]), grounded.different, IdMap(), grounded.never);
+                if (this.work.isTooComplex) { return plain; }
+                if (answer != impossible()) { isProved = 0; }
+                i = i + 1;
+            }
+        }
+        if (isProved) { return Verdict(proved(), ""); }
+        if (question.wantsExample && plain.kind == violated()) {
+            i = 0;
+            while (i < questions.length) {
+                let found: Verdict? = this.exampleWithoutRanges(question, compact, products, grounded, joinedRows(rows, questions[i]));
+                if (this.work.isTooComplex) { return plain; }
+                if (found != null) { return found; }
+                i = i + 1;
+            }
+        }
+        return unprovedLike(plain, reason);
+    }
+    // All universal facts hold where their ranges are empty.
+    func exampleWithoutRanges(question: Condition, compact: Condition, products: Array<int>, grounded: Grounded, rows: Array<Lin>) -> Verdict? {
+        let example: IdMap = IdMap();
+        let numbers: IdMap = IdMap();
+        var i: int = 0;
+        this.cases = mostCases(question);
+        let answer: int = this.solveWith(compact, products, grounded.elements, joinedRows(rows, grounded.empty), grounded.different, example, []);
+        if (this.work.isTooComplex || answer != possible()) { return null; }
+        while (i < grounded.original.length) {
+            if (grounded.original[i] >= 0 && grounded.atoms[i].isProduct() == 0) { numbers.append(grounded.original[i], example.get(i, 0)); }
+            i = i + 1;
+        }
+        let result: Verdict = Verdict(violated(), "");
+        result.setExample(numbers);
+        result.involve(grounded.involved);
+        return result;
+    }
+}
+
+// A question of solveWith() that is asked again for each of some cases.
+class Split {
+    var question: Condition;
+    var products: Array<int>;
+    var accesses: Array<ElementAccess>;
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var example: IdMap;
+    var never: Array<Facts>;
+    // Whether the answer for a case was unsure().
+    var isUnsure: int;
+
+    constructor(question: Condition, products: Array<int>, accesses: Array<ElementAccess>, rows: Array<Lin>, different: Array<Lin>, example: IdMap, never: Array<Facts>) {
+        this.question = question; this.products = products; this.accesses = accesses; this.rows = rows; this.different = different;
+        this.example = example; this.never = never; this.isUnsure = 0;
+    }
+}
+
+impl Split {
+    func beUnsure() { this.isUnsure = 1; }
+    // If no case is possible.
+    func answer() -> int {
+        if (this.isUnsure) { return unsure(); }
+        return impossible();
+    }
+}
+
+// Atoms that are written as their distance to the lowest number of a long, or to the highest.
+class Distances {
+    var work: Work;
+    var isBelow: int;
+    var ids: IdSet;
+
+    constructor(work: Work, isBelow: int) { this.work = work; this.isBelow = isBelow; this.ids = IdSet(); }
+}
+
+impl Distances {
+    // Those without a limit.
+    func select(question: Condition, among: IdSet) {
+        var i: int = 0;
+        while (i < among.size()) {
+            let atom: Atom = question.atoms[among.at(i)];
+            if ((this.isBelow && atom.low <= noLow()) || (this.isBelow == 0 && atom.high >= noHigh())) { this.ids.add(among.at(i)); }
+            i = i + 1;
+        }
+    }
+    func end() -> Wide {
+        if (this.isBelow) { return wide(longLeast()); }
+        return wide(longMost());
+    }
+    // The terms of l with this constant. Gives up if a number is too large.
+    func write(l: Lin, constant: Wide) -> Lin {
+        let terms: Lin = Lin(0);
+        var sum: Wide = constant;
+        var i: int = 0;
+        if (this.ids.size() == 0) { return l.withConstant(toLongOr(this.work, constant)); }
+        while (i < l.count()) {
+            var factor: long = l.factor(i);
+            if (this.ids.has(l.id(i))) {
+                let end: Wide = this.end();
+                sum = sumOf(sum, multiplyLongs(factor, end.low));
+                if (this.isBelow == 0) { factor = negateLong(this.work, factor); }
+            }
+            terms.addTerm(l.id(i), factor);
+            i = i + 1;
+        }
+        return terms.withConstant(toLongOr(this.work, sum));
+    }
+    func writeAll(rows: Array<Lin>) -> Array<Lin> {
+        let result: Array<Lin> = [];
+        var i: int = 0;
+        if (this.ids.size() == 0) { return rows; }
+        while (i < rows.length) { result.push(this.write(rows[i], wide(rows[i].constant))); i = i + 1; }
+        return result;
+    }
+    func writeAccess(access: ElementAccess) -> ElementAccess {
+        return ElementAccess(access.kind, access.memory, this.write(access.array, wide(access.array.constant)),
+                             this.write(access.index, wide(access.index.constant)), this.write(access.value, wide(access.value.constant)));
+    }
+    // What a number in an example stands for.
+    func valueOf(id: int, distance: long) -> Wide {
+        if (this.ids.has(id) == 0) { return wide(distance); }
+        if (this.isBelow) { return sumOf(this.end(), wide(distance)); }
+        return sumOf(this.end(), opposite(wide(distance)));
+    }
+}
+
+func tooComplex() -> string { return "the condition is too complex"; }
+func verdictOf(question: Condition, answer: int, involved: IdSet, example: IdMap) -> Verdict {
+    var result: Verdict = Verdict(unproved(), tooComplex());
+    if (answer == impossible()) { return Verdict(proved(), ""); }
+    if (answer == possible()) { result = Verdict(violated(), ""); result.setExample(example); }
+    else if (productsIn(question, involved).length > 0) { result = Verdict(unproved(), "it multiplies two values that are not constant"); }
+    result.involve(involved);
+    return result;
+}
+// Not proved, but with everything else that the answer has.
+func unprovedLike(answer: Verdict, reason: string) -> Verdict {
+    let result: Verdict = Verdict(unproved(), reason);
+    result.setExample(answer.example);
+    result.involve(answer.involved);
+    return result;
+}
+// How many cases are solved for one question at most.
+func mostCases(question: Condition) -> int {
+    if (question.isBrief) { return 4; }
+    return 48;
+}
+func productsIn(question: Condition, ids: IdSet) -> Array<int> {
+    let result: Array<int> = [];
+    var i: int = 0;
+    while (i < ids.size()) {
+        if (question.atoms[ids.at(i)].isProduct()) { result.push(ids.at(i)); }
+        i = i + 1;
+    }
+    return result;
+}
+// Whether this atom is the only one in the row.
+func isAbout(l: Lin, id: int) -> int { return l.count() == 1 && l.id(0) == id; }
+// Larger limits would make the condition too complex.
+func isUsableFactor(value: Wide) -> int { return fitsLong(value) && value.low >= -1048576 && value.low <= 1048576; }

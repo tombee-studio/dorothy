@@ -1,0 +1,4 @@
+func first() -> int
+func main() -> int {
+    return first();
+}

@@ -1,0 +1,2 @@
+trait A { func f() -> int; }
+func main() -> int { let a: any A = A(); return 0; }

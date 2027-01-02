@@ -1,0 +1,686 @@
+### Structs.
+### docs/spec/language-tests.md describes this form.
+
+### パーサーレベル（正常系）
+### 構造体型パラメータをパースできる
+=== struct param
+struct Point { var x: int; var y: int; }
+func foo(p: Point) { return 0; }
+func main() { return 0; }
+
+### -> 戻り値型をパースできる
+=== struct return type
+struct Point { var x: int; }
+func getP() -> Point {
+    var p: Point = Point(x=1);
+    return p;
+}
+func main() {
+    var r: Point = getP();
+    return r.x;
+}
+--- command --emit-ast
+--- output
+struct main.dorothy:1:8 Point
+  field - x int
+func main.dorothy:2:6 getP Point
+  block -
+    var 3:5 p Point
+      new-struct 3:20 Point
+        assign -
+          name 3:26 x
+          int - 1
+    return 4:5
+      name 4:12 p
+func main.dorothy:6:6 main -
+  block -
+    var 7:5 r Point
+      call 7:20 getP
+    return 8:5
+      member - x
+        name 8:12 r
+
+### -> のない関数はデフォルト戻り値型
+=== without a return type
+func foo() { return 0; }
+--- command --emit-ast
+--- output
+func main.dorothy:1:6 foo -
+  block -
+    return 1:14
+      int - 0
+
+### パーサーレベル（異常系）
+### 未定義の構造体を戻り値型に指定するとエラー
+=== unknown return struct throws
+func foo() -> Unknown { return 0; }
+func main() -> int { return 0; }
+--- syntax error
+1:15: unknown type 'Unknown'
+
+### コンストラクタ引数に構造体型はエラー
+=== constructor with struct param throws
+struct P { var x: int; } struct Q { var y: int; constructor(p: P) {} }
+func main() -> int { return 0; }
+--- syntax error
+1:67: struct types cannot be used as constructor parameters
+
+### LLVM IR 生成（正常系）
+### 構造体引数はフィールドごとに展開されて渡される
+=== struct param expanded to fields
+struct Point { var x: int; var y: int; }
+func getX(p: Point) { return p.x; }
+func main() {
+    var a: Point = Point(x=1, y=2);
+    return getX(a);
+}
+--- exit 1
+--- ir
+define i64 @getX(i32 %param.0, i32 %param.1)
+
+### 構造体戻り値は void + sret ポインタパターン
+=== struct return uses sret pattern
+struct Point { var x: int; var y: int; }
+func getP() -> Point { var p: Point = Point(x=3, y=4); return p; }
+func main() {
+    var r: Point = getP();
+    return r.x;
+}
+--- exit 3
+--- ir
+define void @getP(ptr %sret.0, ptr %sret.1)
+
+### 構造体戻り値の呼び出しは void call になる
+=== struct return call site emits void call
+struct Point { var x: int; var y: int; }
+func getP() -> Point { var p: Point = Point(x=3, y=4); return p; }
+func main() {
+    var r: Point = getP();
+    return r.x;
+}
+--- exit 3
+--- ir
+call void @getP(
+
+### 呼び出し側で構造体フィールドがロードされて渡される（値渡し）
+=== struct arg call passes field values
+struct Point { var x: int; var y: int; }
+func getX(p: Point) { return p.x; }
+func main() {
+    var a: Point = Point(x=5, y=6);
+    return getX(a);
+}
+--- exit 5
+--- ir
+call i64 @getX(i32
+
+### 構造体引数 + 構造体戻り値の複合パターン
+=== struct param and return
+struct Point { var x: int; var y: int; }
+func scale(p: Point, f: int) -> Point { var r: Point = Point(x=p.x * f, y=p.y * f); return r; }
+func main() {
+    var a: Point = Point(x=2, y=3);
+    var b: Point = scale(a, 10);
+    return b.x + b.y;
+}
+--- exit 50
+--- ir
+define void @scale(ptr %sret.0, ptr %sret.1, i32 %param.0, i32 %param.1, i32 %param.2)
+
+### 前方参照: main で getP() を呼ぶが getP は後で定義されている
+=== forward reference struct return
+struct Point { var x: int; var y: int; }
+func main() {
+    var r: Point = getP();
+    return r.x;
+}
+func getP() -> Point { var p: Point = Point(x=5, y=6); return p; }
+--- exit 5
+--- ir
+call void @getP(
+
+### 値渡し: 呼び出し先でフィールドを変更しても呼び出し元に影響しない（IR レベル確認）
+=== struct pass by value does not pass pointers
+struct Pair { var a: int; var b: int; }
+func modify(p: Pair) { p.a = 99; return 0; }
+func main() {
+    var x: Pair = Pair(a=1, b=2);
+    modify(x);
+    return x.a;
+}
+--- exit 1
+--- ir
+call i64 @modify(i32
+
+### 複数の構造体引数
+=== multiple struct params
+struct V2 { var x: int; var y: int; }
+func add(a: V2, b: V2) { return a.x + b.x; }
+func main() {
+    var p: V2 = V2(x=1, y=2);
+    var q: V2 = V2(x=3, y=4);
+    return add(p, q);
+}
+--- exit 4
+--- ir
+define i64 @add(i32 %param.0, i32 %param.1, i32 %param.2, i32 %param.3)
+
+### LLVM IR 生成（異常系）
+### 構造体戻り値の関数を return 式に使うとエラー
+=== struct return func as return expr throws
+struct Point { var x: int; }
+func getP() -> Point { var p: Point = Point(x=1); return p; }
+func main() { return getP(); }
+--- error
+3:15: error[struct.type]: struct Point cannot be used as return value (in main)
+
+### #424: a constructor gives nothing back, and accepted a struct as if it were a number
+=== a struct is not a return value of a constructor
+struct P { var n: int; }
+struct M { var n: int; constructor(n: int) { this.n = n; } }
+func make() -> P { return P(n=2); }
+@T C {
+    var n: int;
+    constructor(n: int) {
+        var p = make(); var ps: P[] = [p];
+        this.n = n;
+        @
+    }
+}
+func main() -> int { var c = C(4); return c.n; }
+--- @T class struct
+--- @ return make();
+--- @ return P(n=1);
+--- @ return p;
+--- @ return (p = make());
+--- @ return ps[0];
+--- error
+9:9: error[struct.type]: struct P cannot be used as return value (in C.constructor)
+--- @ return M(1);
+--- error
+9:9: error[struct.type]: struct M cannot be used as return value (in C.constructor)
+--- @ if (n > 9) { return p; }
+--- error
+9:22: error[struct.type]: struct P cannot be used as return value (in C.constructor)
+--- @ return p.n;
+--- @ return ps[0].n + p.n;
+--- @ return ps;
+--- @ return &p.n;
+--- @ return null;
+--- exit 4
+
+=== a struct does not return itself from its constructor
+struct C { var n: int; constructor(n: int) { this.n = n; return this; } }
+func main() -> int { var c = C(4); return c.n; }
+--- error
+1:58: error[struct.type]: struct C cannot be used as return value (in C.constructor)
+
+### 構造体戻り値の関数を文として使うとエラー
+=== struct return func as statement throws
+struct Point { var x: int; }
+func getP() -> Point { var p: Point = Point(x=1); return p; }
+func main() {
+    getP();
+    return 0;
+}
+--- error
+4:5: error[struct.type]: struct Point cannot be used as a statement (in main)
+
+### #400: the value of a struct needs a place. Before, its arguments and its constructor did not run.
+=== a struct that nothing uses is not a statement
+struct Point { var x: int; }
+struct Made { var x: int; constructor(x: int) { this.x = x; } }
+func first() -> Made { return Made(1); }
+func main() -> int {
+    var i: int = 0;
+    var made = Made(2);
+    @
+    return 0;
+}
+--- @ Made(first().x);
+--- error
+7:5: error[struct.type]: this value of struct Made is not stored; copy it to a variable to use its fields and methods (in main)
+--- @ Point(x=1);
+--- error
+7:5: error[struct.type]: struct Point cannot be used as a statement (in main)
+--- @ Made(1);
+--- @ (Made(1));
+--- @ for (Made(1); i < 2; i = i + 1) { }
+--- @ for (i = 0; i < 2; Made(1)) { i = i + 1; }
+--- @ for (first(); i < 2; i = i + 1) { }
+--- @ for (i = 0; i < 2; first()) { i = i + 1; }
+--- @ for (made; i < 2; i = i + 1) { }
+--- error
+7:5: error[struct.type]: struct Made cannot be used as a statement (in main)
+--- @ if (i == 0) { Made(1); }
+--- error
+7:19: error[struct.type]: struct Made cannot be used as a statement (in main)
+
+=== assignments of structs and calls of methods are statements
+import "stdio.h";
+struct Made { var x: int; constructor(x: int) { printf("made %d\n", x); this.x = x; } }
+class K { var n: int; constructor() { this.n = 0; } }
+impl K { func next() -> Made { this.n = this.n + 1; return Made(this.n); } }
+func main() -> int {
+    var made = Made(7);
+    let k = K();
+    k.next();
+    for (made = Made(8); k.n < 3; k.next()) { }
+    return made.x;
+}
+--- exit 8
+--- output
+made 7
+made 1
+made 8
+made 2
+made 3
+
+### 異なる構造体型を返そうとするとエラー
+=== return wrong struct type throws
+struct P { var x: int; }
+struct Q { var y: int; }
+func getP() -> P { var q: Q = Q(y=1); return q; }
+func main() {
+    var r: P = getP();
+    return r.x;
+}
+--- error
+3:39: error[struct.type]: struct Q cannot be used as return value, which is struct P (in getP)
+
+### struct を返さない関数の結果を struct 変数に代入しようとするとエラー
+=== assign non struct func to struct var throws
+struct Point { var x: int; }
+func getInt() { return 42; }
+func main() {
+    var p: Point = getInt();
+    return p.x;
+}
+--- error
+4:5: error[struct.type]: expected struct Point as variable 'p' (in main)
+
+### プリミティブ変数を構造体引数として渡すとエラー
+=== pass primitive as struct param throws
+struct Point { var x: int; }
+func getX(p: Point) { return p.x; }
+func main() {
+    var a: int = 5;
+    return getX(a);
+}
+--- error
+5:5: error[struct.type]: expected struct Point as argument 'p' to getX (in main)
+
+### struct を返す関数の return 文にプリミティブ変数を使うとエラー
+=== return primitive from struct func throws
+struct Point { var x: int; }
+func getP() -> Point { var n: int = 1; return n; }
+func main() {
+    var r: Point = getP();
+    return r.x;
+}
+--- error
+2:40: error[struct.type]: expected struct Point as return value (in getP)
+
+### 構造体間代入（正常系）
+### 同じ型の構造体変数を代入すると全フィールドがコピーされる（IR 確認）
+=== struct to struct copy emits field copy
+struct Point { var x: int; var y: int; }
+func main() {
+    var a: Point = Point(x=3, y=4);
+    var b: Point = a;
+    return b.x;
+}
+--- exit 3
+--- ir
+copy.field
+
+### 構造体コピーは値コピー（コピー後に元を変更しても影響なし）— LLVM IR レベルで独立したアドレスを持つ
+=== struct to struct copy is independent
+struct Pt { var x: int; var y: int; }
+func main() {
+    var a: Pt = Pt(x=10, y=20);
+    var b: Pt = a;
+    a.x = 99;
+    return b.x; // b は独立したコピーなので 10 のまま
+}
+--- exit 10
+
+### バイトコードパスでも構造体コピーが正しく動作する
+=== struct to struct copy field value
+struct Point { var x: int; var y: int; constructor(px: int, py: int) { this.x = px; this.y = py; } }
+func main() {
+    var a: Point = Point(7, 8);
+    var b: Point = a;
+    return b.x;
+}
+--- exit 7
+--- vm
+
+=== struct to struct copy is value copy
+struct Point { var x: int; var y: int; constructor(px: int, py: int) { this.x = px; this.y = py; } }
+func main() {
+    var a: Point = Point(5, 6);
+    var b: Point = a;
+    a.x = 99;
+    return b.x; // b は独立したコピー → 5
+}
+--- exit 5
+--- vm
+
+### 構造体間代入（異常系）
+### 異なる構造体型を代入しようとするとエラー
+=== struct to struct mismatched type throws
+struct P { var x: int; }
+struct Q { var y: int; }
+func main() {
+    var p: P = P(x=1);
+    var q: Q = p;
+    return q.y;
+}
+--- error
+5:5: error[struct.type]: struct P cannot be used as variable 'q', which is struct Q (in main)
+
+### 構造体変数なしで struct 型変数を宣言するとエラー（= なし）
+=== struct var without init throws
+struct Point { var x: int; }
+func main() {
+    var p: Point;
+    return 0;
+}
+--- syntax error
+3:17: struct variable requires an initializer
+
+### ネスト構造体（正常系）
+### ネストフィールド定義をパースできる
+=== nested struct field
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func main() { return 0; }
+
+### ネストフィールドへの読み書き（IR レベル）
+=== nested field access emits leaf path
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func main() {
+    var r: Rect = Rect(w=10);
+    r.origin.x = 3;
+    return r.origin.x;
+}
+--- exit 3
+--- ir
+origin.x.addr
+
+### ネストフィールドを持つ構造体を引数として渡す
+=== nested struct param expanded
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func getW(r: Rect) { return r.w; }
+func main() {
+    var r: Rect = Rect(w=10);
+    return getW(r);
+}
+--- exit 10
+--- ir
+define i64 @getW(i32 %param.0, i32 %param.1, i32 %param.2)
+
+### ネストフィールドを持つ構造体を戻り値として返す
+=== nested struct return
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func makeRect() -> Rect { var r: Rect = Rect(w=10); return r; }
+func main() {
+    var r: Rect = makeRect();
+    return r.w;
+}
+--- exit 10
+--- ir
+define void @makeRect(ptr %sret.0, ptr %sret.1, ptr %sret.2)
+
+### コンストラクタでネストフィールドに代入
+=== nested field assign in constructor
+struct Vec2 { var x: int; var y: int; constructor(vx: int, vy: int) { this.x = vx; this.y = vy; } }
+struct Rect {
+    var origin: Vec2;
+    var w: int;
+    constructor(ox: int, oy: int, sw: int) {
+        this.origin.x = ox;
+        this.origin.y = oy;
+        this.w = sw;
+    }
+}
+func main() {
+    var r: Rect = Rect(1, 2, 10);
+    return r.origin.x + r.w;
+}
+--- exit 11
+--- vm
+
+### ネスト構造体を含む構造体の値コピー
+=== nested struct copy
+struct Vec2 { var x: int; var y: int; constructor(vx: int, vy: int) { this.x = vx; this.y = vy; } }
+struct Rect {
+    var origin: Vec2;
+    var w: int;
+    constructor(ox: int, oy: int, sw: int) {
+        this.origin.x = ox;
+        this.origin.y = oy;
+        this.w = sw;
+    }
+}
+func main() {
+    var a: Rect = Rect(5, 6, 20);
+    var b: Rect = a; // 値コピー
+    a.origin.x = 99; // a を変更
+    return b.origin.x + b.w; // b は独立: 5 + 20 = 25
+}
+--- exit 25
+--- vm
+
+### サブ構造体フィールドを独立した変数にコピー
+=== copy nested subfield to var
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func main() {
+    var r: Rect = Rect(w=10);
+    var o: Vec2 = r.origin; // サブフィールドのコピー
+    return o.x;
+}
+--- ir
+copy.field
+
+### ネスト構造体（異常系）
+### ネストフィールドの先に存在しないフィールドを指定するとエラー
+=== nested field not found throws
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func main() {
+    var r: Rect = Rect(w=10);
+    return r.origin.z;
+}
+--- error
+5:5: null safety in main: unknown field 'z' in Vec2
+
+### プリミティブフィールドをさらにドットアクセスするとエラー
+=== access leaf field as member throws
+struct Vec2 { var x: int; var y: int; }
+struct Rect { var origin: Vec2; var w: int; }
+func main() {
+    var r: Rect = Rect(w=10);
+    return r.w.x;
+}
+--- error
+5:5: null safety in main: field receiver is not a struct or class value
+
+### コンストラクタのない構造体の初期化（#225）
+=== field arguments
+struct P { var x: int; var y: int; }
+struct R { var n: int; var p: P; var q: P; }
+func main() -> int { @ }
+--- @ let p: P = P(x=10, y=20); return p.x + p.y;
+--- exit 30
+--- vm
+--- @ var x: int = 3; let p = P(y=x + 1); let q = P(y=1, x=x); return (p.x * 1000 + p.y * 100 + q.x * 10 + q.y + x - 3) == 431;
+--- exit 1
+--- vm
+--- @ var p = P(x=1, y=2); let r = R(q=p, n=5, p=P(y=7)); p.x = 9; let s = R(p=r.q); return (r.q.x + r.q.y * 10 + r.p.y * 100 + r.n * 1000 + s.p.y * 10000) == 25721;
+--- exit 1
+--- vm
+
+=== field arguments are checked
+struct P { var x: int; var y: int; }
+struct R { var p: P; var s: string?; }
+struct C { var x: int; constructor(x: int) { this.x = x; } }
+func main() -> int {
+    var x: int = 1;
+    var z: int = 1;
+    @
+    return 0;
+}
+--- @ let p = P(x=1, y=x);
+--- @ let p = P();
+--- @ let r = R(p=P(x=1), s=null);
+--- @ let c = C(1);
+--- exit 0
+--- @ let p = P(10, 20, 30);
+--- @ let p = P(1, 2);
+--- @ let p = P(1);
+--- @ let p = P(x=1, 2);
+--- error
+7:5: error[struct.field]: struct P has no constructor; write its values as 'field=value' (in main)
+--- @ let p = P(z=1);
+--- error
+7:5: error[struct.field]: struct P has no field 'z' (in main)
+--- @ let p = P(x=1, x=2);
+--- error
+7:5: error[struct.field]: field 'x' of struct P is given twice (in main)
+--- @ let p: P = P(x == 1);
+--- error
+7:5: error[struct.field]: struct P has no constructor; write its values as 'field=value' (in main)
+--- @ let r = R(p=1);
+--- error
+7:5: error[struct.type]: expected struct P as field 'p' of R (in main)
+--- @ let r = R(p=C(1));
+--- error
+7:5: error[struct.type]: struct C cannot be used as field 'p' of R, which is struct P (in main)
+--- @ let p = P(x=P());
+--- error
+7:5: error[struct.type]: struct P cannot be used as field 'x' of P (in main)
+--- @ let p = P(x=null);
+--- error
+7:5: null safety in main: null cannot be used as field 'x' of P
+
+### 構造体の代入（#242）
+=== assign struct (1)
+struct P { var x: int; var y: int; constructor(x: int, y: int) { this.x = x; this.y = y; } }
+struct R { var n: int; var p: P; var q: P; }
+impl R {
+    func swap(k: int) -> int {
+        let t = this.p;
+        this.p = this.q;
+        this.q = t;
+        if (k > 1) { return this.swap(k - 1); }
+        return this.p.x;
+    }
+}
+func main() -> int { @ }
+--- @ var p = P(1, 2); var q = P(3, 4); p = q; q.x = 9; return p.x * 10 + p.y;
+--- exit 34
+--- vm
+--- @ var r = R(n=1, p=P(2, 3)); r.q = P(4, 5); r.p = r.q; r.q.y = 7; var s = R(); s = r; r.n = 0; return (s.n * 1000 + s.p.x * 100 + s.p.y * 10 + s.q.y) == 1457;
+--- exit 1
+--- vm
+--- @ var r = R(p=P(1, 0), q=P(2, 0)); let a = r.swap(3); return a * 10 + r.q.x;
+--- exit 21
+--- vm
+
+=== assign struct (2)
+struct P { var x: int; var y: int; constructor(x: int, y: int) { this.x = x; this.y = y; } }
+struct R { var n: int; var p: P; var q: P; }
+impl R {
+    func swap(k: int) -> int {
+        let t = this.p;
+        this.p = this.q;
+        this.q = t;
+        if (k > 1) { return this.swap(k - 1); }
+        return this.p.x;
+    }
+}
+func main() -> int {
+    var p = P(0, 1);
+    var i: int = 0;
+    for (p = P(0, 2); i < 4; p = P(p.x + i, p.y * 2)) {
+        i = i + 1;
+        if (i == 2) { p = P(p.x + 100, p.y); }
+    }
+    var z: int = 5;
+    return p.x + p.y + z;
+}
+--- exit 147
+--- vm
+
+### #384: the code of the constructor was written inside of itself, without an end.
+=== a constructor can make a struct of its own type
+struct Sum {
+    var total: int;
+    constructor(n: int) { this.total = n; if (n > 0) { let rest = Sum(n - 1); this.total = n + rest.total; } }
+}
+struct Even { var yes: int; constructor(n: int) { this.yes = 1; if (n > 0) { let less = Odd(n - 1); this.yes = less.yes; } } }
+struct Odd { var yes: int; constructor(n: int) { this.yes = 0; if (n > 0) { let less = Even(n - 1); this.yes = less.yes; } } }
+struct Pair { var first: int; var sum: Sum; constructor(n: int) { this.first = n; let sum = Sum(n + 1); this.sum = sum; } }
+impl Pair { func all() -> int { let next = Pair(this.first + 1); return this.first + this.sum.total + next.sum.total; } }
+func main() -> int { @ }
+--- @ let sum = Sum(6); return sum.total;
+--- @ let pair = Pair(3); return pair.all() - 7;
+--- @ let even = Even(20); let odd = Odd(20); return even.yes * 21 + odd.yes;
+--- exit 21
+--- vm
+--- memory
+
+=== a constructor can make a struct of its own type with references
+import "stdio.h";
+class Node { var n: int; constructor(n: int) { this.n = n; } }
+struct Path {
+    var node: Node;
+    var text: string;
+    var steps: int[];
+    constructor(node: Node, text: string) {
+        this.node = node;
+        this.text = text + "+";
+        this.steps = [node.n];
+        if (node.n > 0) {
+            let next = Path(Node(node.n - 1), this.text);
+            this.text = next.text;
+            this.steps = next.steps;
+            this.steps.push(node.n);
+        }
+    }
+}
+func path(n: int) -> Path { return Path(Node(n), "#"); }
+func main() -> int {
+    let path = path(3);
+    let paths = [path(1), Path(Node(2), "")];
+    printf("%s %d %d\n", path.text, path.node.n, path.steps[1]);
+    printf("%s %s %d\n", paths[0].text, paths[1].text, paths[1].steps.length);
+    return 0;
+}
+--- output
+#++++ 3 1
+#++ +++ 3
+--- memory
+
+=== return ends only the constructor of a struct
+struct Limited {
+    var n: int;
+    constructor(n: int) {
+        this.n = 9;
+        if (n > 9) { return 0; }
+        this.n = n;
+    }
+}
+func main() -> int {
+    let large = Limited(20);
+    let small = Limited(4);
+    return large.n * 10 + small.n;
+}
+--- exit 94
+--- vm

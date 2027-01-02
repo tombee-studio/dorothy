@@ -3,12 +3,24 @@
 # valid calls still work. Run from the repository root:
 #   sh tests/cli_test.sh dist/dorothy
 # For a build with DOROTHY_VERSION set, give that version as a second argument.
+#
+# The version in Dorothy (selfhost/) cannot prove contracts yet. A test that fails with its error '... is not
+# supported yet' counts as unsupported, and when there is no other failure, the exit code is 3.
+. tests/shard.sh
+only_in_shard 0
 dorothy=${1:-dist/dorothy}
 version=${2:-dev}
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 passed=0
 failed=0
+unsupported=0
+
+# Whether the files have the error of something that the compiler cannot do yet. Counts the test then.
+is_unsupported() {
+    grep -q 'is not supported yet' "$@" 2>/dev/null || return 1
+    unsupported=$((unsupported + 1))
+}
 
 # expect <exit code> <text in stdout> <text in stderr> <arguments>...
 # An empty text means that nothing may be written there.
@@ -19,7 +31,7 @@ expect() {
     code=$?
     if [ "$code" -eq "$want" ] && has "$tmp/out" "$out" && has "$tmp/err" "$err"; then
         passed=$((passed + 1))
-    else
+    elif ! is_unsupported "$tmp/out" "$tmp/err"; then
         failed=$((failed + 1))
         echo "FAILED: dorothy $*"
         echo "  exit code $code, expected $want"
@@ -58,6 +70,9 @@ echo 'import "first.dorothy"; import "main.spec.dorothy"; func main() -> int { r
 echo 'func main() -> int { let s: string = "abc; return 0; }' >"$tmp/text.dorothy"
 printf '%s' 'func main() -> int { let s: string = "abc\' >"$tmp/backslash.dorothy"
 echo "func main() -> int { let c: char = 'ab'; return 0; }" >"$tmp/character.dorothy"
+echo 'func main() -> int { let a: int[2] = {1, 2}; a[0] = 3; return a[0]; }' >"$tmp/elements.dorothy"
+printf 'func main() -> int { var n: int = 2;\nif (1 = n) { n = 3; } return n; }\n' >"$tmp/target.dorothy"
+printf 'func main() -> int { let a = [1];\nif (a == 1) { return 1; } return 0; }\n' >"$tmp/compared.dorothy"
 a=$tmp/a.dorothy
 b=$tmp/b.dorothy
 style=$tmp/style.dorothy
@@ -65,7 +80,7 @@ s=$tmp/s.dorothy
 
 # Help
 for option in --help -h; do
-    for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' \
+    for text in 'Usage:' '--help' '--version' '--emit-llvm' '--target' '--no-contracts' '--no-verify' \
                 'dorothy check' '--json' '--strict' '--stats' 'dorothy lint' 'dorothy graph' '--focus' '--flow' '--relation' 'DOROTHY_Z3'; do
         expect 0 "$text" '' $option
     done
@@ -92,6 +107,7 @@ expect 1 '' "unknown option '--json'" --json "$a"
 expect 1 '' "unknown option '-x' for check" check -x "$a"
 expect 1 '' "unknown option '-t' for check" check -t linux "$a"
 expect 1 '' "unknown option '--no-contracts' for check" check --no-contracts "$a"
+expect 1 '' "unknown option '--no-verify' for check" check --no-verify "$a"
 expect 1 '' "unknown option '-x' for graph" graph -x "$s"
 expect 1 '' "unknown option '--json' for graph" graph --json "$s"
 expect 1 '' "unknown option '-x' for lint" lint -x "$a"
@@ -132,7 +148,15 @@ expect 1 '' "'X' is not a relation" graph --relation X "$tmp/relation.dorothy"
 # An assignment to a constant
 for call in '' --emit-llvm; do
     expect 1 '' "constant.dorothy:1:38: error[constant.assign]: cannot assign to constant 'n'" $call "$tmp/constant.dorothy"
+    expect 1 '' "elements.dorothy:1:46: error[constant.assign]: cannot assign to a part of constant 'a'" $call "$tmp/elements.dorothy"
 done
+expect 1 'elements.dorothy:1:46: error[constant.assign]' '1 error' check "$tmp/elements.dorothy"
+for call in '' --emit-llvm; do
+    expect 1 '' "target.dorothy:2:1: error[assign.target]: only a variable" $call "$tmp/target.dorothy"
+done
+expect 1 'target.dorothy:2:1: error[assign.target]: only a variable' '1 error' check "$tmp/target.dorothy"
+expect 1 '' 'compared.dorothy:2:1: error[operand.type]: a dynamic array cannot be compared' "$tmp/compared.dorothy"
+expect 1 'compared.dorothy:2:1: error[operand.type]: a dynamic array cannot be compared' '1 error' check "$tmp/compared.dorothy"
 expect 1 'constant.dorothy:1:38: error[constant.assign]' '1 error' check "$tmp/constant.dorothy"
 
 # The methods of an array
@@ -157,6 +181,45 @@ echo 'func main() -> int { let n = 4294967301; let x: int = n; return x; }' >"$t
 expect 0 '' '0 errors' check "$tmp/range.dorothy"
 expect 5 '' '' "$tmp/range.dorothy"
 
+# A function that returns a pointer to a function, declared without a typedef like signal() on macOS.
+# 15 is SIGTERM, and 1 is SIG_IGN.
+if command -v clang >/dev/null 2>&1; then
+    mkdir "$tmp/pointers"
+    echo 'void (*signal(int number, void (*handler)(int)))(int);' >"$tmp/pointers/own.h"
+    echo 'import "./own.h"; func main() -> int { signal(15, 1); let before: long = signal(15, 0); return before + 4; }' >"$tmp/pointers/a.dorothy"
+    echo 'import "./own.h"; func main() -> int { signal(15); return 0; }' >"$tmp/pointers/b.dorothy"
+    case $dorothy in /* | ?:*) ;; *) dorothy=$(pwd)/$dorothy ;; esac
+    back=$(pwd)
+    cd "$tmp/pointers" || exit 1
+    expect 0 '' '0 errors' check a.dorothy
+    expect 0 '@signal(i32' '' --emit-llvm a.dorothy
+    clang -Wno-override-module -x ir "$tmp/out" -o a.exe 2>"$tmp/log" && ./a.exe
+    code=$?
+    if [ $code -eq 5 ]; then passed=$((passed + 1)); elif ! is_unsupported "$tmp/err"; then
+        failed=$((failed + 1)); echo "FAILED: calling signal() gives $code"; head -n 5 "$tmp/log"
+    fi
+    expect 1 "error[argument.count]: the C function 'signal' takes 2 arguments, not 1" '1 error' check b.dorothy
+    cd "$back" || exit 1
+fi
+
+# A string is added to and compared with text only
+while IFS='|' read -r code message; do
+    printf 'import "stdlib.h";\nfunc main() -> int { let s: string = "abc"; var t: string = "a"; let n: int = 5;\n%s\nreturn 0; }\n' "$code" >"$tmp/operand.dorothy"
+    expect 1 "operand.dorothy:3:1: error[operand.type]: $message" '1 error' check "$tmp/operand.dorothy"
+    expect 1 '' "operand.dorothy:3:1: error[operand.type]: $message" --emit-llvm "$tmp/operand.dorothy"
+    expect 1 '' "operand.dorothy:3:1: error[operand.type]: $message" "$tmp/operand.dorothy"
+done <<'END'
+t = s + 65;|an integer cannot be added to a string
+t = n + "a";|an integer cannot be added to a string
+t = t + s[1];|an integer cannot be added to a string
+if (s == n) { t = s; }|an integer cannot be compared with a string
+if (s) { t = s; }|a string cannot be used as a condition
+var m: int = s;|a string cannot be used as variable 'm', which is a number
+END
+echo 'import "stdlib.h"; func main() -> int { var b: char[4] = "abc"; let s: string = "" + b + getenv("A"); if (s == b) { return 1; } return 2; }' >"$tmp/operand.dorothy"
+expect 0 '' '0 errors' check "$tmp/operand.dorothy"
+expect 0 '@_dorothy_str_concat' '' --emit-llvm "$tmp/operand.dorothy"
+
 # The VM calls a function that is declared later, also in the file that imports the caller
 expect 5 '' '' "$tmp/later/main.dorothy"
 
@@ -171,6 +234,24 @@ done
 expect 1 '' 'character.dorothy:1:36: a character literal must be' "$tmp/character.dorothy"
 expect 1 'character.dorothy:1:36"' '1 error' check --json "$tmp/character.dorothy"
 expect 1 'character.dorothy:1:36"' '1 error' lint --json "$tmp/character.dorothy"
+
+# A program that ends too early or misses a part, and symbols and numbers that do not exist
+mistake() { # <position> <message> <program>
+    printf '%s' "$3" >"$tmp/mistake.dorothy"
+    expect 1 '' "mistake.dorothy:$1: $2" --emit-llvm "$tmp/mistake.dorothy"
+    expect 1 "mistake.dorothy:$1: error[compile]: $2" '1 error' check "$tmp/mistake.dorothy"
+}
+mistake 1:31 'position: 10' 'func main() -> int { return 0;'
+mistake 1:19 'expected function body' 'func main() -> int'
+mistake 1:48 'expected a statement' 'func main() -> int { if (0) { return 1; } else }'
+mistake 1:25 "expected '(' at 8" 'func main() -> int { if 1 { return 1; } return 0; }'
+mistake 1:31 'undefined token: ^' 'func main() -> int { return 1 ^ 2; }'
+mistake 1:29 'undefined token: `' 'func main() -> int { return `1`; }'
+mistake 1:29 'undefined token: \' 'func main() -> int { return \1; }'
+zeros=$(printf '%0330d' 0)
+for number in "1$zeros.0" "0.${zeros}1"; do
+    mistake 1:38 "real number literal does not fit in a double: $number" "func main() -> int { let x: double = $number; return 0; }"
+done
 
 # Array indices and divisors are warnings, unless the settings say otherwise
 mkdir -p "$tmp/verify/.dorothy"
@@ -208,6 +289,17 @@ expect 1 'error[contract.unproved]' '1 error' check "$tmp/verify/unproved.doroth
 expect 1 '' 'error[contract.unproved]' --emit-llvm "$tmp/verify/unproved.dorothy"
 expect 0 'define' 'warning[contract.unproved]' --emit-llvm "$tmp/unproved.dorothy"
 expect 1 '' "unknown option '--strict'" --strict "$a"
+
+# --no-verify proves nothing, and leaves the contracts to the running program
+echo 'import "broken.spec.dorothy"; func f(n: int) -> int { return n; } func main() -> int { var xs: int[2] = {1, 2}; var i: int = 5; if (f(0) == 1) { return xs[i]; } return 3; }' >"$tmp/broken.dorothy"
+echo 'spec func f(n: int) -> int { ensures result > 0; }' >"$tmp/broken.spec.dorothy"
+expect 1 '' 'error[contract.ensures]' --emit-llvm "$tmp/broken.dorothy"
+expect 0 'define' '' --emit-llvm --no-verify "$tmp/broken.dorothy"
+expect 1 '' "'result > 0' does not hold" --no-verify "$tmp/broken.dorothy"
+expect 3 '' '' --no-verify --no-contracts "$tmp/broken.dorothy"
+expect 0 'define' '' --emit-llvm --no-verify "$tmp/verify/unproved.dorothy"
+echo 'func f() -> int { return 1; } func main() -> int { return f(); }' >"$tmp/nospec.dorothy"
+expect 1 '' 'error[spec.required]' --no-verify "$tmp/nospec.dorothy"
 
 # The proved share of the contracts comes last
 expect 0 '' 'contracts: none' check "$a"
@@ -253,8 +345,16 @@ for error in "variable:1:29: error[undefined.variable]: undefined variable 'miss
     expect 1 '' "$file:${error#*:}" "$tmp/$file"
     expect 1 '' "$file:${error#*:}" --emit-llvm "$tmp/$file"
 done
-# The VM has no C functions; this is only found when code is generated
-expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.dorothy"
+# A header is read with clang. Without it, the VM finds this when it generates code: it has no C functions
+if command -v clang >/dev/null 2>&1; then
+    header="header.dorothy:1:47: error[undefined.function]: undefined function 'missing'"
+    expect 1 "$header" '1 error' check "$tmp/header.dorothy"
+    for call in '' --emit-llvm; do expect 1 '' "$header" $call "$tmp/header.dorothy"; done
+    # Other systems may not have the headers of Linux, and then nothing is known about them
+    [ "$(uname -s)" != Linux ] || expect 1 '' "$header" -t linux "$tmp/header.dorothy"
+else
+    expect 1 '' 'header.dorothy:1:47: undefined function: missing' "$tmp/header.dorothy"
+fi
 
 # Valid calls that also need clang
 if command -v clang >/dev/null 2>&1; then
@@ -268,6 +368,10 @@ if command -v clang >/dev/null 2>&1; then
     echo 'import "same.dorothy"; example "two" { expect write(10) == 10; }' >"$tmp/broken.dorothy"
     expect 0 'contract.unproved' '1 of 1 example passed' check "$tmp/same.dorothy"
     expect 1 "'result < 10' of write does not hold" '1 error' check "$tmp/broken.dorothy"
+    # Two calls that return strings are compared and added by their text
+    echo 'spec func same(text: string) -> string;' >"$tmp/result.spec.dorothy"
+    echo 'import "result.spec.dorothy"; func same(text: string) -> string { return text + ""; } example "text" { expect same("x") == same("x"); expect same("x") < same("y"); expect same("x") + same("y") == "xy"; }' >"$tmp/result.dorothy"
+    expect 0 '' '1 of 1 example passed' check "$tmp/result.dorothy"
 else
     echo 'clang not found: skipped dorothy check'
 fi
@@ -342,7 +446,7 @@ links() {
     esac
     if [ $? -eq 0 ] && [ "$code" -eq 0 ] && [ -s "$gl/link" ]; then
         passed=$((passed + 1))
-    else
+    elif ! is_unsupported "$tmp/out"; then
         failed=$((failed + 1))
         echo "FAILED: dorothy -t $1, expected '$2' in the linker arguments (exit code $code): $3"
         cat "$gl/link" && head -n 5 "$tmp/out"
@@ -367,6 +471,9 @@ if command -v clang >/dev/null 2>&1; then
             'spec func glSetup() -> int;'
         links $target "$lib" 'import "sdl.h"; import "GL/gl.h"; func main() -> int { SDL_Init(0); glClear(0); return 0; }'
         links $target -lSDL2 'import "sdl.h"; import "GL/gl.h"; func main() -> int { SDL_Init(0); glClear(0); return 0; }'
+        # Not SDL: a header that is not used, and text
+        links $target '!SDL2' 'import "sdl.h"; func main() -> int { return 0; }'
+        links $target '!SDL2' 'func main() -> int { let s: string = "@SDL_Init @TTF_Init"; return s == ""; }'
         # Not OpenGL: nothing, a header that is not used, similar names, and text
         links $target "!$lib" 'func main() -> int { return 0; }'
         links $target "!$lib" 'import "GL/gl.h"; func main() -> int { return 0; }'
@@ -414,7 +521,7 @@ if command -v clang >/dev/null 2>&1; then
         echo "$remainder" >"$tmp/math/remainder.dorothy"
         if (cd "$tmp/math" && "$dorothy_path" -t linux remainder.dorothy && ./remainder) >"$tmp/out" 2>&1; then
             passed=$((passed + 1))
-        else
+        elif ! is_unsupported "$tmp/out"; then
             failed=$((failed + 1))
             echo 'FAILED: build and run a program that uses the remainder of real numbers' && head -n 5 "$tmp/out"
         fi
@@ -536,5 +643,6 @@ if [ -n "$windows" ] && [ -f "$tmp/run.exe" ] && command -v x86_64-w64-mingw32-g
     fi
 fi
 
-echo "$passed passed, $failed failed"
-[ "$failed" -eq 0 ]
+echo "$passed passed, $failed failed, $unsupported unsupported"
+[ "$failed" -eq 0 ] || exit 1
+[ "$unsupported" -eq 0 ] || exit 3

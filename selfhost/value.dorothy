@@ -1,0 +1,329 @@
+// What is known about a value and about the variables of a function, while the types are checked.
+// See checker.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "value.spec.dorothy";
+
+// --- Where the number in a `long` comes from ---
+
+// C functions return an address as a number, so a `long` can be one.
+func fromProgram() -> int { return 0; }
+func fromC() -> int { return 1; }          // from a C function that returns a number
+func maybeAddress() -> int { return 2; }   // from one that returns an address, or that is not known
+
+// --- Values ---
+
+// The result of an expression.
+class Value {
+    var type: Type;
+    var isNull: int; // the word `null`
+    // Whether it cannot be null, because of its type or of what the program has compared with null.
+    var isNonNull: int;
+    var source: int; // maybeAddress(), or another of the functions above
+    // Whether it is only a real number because a C function returns one.
+    var isRealFromC: int;
+    // The variable whose array it is, if the program does not say what the elements are.
+    var untyped: Variable?;
+
+    constructor(type: Type) {
+        this.type = type; this.isNull = 0; this.isNonNull = 1;
+        this.source = fromProgram(); this.isRealFromC = 0; this.untyped = null;
+    }
+}
+impl Value {
+    func setNull() { this.isNull = 1; this.isNonNull = 0; }
+    func setNonNull(isNonNull: int) { this.isNonNull = isNonNull; }
+    func setSource(source: int, isRealFromC: int) { this.source = source; this.isRealFromC = isRealFromC; }
+    func setUntyped(variable: Variable?) { this.untyped = variable; }
+    // Of an assignment to a number, which has the type of its left side.
+    func convert(type: Type) { this.type = type; this.isRealFromC = 0; }
+
+    // `null` has a type too, but nothing follows from it.
+    func isKind(kind: int) -> int { return this.isNull == 0 && this.type.kind == kind; }
+    // Whether it may be the address of anything, as a plain `pointer` is.
+    func isAddress() -> int {
+        if (this.type.kind == kwPointer()) { return hasElement(this.type) == 0; }
+        return this.type.kind == kwLong() && this.source == maybeAddress();
+    }
+    // Whether it can be used like a string: as the address of characters that end with a 0.
+    func isText() -> int {
+        return this.type.kind == kwString() || this.isAddress() ||
+               (this.type.kind == kwPointer() && this.type.element().kind == kwChar());
+    }
+    // An array or an object, which are compared by their addresses.
+    func isObject() -> int { return this.isKind(tyArray()) || this.isKind(kwClass()); }
+}
+
+// A value read through a pointer. Memory is not followed, so a pointer found there counts as checked.
+func loaded(type: Type) -> Value {
+    let value: Value = valueOf(type);
+    if (type.kind == kwPointer()) { value.setNonNull(1); }
+    return value;
+}
+// A value with this type.
+func valueOf(type: Type) -> Value {
+    let value: Value = Value(type);
+    if (type.isNullable) { value.setNonNull(0); }
+    return value;
+}
+
+// --- Variables ---
+
+// Some fields of variables, such as "player.weapon" or "this.name". A set does not change after it is
+// made, so several Facts can share one.
+class FieldSet {
+    var paths: Array<string>;
+
+    constructor(paths: Array<string>) { this.paths = paths; }
+}
+impl FieldSet {
+    func has(path: string) -> int {
+        var i: int = 0;
+        while (i < this.paths.length) {
+            if (this.paths[i] == path) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func with(path: string) -> FieldSet {
+        if (this.has(path)) { return this; }
+        let paths: Array<string> = [path];
+        var i: int = 0;
+        while (i < this.paths.length) { paths.push(this.paths[i]); i = i + 1; }
+        return FieldSet(paths);
+    }
+    func without(path: string) -> FieldSet {
+        let paths: Array<string> = [];
+        var i: int = 0;
+        if (this.has(path) == 0) { return this; }
+        while (i < this.paths.length) {
+            if (this.paths[i] != path) { paths.push(this.paths[i]); }
+            i = i + 1;
+        }
+        return FieldSet(paths);
+    }
+    // Without the fields of the variables with this name, which may be several.
+    func withoutVariable(name: string) -> FieldSet {
+        let paths: Array<string> = [];
+        var i: int = 0;
+        while (i < this.paths.length) {
+            if (this.paths[i] != name && startsWith(this.paths[i], name + ".") == 0) { paths.push(this.paths[i]); }
+            i = i + 1;
+        }
+        if (paths.length == this.paths.length) { return this; }
+        return FieldSet(paths);
+    }
+    // What is in both.
+    func common(other: FieldSet) -> FieldSet {
+        let paths: Array<string> = [];
+        var i: int = 0;
+        if (this == other) { return this; }
+        while (i < this.paths.length) {
+            if (other.has(this.paths[i])) { paths.push(this.paths[i]); }
+            i = i + 1;
+        }
+        if (paths.length == this.paths.length) { return this; }
+        return FieldSet(paths);
+    }
+    func matches(other: FieldSet) -> int {
+        return this == other || (this.paths.length == other.paths.length && this.common(other) == this);
+    }
+}
+
+// What is known at one place of a function about the values of its variables. Each way through the
+// function has its own copy; joined() is what is known where two of them meet.
+//
+// A copy shares the arrays until one of both changes: own() has to come before each change of an
+// array. Most parts of a program change little, so most copies cost the same for any number of
+// variables.
+class Facts {
+    var isLive: int; // 0 after a `return`
+    // For each Variable.number, where its number comes from, and whether the variable cannot be null.
+    var sources: Array<int>;
+    var nonNull: Array<int>;
+    var isShared: int;
+    // The fields that the program has compared with null since something could change them.
+    var checked: FieldSet;
+    // In a constructor, the fields that it has set, without "this.", as in Checker.required.
+    var assigned: FieldSet;
+
+    constructor(sources: Array<int>, nonNull: Array<int>, checked: FieldSet, assigned: FieldSet) {
+        this.isLive = 1; this.sources = sources; this.nonNull = nonNull; this.isShared = 0;
+        this.checked = checked; this.assigned = assigned;
+    }
+}
+func noFacts() -> Facts { return Facts([], [], FieldSet([]), FieldSet([])); }
+
+impl Facts {
+    func copy() -> Facts {
+        let copy: Facts = Facts(this.sources, this.nonNull, this.checked, this.assigned);
+        copy.setLive(this.isLive);
+        copy.share();
+        this.share();
+        return copy;
+    }
+    func share() { this.isShared = 1; }
+    func own() {
+        if (this.isShared == 0) { return 0; }
+        this.sources = copied(this.sources);
+        this.nonNull = copied(this.nonNull);
+        this.isShared = 0;
+    }
+    func setLive(isLive: int) { this.isLive = isLive; }
+
+    func source(variable: Variable) -> int {
+        return this.sources[variable.number];
+    }
+    func setSource(variable: Variable, source: int) {
+        if (variable.number < this.sources.length && this.source(variable) == source) { return 0; }
+        this.own();
+        while (this.sources.length <= variable.number) { this.sources.push(fromProgram()); this.nonNull.push(0); }
+        this.sources[variable.number] = source;
+    }
+    func isNonNull(variable: Variable) -> int {
+        return variable.number < this.nonNull.length && this.nonNull[variable.number];
+    }
+    // The variable already has a source.
+    func setNonNull(variable: Variable, isNonNull: int) {
+        if (variable.number >= this.nonNull.length || this.nonNull[variable.number] == isNonNull) { return 0; }
+        this.own();
+        this.nonNull[variable.number] = isNonNull;
+    }
+    func setChecked(fields: FieldSet) { this.checked = fields; }
+    func assign(field: string) { this.assigned = this.assigned.with(field); }
+
+    // The variables are those of this one.
+    func joined(other: Facts) -> Facts {
+        if (this.isLive == 0) { return other; }
+        if (other.isLive == 0) { return this; }
+        let result: Facts = this.copy();
+        result.setChecked(this.checked.common(other.checked));
+        result.keepAssigned(other.assigned);
+        if (this.sources != other.sources) { result.joinVariables(other); }
+        return result;
+    }
+    // Whether both say the same, so that a loop has been followed often enough.
+    func matches(other: Facts) -> int {
+        if (!this.checked.matches(other.checked) || !this.assigned.matches(other.assigned)) { return 0; }
+        return this.sources == other.sources ||
+               (areEqual(this.sources, other.sources) && areEqual(this.nonNull, other.nonNull));
+    }
+
+    // --- Internal ---
+
+    func keepAssigned(other: FieldSet) { this.assigned = this.assigned.common(other); }
+    func joinVariables(other: Facts) {
+        var i: int = 0;
+        this.own();
+        while (i < this.sources.length) {
+            if (i < other.sources.length) {
+                this.sources[i] = maximum(this.sources[i], other.sources[i]);
+                this.nonNull[i] = this.nonNull[i] && other.nonNull[i];
+            }
+            i = i + 1;
+        }
+    }
+}
+
+func copied(list: Array<int>) -> Array<int> {
+    let copy: Array<int> = [];
+    var i: int = 0;
+    while (i < list.length) { copy.push(list[i]); i = i + 1; }
+    return copy;
+}
+func areEqual(a: Array<int>, b: Array<int>) -> int {
+    var i: int = 0;
+    if (a.length != b.length) { return 0; }
+    while (i < a.length) {
+        if (a[i] != b[i]) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// The most that two places say. An address may be anything.
+func maximum(a: int, b: int) -> int {
+    if (a > b) { return a; }
+    return b;
+}
+
+// --- Types ---
+
+func isReference(type: Type) -> int {
+    return type.kind == kwClass() || type.kind == tyArray() || type.kind == kwString() || type.kind == kwPointer();
+}
+// The address of data of the runtime, such as the header of an array. It must not become an address
+// for the program.
+func isManaged(type: Type) -> int { return isReference(type) && type.kind != kwPointer(); }
+func isReal(type: Type) -> int { return type.kind == kwFloat() || type.kind == kwDouble(); }
+func isInteger(type: Type) -> int { return type.kind == kwInt() || type.kind == kwLong() || type.kind == kwChar(); }
+func isNumber(type: Type) -> int { return isReal(type) || isInteger(type); }
+// Whether the type says what its elements are, or what it points to.
+func hasElement(type: Type) -> int {
+    let arguments: Array<Type>? = type.arguments;
+    return arguments != null && arguments.length > 0;
+}
+func pointerTo(element: Type) -> Type { return Type(kwPointer(), "", 0, 1, [element]); }
+func withNullable(type: Type, isNullable: int) -> Type {
+    if (type.isNullable == isNullable) { return type; }
+    return Type(type.kind, type.name, type.isAny, isNullable, type.arguments);
+}
+// Whether a value of one type can be the same object as one of the other. A conversion to
+// `any Trait` is checked elsewhere.
+func canBeSame(a: Type, b: Type) -> int {
+    if (a.kind != b.kind) { return 0; }
+    if (a.kind == tyArray()) {
+        return hasElement(a) == 0 || hasElement(b) == 0 || canBeSame(a.element(), b.element());
+    }
+    return a.kind != kwClass() || a.name == b.name || a.isAny || b.isAny;
+}
+
+// For messages.
+func description(type: Type) -> string {
+    if (type.kind == tyArray()) { return "a dynamic array"; }
+    if (type.kind == kwString()) { return "a string"; }
+    if (type.kind == kwClass() && type.isAny) { return "'any " + type.name + "'"; }
+    if (type.kind == kwClass()) { return "an instance of class '" + type.name + "'"; }
+    if (type.kind == kwPointer()) { return "a pointer to something other than 'char'"; }
+    if (isReal(type)) { return "a real number"; }
+    return "an integer";
+}
+// Such as "any Shape" or "Player", also if it can be null.
+func nameOf(type: Type) -> string {
+    if (type.isAny) { return "any " + type.name; }
+    if (type.kind == tyArray()) { return "Array"; }
+    if (type.kind == kwClass() || type.kind == kwStruct()) { return type.name; }
+    return "";
+}
+
+// --- Expressions ---
+
+// Only these are stored somewhere, so they can be assigned and have an address.
+func hasPlace(expression: any Expression) -> int {
+    let access: Unary? = expression as Unary;
+    if (access != null) { return access.operator == '*'; }
+    return (expression as Name) != null || (expression as Member) != null || (expression as Index) != null;
+}
+// An array element, a field inside one, or an assignment to either.
+func isInElement(expression: any Expression) -> int {
+    let member: Member? = expression as Member;
+    if (member != null) { return isInElement(member.object); }
+    let assign: Assign? = expression as Assign;
+    if (assign != null) { return isInElement(assign.target); }
+    return (expression as Index) != null;
+}
+// A name for the value of a variable or of a field of one, such as "player" or "this.weapon.name".
+// "" for anything else, about which nothing can be remembered.
+func pathOf(expression: any Expression) -> string {
+    if ((expression as This) != null) { return "this"; }
+    let name: Name? = expression as Name;
+    if (name != null) { return name.name; }
+    let member: Member? = expression as Member;
+    if (member == null) { return ""; }
+    let object: string = pathOf(member.object);
+    if (object == "") { return ""; }
+    return object + "." + member.name;
+}

@@ -1,0 +1,28 @@
+// The design of the parser. See #310 and #311. The examples are in parser_examples.spec.dorothy.
+
+spec class Parser {
+    exposes only {
+        parseFile
+        addMethods
+        parseDesigns
+        parseExamples
+        parseClause
+    }
+
+    func parseFile();
+    func addMethods();
+    func parseDesigns();
+    func parseExamples();
+    func parseClause(slice: Slice, scope: ClauseScope) -> any Expression;
+}
+
+spec func takesArgumentsOfC(parameters: Array<Variable>) -> int;
+spec func missingValue(type: Type) -> string;
+spec func typeOfValue(value: any Expression) -> Type;
+spec func bytesOf(literal: Token, areChars: int) -> Array<any Expression>;
+spec func isComparison(kind: int) -> int;
+spec func addSlots(type: Definition, target: Definition);
+spec func moveToFront(list: Array<Token>, number: int);
+spec func itemsOfMethod(kind: int) -> Array<string>;
+spec func sourceText(tokens: Array<Token>, first: int, end: int) -> string;
+spec func sourceOf(token: Token) -> string;

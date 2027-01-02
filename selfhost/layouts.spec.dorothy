@@ -1,0 +1,39 @@
+// The design of how structs are stored. See #316.
+
+spec class Layout {
+    var paths: Array<string>;
+    var kinds: Array<int>;
+
+    exposes only {
+        add
+        addInner
+        start
+    }
+
+    func add(path: string, kind: int);
+    func addInner(name: string, inner: Layout);
+    func start(field: string) -> int { ensures result >= 0; }
+
+    example "an inner struct is a part of the whole" {
+        let point: Layout = Layout();
+        point.add("x", 1);
+        point.add("y", 2);
+        let line: Layout = Layout();
+        line.add("ending", 3);
+        line.addInner("end", point);
+        line.add("width", 4);
+        expect line.paths[2] == "end.y";
+        expect line.kinds[2] == 2;
+        expect line.start("ending") == 0;
+        expect line.start("end") == 1;
+        expect line.start("width") == 3;
+    }
+}
+
+spec class Layouts {
+    exposes only {
+        get
+    }
+
+    func get(name: string) -> Layout;
+}

@@ -45,9 +45,11 @@ jobs:
         run: sh .github/install-z3.sh "$RUNNER_TEMP/z3"
 
       # The tests spend nearly all of their time in the compiler, which is about ten
-      # times slower without optimization. GoogleTest reads these variables and
-      # runs a different quarter of the tests in each job. With DOROTHY_TEST_Z3, the
-      # tests that need Z3 fail instead of being skipped when it is missing.
+      # times slower without optimization. GoogleTest and tests/language_test.sh read
+      # these variables and run a different quarter of the tests in each job. The other
+      # scripts, or parts of them, run in one job each: see tests/shard.sh. With
+      # DOROTHY_TEST_Z3, the tests that need Z3 fail instead of being skipped when it
+      # is missing.
       - name: Run the tests
         env:
           DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
@@ -85,12 +87,87 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libgtest-dev z3
+          sudo apt-get install -y build-essential clang pkg-config libgtest-dev z3
 
       - name: Run the tests
         env:
           DOROTHY_TEST_Z3: ${{ matrix.oldest || env.Z3_VERSION }}
         run: make test-z3
+
+      # The same part of the compiler written in Dorothy, which starts processes in its own way.
+      - name: Test how the Dorothy version runs Z3
+        env:
+          DOROTHY_TEST_Z3: ${{ matrix.oldest || env.Z3_VERSION }}
+        run: |
+          mkdir -p dist
+          g++ -w -O1 --std=c++17 cli/main.cpp src/*.cpp -o dist/dorothy
+          sh tests/z3_process_test.sh dist/dorothy
+
+      # The examples of the parts of the Dorothy version that depend on the system. On Linux and
+      # Windows, tests/selfhost_test.sh runs them.
+      - name: Check how the Dorothy version uses the system (macOS)
+        if: runner.os == 'macOS'
+        run: for part in paths processes; do ./dist/dorothy check selfhost/${part}_posix.dorothy; done
+
+      # Without a compiler: this takes seconds, and is the only run of the script on macOS.
+      - name: Test the script that compares two compilers (macOS)
+        if: runner.os == 'macOS'
+        run: sh tests/compare_test.sh
+
+  # ------------------------------------------------------------------ #
+  # The compiler written in Dorothy compiles itself. It must write the   #
+  # same LLVM IR as the one that it builds, and not need much more time  #
+  # or memory than the version in C++.                                   #
+  # ------------------------------------------------------------------ #
+  bootstrap:
+    name: Bootstrap (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+            shell: bash
+          - name: macOS
+            os: macos-15
+            shell: bash
+          - name: Windows
+            os: windows-latest
+            shell: msys2 {0}
+            flags: -static
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # GNU time measures the memory. macOS has its own, and clang.
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang time
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-clang
+            diffutils
+
+      # Optimized, because the script compares the time of both versions.
+      - name: Build the version in C++
+        run: |
+          mkdir -p obj dist
+          ls cli/main.cpp src/*.cpp | xargs -P 4 -I {} sh -c 'g++ -c -w -O2 --std=c++17 {} -o obj/$(basename {} .cpp).o'
+          g++ ${{ matrix.flags }} obj/*.o -o dist/dorothy
+
+      - name: Compare the generations
+        run: sh selfhost/bootstrap.sh dist/dorothy
 
   # ------------------------------------------------------------------ #
   # The VS Code extension. Its tests need only Node.js, and also read    #
@@ -116,9 +193,14 @@ jobs:
   # mkstemp), so this checks the command line and the Z3 part only.      #
   # ------------------------------------------------------------------ #
   windows:
-    name: Windows (CLI)
+    # Starting a process is slow on Windows, so the scripts run in three jobs.
+    name: Windows (${{ matrix.part }})
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [CLI, self-hosting, comparison]
     defaults:
       run:
         shell: msys2 {0}
@@ -141,6 +223,7 @@ jobs:
         run: sh .github/install-z3.sh "$RUNNER_TEMP/z3"
 
       - name: Run the tests of the Z3 part
+        if: matrix.part == 'CLI'
         env:
           DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
         run: make test-z3
@@ -152,18 +235,41 @@ jobs:
           g++ -w --std=c++17 cli/main.cpp src/*.cpp -static -o dist/dorothy.exe
 
       - name: Test the command line
+        if: matrix.part == 'CLI'
         run: sh tests/cli_test.sh dist/dorothy.exe
+
+      # Starting a process is slow on Windows, so this leaves out the stage 'syntax'.
+      - name: Test the language
+        if: matrix.part == 'CLI'
+        run: sh tests/language_test.sh --stage run --stage verify --stage commands --jobs 4 dist/dorothy.exe
+
+      - name: Test the comparison of two compilers
+        if: matrix.part == 'comparison'
+        run: sh tests/compare_test.sh dist/dorothy.exe
+
+      - name: Test the compiler written in Dorothy
+        if: matrix.part == 'self-hosting'
+        run: sh tests/selfhost_test.sh dist/dorothy.exe
+
+      - name: Test how the Dorothy version runs Z3
+        if: matrix.part == 'CLI'
+        env:
+          DOROTHY_TEST_Z3: ${{ env.Z3_VERSION }}
+        run: sh tests/z3_process_test.sh dist/dorothy.exe
 
       # The exit code is what main() returns: 0 when all checks of the sample pass.
       - name: Run a sample on the VM
+        if: matrix.part == 'CLI'
         run: ./dist/dorothy.exe example/pointer_demo.dorothy
 
       - name: Generate LLVM IR
+        if: matrix.part == 'CLI'
         run: |
           ./dist/dorothy.exe --emit-llvm example/pointer_demo.dorothy > dist/pointer_demo.ll
           ./dist/dorothy.exe --emit-llvm example/hello.dorothy > dist/hello.ll
 
       - name: Compile the LLVM IR and run it
+        if: matrix.part == 'CLI'
         run: |
           clang -Wno-override-module dist/pointer_demo.ll -o dist/pointer_demo.exe
           ./dist/pointer_demo.exe
@@ -175,6 +281,7 @@ jobs:
       # A function newer than OpenGL 1.1, which opengl32.dll does not have. Without
       # a window there is no driver to ask, so the program gets 0.
       - name: Look up a function of OpenGL
+        if: matrix.part == 'CLI'
         run: |
           echo 'import "GL/gl.h"; import glCreateShader; func main() -> int { return glCreateShader(35633); }' > dist/gl.dorothy
           ./dist/dorothy.exe --emit-llvm dist/gl.dorothy > dist/gl.ll

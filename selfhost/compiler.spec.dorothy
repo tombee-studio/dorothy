@@ -1,0 +1,9 @@
+// The design of the command line. See #311.
+
+spec func run(argc: int, argv: pointer<string>, paths: any Paths, processes: any Processes) -> int;
+spec func build(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics) -> int;
+spec func buildFor(options: Options, paths: any Paths, processes: any Processes, code: Buffer) -> int;
+spec func printTree(path: string, paths: any Paths, out: Buffer, errors: Diagnostics);
+spec func draw(options: Options, paths: any Paths, out: Buffer, errors: Diagnostics);
+spec func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics);
+spec func addFunctions(header: CHeader, out: Buffer);

@@ -15,12 +15,14 @@
 #endif
 
 #include "../include/check.hpp"
+#include "../include/condition_text.hpp"
 #include "../include/cpu.hpp"
 #include "../include/graph.hpp"
 #include "../include/lexer.hpp"
 #include "../include/lint.hpp"
 #include "../include/llvm_gen.hpp"
 #include "../include/parser.hpp"
+#include "../include/syntax_dump.hpp"
 
 using std::cerr;
 using std::cin;
@@ -185,6 +187,17 @@ static bool calls_opengl(const string &ir) {
     return false;
 }
 
+// Whether the code uses a name that starts with this prefix, such as "@SDL_". A header
+// declares every function it has, and a text of the program can have the prefix too; only
+// the lines of instructions are indented.
+static bool uses_names(const string &ir, const string &prefix) {
+    for (size_t at = ir.find(prefix); at != string::npos; at = ir.find(prefix, at + 1)) {
+        size_t end = ir.rfind('\n', at);
+        if (ir.compare(end == string::npos ? 0 : end + 1, 2, "  ") == 0) return true;
+    }
+    return false;
+}
+
 // Target::NONE is the machine that runs dorothy.
 static Target actual_target(Target target) {
     if (target != Target::NONE) return target;
@@ -328,10 +341,10 @@ static int compile_windows(const string &ir_file, const string &obj_file,
     ifstream ifs(ir_file);
     string content((std::istreambuf_iterator<char>(ifs)),
                    (std::istreambuf_iterator<char>()));
-    if (content.find("@SDL_") != string::npos) {
+    if (uses_names(content, "@SDL_")) {
         extra_libs = " -lmingw32 -lSDL2main -lSDL2";
     }
-    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (uses_names(content, "@TTF_")) extra_libs += " -lSDL2_ttf";
     if (calls_opengl(content)) extra_libs += opengl_libs(Target::WIN);
 
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
@@ -348,7 +361,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
     ifstream ifs(ir_file);
     string content((std::istreambuf_iterator<char>(ifs)),
                    (std::istreambuf_iterator<char>()));
-    if (content.find("@SDL_") != string::npos) {
+    if (uses_names(content, "@SDL_")) {
         FILE *fp = popen("sdl2-config --libs 2>/dev/null", "r");
         if (fp) {
             char buf[512];
@@ -363,7 +376,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
             extra_libs = " -lSDL2";
         }
     }
-    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (uses_names(content, "@TTF_")) extra_libs += " -lSDL2_ttf";
     if (calls_opengl(content)) extra_libs += opengl_libs(target);
     // `%` of real numbers becomes a call of fmod. Windows has it in the C library.
 #ifdef _WIN32
@@ -395,6 +408,9 @@ Options:
   --emit-llvm            Print LLVM IR instead of running the program
   -t, --target <target>  Build an executable for win, linux or macos
   --no-contracts         Leave out the contract checks made at run time
+  --no-verify            Prove nothing at compile time, for a faster build: every
+                         contract is checked at run time, and array indices,
+                         division, termination and overflow are not reported
 
 Options for check and lint:
   --json                 Print one JSON object per line
@@ -526,9 +542,18 @@ int main(int argc, char **argv) {
     if (argc > 1 && string(argv[1]) == "lint") return lint_command(argc, argv);
     if (argc > 1 && string(argv[1]) == "graph") return graph_command(argc, argv);
     bool emit_llvm = false;
+    // For the development of the compiler, and so not in the help. See
+    // docs/spec/selfhost-compare.md.
+    void (*emit_syntax)(const string &, std::ostream &) = nullptr;
+    bool emit_c_functions = false; // the input is a C header, such as stdio.h
+    bool emit_conditions = false;  // what the verifier asks the prover
+    bool emit_code_facts = false;  // what the code does, for the checks of the specs
+    enum { NOTHING, PROVE, WRITE_SMT, ASK_Z3 } conditions = NOTHING; // the input is what `--emit-conditions` prints
+    double z3_seconds = 60;        // `--z3-seconds` is for the tests of ASK_Z3
+    bool require_spec = true;      // `--no-spec` is for the short programs of tests/language
     Target target = Target::NONE;
     const char *input_file = nullptr;
-    bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true;
+    bool check = argc > 1 && string(argv[1]) == "check", emit_runtime_checks = true, verify = true;
     CheckOptions options;
 
     for (int i = check ? 2 : 1; i < argc; i++) {
@@ -549,8 +574,30 @@ int main(int argc, char **argv) {
             }
         } else if (arg == "--no-contracts") {
             emit_runtime_checks = false;
+        } else if (arg == "--no-verify") {
+            verify = false;
+        } else if (arg == "--no-spec") {
+            require_spec = false;
         } else if (arg == "--emit-llvm") {
             emit_llvm = true;
+        } else if (arg == "--emit-tokens") {
+            emit_syntax = print_tokens;
+        } else if (arg == "--emit-ast") {
+            emit_syntax = print_syntax_tree;
+        } else if (arg == "--emit-c-functions") {
+            emit_c_functions = true;
+        } else if (arg == "--emit-code-facts") {
+            emit_code_facts = true;
+        } else if (arg == "--emit-conditions") {
+            emit_conditions = true;
+        } else if (arg == "--prove-conditions") {
+            conditions = PROVE;
+        } else if (arg == "--emit-smt") {
+            conditions = WRITE_SMT;
+        } else if (arg == "--ask-z3") {
+            conditions = ASK_Z3;
+        } else if (arg == "--z3-seconds" && i + 1 < argc) {
+            z3_seconds = atof(argv[++i]);
         } else if (arg == "--target" || arg == "-t") {
             if (i + 1 >= argc) return usage_error("--target requires an argument (win|linux|macos)");
             target = parse_target(argv[++i]);
@@ -575,15 +622,51 @@ int main(int argc, char **argv) {
         return run_check(input_file, options, cout, cerr);
     }
 
+    if (emit_c_functions) {
+        print_c_functions(input_file, target == Target::NONE ? "" : get_triple(target), cout);
+        return 0;
+    }
+
+    if (emit_syntax) {
+        std::ostringstream text; // so that an error leaves no partial output
+        try {
+            emit_syntax(input_file, text);
+        } catch (const std::exception &e) {
+            return compile_error(e);
+        }
+        cout << text.str();
+        return 0;
+    }
+
+    if (conditions) {
+        ifstream file(input_file);
+        if (!file) return compile_error(std::runtime_error("file not found: " + string(input_file)));
+        try {
+            if (conditions == PROVE) proof::prove_conditions(file, cout);
+            else if (conditions == WRITE_SMT) proof::write_smt(file, cout);
+            else proof::ask_z3(file, cout, z3_seconds);
+        } catch (const std::exception &e) {
+            return compile_error(e);
+        }
+        return 0;
+    }
+
+    if (emit_conditions) proof::condition_log = &cout;
+    if (target != Target::NONE) set_c_target(get_triple(target));
     Parser parser;
     parser.setEmitRuntimeChecks(emit_runtime_checks);
+    parser.setVerify(verify);
+    parser.setRequireSpec(require_spec);
+    if (emit_code_facts) parser.setCodeFactOutput(&cout);
     vector<Function *> program;
     try {
         program = parser.parse_file(input_file);
+        if (emit_code_facts) return 0; // the warnings are about the specs
         for (auto &warning : parser.getWarnings()) cerr << warning << endl;
     } catch (const std::exception &e) {
         return compile_error(e);
     }
+    if (emit_conditions) return 0;
 
     if (target != Target::NONE) {
         // Generated before the folder is made, so an error here leaves no files.

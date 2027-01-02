@@ -1,0 +1,14 @@
+import "ir_names.spec.dorothy";
+import "math.h";
+import getenv;
+import putchar;
+
+func strlen(text: string) -> long { return 1 + text[0]; }
+func malloc(size: int) -> int { return size * 2; }
+func printf() -> string { return "%s\n"; }
+func main() -> int {
+    let text: string = printf();
+    putchar(65 + malloc(1));
+    getenv(text);
+    return strlen(text + "a") + sqrt(16) * fabs(-2);
+}

@@ -1,0 +1,6 @@
+func main() -> int {
+    let lines: string = "one
+two\
+three";
+    return 0; // comment
+}

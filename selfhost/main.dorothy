@@ -1,0 +1,6 @@
+// The compiler written in Dorothy, for Linux and macOS. See compiler.dorothy.
+import "paths_posix.dorothy";
+import "processes_posix.dorothy";
+import "compiler.dorothy";
+
+func main(argc: int, argv: pointer<string>) -> int { return run(argc, argv, PosixPaths(), PosixProcesses()); }

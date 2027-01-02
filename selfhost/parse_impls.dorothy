@@ -1,0 +1,192 @@
+// The part of the parser for `impl`. See parser.dorothy.
+//
+// A file can have an impl before the definition of its type, so parseImpl() only keeps the methods.
+// When all files are loaded, addMethods() gives them to the types.
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // impl Type { ... } or impl Trait for Type { ... }
+    func parseImpl() {
+        this.advance();
+        var type: Token = this.takeKind(tkId(), "expected type or trait name after 'impl'");
+        var fromTrait: Token? = null;
+        if (this.accept(kwFor())) {
+            fromTrait = type;
+            type = this.takeKind(tkId(), "expected type name after 'for'");
+        }
+        this.expect('{', "expected '{' in impl");
+        let methods: Array<Slice> = [];
+        while (!this.accept('}')) {
+            let at: Token = this.token();
+            if (this.kind != kwFunc()) { this.failWithCode(at, "impl.member", "an impl can only contain 'func'"); }
+            let method: Slice = this.takeSlice();
+            if (!method.hasBody) { this.failWithCode(at, "impl.member", "a method in an impl needs a body"); }
+            methods.push(method);
+        }
+        this.program.addImplementation(Implementation(fromTrait, type, methods));
+    }
+
+    // --- After all files are loaded ---
+
+    func addMethods() {
+        let list: Array<Implementation> = this.program.implementations;
+        var i: int = 0;
+        while (i < list.length) {
+            let fromTrait: Token? = list[i].fromTrait;
+            // A spec reports that the type is missing.
+            if (!this.program.onlySpecs.has(list[i].type.text)) {
+                let type: Definition = this.typeOfImpl(list[i].type);
+                let methods: Array<Slice> = list[i].methods;
+                if (fromTrait == null) { this.addOwn(type, methods); } else { this.addTrait(type, fromTrait, methods); }
+            }
+            i = i + 1;
+        }
+        this.fillSlots();
+    }
+    func typeOfImpl(name: Token) -> Definition {
+        let type: Definition? = this.program.definition(name.text);
+        if (type == null || type.kind == kwTrait()) {
+            this.failWithCode(name, "impl.unknown_type", "'" + name.text + "' is not a class or struct");
+            return Definition(name, kwClass());
+        }
+        return type;
+    }
+    func addOwn(type: Definition, methods: Array<Slice>) {
+        var i: int = 0;
+        while (i < methods.length) {
+            this.addMethod(type, this.parserOf(methods[i]).parseMethod(type.name()), methods[i].start());
+            i = i + 1;
+        }
+    }
+    // The methods that the impl does not have come from the trait.
+    func addTrait(type: Definition, name: Token, methods: Array<Slice>) {
+        let target: Definition? = this.program.definition(name.text);
+        let other: Token? = type.implementation(name.text);
+        let provided: StringMap = StringMap();
+        var i: int = 0;
+        if (target == null || target.kind != kwTrait()) {
+            this.failWithCode(name, "impl.unknown_trait", "'" + name.text + "' is not a trait");
+            return 0;
+        }
+        if (other != null) {
+            this.failWithCode(name, "impl.duplicate_trait", type.name() + " already implements " + name.text + " at " +
+                              other.location());
+        }
+        type.addTrait(name);
+        while (i < methods.length) {
+            let method: Function = this.parserOf(methods[i]).parseMethod(type.name());
+            this.checkSignature(target, method, methods[i].start());
+            method.setTrait(name.text);
+            this.addMethod(type, method, methods[i].start());
+            provided.set(method.name, 1);
+            i = i + 1;
+        }
+        this.addDefaults(type, target, name, provided);
+    }
+    func checkSignature(target: Definition, method: Function, at: Token) {
+        let declared: Function? = target.method(method.name);
+        if (declared == null) {
+            this.failWithCode(at, "impl.extra_method", "trait " + target.name() + " has no method '" + method.name + "'");
+            return 0;
+        }
+        if (!declared.matches(method)) {
+            this.failWithCode(at, "impl.signature", "'" + method.signature() + "' differs from '" + declared.signature() +
+                              "' at " + declared.at.location());
+        }
+    }
+    // `at` is the name of the trait in the impl.
+    func addDefaults(type: Definition, target: Definition, at: Token, provided: StringMap) {
+        var missing: string = "";
+        var i: int = 0;
+        while (i < target.methods.length) {
+            let declared: Function = target.methods[i];
+            let body: Slice? = target.bodies[i];
+            if (!provided.has(declared.name)) {
+                if (body == null) {
+                    missing = missing + "\n  missing: " + declared.signature() + " (" + declared.at.location() + ")";
+                } else {
+                    let method: Function = this.parserOf(body).parseMethod(type.name());
+                    method.setTrait(target.name());
+                    this.addMethod(type, method, at);
+                }
+            }
+            i = i + 1;
+        }
+        if (missing != "") {
+            this.failWithCode(at, "impl.missing_method", type.name() + " does not implement all of " + target.name() + missing);
+        }
+    }
+    func addMethod(type: Definition, method: Function, at: Token) {
+        let other: Function? = type.method(method.name);
+        if (other != null) {
+            this.failWithCode(at, "impl.duplicate_method", type.name() + " already has a method '" + method.name + "' at " +
+                              other.at.location());
+        }
+        if (method.name == type.name()) {
+            this.failAt(at, "constructors must be declared with 'constructor(...)', not 'func " + method.name + "(...)'");
+        }
+        type.addMethod(method);
+        if (type.kind == kwStruct()) { this.checkStructMethod(method, at); this.program.add(method); }
+    }
+    func checkStructMethod(method: Function, at: Token) {
+        let result: Type? = method.result;
+        var i: int = 0;
+        while (i < method.parameters.length) {
+            if (method.parameters[i].type.kind == kwStruct()) {
+                this.failAt(at, "struct method parameters must be primitive or reference types");
+            }
+            i = i + 1;
+        }
+        if (result != null && result.kind == kwStruct()) { this.failAt(at, "struct-valued method returns are not supported"); }
+    }
+
+    // --- Internal: vtables ---
+
+    // See Definition.slots.
+    func fillSlots() {
+        let traits: Array<Definition> = this.sortedTraits();
+        var i: int = 0;
+        while (i < this.program.definitions.length) {
+            let type: Definition = this.program.definitions[i];
+            if (type.kind != kwStruct()) { this.fillSlotsOf(type, traits); }
+            i = i + 1;
+        }
+    }
+    func sortedTraits() -> Array<Definition> {
+        let names: Array<string> = this.program.defined.sorted();
+        let traits: Array<Definition> = [];
+        var i: int = 0;
+        while (i < names.length) {
+            let type: Definition? = this.program.definition(names[i]);
+            if (type != null && type.kind == kwTrait()) { traits.push(type); }
+            i = i + 1;
+        }
+        return traits;
+    }
+    func fillSlotsOf(type: Definition, traits: Array<Definition>) {
+        var i: int = 0;
+        if (type.kind == kwTrait() || type.traits.length > 0) {
+            while (i < traits.length) { addSlots(type, traits[i]); i = i + 1; }
+        }
+        i = 0;
+        while (type.kind == kwClass() && i < type.methods.length) {
+            if (type.methods[i].fromTrait == "") { type.addSlot(type.methods[i]); }
+            i = i + 1;
+        }
+    }
+}
+
+// Adds the places for the methods of one trait.
+func addSlots(type: Definition, target: Definition) {
+    let isOwn: int = type.name() == target.name() || type.implementation(target.name()) != null;
+    var i: int = 0;
+    while (i < target.methods.length) {
+        if (isOwn) { type.addSlot(type.method(target.methods[i].name)); } else { type.addSlot(null); }
+        i = i + 1;
+    }
+}

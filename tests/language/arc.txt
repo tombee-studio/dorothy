@@ -1,0 +1,494 @@
+### Reference counting of instances, and weak references.
+### docs/spec/language-tests.md describes this form.
+
+=== file log.dorothy
+import "string.h";
+trait Named { func value() -> int; func name() -> string; func self() -> any Named; }
+struct Pair { var a: int; var b: int; }
+class K {
+    var n: int;
+    var text: string;
+    var pair: Pair;
+    constructor(n: int) {
+        this.n = n;
+        this.text = "k" + "3";
+        this.pair.b = 7;
+    }
+}
+impl Named for K {
+    func value() -> int { return this.n; }
+    func name() -> string { return this.text; }
+    func self() -> any Named { return this; }
+}
+class Log { var last: K?; weak var seen: K?; constructor() { this.last = null; this.seen = null; } }
+func make(log: Log) -> K {
+    let k = K(3);
+    log.last = k;
+    log.seen = k;
+    return k;
+}
+func wrap(log: Log) -> any Named { return make(log); }
+func named(log: Log) -> string { return make(log).text; }
+func twice(n: int, m: int) -> int { return n + m; }
+// 0 when `log` holds the only reference that is left.
+func rest(log: Log) -> int {
+    if (log.seen == null) return 1;
+    log.last = null;
+    if (log.seen != null) return 2;
+    return 0;
+}
+
+### Classes shared by the tests: an object, and a watcher whose weak field
+### tells whether the object has been destroyed.
+### Structs
+### The example from the issue: copying a struct did not retain its class
+### leaf, so overwriting the copy's leaf freed the object still in `a`.
+=== struct copy retains class leaf
+class Obj {
+    var v: int;
+    constructor(v: int) { this.v = v; }
+}
+class Watch {
+    weak var target: Obj?;
+    constructor() { this.target = null; }
+}
+struct Holder {
+    var o: Obj?;
+    var n: int;
+}
+func main() -> int {
+    var a: Holder = Holder();
+    a.o = Obj(1);
+    var b: Holder = a;
+    b.o = Obj(2);
+    var x: Obj? = a.o;
+    var y: Obj? = b.o;
+    if (x == null) { return 100; }
+    if (y == null) { return 101; }
+    return x.v * 10 + y.v;
+}
+--- exit 12
+
+### A struct variable releases its reference leaves when its scope ends, and
+### every copy owns its own references.
+=== struct leaves are released at scope end
+class Obj {
+    var v: int;
+    constructor(v: int) { this.v = v; }
+}
+class Watch {
+    weak var target: Obj?;
+    constructor() { this.target = null; }
+}
+struct Holder {
+    var o: Obj?;
+    var label: string;
+    var list: Array<Obj>?;
+    constructor() {
+        this.o = null;
+        this.label = "";
+        this.list = null;
+    }
+}
+func fill(w1: Watch, w2: Watch) {
+    var h: Holder = Holder();
+    h.o = Obj(1);
+    h.label = "a" + "b";
+    var list: Array<Obj> = [Obj(2)];
+    h.list = list;
+    w1.target = h.o;
+    w2.target = list[0];
+    var copy: Holder = h;
+    return 0;
+}
+func main() -> int {
+    var ok: int = 0;
+    var w1: Watch = Watch();
+    var w2: Watch = Watch();
+    fill(w1, w2);
+    if (w1.target == null) { ok = ok + 1; }
+    if (w2.target == null) { ok = ok + 2; }
+    var i: int = 0;
+    var w3: Watch = Watch();
+    while (i < 3) {
+        var h: Holder = Holder();
+        h.o = Obj(i);
+        w3.target = h.o;
+        i = i + 1;
+    }
+    if (w3.target == null) { ok = ok + 4; }
+    return ok;
+}
+--- exit 7
+
+### Struct parameters and returned structs are copies: changing the copy
+### leaves the caller's references alive.
+=== struct parameters and returns own their references
+class Obj {
+    var v: int;
+    constructor(v: int) { this.v = v; }
+}
+class Watch {
+    weak var target: Obj?;
+    constructor() { this.target = null; }
+}
+struct Pair {
+    var name: string;
+    var obj: Obj?;
+    var nums: Array<int>?;
+    constructor() {
+        this.name = "";
+        this.obj = null;
+        this.nums = null;
+    }
+}
+func rename(p: Pair) -> string {
+    p.name = "changed" + "";
+    p.obj = null;
+    p.nums = null;
+    return p.name;
+}
+func make(s: string) -> Pair {
+    var p: Pair = Pair();
+    p.name = s + "!";
+    p.obj = Obj(3);
+    p.nums = [4, 5];
+    return p;
+}
+func main() -> int {
+    var ok: int = 0;
+    var a: Pair = make("x");
+    var r: string = rename(a);
+    var filler: string = "";
+    var i: int = 0;
+    while (i < 100) {
+        filler = "xxxxxxxxxx" + "yy";
+        i = i + 1;
+    }
+    if (a.name == "x!") { ok = ok + 1; }
+    var o: Obj? = a.obj;
+    if (o != null) {
+        if (o.v == 3) { ok = ok + 2; }
+    }
+    var nums: Array<int>? = a.nums;
+    if (nums != null) {
+        if (nums[1] == 5) { ok = ok + 4; }
+    }
+    if (r == "changed") { ok = ok + 8; }
+    return ok;
+}
+--- exit 15
+
+### The struct inside a class releases its reference leaves with the class.
+=== class owned struct releases leaves
+class Obj {
+    var v: int;
+    constructor(v: int) { this.v = v; }
+}
+class Watch {
+    weak var target: Obj?;
+    constructor() { this.target = null; }
+}
+struct Slot {
+    var o: Obj?;
+    var list: Array<Obj>?;
+}
+class Owner {
+    var slot: Slot;
+    constructor() {}
+}
+func fill(w1: Watch, w2: Watch) {
+    var owner: Owner = Owner();
+    owner.slot.o = Obj(1);
+    var list: Array<Obj> = [Obj(2)];
+    owner.slot.list = list;
+    w1.target = owner.slot.o;
+    w2.target = list[0];
+    return 0;
+}
+func main() -> int {
+    var ok: int = 0;
+    var w1: Watch = Watch();
+    var w2: Watch = Watch();
+    fill(w1, w2);
+    if (w1.target == null) { ok = ok + 1; }
+    if (w2.target == null) { ok = ok + 2; }
+    return ok;
+}
+--- exit 3
+
+### Arrays
+=== arrays release their elements
+class Obj {
+    var v: int;
+    constructor(v: int) { this.v = v; }
+}
+class Watch {
+    weak var target: Obj?;
+    constructor() { this.target = null; }
+}
+func make(v: int) -> Array<Obj> {
+    var a: Array<Obj> = [Obj(v)];
+    return a;
+}
+func main() -> int {
+    var ok: int = 0;
+    var list: Array<Obj> = [Obj(1), Obj(2)];
+    var w1: Watch = Watch();
+    var w2: Watch = Watch();
+    w1.target = list[0];
+    w2.target = list[1];
+    // Overwriting an element releases the old one.
+    list[0] = Obj(3);
+    if (w1.target == null) { ok = ok + 1; }
+    // Removing an element releases it.
+    list.remove(list[1]);
+    if (w2.target == null) { ok = ok + 2; }
+    // An array of arrays releases the inner arrays and their elements.
+    var grid: Array<Array<Obj>> = [[Obj(4)]];
+    var w3: Watch = Watch();
+    var row: Array<Obj> = grid[0];
+    w3.target = row[0];
+    row = [];
+    grid = [];
+    if (w3.target == null) { ok = ok + 4; }
+    // An array returned by a function lives as long as its owner.
+    var m: Array<Obj> = make(5);
+    var w4: Watch = Watch();
+    w4.target = m[0];
+    if (w4.target != null) { ok = ok + 8; }
+    m = [];
+    if (w4.target == null) { ok = ok + 16; }
+    // A pushed element lives as long as the array; the array is freed with its last owner (the class field).
+    var w5: Watch = Watch();
+    var holder: Holder = Holder();
+    holder.items.push(Obj(6));
+    w5.target = holder.items[0];
+    if (w5.target != null) { ok = ok + 32; }
+    holder = Holder();
+    if (w5.target == null) { ok = ok + 64; }
+    return ok;
+}
+class Holder {
+    var items: Array<Obj>;
+    constructor() { this.items = []; }
+}
+--- exit 127
+
+### Every struct and array that is dropped is freed, with what it owns.
+=== dropped structs and arrays are freed
+import "string.h";
+struct Box {
+    var label: string;
+    var parts: Array<string>?;
+    constructor() { this.label = ""; this.parts = null; }
+}
+class Owner {
+    var box: Box;
+    var names: Array<string>;
+    constructor() { this.box.label = ""; this.box.parts = null; this.names = []; }
+}
+func words(n: int) -> Array<string> { var a: Array<string> = ["w" + "x", "y"]; return a; }
+func main() -> int {
+    var length: int = 0;
+    var i: int = 0;
+    while (i < 3) {
+        // A struct with a string leaf, copied and dropped.
+        var b: Box = Box();
+        b.label = "abcdef" + "ghijkl";
+        var c: Box = b;
+        length = length + strlen(c.label);
+        // An array of strings, created by a literal and dropped.
+        var list: Array<string> = ["abc" + "def"];
+        length = length + strlen(list[0]);
+        // An array returned by a function and only indexed.
+        var w: Array<string> = words(i);
+        length = length + strlen(w[0]) + strlen(words(i)[1]);
+        // A class with a struct field and an array field.
+        var o: Owner = Owner();
+        o.box.label = "mnop" + "qrst";
+        o.box.parts = ["m" + "n"];
+        o.names.push("uv" + "wx");
+        length = length + strlen(o.box.label);
+        i = i + 1;
+    }
+    return length;
+}
+--- exit 87
+--- memory
+
+### Weak references
+=== weak field reads null after object is freed
+class Obj {
+    var v: int;
+    constructor(v: int) { this.v = v; }
+}
+class Watch {
+    weak var target: Obj?;
+    constructor() { this.target = null; }
+}
+class Node {
+    var child: Node?;
+    weak var parent: Node?;
+    constructor() {
+        this.child = null;
+        this.parent = null;
+    }
+}
+func main() -> int {
+    var ok: int = 0;
+    var w: Watch = Watch();
+    var o: Obj = Obj(7);
+    w.target = o;
+    var seen: Obj? = w.target;
+    if (seen != null) {
+        if (seen.v == 7) { ok = ok + 1; }
+    }
+    seen = null;
+    o = Obj(8);
+    if (w.target == null) { ok = ok + 2; }
+    // A weak field does not keep a new object alive.
+    w.target = Obj(9);
+    if (w.target == null) { ok = ok + 4; }
+    // A child's weak reference to its parent does not keep the parent alive, so the pair is freed.
+    var p: Node = Node();
+    var c: Node = Node();
+    p.child = c;
+    c.parent = p;
+    if (c.parent != null) { ok = ok + 8; }
+    p = Node();
+    if (c.parent == null) { ok = ok + 16; }
+    return ok;
+}
+--- exit 31
+
+=== weak requires nullable class field (1)
+class A { @ }
+func main() -> int { return 0; }
+--- @ weak var n: int;
+--- syntax error
+1:20: weak field 'n' must have a nullable class type
+--- @ weak var other: A;
+--- syntax error
+1:20: weak field 'other' must have a nullable class type
+
+=== weak requires nullable class field (2)
+class A {
+    weak } impl A { func f() {}
+}
+func main() -> int { return 0; }
+--- syntax error
+2:10: expected 'var' after 'weak'
+
+### Instances returned by functions (#254)
+### `make` also keeps the instance in `last`, so releasing it too often or not at
+### all shows up in the weak field.
+=== returned instance is released after its use
+import "log.dorothy";
+func main() -> int {
+    let log = Log();
+    { @ }
+    return rest(log);
+}
+--- @ if (make(log).value() != 3) return 10;
+--- @ if (make(log).n != 3) return 10;
+--- @ make(log).value();
+--- @ make(log).n = 4; let k: K? = log.last; if (k == null) return 10; if (k.n != 4) return 11;
+--- @ if (strcmp(make(log).name(), "k3") != 0) return 10;
+--- @ if (strcmp(make(log).text, "k3") != 0) return 10;
+--- @ let s = make(log).text; if (strcmp(s, "k3") != 0) return 10;
+--- @ if (strcmp(named(log), "k3") != 0) return 10;
+--- @ if (make(log).pair.b != 7) return 10;
+--- @ let p = make(log).pair; if (p.b != 7) return 10;
+--- @ if (wrap(log).value() != 3) return 10;
+--- @ if (wrap(log).self().self().value() != 3) return 10;
+--- @ if (make(log).self().value() != 3) return 10;
+--- @ let v = wrap(log).self(); if (v.value() != 3) return 10;
+--- @ if (twice(make(log).n, wrap(log).value()) != 6) return 10;
+--- @ var i: int = 0; while (make(log).n > i) { i = i + 1; }
+--- @ let ks = [make(log)]; if (ks[0].value() != 3) return 10;
+--- exit 0
+
+### The same where only the truth or the address of the value is used, or nothing of it (#410).
+=== returned instance is released after a condition, a for loop and an address
+import "stdio.h";
+import "log.dorothy";
+func none(log: Log) -> K? { make(log); return null; }
+func some(log: Log) -> K? { return make(log); }
+func set(place: pointer<int>, value: int) -> int { if (place == null) return 0; *place = value; return *place; }
+func main() -> int {
+    var log = Log();
+    var i: int = 0;
+    { @ }
+    return rest(log);
+}
+--- @ if (make(log)) { i = 1; } if (i != 1) return 10;
+--- @ if (make(log)) { log.last = null; if (log.seen != null) return 10; return 0; }
+--- @ if (none(log)) return 10; else { log.last = null; if (log.seen != null) return 11; return 0; }
+--- @ if (wrap(log).self()) { i = 1; } if (i != 1) return 10;
+--- @ if (K(1)) { make(log); }
+--- @ while (make(log)) { i = i + 1; if (i > 2) return rest(log); } return 10;
+--- @ for (i = 0; make(log); i = i + 1) { if (i > 2) return rest(log); } return 10;
+--- @ if (some(log)) { i = 1; } if (i != 1) return 10;
+--- @ if (some(log) != null && none(log) == null) { i = 1; } if (i != 1) return 10;
+--- @ for (make(log); i < 3; i = i + 1) { }
+--- @ for (make(log); i < 1; i = i + 1) { log.last = null; if (log.seen != null) return 10; return 0; }
+--- @ for (wrap(log).self(); i < 3; i = i + 1) { }
+--- @ for (i = 0; i < 3; make(log)) { i = i + 1; }
+--- @ for (i = 0; i < 3; wrap(log).self()) { i = i + 1; }
+--- @ for (K(1); i < 3; K(2)) { i = i + 1; make(log); }
+--- @ let p: pointer<int> = &make(log).n; let k = log.last; if (k == null || *p != 3) return 10;
+--- @ if (*&make(log).n != 3) return 10;
+--- @ if (set(&make(log).n, 5) != 5) return 10; let k = log.last; if (k == null) return 11; if (k.n != 5) return 12;
+--- @ if (set(&K(1).n, 5) != 5) return 10; make(log);
+--- @ var text: char[8]; if (snprintf(text, 8, "%p", &make(log).n) < 1) return 10;
+--- exit 0
+--- memory
+
+### A `return` in the constructor of a class (#411) or a struct (#419). It ends the constructor, and
+### releases the variables and the value, which nobody gets.
+=== return in a constructor
+import "log.dorothy";
+@T C {
+    var n: int;
+    var text: string?;
+    constructor(log: Log, n: int) {
+        this.n = n;
+        let s = make(log).text + "!";
+        @
+        this.text = s;
+    }
+}
+func main() -> int {
+    let log = Log();
+    {
+        let c = C(log, 1);
+        if (c.n != 1 || c.text != null) return 10;
+        let d = C(log, 0);
+        let text = d.text;
+        if (text == null) return 11;
+        if (strcmp(text, "k3!") != 0) return 12;
+    }
+    return rest(log);
+}
+--- @T class struct
+--- @ if (n > 0) { return 0; }
+--- @ if (n > 0) { let k = make(log); return k.n; } else { let u = s + s; }
+--- @ while (n > 0) { let t = s + "?"; return t; }
+--- @ if (n > 0) return s;
+--- @ if (n > 0) return [s, s + "?"];
+--- @ if (n > 0) return make(log);
+--- @ if (n > 0) return K(5);
+--- exit 0
+--- memory
+
+=== return at the end of a constructor
+@T C { var n: int; constructor(n: int) { this.n = n; @ } }
+func main() -> int { let c = C(4); return c.n; }
+--- @T class struct
+--- @ return 0;
+--- @ return 2.5;
+--- @ if (n > 9) { return 1; } else { return 2; }
+--- @ return 0; this.n = 5;
+--- exit 4
+--- memory

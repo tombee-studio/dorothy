@@ -1,0 +1,180 @@
+// Strings, for the compiler written in Dorothy.
+//
+//     substr("hello, world", 7, 5);      // "world"
+//     find("a.b.c", ".", 0);             // 1, or -1 if it is not there
+//     let n: LongResult = toLong("12");  // n.value is 12, and n.error is 0
+//
+// Positions and lengths count bytes from 0, as in std::string. The length is strlen(text).
+// A position must not be after the end of the text. This is not checked, because looking
+// for the end of a whole source file in each call would be slow.
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "text.spec.dorothy";
+
+// --- Parts of a text ---
+
+// At most count bytes from the position. None if the count is below 0.
+func substr(text: string, at: long, count: long) -> string {
+    var size: long = 0;
+    while (size < count && text[at + size] != 0) { size = size + 1; }
+    var bytes: pointer<char> = malloc(size + 1);
+    var i: long = 0;
+    if (bytes == null) { outOfMemory(); return ""; }
+    while (i < size) { bytes[i] = text[at + i]; i = i + 1; }
+    bytes[size] = 0;
+    let result: string = "" + bytes;
+    free(bytes);
+    return result;
+}
+// All bytes from the position.
+func rest(text: string, at: long) -> string { return substr(text, at, strlen(text)); }
+// Without the spaces, tabs and line breaks at both ends.
+func trim(text: string) -> string {
+    var start: long = 0;
+    var end: long = strlen(text);
+    while (start < end && strchr(" \t\r\n", text[start]) != null) { start = start + 1; }
+    while (end > start && strchr(" \t\r\n", text[end - 1]) != null) { end = end - 1; }
+    return substr(text, start, end - start);
+}
+
+// --- Search ---
+
+// The first position of the part that is not before from, or -1.
+func find(text: string, part: string, from: long) -> long {
+    var at: long = from;
+    while (hasAt(text, at, part) == 0) {
+        if (text[at] == 0) { return -1; }
+        at = at + 1;
+    }
+    return at;
+}
+// The last position of the part, or -1.
+func findLast(text: string, part: string) -> long {
+    var at: long = strlen(text) - strlen(part);
+    while (at >= 0) {
+        if (hasAt(text, at, part)) { return at; }
+        at = at - 1;
+    }
+    return -1;
+}
+// 1 if the part is at exactly this position.
+func hasAt(text: string, at: long, part: string) -> int {
+    var i: long = 0;
+    while (part[i] != 0) {
+        if (text[at + i] != part[i]) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+func startsWith(text: string, start: string) -> int { return hasAt(text, 0, start); }
+func endsWith(text: string, end: string) -> int {
+    let at: long = strlen(text) - strlen(end);
+    if (at < 0) { return 0; }
+    return hasAt(text, at, end);
+}
+// Whether one of the texts is this one.
+func hasText(list: Array<string>, text: string) -> int {
+    var i: int = 0;
+    while (i < list.length) {
+        if (list[i] == text) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// --- To a text ---
+
+// The string with only this byte, such as text[i].
+func fromByte(byte: int) -> string {
+    var bytes: char[2];
+    bytes[0] = byte;
+    bytes[1] = 0;
+    return "" + bytes;
+}
+func fromLong(value: long) -> string {
+    var digits: char[24];
+    // "%ld" would be 32 bits on Windows.
+    snprintf(digits, 24, "%lld", value);
+    return "" + digits;
+}
+// At most this many digits. 6 is the same as << in C++, and 17 are enough to read the same value.
+func fromDouble(value: double, digits: int) -> string {
+    var text: char[32];
+    snprintf(text, 32, "%.*g", digits, value);
+    return "" + text;
+}
+// The shortest text with at least 15 digits that reads as the same value. It is never that of an integer: "2.0".
+func toExact(value: double) -> string {
+    var digits: int = 15;
+    var text: string = fromDouble(value, digits);
+    while (digits < 17 && strtod(text, null) != value) { digits = digits + 1; text = fromDouble(value, digits); }
+    if (text[strspn(text, "-0123456789")] == 0) { return text + ".0"; }
+    return text;
+}
+// The 64 bits of the number.
+func bitsOf(value: double) -> long {
+    var number: double = value;
+    var bits: long = 0;
+    memcpy(&bits, &number, 8);
+    return bits;
+}
+// The bits as LLVM IR writes them, such as "0x3FF8000000000000" for 1.5.
+func hexOf(value: double) -> string {
+    var digits: char[24];
+    snprintf(digits, 24, "0x%016llX", bitsOf(value));
+    return "" + digits;
+}
+
+// --- From a text ---
+
+// The error is 0, notNumber() or outOfRange(). With an error, the value is 0.
+struct LongResult { var value: long; var error: int; }
+struct DoubleResult { var value: double; var error: int; }
+func notNumber() -> int { return 1; }
+func outOfRange() -> int { return 2; }
+
+// The whole text must be decimal digits, which can have a '-' before them.
+func toLong(text: string) -> LongResult {
+    // Where the digits start.
+    let first: int = text[0] == '-';
+    var i: long = first;
+    // Below 0, because the lowest number has no positive counterpart.
+    var value: long = 0;
+    while (text[i] >= '0' && text[i] <= '9') { i = i + 1; }
+    if (i == first || text[i] != 0) { return LongResult(error=notNumber()); }
+    i = first;
+    while (text[i] != 0) {
+        let digit: int = text[i] - '0';
+        if (value < -922337203685477580 || (value == -922337203685477580 && digit > 8)) {
+            return LongResult(error=outOfRange());
+        }
+        value = (value * 10) - digit;
+        i = i + 1;
+    }
+    if (first == 1) { return LongResult(value=value); }
+    if (value < -9223372036854775807) { return LongResult(error=outOfRange()); }
+    return LongResult(value=0 - value);
+}
+// The whole text must be a decimal number, such as "1.5" or "-2e10".
+func toDouble(text: string) -> DoubleResult {
+    var end: pointer<char> = null;
+    let value: double = strtod(text, &end);
+    // strtod() also reads spaces, "inf", "nan" and hexadecimal numbers.
+    if (end == null || text == "" || strspn(text, "0123456789.eE+-") != strlen(text)) {
+        return DoubleResult(error=notNumber());
+    }
+    if (*end != 0) { return DoubleResult(error=notNumber()); }
+    // Too large is infinity, and too close to 0 is 0.
+    if (value != 0.0 && value == value * 2.0) { return DoubleResult(error=outOfRange()); }
+    if (value == 0.0 && strcspn(text, "123456789") < strcspn(text, "eE")) {
+        return DoubleResult(error=outOfRange());
+    }
+    return DoubleResult(value=value);
+}
+
+// Call this when malloc() returns null. It ends the program.
+func outOfMemory() {
+    perror("error");
+    exit(1);
+}

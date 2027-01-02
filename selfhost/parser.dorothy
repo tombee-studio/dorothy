@@ -1,0 +1,266 @@
+// Makes the syntax tree of a program, for the compiler written in Dorothy.
+//
+//     let program: Program = Program();
+//     loadProgram("main.dorothy", PosixPaths(), program, errors);  // in load.dorothy
+//
+// A mistake ends the program with errors.fail(). The texts and the positions are those of the
+// C++ version, also where a text says "position: 12": that is the number of a token.
+//
+// Here are the tokens, the top level of a file and functions. The other parts of the parser are
+//     parse_expressions.dorothy   expressions
+//     parse_statements.dorothy    statements
+//     parse_types.dorothy         the names of types, and classes, structs and traits
+//     parse_impls.dorothy         the methods in an impl
+//     parse_specs.dorothy         which designs a .spec.dorothy file has, and the flows
+//     parse_relations.dorothy     how many objects belong to each other
+//     parse_designs.dorothy       the other designs, and the examples
+//     parse_clauses.dorothy       the expressions of contracts
+//     load.dorothy                files and imports
+import "text.dorothy";
+import "diagnostics.dorothy";
+import "paths.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "value.dorothy";
+import "designs.dorothy";
+import "parse_expressions.dorothy";
+import "parse_statements.dorothy";
+import "parse_types.dorothy";
+import "parse_impls.dorothy";
+import "parse_specs.dorothy";
+import "parse_relations.dorothy";
+import "parse_designs.dorothy";
+import "parse_clauses.dorothy";
+import "load.dorothy";
+import "parser.spec.dorothy";
+
+// Parses a file, or only a slice of it.
+class Parser {
+    var file: SourceFile;
+    var tokens: Array<Token>; // of the file
+    var paths: any Paths;
+    var program: Program;
+    var errors: Diagnostics;
+    // The current token: its number, and its kind.
+    var at: int;
+    var kind: int;
+    // The first token, and the one after the last. That has the kind tkEof().
+    var first: int;
+    var end: int;
+    // How many '>=' before the current token were split. Each counts as two tokens.
+    var split: int;
+    // The number of the '>=' that was split and is now a '=', or -1.
+    var splitAt: int;
+    // Of the contract whose expression this parses, or null.
+    var clause: ClauseScope?;
+    // How many `expect` the example had so far, or -1 outside of an example.
+    var expects: int;
+
+    constructor(file: SourceFile, paths: any Paths, program: Program, errors: Diagnostics) {
+        this.file = file; this.tokens = file.tokens; this.paths = paths;
+        this.program = program; this.errors = errors;
+        this.at = 0; this.kind = file.tokens[0].kind; this.first = 0; this.end = file.tokens.length - 1;
+        this.split = 0; this.splitAt = -1; this.clause = null; this.expects = -1;
+    }
+}
+
+impl Parser {
+    // Adds what the file contains to the program.
+    func parseFile() {
+        this.declareNames();
+        while (this.kind != tkEof()) { this.parseDefinition(); }
+    }
+
+    // --- Internal: tokens ---
+
+    func token() -> Token {
+        // The end of a clause is its ';'. That of any other slice has the position of its last token.
+        if (this.clause != null && this.at == this.end) { return this.tokens[this.end]; }
+        if (this.at == this.end && this.end < this.tokens.length - 1) { return this.tokens[this.end - 1]; }
+        let token: Token = this.tokens[this.at];
+        if (this.at != this.splitAt) { return token; }
+        return Token('=', token.file, token.line, token.column + 1);
+    }
+    // The kind of a token after the current one.
+    func kindAfter(count: int) -> int {
+        if (this.at + count >= this.end) { return tkEof(); }
+        return this.tokens[this.at + count].kind;
+    }
+    func moveTo(number: int) {
+        this.at = number;
+        this.kind = this.kindAfter(0);
+    }
+    func advance() {
+        this.at = this.at + 1;
+        if (this.at >= this.end) { this.kind = tkEof(); } else { this.kind = this.tokens[this.at].kind; }
+    }
+    // Moves over the current token and returns it.
+    func take() -> Token {
+        let token: Token = this.token();
+        this.advance();
+        return token;
+    }
+    // Moves over the current token and returns its number.
+    func takeNumber() -> int {
+        this.advance();
+        return this.at - 1;
+    }
+    // Moves over the current token if it has this kind.
+    func accept(kind: int) -> int {
+        if (this.kind != kind) { return 0; }
+        this.advance();
+        return 1;
+    }
+    func expect(kind: int, message: string) {
+        if (!this.accept(kind)) { this.fail(message); }
+    }
+    // The same, for a message that ends with the number of the token.
+    func expectAt(kind: int, message: string) {
+        if (!this.accept(kind)) { this.failWithNumber(message); }
+    }
+    // Moves over a token of this kind and returns it.
+    func takeKind(kind: int, message: string) -> Token {
+        let token: Token = this.token();
+        this.expect(kind, message);
+        return token;
+    }
+    func fail(message: string) { this.failAt(this.token(), message); }
+    func failWithNumber(message: string) { this.fail(message + fromLong(this.at - this.first + this.split)); }
+    func failAt(token: Token, message: string) { this.failWithCode(token, "", message); }
+    func failWithCode(token: Token, code: string, message: string) {
+        this.errors.fail(token.location(), code, message);
+    }
+
+    // Whether the current token is a name with this text. The words of a spec are only special in
+    // some places.
+    func atWord(word: string) -> int { return this.kind == tkId() && this.tokens[this.at].text == word; }
+
+    // --- Internal: slices ---
+
+    // Moves over a method or a spec, up to its ';' or its last '}'.
+    func takeSlice() -> Slice {
+        let first: int = this.at;
+        var depth: int = 0;
+        var hasBody: int = 0;
+        while (this.kind != tkEof()) {
+            let kind: int = this.kind;
+            this.advance();
+            if (kind == '{') { depth = depth + 1; hasBody = 1; }
+            if (kind == '}') { depth = depth - 1; }
+            if ((kind == ';' && depth == 0) || (kind == '}' && depth <= 0)) {
+                return Slice(this.file, first, this.at, hasBody);
+            }
+        }
+        this.fail("expected '}' to close the method");
+        return Slice(this.file, first, this.at, hasBody);
+    }
+    // Another parser, at the start of the slice.
+    func parserOf(slice: Slice) -> Parser {
+        let parser: Parser = Parser(slice.file, this.paths, this.program, this.errors);
+        parser.startAt(slice.first, slice.end);
+        return parser;
+    }
+    func startAt(first: int, end: int) {
+        this.first = first;
+        this.end = end;
+        this.moveTo(first);
+    }
+
+    // --- Internal: the top level ---
+
+    func parseDefinition() {
+        if (this.kind == kwStruct()) { this.parseStruct(); return 0; }
+        if (this.kind == kwTrait()) { this.parseTrait(); return 0; }
+        if (this.kind == tkId() && this.parseSpec()) { return 0; }
+        if (this.file.isSpec() && (this.kind == kwImpl() || this.kind == kwFunc())) {
+            this.failWithCode(this.token(), "spec.implementation",
+                              "a .spec.dorothy file cannot contain 'impl' or functions");
+        }
+        if (this.kind == kwImpl()) { this.parseImpl(); return 0; }
+        if (this.kind == kwClass()) { this.parseClass(); return 0; }
+        if (this.kind == kwImport()) { this.parseImport(); return 0; }
+        this.parseFunction();
+    }
+    func parseImport() {
+        let word: Token = this.take();
+        let at: Token = this.token();
+        if (this.kind == tkString() && endsWith(at.text, ".dorothy")) {
+            this.advance();
+            this.expect(';', "expected ';' after import path");
+            this.importFile(at.text, word);
+        } else if (this.accept(tkString())) {
+            this.expect(';', "expected ';' after header path");
+            this.program.add(ImportHeader(at));
+        } else {
+            this.expect(tkId(), "expected ID or header string");
+            this.expect(';', "expected ';'");
+            this.program.add(ImportFunction(at));
+        }
+    }
+
+    // --- Internal: functions ---
+
+    // func name(parameters) -> type { ... }
+    func parseFunction() {
+        this.expectAt(kwFunc(), "position: ");
+        let name: Token = this.token();
+        this.expectAt(tkId(), "position: ");
+        let function: Function = this.parseSignature(name, name.text, "");
+        let body: any Statement? = this.parseBlock();
+        if (name.text == "main") { this.checkMain(function); }
+        if (body == null) { this.fail("expected function body"); }
+        function.setBody(body);
+        if (this.program.functions.has(name.text)) { this.failRepeated(name.text); }
+        this.program.addFunction(function);
+    }
+    func checkMain(function: Function) {
+        let result: Type? = function.result;
+        if (result != null && isNumber(result) == 0) {
+            this.failAt(function.at, "main must return an integer, not " + result.shortText());
+        }
+        if (takesArgumentsOfC(function.parameters) == 0) {
+            this.failAt(function.at, "main can only have the parameters that C gives it: 'argc: int' and 'argv: pointer<string>'");
+        }
+    }
+    func failRepeated(name: string) {
+        if (name == "main") { this.fail("multiple definition of 'main' function"); }
+        this.fail("multiple definition of function '" + name + "'");
+    }
+    // The parameters and the result of a function without its body.
+    func parseSignature(at: Token, name: string, owner: string) -> Function {
+        let parameters: Array<Variable> = this.parseParameters();
+        var result: Type? = null;
+        if (this.accept(tkArrow()) || this.accept(':')) { result = this.parseType(); }
+        return Function(at, name, owner, parameters, result);
+    }
+    func parseParameters() -> Array<Variable> {
+        let parameters: Array<Variable> = [];
+        this.expectAt('(', "position: ");
+        if (this.kind == tkId() || this.kind == kwLet() || this.kind == kwVar()) {
+            parameters.push(this.parseParameter());
+            while (this.accept(',')) { parameters.push(this.parseParameter()); }
+        }
+        this.expectAt(')', "position: ");
+        return parameters;
+    }
+    func parseParameter() -> Variable {
+        let isConstant: int = this.accept(kwLet());
+        if (!isConstant) { this.accept(kwVar()); }
+        let name: Token = this.token();
+        this.expectAt(tkId(), "expected parameter name at ");
+        this.expect(':', "expected ':' after parameter name");
+        return Variable(name.text, this.parseType(), isConstant);
+    }
+}
+
+// Whether main() can have these parameters. The second one is an array of texts.
+func takesArgumentsOfC(parameters: Array<Variable>) -> int {
+    if (parameters.length == 0) { return 1; }
+    if (parameters.length > 2 || parameters[0].written.kind != kwInt()) { return 0; }
+    if (parameters.length == 1) { return 1; }
+    let type: Type = parameters[1].written;
+    let element: int = type.element().kind;
+    return type.kind == kwPointer() && (hasElement(type) == 0 || element == kwString() || element == kwPointer());
+}

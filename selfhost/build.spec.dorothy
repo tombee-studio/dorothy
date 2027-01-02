@@ -1,0 +1,53 @@
+// The design of what builds an executable. See #326.
+
+spec class BuildFolder {
+    var path: string;
+    var parent: string;
+
+    func code() -> string { writes none; }
+    func object() -> string { writes none; }
+    func program() -> string { writes none; }
+    func write(ir: Buffer) -> int;
+    func remove();
+}
+spec func folderForBuilds(processes: any Processes) -> string;
+spec func buildProgram(folder: BuildFolder, output: string, target: string, processes: any Processes) -> int;
+spec func windowsTarget() -> string { uses only none; }
+spec func runTool(name: string, arguments: Array<string>, processes: any Processes) -> int;
+spec func inOrder(first: Array<string>, second: Array<string>) -> Array<string>;
+spec func runCode(ir: Buffer, processes: any Processes) -> int;
+spec func librariesOf(ir: string, target: string, processes: any Processes) -> Array<string>;
+spec func addSdl(options: Array<string>, target: string, processes: any Processes);
+spec func addWords(words: Array<string>, text: string);
+spec func usesNames(ir: string, prefix: string) -> int;
+spec func callsOpenGL(ir: string) -> int;
+spec func lineBefore(text: string, at: long) -> string;
+spec func isCallee(before: string) -> int;
+spec func stemOf(path: string, separator: int) -> string;
+
+example "the name of the executable" {
+    expect stemOf("sub/x.y.dorothy", '/') == "x.y";
+    expect stemOf("sub\\x.y.dorothy", '/') == "sub\\x.y";
+    expect stemOf("C:\\sub\\x.y.dorothy", '\') == "x.y";
+    expect stemOf("./a.b/main", '/') == "main";
+    expect stemOf(".hidden", '/') == ".hidden";
+}
+example "only code that uses SDL needs its library" {
+    expect usesNames("declare i32 @SDL_Init(i32)\n  %t1 = call i32 @SDL_Init(i32 0)\n", "@SDL_");
+    expect usesNames("declare i32 @SDL_Init(i32)\n", "@SDL_") == 0;
+    expect usesNames("@.str.1 = constant [10 x i8] c\"@SDL_Init\\00\"\n", "@SDL_") == 0;
+}
+example "only calls of OpenGL need its library" {
+    expect callsOpenGL("  %t1 = call i32 @glClear(i32 0)\n");
+    expect callsOpenGL("declare void @glClear(i32)\n") == 0;
+    expect callsOpenGL("define i64 @glSetup() {\n  ret i64 0\n}\n  %t1 = call i64 @glSetup()\n") == 0;
+    expect callsOpenGL("  %t1 = call i32 @glinda_key_down(i32 0)\n") == 0;
+    expect callsOpenGL("  call void @f(ptr @glClear)\n") == 0;
+}
+example "the words of the options of SDL" {
+    let words: Array<string> = [];
+    addWords(words, " -L/usr/lib  -lSDL2\n-lother");
+    expect words.length == 2;
+    expect words[0] == "-L/usr/lib";
+    expect words[1] == "-lSDL2";
+}

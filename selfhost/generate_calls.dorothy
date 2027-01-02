@@ -1,0 +1,198 @@
+// The part of the generator for calls. See generator.dorothy.
+//
+// A function of the program gets each argument with the size of its parameter. So does a C function,
+// whose types are known from its header.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "value.dorothy";
+import "c_headers.dorothy";
+import "c_functions.dorothy";
+import "checker.dorothy";
+import "code.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: functions of the program ---
+
+    func call(node: Call) -> string {
+        let external: CFunction? = this.calledC(node);
+        if (external != null) { return this.callC(node, external); }
+        let function: Function? = this.called(node);
+        let all: Array<string> = [];
+        // `import puts;` says nothing about the types.
+        if (function == null) {
+            this.addArguments(all, node.arguments, null, "");
+            return this.code.value("call", "call i64 (...) @$($)", [node.name, joined(all)]);
+        }
+        let kind: int = resultType(function).kind;
+        this.addArguments(all, node.arguments, function.parameters, "arg.ptr");
+        let arguments: string = joined(all);
+        this.markCall(node.name, node.at);
+        if (function.name == "main") {
+            return this.code.value("sext", "sext i32 $ to i64", [this.code.value("call", "call i32 @main($)", [arguments])]);
+        }
+        return this.received(this.code.value("call", "call $ @$($)", [returnType(kind), this.symbol(node.name), arguments]), kind);
+    }
+    // What a function of the program returned.
+    func received(result: string, kind: int) -> string {
+        if (kind == kwPointer()) { return this.toComputed(result, kind); }
+        if (isStringOrArray(kind)) { this.own(result, kind); }
+        return result;
+    }
+    // null if the program only imports it.
+    func called(node: Call) -> Function? {
+        let number: long = this.program.functions.get(node.name, -1);
+        if (number < 0) { return null; }
+        return this.program.items[number] as Function;
+    }
+    // null for a function of the program, which comes before a C function with the same name.
+    func calledC(node: Call) -> CFunction? {
+        if (this.program.functions.has(node.name)) { return null; }
+        return this.functions.find(node.name);
+    }
+    // Another name is needed if the module declares a C function with this one. The runtime declares
+    // the last two to check contracts.
+    func symbol(name: string) -> string {
+        if (name == "main") { return name; }
+        if (this.functions.find(name) != null || name == "write" || name == "snprintf") { return "_dorothy_user." + name; }
+        return name;
+    }
+    // Adds the arguments to those that the call has, such as "i32 %conv.1" and "ptr %arg.ptr.2". The
+    // parameters are null if they are not known. The name is for the registers with references.
+    func addArguments(all: Array<string>, arguments: Array<any Expression>, parameters: Array<Variable>?, name: string) {
+        var i: int = 0;
+        while (i < arguments.length) {
+            if (parameters == null) {
+                all.push(this.argument(arguments, i, 0, name));
+            } else if (parameters[i].type.kind == kwStruct()) {
+                this.addStruct(all, arguments, i);
+            } else {
+                all.push(this.argument(arguments, i, parameters[i].type.kind, name));
+            }
+            i = i + 1;
+        }
+    }
+    // The kind is that of the parameter, or 0.
+    func argument(arguments: Array<any Expression>, number: int, kind: int, name: string) -> string {
+        let node: any Expression = arguments[number];
+        let computed: int = computedKind(node);
+        let value: string = this.value(node);
+        // C code may keep an object, so that one is never released.
+        if (kind != 0) { this.ownNew(node, value); }
+        this.holdArgument(arguments, number, value);
+        if (kind != 0) { return llvmType(kind) + " " + this.toParameter(node, value, computed, kind, name); }
+        if (computed == kwDouble()) { return "double " + value; }
+        return "i64 " + value;
+    }
+    func toParameter(node: any Expression, value: string, computed: int, kind: int, name: string) -> string {
+        this.pin(node, value, kind);
+        if (llvmType(kind) != "ptr") { return this.toStored(value, computed, kind); }
+        return this.code.value(name, "inttoptr i64 $ to ptr", [value]);
+    }
+
+    // --- Internal: C functions ---
+
+    func callC(node: Call, function: CFunction) -> string {
+        let type: string = function.result;
+        var arguments: string = "";
+        var i: int = 0;
+        while (i < node.arguments.length) {
+            let value: string = this.value(node.arguments[i]);
+            this.holdArgument(node.arguments, i, value);
+            if (i > 0) { arguments = arguments + ", "; }
+            if (i < function.parameters.length) {
+                arguments = arguments + this.argumentC(node.arguments[i], value, function.parameters[i]);
+            } else {
+                arguments = arguments + this.toVariadic(node.arguments[i], value);
+            }
+            i = i + 1;
+        }
+        // With the types of all parameters, as a variadic function is called in another way on ARM64.
+        let called: string = type + " (" + parametersOf(function) + ") @" + node.name + "(" + arguments + ")";
+        if (type == "void") {
+            this.code.line("call $", [called]);
+            return "0";
+        }
+        return this.fromC(this.code.value("call.c", "call $", [called]), function);
+    }
+    // The result as it is computed.
+    func fromC(value: string, function: CFunction) -> string {
+        let type: string = function.result;
+        if (type == "ptr") { return this.addressValue(value, "ptrtoint"); }
+        if (type == "float") { return this.code.value("result", "fpext float $ to double", [value]); }
+        if (type == "i64" || type == "double") { return value; }
+        if (isRealType(type)) { return this.code.value("result", "fptrunc $ $ to double", [type, value]); }
+        var name: string = "sext";
+        if (function.isUnsigned || type == "i1") { name = "zext"; }
+        return this.code.value(name, "$ $ $ to i64", [name, type, value]);
+    }
+    func argumentC(node: any Expression, value: string, type: string) -> string {
+        // The `ptr` itself says more to the optimizer than a number that is converted back.
+        let fixed: Variable? = fixedVariable(node);
+        if (fixed != null && type == "ptr") { return "ptr " + this.elementsOf(fixed); }
+        return this.toC(value, computedKind(node), type);
+    }
+    // An argument for a parameter with this LLVM type, such as "i32 %arg.i32.1".
+    func toC(value: string, computed: int, type: string) -> string {
+        let name: string = "arg." + type;
+        if (type == "ptr") { return "ptr " + this.code.value(name, "inttoptr i64 $ to ptr", [value]); }
+        return type + " " + this.toNumberC(value, computed, type, name);
+    }
+    func toNumberC(value: string, computed: int, type: string, name: string) -> string {
+        var number: string = value;
+        if (isRealType(type)) {
+            number = this.toDouble(value, computed);
+            if (type == "double") { return number; }
+            if (type == "float") { return this.code.value(name, "fptrunc double $ to float", [number]); }
+            return this.code.value(name, "fpext double $ to $", [number, type]);
+        }
+        // Any number that is not 0 is true.
+        if (type == "i1" && computed == kwDouble()) { return this.code.value(name, "fcmp une double $, 0.0", [value]); }
+        if (type == "i1") { return this.code.value(name, "icmp ne i64 $, 0", [value]); }
+        if (computed == kwDouble()) { number = this.code.value("arg.integer", "fptosi double $ to i64", [value]); }
+        if (type == "i64") { return number; }
+        return this.code.value(name, "trunc i64 $ to $", [number, type]);
+    }
+    // An argument after the `...`. C widens the small types there: to an `int` or a `double`.
+    func toVariadic(node: any Expression, value: string) -> string {
+        let address: Unary? = node as Unary;
+        let kind: int = storedKind(node);
+        if (computedKind(node) == kwDouble()) { return "double " + value; }
+        // See argumentC().
+        if (address != null && address.operator == '&') { return "ptr " + this.place(address.operand); }
+        // A literal is an `int` if it fits.
+        let number: IntLiteral? = node as IntLiteral;
+        let isLong: int = number != null && (number.value < -2147483648 || number.value > 2147483647);
+        let isArray: int = typeOf(node).kind == tyArray();
+        if ((kind == kwLong() && isArray == 0) || isLong) { return "i64 " + value; }
+        if (kind == kwInt() || kind == kwChar()) { return "i32 " + this.code.value("va.i32", "trunc i64 $ to i32", [value]); }
+        return "ptr " + this.code.value("va.ptr", "inttoptr i64 $ to ptr", [value]);
+    }
+}
+
+func joined(arguments: Array<string>) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < arguments.length) {
+        if (i > 0) { text = text + ", "; }
+        text = text + arguments[i];
+        i = i + 1;
+    }
+    return text;
+}
+// Such as "ptr, i64, ...".
+func parametersOf(function: CFunction) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < function.parameters.length) {
+        if (i > 0) { text = text + ", "; }
+        text = text + function.parameters[i];
+        i = i + 1;
+    }
+    if (function.isVariadic == 0) { return text; }
+    if (i > 0) { text = text + ", "; }
+    return text + "...";
+}

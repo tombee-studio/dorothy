@@ -1,0 +1,5 @@
+class A { var n: int; }
+func main() -> int {
+    let a: A = null;
+    return 0;
+}

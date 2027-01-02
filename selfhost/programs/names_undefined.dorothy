@@ -1,0 +1,6 @@
+func main() -> int {
+    let n: int = missing + other();
+    n = 2;
+    absent = 3;
+    return n;
+}

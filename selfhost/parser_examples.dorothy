@@ -1,0 +1,83 @@
+// Parses short programs for the examples in parser_examples.spec.dorothy. The compiler does not
+// import this file. It imports the compiler, so that checking it checks all of it.
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "lexer.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "paths.dorothy";
+import "parser.dorothy";
+import "syntax_dump.dorothy";
+import "compiler.dorothy";
+import "parser_examples.spec.dorothy";
+
+// For programs without an import.
+class NoPaths {}
+impl Paths for NoPaths {
+    func full(path: string) -> string { return ""; }
+    func join(folder: string, path: string) -> string { return path; }
+    func separator() -> int { return '/'; }
+    func argument(text: string) -> string { return text; }
+}
+
+// The program knows the class Shape, the struct Point and the trait Drawable.
+func parsed(text: string) -> Program { return parsedFile("a.dorothy", text); }
+func parsedFile(name: string, text: string) -> Program {
+    let source: Buffer = Buffer();
+    let program: Program = Program();
+    let errors: Diagnostics = Diagnostics();
+    source.add(text);
+    program.types.set("Shape", kwClass());
+    program.types.set("Point", kwStruct());
+    program.types.set("Drawable", kwTrait());
+    let file: SourceFile = SourceFile(name, "", Lexer(source, name, errors).lex());
+    program.addFile(file, name);
+    let parser: Parser = Parser(file, NoPaths(), program, errors);
+    parser.parseFile();
+    parser.addMethods();
+    source.release();
+    return program;
+}
+// The type with this name in the text.
+func typeIn(text: string, name: string) -> Definition {
+    let type: Definition? = parsed(text).definition(name);
+    if (type == null) { return typeIn("class None { }", "None"); }
+    return type;
+}
+// The function that the text starts with.
+func parsedFunction(text: string) -> Function {
+    let program: Program = parsed(text);
+    let function: Function? = program.items[0] as Function;
+    if (function == null) { return parsedFunction("func none() { }"); }
+    return function;
+}
+// The tree of an expression.
+func returned(text: string) -> any Expression {
+    let body: Block? = parsedFunction("func f() { return " + text + "; }").body as Block;
+    if (body == null) { return NullLiteral(0); }
+    let statement: Return? = body.statements[0] as Return;
+    if (statement == null) { return NullLiteral(0); }
+    return statement.value;
+}
+func lastPart(node: any Expression) -> any Expression {
+    let parts: Array<any Expression> = node.parts();
+    return parts[parts.length - 1];
+}
+// The declaration that the body of a function starts with.
+func firstDeclaration(text: string) -> Declare {
+    let body: Block? = parsedFunction("func f() { " + text + " }").body as Block;
+    if (body == null) { return firstDeclaration("var none = 0;"); }
+    let declaration: Declare? = body.statements[0] as Declare;
+    if (declaration == null) { return firstDeclaration("var none = 0;"); }
+    return declaration;
+}
+func typeOfFirst(text: string) -> string { return firstDeclaration(text).variable.type.text(); }
+func treeOf(text: string) -> string {
+    let out: Buffer = Buffer();
+    addTree(parsed(text), out);
+    let tree: string = out.text();
+    out.release();
+    return tree;
+}

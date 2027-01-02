@@ -1,0 +1,2 @@
+import "lexer_unknown.dorothy";
+func other() -> int { return 0; }

@@ -1,0 +1,453 @@
+// The syntax tree of a program, for the compiler written in Dorothy. Chapter 5.5 of
+// docs/spec/selfhost.md describes its form, and where later stages write what they find out.
+//
+// A node is known as `any Expression`, `any Statement` or `any Item`; `as` finds out which:
+//
+//     let call: Call? = node as Call;
+//     if (call != null) { ... call.name ... call.arguments ... }
+//
+// A node only refers to what is inside it, never to what it is in.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.spec.dorothy";
+
+// --- Expressions ---
+
+trait Expression {
+    // The expressions directly inside, in the order of the source.
+    func parts() -> Array<any Expression> { return []; }
+    // The type of the value, or null before the types are checked (#312).
+    func type() -> Type?;
+    func setType(type: Type);
+}
+
+// The checker finds the type of each expression that can run.
+func typeOf(node: any Expression) -> Type {
+    let type: Type? = node.type();
+    if (type == null) { return simpleType(kwLong()); }
+    return type;
+}
+// Also a character, such as 'a'.
+class IntLiteral {
+    var value: long;
+    var type: Type?;
+
+    constructor(value: long) { this.value = value; this.type = null; }
+}
+impl Expression for IntLiteral {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class RealLiteral {
+    var value: double;
+    var type: Type?;
+
+    constructor(value: double) { this.value = value; this.type = null; }
+}
+impl Expression for RealLiteral {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// at.addValue() gives the value, which can have the byte 0.
+class StringLiteral {
+    var at: Token;
+    var type: Type?;
+
+    constructor(at: Token) { this.at = at; this.type = null; }
+}
+impl Expression for StringLiteral {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class NullLiteral {
+    var isPointer: int; // 1 for `pointer.null`
+    var type: Type?;
+
+    constructor(isPointer: int) { this.isPointer = isPointer; this.type = null; }
+}
+impl Expression for NullLiteral {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class This {
+    var at: Token;
+    var type: Type?;
+
+    constructor(at: Token) { this.at = at; this.type = null; }
+}
+impl Expression for This {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// A variable or a parameter.
+class Name {
+    var at: Token;
+    var name: string;
+    var variable: Variable?; // null before the names are checked (#312)
+    var type: Type?;
+
+    constructor(at: Token, name: string) {
+        this.at = at; this.name = name; this.variable = null; this.type = null;
+    }
+}
+impl Name {
+    func setVariable(variable: Variable) { this.variable = variable; }
+}
+impl Expression for Name {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// Two operands. The operator is the kind of its token: '+', tkEq() or tkImplies(). `-x` is 0 - x.
+// For `a ==> b`, left is already `!a`, so that it means the same as tkOr().
+class Binary {
+    var operator: int;
+    var at: Token; // the operator
+    var left: any Expression;
+    var right: any Expression;
+    // The numbers of its first token, of `at` and of the token after it. With SourceFile.tokens they
+    // give the source text of the parts, for messages.
+    var start: int;
+    var center: int;
+    var end: int;
+    var type: Type?;
+    // `-x`, where the left side is 0. For a real number this changes the sign, also that of 0.0.
+    var negates: int;
+
+    constructor(operator: int, at: Token, left: any Expression, right: any Expression) {
+        this.operator = operator; this.at = at; this.left = left; this.right = right; this.type = null;
+        this.start = 0; this.center = 0; this.end = 0; this.negates = 0;
+    }
+}
+impl Binary {
+    func setRange(start: int, center: int, end: int) {
+        this.start = start; this.center = center; this.end = end;
+    }
+    func setNegates() { this.negates = 1; }
+}
+impl Expression for Binary {
+    func parts() -> Array<any Expression> { return [this.left, this.right]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+func isEquality(operator: int) -> int { return operator == tkEq() || operator == tkNe(); }
+func isArithmetic(operator: int) -> int {
+    return operator == '+' || operator == '-' || operator == '*' || operator == '/' || operator == '%';
+}
+
+// '!', '*' for what a pointer points to, or '&' for the address of a variable.
+class Unary {
+    var operator: int;
+    var operand: any Expression;
+    var type: Type?;
+
+    constructor(operator: int, operand: any Expression) {
+        this.operator = operator; this.operand = operand; this.type = null;
+    }
+}
+impl Expression for Unary {
+    func parts() -> Array<any Expression> { return [this.operand]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class Assign {
+    var target: any Expression;
+    var value: any Expression;
+    var type: Type?;
+
+    constructor(target: any Expression, value: any Expression) {
+        this.target = target; this.value = value; this.type = null;
+    }
+}
+impl Expression for Assign {
+    func parts() -> Array<any Expression> { return [this.target, this.value]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class Call {
+    var at: Token; // the name
+    var name: string;
+    var arguments: Array<any Expression>;
+    var type: Type?;
+
+    constructor(at: Token, name: string, arguments: Array<any Expression>) {
+        this.at = at; this.name = name; this.arguments = arguments; this.type = null;
+    }
+}
+impl Expression for Call {
+    func parts() -> Array<any Expression> { return this.arguments; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class CallMethod {
+    var at: Token; // the name of the method
+    var object: any Expression;
+    var name: string; // of the method to run, which a later stage can change
+    var arguments: Array<any Expression>;
+    var type: Type?;
+
+    constructor(at: Token, object: any Expression, name: string, arguments: Array<any Expression>) {
+        this.at = at; this.object = object; this.name = name; this.arguments = arguments; this.type = null;
+    }
+}
+impl CallMethod {
+    func setName(name: string) { this.name = name; }
+}
+impl Expression for CallMethod {
+    func parts() -> Array<any Expression> {
+        let parts: Array<any Expression> = [this.object];
+        var i: int = 0;
+        while (i < this.arguments.length) { parts.push(this.arguments[i]); i = i + 1; }
+        return parts;
+    }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// object.name, without a call.
+class Member {
+    var object: any Expression;
+    var name: string;
+    var type: Type?;
+
+    constructor(object: any Expression, name: string) {
+        this.object = object; this.name = name; this.type = null;
+    }
+}
+impl Expression for Member {
+    func parts() -> Array<any Expression> { return [this.object]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class Index {
+    var at: Token; // the '['
+    var object: any Expression;
+    var index: any Expression;
+    // The numbers of its first token, of `at` and of the token after it. With SourceFile.tokens they
+    // give the source text of the parts, for messages.
+    var start: int;
+    var center: int;
+    var end: int;
+    var type: Type?;
+
+    constructor(at: Token, object: any Expression, index: any Expression) {
+        this.at = at; this.object = object; this.index = index; this.type = null;
+        this.start = 0; this.center = 0; this.end = 0;
+    }
+}
+impl Index {
+    func setRange(start: int, center: int, end: int) {
+        this.start = start; this.center = center; this.end = end;
+    }
+}
+impl Expression for Index {
+    func parts() -> Array<any Expression> { return [this.object, this.index]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class NewClass {
+    var at: Token; // the name
+    var name: string;
+    var arguments: Array<any Expression>;
+    var type: Type?;
+
+    constructor(at: Token, name: string, arguments: Array<any Expression>) {
+        this.at = at; this.name = name; this.arguments = arguments; this.type = null;
+    }
+}
+impl Expression for NewClass {
+    func parts() -> Array<any Expression> { return this.arguments; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// Without a constructor, each argument is an Assign: the `x=1` of `Point(x=1)`.
+class NewStruct {
+    var at: Token; // the name
+    var name: string;
+    var arguments: Array<any Expression>;
+    var type: Type?;
+
+    constructor(at: Token, name: string, arguments: Array<any Expression>) {
+        this.at = at; this.name = name; this.arguments = arguments; this.type = null;
+    }
+}
+impl Expression for NewStruct {
+    func parts() -> Array<any Expression> { return this.arguments; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class As {
+    var value: any Expression;
+    var name: string; // the class
+    var type: Type?;
+
+    constructor(value: any Expression, name: string) {
+        this.value = value; this.name = name; this.type = null;
+    }
+}
+impl Expression for As {
+    func parts() -> Array<any Expression> { return [this.value]; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+class ArrayLiteral {
+    var elements: Array<any Expression>;
+    var type: Type?;
+
+    constructor(elements: Array<any Expression>) { this.elements = elements; this.type = null; }
+}
+impl Expression for ArrayLiteral {
+    func parts() -> Array<any Expression> { return this.elements; }
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// The state of a `spec flow`, written as Flow.state. Its value is its number in the flow.
+class State {
+    var at: Token; // the name of the state
+    var flow: string;
+    var name: string;
+    var value: int;
+    var isShort: int; // in a contract: only the name of the state
+    var type: Type?;
+
+    constructor(at: Token, flow: string, name: string, value: int) {
+        this.at = at; this.flow = flow; this.name = name; this.value = value; this.isShort = 0; this.type = null;
+    }
+}
+impl State {
+    func setShort() { this.isShort = 1; }
+    func resolve(flow: string, value: int) { this.flow = flow; this.value = value; }
+}
+impl Expression for State {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}
+
+// --- Statements ---
+
+trait Statement {
+    // Where it starts.
+    func start() -> Token;
+}
+
+// A variable or a parameter.
+class Variable {
+    var name: string;
+    var type: Type; // the same as `written` until the types are checked
+    var written: Type; // as in the source: tyAuto(), or a tyArray() without elements, if it does not say
+    var isConstant: int; // declared with `let`
+    var number: int; // its place among the variables of the function, from 0 (#312)
+
+    constructor(name: string, type: Type, isConstant: int) {
+        this.name = name; this.type = type; this.written = type; this.isConstant = isConstant; this.number = -1;
+    }
+}
+impl Variable {
+    func setType(type: Type) { this.type = type; }
+    func setNumber(number: int) { this.number = number; }
+}
+
+// The initial value is null if there is none. A tyFixedArray() has a list of values instead.
+class Declare {
+    var at: Token;
+    var variable: Variable;
+    var value: any Expression?;
+    var values: Array<any Expression>?;
+
+    constructor(at: Token, variable: Variable, value: any Expression?, values: Array<any Expression>?) {
+        this.at = at; this.variable = variable; this.value = value; this.values = values;
+    }
+}
+impl Statement for Declare {
+    func start() -> Token { return this.at; }
+}
+
+class Block {
+    var at: Token;
+    var statements: Array<any Statement>;
+
+    constructor(at: Token, statements: Array<any Statement>) {
+        this.at = at; this.statements = statements;
+    }
+}
+impl Statement for Block {
+    func start() -> Token { return this.at; }
+}
+
+// An expression and a ";".
+class Evaluate {
+    var at: Token;
+    var value: any Expression;
+
+    constructor(at: Token, value: any Expression) { this.at = at; this.value = value; }
+}
+impl Statement for Evaluate {
+    func start() -> Token { return this.at; }
+}
+
+class Return {
+    var at: Token;
+    var value: any Expression;
+
+    constructor(at: Token, value: any Expression) { this.at = at; this.value = value; }
+}
+impl Statement for Return {
+    func start() -> Token { return this.at; }
+}
+
+class If {
+    var at: Token;
+    var condition: any Expression;
+    var body: any Statement;
+    var otherwise: any Statement?;
+
+    constructor(at: Token, condition: any Expression, body: any Statement, otherwise: any Statement?) {
+        this.at = at; this.condition = condition; this.body = body; this.otherwise = otherwise;
+    }
+}
+impl Statement for If {
+    func start() -> Token { return this.at; }
+}
+
+class While {
+    var at: Token;
+    var condition: any Expression;
+    var body: any Statement;
+
+    constructor(at: Token, condition: any Expression, body: any Statement) {
+        this.at = at; this.condition = condition; this.body = body;
+    }
+}
+impl Statement for While {
+    func start() -> Token { return this.at; }
+}
+
+class For {
+    var at: Token;
+    var first: any Expression;
+    var condition: any Expression;
+    var next: any Expression;
+    var body: any Statement;
+
+    constructor(at: Token, first: any Expression, condition: any Expression, next: any Expression, body: any Statement) {
+        this.at = at; this.first = first; this.condition = condition; this.next = next; this.body = body;
+    }
+}
+impl Statement for For {
+    func start() -> Token { return this.at; }
+}

@@ -1,0 +1,2 @@
+import "string.h";
+func main() -> int { return strlen(); }

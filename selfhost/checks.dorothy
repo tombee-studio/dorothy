@@ -1,0 +1,170 @@
+// The nodes of the syntax tree that check a contract while the program runs, and what the program writes
+// when it does not hold. weave.dorothy puts them into the functions.
+//
+// Nothing that a clause calls checks its own contract. So the program remembers whether it is evaluating
+// a clause: SetContract changes that, and InContract reads it.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "checks.spec.dorothy";
+
+// The program ends here if the clause does not hold.
+class Check {
+    var at: Token; // the word `requires`, `ensures` or `invariant`
+    var kind: int; // forRequires(), forEnsures() or forInvariant()
+    var value: any Expression;
+    var text: string; // the source of the value
+    var target: string; // what has the contract, such as "Account.withdraw"
+    var related: string; // where that is implemented
+    // The variables and fields in the value, which the type checker finds.
+    var values: Array<ShownValue>;
+
+    constructor(clause: Clause, kind: int, value: any Expression, target: string, related: string) {
+        this.at = clause.at; this.kind = kind; this.value = value; this.text = clause.text;
+        this.target = target; this.related = related; this.values = [];
+    }
+}
+impl Check {
+    func setValues(values: Array<ShownValue>) { this.values = values; }
+    // What the program writes before it ends: a text for its user, or a record for `dorothy check`.
+    func report(isRecord: int) -> Array<ReportPart> {
+        let parts: Array<ReportPart> = [];
+        var i: int = 0;
+        if (isRecord) { return this.record(); }
+        var place: string = "  implemented at: ";
+        if (this.kind == forRequires()) { place = "  called from: "; }
+        parts.push(ReportPart(this.at.location() + ": error[" + codeOf(this.kind) + "]: " + this.target + ": '" + this.text +
+                              "' does not hold\n", null));
+        parts.push(ReportPart(place, null));
+        // The place of the call is only known while the program runs.
+        if (this.kind == forRequires()) { parts.push(ReportPart("", null)); } else { parts.push(ReportPart(this.related, null)); }
+        parts.push(ReportPart("\n", null));
+        while (i < this.values.length) {
+            let shown: ShownValue = this.values[i];
+            var quote: string = "";
+            if (typeOf(shown.value).kind == kwString()) { quote = "\""; }
+            parts.push(ReportPart("  " + shown.name + " = " + quote, null));
+            parts.push(ReportPart("", shown.value));
+            parts.push(ReportPart(quote + "\n", null));
+            i = i + 1;
+        }
+        return parts;
+    }
+
+    // --- Internal ---
+
+    func record() -> Array<ReportPart> {
+        var blame: string = "implementation";
+        var related: string = this.related;
+        if (this.kind == forRequires()) { blame = "caller"; related = ""; }
+        return recordOf([codeOf(this.kind), this.target, this.text, this.at.location(), blame, related], this.values);
+    }
+}
+impl Statement for Check {
+    func start() -> Token { return this.at; }
+}
+
+// In an example: `expect value;`
+class Expect {
+    var at: Token; // the word
+    var value: any Expression;
+    var text: string; // the source of the value
+    var values: Array<ShownValue>; // as in Check
+
+    constructor(at: Token, value: any Expression, text: string) { this.at = at; this.value = value; this.text = text; this.values = []; }
+}
+impl Expect {
+    func setValues(values: Array<ShownValue>) { this.values = values; }
+    // An example only runs for `dorothy check`, which knows its name.
+    func report() -> Array<ReportPart> {
+        return recordOf(["example.failed", "", this.text, this.at.location(), "", ""], this.values);
+    }
+}
+impl Statement for Expect {
+    func start() -> Token { return this.at; }
+}
+
+// A value in a report.
+class ShownValue {
+    var name: string; // as in the clause
+    var value: any Expression;
+
+    constructor(name: string, value: any Expression) { this.name = name; this.value = value; }
+}
+// A text, or the value of an expression. Without both, it is the place of the last call.
+class ReportPart {
+    var text: string;
+    var value: any Expression?;
+
+    constructor(text: string, value: any Expression?) { this.text = text; this.value = value; }
+}
+
+// A record has a mark at both ends, and fields between them: the code, what has the contract, the clause, its
+// place, whose mistake it is, and the place of the other side, and then the name and the value of each
+// variable. The place of a call is only known while the program runs.
+func recordMark() -> int { return 30; }
+func fieldMark() -> int { return 31; }
+func recordOf(fields: Array<string>, values: Array<ShownValue>) -> Array<ReportPart> {
+    let parts: Array<ReportPart> = [];
+    let mark: string = fromByte(fieldMark());
+    let last: int = fields.length - 1;
+    var text: string = fromByte(recordMark());
+    var i: int = 0;
+    while (i < last) { text = text + fields[i] + mark; i = i + 1; }
+    parts.push(ReportPart(text, null));
+    // Without a text, it is the place of the call.
+    if (fields[0] == codeOf(forRequires()) || fields[last] != "") { parts.push(ReportPart(fields[last], null)); }
+    i = 0;
+    while (i < values.length) {
+        parts.push(ReportPart(mark + values[i].name + mark, null));
+        parts.push(ReportPart("", values[i].value));
+        i = i + 1;
+    }
+    parts.push(ReportPart(fromByte(recordMark()) + "\n", null));
+    return parts;
+}
+
+func codeOf(kind: int) -> string {
+    if (kind == forRequires()) { return "contract.requires"; }
+    if (kind == forEnsures()) { return "contract.ensures"; }
+    return "contract.invariant";
+}
+
+// The checks at the start or the end of a constructor. What they prove is not known after them.
+class Checks {
+    var at: Token;
+    var checks: Array<any Statement>;
+    var isEnd: int; // whether they are at the end, so that a `return` in the constructor goes on here
+
+    constructor(at: Token, checks: Array<any Statement>, isEnd: int) { this.at = at; this.checks = checks; this.isEnd = isEnd; }
+}
+impl Statement for Checks {
+    func start() -> Token { return this.at; }
+}
+func isEnd(node: any Statement) -> int {
+    let checks: Checks? = node as Checks;
+    return checks != null && checks.isEnd;
+}
+
+class SetContract {
+    var at: Token;
+    var isInside: int;
+
+    constructor(at: Token, isInside: int) { this.at = at; this.isInside = isInside; }
+}
+impl Statement for SetContract {
+    func start() -> Token { return this.at; }
+}
+
+class InContract {
+    var type: Type?;
+
+    constructor() { this.type = null; }
+}
+impl Expression for InContract {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}

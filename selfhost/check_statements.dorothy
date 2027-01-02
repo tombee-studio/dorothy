@@ -1,0 +1,213 @@
+// The part of the checker for statements. See checker.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: statements ---
+
+    func statement(node: any Statement) {
+        let block: Block? = node as Block;
+        // What follows a `return` does not run.
+        if (this.facts.isLive == 0) { return 0; }
+        if (block != null) { this.block(block); return 0; }
+        this.at = node.start();
+        let evaluate: Evaluate? = node as Evaluate;
+        if (evaluate != null) { this.unused(evaluate.value); return 0; }
+        let declaration: Declare? = node as Declare;
+        if (declaration != null) {
+            if (isOldName(declaration.variable.name)) { this.oldValue(declaration); } else { this.declaration(declaration); }
+            return 0;
+        }
+        let condition: If? = node as If;
+        if (condition != null) { this.choice(condition); return 0; }
+        let result: Return? = node as Return;
+        if (result != null) { this.returned(result.value); return 0; }
+        let loop: While? = node as While;
+        if (loop != null) { this.loop(loop.condition, loop.body, null, loop.at); return 0; }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.expected(expect); return 0; }
+        let check: Check? = node as Check;
+        if (check != null) { this.check(check); return 0; }
+        let checks: Checks? = node as Checks;
+        if (checks != null) { this.checks(checks); return 0; }
+        let counted: For? = node as For;
+        if (counted == null) { return 0; }
+        this.unused(counted.first);
+        this.loop(counted.condition, counted.body, counted.next, counted.at);
+    }
+    func block(block: Block) {
+        let declared: Array<Variable> = [];
+        var i: int = 0;
+        while (i < block.statements.length && this.reaches(block.statements[i])) {
+            let declaration: Declare? = block.statements[i] as Declare;
+            this.statement(block.statements[i]);
+            if (declaration != null) { declared.push(declaration.variable); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < declared.length) { this.endVariable(declared[i]); i = i + 1; }
+    }
+    // Whether the statement runs after those before it.
+    func reaches(node: any Statement) -> int {
+        if (isEnd(node)) { this.facts = this.facts.joined(this.atReturns); }
+        return this.facts.isLive;
+    }
+    // An expression whose value nothing uses: a statement, or a part of `for`.
+    func unused(node: any Expression) {
+        let value: Value = this.value(node, null);
+        if ((node as Assign) != null || (node as CallMethod) != null) { return 0; }
+        this.demandNoStruct(node, value, "a statement");
+    }
+    func choice(node: If) {
+        let otherwise: any Statement? = node.otherwise;
+        this.condition(node.condition);
+        let no: Facts = this.facts.copy();
+        this.refine(node.condition, 1);
+        this.statement(node.body);
+        let yes: Facts = this.facts;
+        this.facts = no;
+        this.refine(node.condition, 0);
+        if (otherwise != null) { this.statement(otherwise); }
+        this.facts = yes.joined(this.facts);
+    }
+    // Follows the loop until running it once more says nothing new.
+    func loop(condition: any Expression, body: any Statement, next: any Expression?, at: Token) {
+        let entry: Facts = this.facts;
+        var known: Facts = entry;
+        var isComplete: int = 0;
+        while (isComplete == 0) {
+            this.facts = known.copy();
+            this.at = at;
+            this.condition(condition);
+            let end: Facts = this.facts.copy();
+            this.refine(condition, 1);
+            this.statement(body);
+            this.at = at;
+            // Code is generated for this also when the body always returns.
+            if (next != null) { this.unused(next); }
+            let again: Facts = entry.joined(this.facts);
+            isComplete = known.matches(again);
+            known = again;
+            this.facts = end;
+        }
+        this.refine(condition, 0);
+    }
+    // A string would be true whenever it is not null, also when it is empty.
+    func condition(node: any Expression) {
+        let value: Value = this.value(node, null);
+        this.demandNoStruct(node, value, "a condition");
+        if (value.type.kind == kwString()) {
+            this.failType("operand.type", "a string cannot be used as a condition; compare it, as in 's != \"\"' or 's != null'");
+        }
+    }
+    // The program ends if it does not hold, so the rest can rely on it.
+    func expected(node: Expect) {
+        let values: Array<ShownValue> = [];
+        let before: Facts = this.facts.copy();
+        this.demandCondition(node.value);
+        addClauseValues(values, node.value, before);
+        node.setValues(values);
+        this.refine(node.value, 1);
+    }
+    func demandCondition(node: any Expression) {
+        let value: Value = this.value(node, null);
+        if (value.isNull || !isInteger(value.type)) {
+            this.failType("contract.type", "a condition must be an integer, where 0 means that it does not hold");
+        }
+    }
+    func returned(node: any Expression) {
+        let value: Value = this.value(node, this.result);
+        if (this.isMaker) {
+            // Nothing uses the value, so it can have any type but a struct, which needs a place.
+            if (value.type.kind == kwStruct()) { this.convert(value, simpleType(kwLong()), "return value", ""); }
+            this.demandFields();
+            this.atReturns = this.atReturns.joined(this.facts.copy());
+        } else {
+            this.convert(value, this.result, "return value", "");
+            this.demandRange(node, this.result, "return value", null);
+            this.demandNoCopy(node, value, "a return value");
+        }
+        this.facts.setLive(0);
+    }
+
+    // --- Internal: declarations ---
+
+    func declaration(node: Declare) {
+        let variable: Variable = node.variable;
+        let value: any Expression? = node.value;
+        var start: Value = Value(variable.written);
+        if (variable.written.kind == tyFixedArray()) {
+            this.fixedArray(variable, node.values);
+            start.setNonNull(variable.written.element().kind != kwPointer());
+        } else if (value != null) {
+            start = this.initialized(variable, value);
+        } else {
+            start.setNonNull(isReference(variable.written) == 0);
+            if (isReference(variable.written) && !variable.written.isNullable) {
+                this.fail("non-null variable '" + variable.name + "' requires an initializer");
+            }
+        }
+        this.facts.setSource(variable, start.source);
+        this.startVariable(variable, start.isNonNull);
+    }
+    // A loop declares the same variable several times, so this starts with the written type.
+    func initialized(variable: Variable, node: any Expression) -> Value {
+        let place: string = "variable '" + variable.name + "'";
+        let isUntyped: int = variable.written.kind == tyAuto();
+        var type: Type = variable.written;
+        var expected: Type? = type;
+        if (isUntyped) { expected = null; }
+        let value: Value = this.value(node, expected);
+        if (isUntyped) { type = this.typeFrom(value, variable); }
+        this.convert(value, type, place, "");
+        this.demandRange(node, type, place, null);
+        // An array declared without a type takes the type of its elements.
+        if (type.kind == tyArray() && hasElement(type) == 0) {
+            type = withNullable(arrayOf(value.type.element()), type.isNullable);
+        }
+        this.demandNoCopy(node, value, "the value of variable '" + variable.name + "'");
+        variable.setType(type);
+        return value;
+    }
+    // The type of a variable declared without one. It is as wide as the value computed for it.
+    func typeFrom(value: Value, variable: Variable) -> Type {
+        let type: Type = value.type;
+        let before: Type = variable.type;
+        if (value.isNull && type.kind != kwPointer()) {
+            this.fail("cannot infer a type from null; declare an explicit nullable type");
+        }
+        if (isReal(type)) { return simpleType(kwDouble()); }
+        if (isInteger(type)) { return simpleType(kwLong()); }
+        return withNullable(type, !value.isNonNull || (before.kind != tyAuto() && before.isNullable));
+    }
+    func fixedArray(variable: Variable, values: Array<any Expression>?) {
+        let type: Type = variable.written;
+        let element: Type = type.element();
+        var i: int = 0;
+        if (type.length < 1) {
+            this.failType("array.length", "the length of array '" + variable.name + "' must be at least 1");
+        }
+        // Nothing would retain and release the elements.
+        if (element.kind == kwString()) {
+            this.failType("array.reference", "the fixed-size array '" + variable.name + "' cannot hold strings; use 'Array<string>'");
+        }
+        if (values == null) { return 0; }
+        if (values.length > type.length) {
+            var elements: string = " elements, but ";
+            if (type.length == 1) { elements = " element, but "; }
+            this.failType("array.initializer", "array '" + variable.name + "' has " + fromLong(type.length) + elements +
+                          fromLong(values.length) + " initial values");
+        }
+        while (i < values.length) {
+            this.convert(this.value(values[i], null), element, "fixed array element", "");
+            this.demandRange(values[i], element, "fixed array element", null);
+            i = i + 1;
+        }
+    }
+}

@@ -1,0 +1,320 @@
+// Other programs on Linux and macOS. See processes.dorothy.
+//
+// The numbers of the C macros here are the same on both systems.
+import "dirent.h";
+import "fcntl.h";
+import "poll.h";
+import "signal.h";
+import "stdio.h";
+import "stdlib.h";
+import "string.h";
+import "sys/utsname.h";
+import "sys/wait.h";
+import "time.h";
+import "unistd.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "processes.dorothy";
+import "processes_posix.spec.dorothy";
+
+class PosixProcesses {}
+
+impl Processes for PosixProcesses {
+    func run(program: string, arguments: Array<string>, input: Buffer, seconds: double) -> Run {
+        let result: Run = Run();
+        let child: Child = Child(result);
+        let deadline: double = clockSeconds() + seconds;
+        // Writing to a program that has ended must not end this one. In the C structure sigaction,
+        // the handler comes first, and 1 is SIG_IGN. 13 is SIGPIPE. The structure is smaller than
+        // this.
+        var ignore: pointer<long> = calloc(32, 8);
+        let before: pointer = calloc(32, 8);
+        if (ignore == null || before == null) { outOfMemory(); return result; }
+        ignore[0] = 1;
+        sigaction(13, ignore, before);
+        if (child.openPipes()) { child.start(program, arguments, before); }
+        if (result.problem == "") { child.talk(input, deadline); child.wait(deadline); }
+        sigaction(13, before, null);
+        free(ignore);
+        free(before);
+        return result;
+    }
+    func runHere(program: string, arguments: Array<string>) -> Run {
+        let result: Run = Run();
+        let child: Child = Child(result);
+        // As in run(). 2 is SIGINT and 3 is SIGQUIT, which the terminal sends to both programs.
+        var ignore: pointer<long> = calloc(32, 8);
+        let first: pointer = calloc(32, 8);
+        let second: pointer = calloc(32, 8);
+        if (ignore == null || first == null || second == null) { outOfMemory(); return result; }
+        fflush(null); // before the other program writes
+        ignore[0] = 1;
+        sigaction(2, ignore, first);
+        sigaction(3, ignore, second);
+        child.startHere(program, arguments, first, second);
+        if (result.problem == "") { child.waitHere(); }
+        sigaction(2, first, null);
+        sigaction(3, second, null);
+        free(ignore); free(first); free(second);
+        return result;
+    }
+    func variable(name: string) -> string {
+        let value: pointer<char> = getenv(name);
+        if (value == null) { return ""; }
+        return "" + value;
+    }
+    func isProgram(path: string) -> int {
+        // 1 is X_OK, which a folder can have too. access() finds "file/." on macOS, even when the
+        // file is not a folder.
+        if (access(path, 1) != 0) { return 0; }
+        let folder: pointer = opendir(path);
+        if (folder == null) { return 1; }
+        closedir(folder);
+        return 0;
+    }
+    func isAbsolute(path: string) -> int { return path[0] == '/'; }
+    func absolute(path: string) -> string {
+        let folder: pointer<char> = getcwd(null, 0);
+        if (folder == null) { return ""; }
+        let full: string = this.pathIn("" + folder, path);
+        free(folder);
+        return full;
+    }
+    func pathIn(folder: string, name: string) -> string {
+        if (endsWith(folder, "/")) { return folder + name; }
+        return folder + "/" + name;
+    }
+    func separatorInPath() -> int { return ':'; }
+    func extension() -> string { return ""; }
+    func system() -> string {
+        // The C structure utsname starts with the name of the system. It is smaller than this.
+        let names: pointer<char> = calloc(4096, 1);
+        var name: string = "linux";
+        if (names == null) { outOfMemory(); return name; }
+        if (uname(names) >= 0 && strcmp(names, "Darwin") == 0) { name = "macos"; }
+        free(names);
+        return name;
+    }
+    func newFolder(parent: string) -> string {
+        let path: string = parent + "/dorothy_XXXXXX";
+        // mkdtemp() changes the text.
+        let copy: pointer<char> = malloc(strlen(path) + 1);
+        var made: string = "";
+        if (copy == null) { outOfMemory(); return ""; }
+        strcpy(copy, path);
+        if (mkdtemp(copy) != null) { made = "" + copy; }
+        free(copy);
+        return made;
+    }
+    func removeFolder(path: string) { rmdir(path); }
+    func removeFile(path: string) { unlink(path); }
+}
+
+// A program that runs, and the ends of the pipes to it, which are -1 once they are closed.
+class Child {
+    var result: Run;
+    var id: int;
+    var input: int;
+    var output: int;
+    var errors: int;
+    // The ends of the other program.
+    var theirInput: int;
+    var theirOutput: int;
+    var theirErrors: int;
+
+    constructor(result: Run) {
+        this.result = result; this.id = -1; this.input = -1; this.output = -1; this.errors = -1;
+        this.theirInput = -1; this.theirOutput = -1; this.theirErrors = -1;
+    }
+}
+
+impl Child {
+    func openPipes() -> int {
+        var i: int = 0;
+        var isDone: int = 1;
+        var ends: int[2];
+        while (i < 3 && isDone) {
+            ends[0] = -1; ends[1] = -1;
+            isDone = pipe(ends) == 0;
+            if (isDone) { isDone = this.keep(i, movedFile(ends[0]), movedFile(ends[1])); }
+            i = i + 1;
+        }
+        if (isDone == 0) { this.result.fail(notStarted()); this.closeOthers(); this.closeOwn(); }
+        return isDone;
+    }
+    func keep(stream: int, from: int, to: int) -> int {
+        if (stream == 0) { this.theirInput = from; this.input = to; }
+        else if (stream == 1) { this.output = from; this.theirOutput = to; }
+        else { this.errors = from; this.theirErrors = to; }
+        return from >= 0 && to >= 0;
+    }
+    func closeOthers() {
+        closeFile(this.theirInput); this.theirInput = -1;
+        closeFile(this.theirOutput); this.theirOutput = -1;
+        closeFile(this.theirErrors); this.theirErrors = -1;
+    }
+    func closeOwn() {
+        this.closeInput();
+        closeFile(this.output); this.output = -1;
+        closeFile(this.errors); this.errors = -1;
+    }
+    func start(program: string, arguments: Array<string>, signalBefore: pointer) {
+        let values: pointer = argumentList(program, arguments);
+        let otherwise: pointer = argumentList("/bin/sh", ["-c", "exit 127"]);
+        this.result.fail(notStarted());
+        if (values != null && otherwise != null) { this.id = fork(); }
+        if (this.id == 0) {
+            sigaction(13, signalBefore, null);
+            dup2(this.theirInput, 0);
+            dup2(this.theirOutput, 1);
+            dup2(this.theirErrors, 2);
+            becomeProgram(program, values, otherwise);
+        }
+        this.closeOthers();
+        free(values);
+        free(otherwise);
+        if (this.id < 0) { this.closeOwn(); return 0; }
+        this.result.fail("");
+    }
+    // For runHere(): with the streams of this program.
+    func startHere(program: string, arguments: Array<string>, first: pointer, second: pointer) {
+        let values: pointer = argumentList(program, arguments);
+        let otherwise: pointer = argumentList("/bin/sh", ["-c", "exit 127"]);
+        this.result.fail(notStarted());
+        if (values != null && otherwise != null) { this.id = fork(); }
+        if (this.id == 0) {
+            sigaction(2, first, null);
+            sigaction(3, second, null);
+            becomeProgram(program, values, otherwise);
+        }
+        free(values);
+        free(otherwise);
+        if (this.id > 0) { this.result.fail(""); }
+    }
+    // Writes the input and reads the output at the same time, because a program that waits for its
+    // output to be read does not read its input.
+    func talk(input: Buffer, deadline: double) {
+        // Three of the C structure pollfd: the file, which may be -1, and two numbers of 16 bits,
+        // the events that are waited for and those that happened.
+        var files: pointer<int> = malloc(24);
+        let part: pointer<char> = malloc(65536);
+        let bytes: pointer<char> = input.bytes;
+        var written: long = 0;
+        if (files == null || part == null || bytes == null) { outOfMemory(); return 0; }
+        while ((this.output >= 0 || this.errors >= 0) && this.result.problem == "") {
+            let left: int = (deadline - clockSeconds()) * 1000.0;
+            if (written >= input.length) { this.closeInput(); }
+            // 1 is POLLIN, and 4 is POLLOUT.
+            files[0] = this.output; files[1] = 1;
+            files[2] = this.errors; files[3] = 1;
+            files[4] = this.input; files[5] = 4;
+            if (left <= 0) { this.result.fail(notInTime()); }
+            else if (poll(files, 3, left) > 0) {
+                if (files[1] / 65536 != 0) { this.receive(part); }
+                if (files[3] / 65536 != 0) { this.receiveErrors(part); }
+                if (files[5] / 65536 != 0) { written = written + this.send(bytes + written, input.length - written); }
+            }
+        }
+        this.closeOwn();
+        free(files);
+        free(part);
+    }
+    // After poll(), none of these three waits: a pipe that is ready takes at least 512 bytes at
+    // once, and gives what it has.
+    func send(from: pointer<char>, count: long) -> long {
+        var size: long = count;
+        if (size > 512) { size = 512; }
+        let done: long = write(this.input, from, size);
+        if (done >= 0) { return done; }
+        // It does not want the rest.
+        return count;
+    }
+    func receive(part: pointer<char>) {
+        let count: long = read(this.output, part, 65536);
+        if (count > 0) { this.result.output.addBytes(part, count); }
+        else { closeFile(this.output); this.output = -1; }
+        this.checkLength();
+    }
+    func receiveErrors(part: pointer<char>) {
+        let count: long = read(this.errors, part, 65536);
+        if (count > 0) { this.result.errors.addBytes(part, count); }
+        else { closeFile(this.errors); this.errors = -1; }
+        this.checkLength();
+    }
+    func checkLength() {
+        if (this.result.output.length + this.result.errors.length > mostOutput()) { this.result.fail(outputTooLong()); }
+    }
+    func closeInput() { closeFile(this.input); this.input = -1; }
+
+    // It has closed its output, so it should end now.
+    func wait(deadline: double) {
+        var status: int[1];
+        var ended: int = 0;
+        status[0] = 0;
+        while (this.result.problem == "" && ended == 0) {
+            // 1 is WNOHANG.
+            ended = waitpid(this.id, status, 1);
+            if (ended == 0) {
+                if (clockSeconds() >= deadline) { this.result.fail(notInTime()); } else { usleep(1000); }
+            }
+        }
+        if (this.result.problem != "") {
+            // 9 is SIGKILL.
+            kill(this.id, 9);
+            waitpid(this.id, status, 0);
+            return 0;
+        }
+        if (ended < 0) { this.result.fail(crashed()); } else { this.endWith(status[0]); }
+    }
+    func waitHere() {
+        var status: int[1];
+        status[0] = 0;
+        if (waitpid(this.id, status, 0) < 0) { this.result.fail(crashed()); } else { this.endWith(status[0]); }
+    }
+    // The lower 7 bits are the signal that ended it, and the next 8 the exit code. A shell gives the
+    // code 128 and more for a signal.
+    func endWith(status: int) {
+        let signal: int = status % 128;
+        if (signal != 0) {
+            this.result.end(128 + signal);
+            if (signal == 2) { this.result.fail(interrupted()); } else { this.result.fail(crashed()); }
+            return 0;
+        }
+        this.result.end((status / 256) % 256);
+        if (this.result.status == 127) { this.result.fail(notStarted()); }
+    }
+}
+
+// In the new process: becomes the program, or ends with the code 127.
+func becomeProgram(program: string, values: pointer, otherwise: pointer) {
+    execv(program, values);
+    // exit() would write what the compiler has printed so far a second time.
+    execv("/bin/sh", otherwise);
+    kill(getpid(), 9);
+}
+// For execv(): the program, its arguments and null. The strings must live longer than this.
+func argumentList(program: string, arguments: Array<string>) -> pointer {
+    var values: pointer<string?> = calloc(arguments.length + 2, 8);
+    var i: int = 0;
+    if (values == null) { return null; }
+    values[0] = program;
+    while (i < arguments.length) { values[i + 1] = arguments[i]; i = i + 1; }
+    return values;
+}
+// The same file, but not as one of the standard streams, and closed when another program starts.
+func movedFile(file: int) -> int {
+    // 0 is F_DUPFD. 2 is F_SETFD with FD_CLOEXEC, which is 1.
+    let copy: int = fcntl(file, 0, 3);
+    close(file);
+    if (copy >= 0) { fcntl(copy, 2, 1); }
+    return copy;
+}
+func closeFile(file: int) { if (file >= 0) { close(file); } }
+// A clock that nobody can set.
+func clockSeconds() -> double {
+    var parts: long[2];
+    parts[0] = 0; parts[1] = 0;
+    // 6 is CLOCK_MONOTONIC on macOS, and the same with steps of some milliseconds on Linux.
+    clock_gettime(6, parts);
+    return parts[0] + (parts[1] / 1000000000.0);
+}

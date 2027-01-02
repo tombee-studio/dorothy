@@ -1,0 +1,620 @@
+// Linear expressions over integers, and a solver for conditions on them, for the compiler
+// written in Dorothy. The prover (linear_prover.dorothy) is built on this.
+//
+//     let work: Work = Work();
+//     // 3 * a0 - 6 <= 0 and a0 != 2
+//     let row: Lin = plusLong(work, scaled(work, atomOf(0), 3), -6);
+//     let example: IdMap = IdMap();
+//     let answer: int = solve(work, [row], [plusLong(work, atomOf(0), -2)], example, 0);
+//     if (work.recovers()) { ... }  // a number became too large, so there is no answer
+//     answer == possible();         // and example.get(0, 0) is 0
+//
+// Unknown integers ("atoms") have numbers from 0. The order of all rows and the work that is
+// counted are the same as in src/linear.cpp, because examples and answers depend on both.
+import "wide.dorothy";
+import "linear.spec.dorothy";
+
+// --- Sets and tables of atoms ---
+
+// In ascending order, like std::set<int>.
+class IdSet {
+    var ids: Array<int>;
+
+    constructor() { this.ids = []; }
+}
+
+impl IdSet {
+    func size() -> int { return this.ids.length; }
+    func at(i: int) -> int { return this.ids[i]; }
+    func has(id: int) -> int {
+        let place: int = placeIn(this.ids, id);
+        return place < this.ids.length && this.ids[place] == id;
+    }
+    // 1 if it is new.
+    func add(id: int) -> int {
+        let place: int = placeIn(this.ids, id);
+        var i: int = this.ids.length;
+        if (place < i && this.ids[place] == id) { return 0; }
+        this.ids.push(id);
+        while (i > place) { this.ids[i] = this.ids[i - 1]; i = i - 1; }
+        this.ids[place] = id;
+        return 1;
+    }
+    func addAll(others: IdSet) { this.addList(others.ids); }
+    func addList(others: Array<int>) {
+        var i: int = 0;
+        while (i < others.length) { this.add(others[i]); i = i + 1; }
+    }
+    func addTerms(l: Lin) {
+        var i: int = 0;
+        while (i < l.count()) { this.add(l.id(i)); i = i + 1; }
+    }
+    func clear() { this.ids = []; }
+    func copy() -> IdSet {
+        let result: IdSet = IdSet();
+        result.fill(this.ids);
+        return result;
+    }
+    // --- Internal: replaces an empty set ---
+    func fill(ids: Array<int>) {
+        var i: int = 0;
+        while (i < ids.length) { this.ids.push(ids[i]); i = i + 1; }
+    }
+}
+
+// Numbers for some atoms, like std::map<int, long long>. An example of the solver is one.
+class IdMap {
+    var ids: Array<int>;
+    var values: Array<long>;
+
+    constructor() { this.ids = []; this.values = []; }
+}
+
+impl IdMap {
+    func size() -> int { return this.ids.length; }
+    func has(id: int) -> int {
+        let place: int = placeIn(this.ids, id);
+        return place < this.ids.length && this.ids[place] == id;
+    }
+    func get(id: int, missing: long) -> long {
+        let place: int = placeIn(this.ids, id);
+        if (place < this.ids.length && this.ids[place] == id) { return this.values[place]; }
+        return missing;
+    }
+    func set(id: int, value: long) {
+        let place: int = placeIn(this.ids, id);
+        var i: int = this.ids.length;
+        if (place < i && this.ids[place] == id) { this.values[place] = value; return 0; }
+        this.ids.push(id);
+        this.values.push(value);
+        while (i > place) { this.ids[i] = this.ids[i - 1]; this.values[i] = this.values[i - 1]; i = i - 1; }
+        this.ids[place] = id;
+        this.values[place] = value;
+    }
+    func clear() { this.ids = []; this.values = []; }
+    func copyFrom(other: IdMap) {
+        var i: int = 0;
+        this.clear();
+        while (i < other.ids.length) { this.ids.push(other.ids[i]); this.values.push(other.values[i]); i = i + 1; }
+    }
+    // --- Internal: for atoms in ascending order ---
+    func append(id: int, value: long) { this.ids.push(id); this.values.push(value); }
+}
+
+// The place of the id, or the one where it belongs.
+func placeIn(ids: Array<int>, id: int) -> int {
+    var low: int = 0;
+    var high: int = ids.length;
+    var middle: int = 0;
+    // Mostly, they are added in ascending order.
+    if (high == 0) { return 0; }
+    if (ids[high - 1] < id) { return high; }
+    while (low < high) {
+        middle = (low + high) / 2;
+        if (ids[middle] < id) { low = middle + 1; } else { high = middle; }
+    }
+    return low;
+}
+
+// --- Linear expressions ---
+
+// The sum of a constant and of atoms with their factors. It never changes once it is made, so
+// that it can be in several lists.
+class Lin {
+    var constant: long;
+    // An id and its factor, which is not 0, for each atom, in ascending order of the ids.
+    var terms: Array<long>;
+
+    constructor(constant: long) { this.constant = constant; this.terms = []; }
+}
+
+impl Lin {
+    func isConstant() -> int { return this.terms.length == 0; }
+    func count() -> int { return this.terms.length / 2; }
+    func id(i: int) -> int { return this.terms[i * 2]; }
+    func factor(i: int) -> long { return this.terms[(i * 2) + 1]; }
+    // The factor of an atom, or 0.
+    func factorOf(id: int) -> long {
+        var i: int = 0;
+        while (i < this.terms.length) {
+            if (this.terms[i] == id) { return this.terms[i + 1]; }
+            i = i + 2;
+        }
+        return 0;
+    }
+    func sameTerms(other: Lin) -> int {
+        var i: int = 0;
+        if (this.terms.length != other.terms.length) { return 0; }
+        while (i < this.terms.length) {
+            if (this.terms[i] != other.terms[i]) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func equals(other: Lin) -> int { return this.constant == other.constant && this.sameTerms(other); }
+    // Whether it is just the atom itself.
+    func isAtom() -> int { return this.constant == 0 && this.terms.length == 2 && this.factor(0) == 1; }
+    func withConstant(constant: long) -> Lin {
+        let result: Lin = Lin(constant);
+        var i: int = 0;
+        while (i < this.terms.length) { result.addTerm(this.terms[i], this.terms[i + 1]); i = i + 2; }
+        return result;
+    }
+    func without(id: int) -> Lin {
+        let result: Lin = Lin(this.constant);
+        var i: int = 0;
+        while (i < this.terms.length) {
+            if (this.terms[i] != id) { result.addTerm(this.terms[i], this.terms[i + 1]); }
+            i = i + 2;
+        }
+        return result;
+    }
+    // Only while it is made, with ids in ascending order.
+    func addTerm(id: int, factor: long) {
+        if (factor != 0) { this.terms.push(id); this.terms.push(factor); }
+    }
+}
+
+func number(value: long) -> Lin { return Lin(value); }
+func atomOf(id: int) -> Lin {
+    let result: Lin = Lin(0);
+    result.addTerm(id, 1);
+    return result;
+}
+// a + factor * b
+func combine(work: Work, a: Lin, b: Lin, factor: long) -> Lin {
+    let result: Lin = Lin(addLong(work, a.constant, multiplyLong(work, b.constant, factor)));
+    let left: Array<long> = a.terms;
+    let right: Array<long> = b.terms;
+    var i: int = 0;
+    var j: int = 0;
+    while (i < left.length || j < right.length) {
+        if (j >= right.length || (i < left.length && left[i] < right[j])) {
+            result.addTerm(left[i], left[i + 1]);
+            i = i + 2;
+        } else {
+            var sum: long = multiplyLong(work, right[j + 1], factor);
+            if (i < left.length && left[i] == right[j]) { sum = addLong(work, left[i + 1], sum); i = i + 2; }
+            result.addTerm(right[j], sum);
+            j = j + 2;
+        }
+    }
+    return result;
+}
+func scaled(work: Work, a: Lin, factor: long) -> Lin { return combine(work, Lin(0), a, factor); }
+func plusLong(work: Work, a: Lin, value: long) -> Lin { return a.withConstant(addLong(work, a.constant, value)); }
+// 1 - l, which is at most 0 where l is above 0.
+func oneMinus(work: Work, l: Lin) -> Lin { return combine(work, Lin(1), l, -1); }
+// An atom without a number counts as 0.
+func valueIn(work: Work, l: Lin, numbers: IdMap) -> long {
+    var sum: long = l.constant;
+    var i: int = 0;
+    while (i < l.count()) {
+        sum = addLong(work, sum, multiplyLong(work, l.factor(i), numbers.get(l.id(i), 0)));
+        i = i + 1;
+    }
+    return sum;
+}
+
+func addRows(to: Array<Lin>, rows: Array<Lin>) {
+    var i: int = 0;
+    while (i < rows.length) { to.push(rows[i]); i = i + 1; }
+}
+func joinedRows(a: Array<Lin>, b: Array<Lin>) -> Array<Lin> {
+    let result: Array<Lin> = [];
+    addRows(result, a);
+    addRows(result, b);
+    return result;
+}
+
+// --- Solver ---
+
+// The answers of solve().
+func impossible() -> int { return 0; }
+func possible() -> int { return 1; }
+func unsure() -> int { return 2; }
+
+// Whether integers exist that make every one of the rows <= 0 and every one of `different` != 0.
+// If it is possible(), they are in the example. The depth is 0.
+func solve(work: Work, rows: Array<Lin>, different: Array<Lin>, example: IdMap, depth: int) -> int {
+    var i: int = 0;
+    let answer: int = solveRows(work, rows, example);
+    if (work.isTooComplex || answer != possible()) { return answer; }
+    while (i < different.length) {
+        if (valueIn(work, different[i], example) == 0 && work.isTooComplex == 0) {
+            if (depth > 8) { return unsure(); }
+            return solveAround(work, rows, different, different[i], example, depth + 1);
+        }
+        if (work.isTooComplex) { return unsure(); }
+        i = i + 1;
+    }
+    return possible();
+}
+// With l < 0, or else with l > 0.
+func solveAround(work: Work, rows: Array<Lin>, different: Array<Lin>, l: Lin, example: IdMap, depth: int) -> int {
+    let below: Array<Lin> = joinedRows(rows, [plusLong(work, l, 1)]);
+    let above: Array<Lin> = joinedRows(rows, [oneMinus(work, l)]);
+    if (work.isTooComplex) { return unsure(); }
+    let first: int = solve(work, below, different, example, depth);
+    if (work.isTooComplex || first == possible()) { return first; }
+    let second: int = solve(work, above, different, example, depth);
+    if (work.isTooComplex || second == possible()) { return second; }
+    if (first == impossible() && second == impossible()) { return impossible(); }
+    return unsure();
+}
+
+// Rows with a factor for each atom and a constant. Of two rows with the same factors, only the
+// one that says more is kept. The constants are wide, as the limits of a long are often added to
+// each other. The prover spends most of its time here.
+class Table {
+    var width: int;
+    var count: int;
+    var isFull: int;
+    // The factors of the rows, one row after the other, and then those of the next row.
+    var cells: Array<long>;
+    // The two halves of each constant.
+    var highs: Array<long>;
+    var lows: Array<long>;
+    // Of the factors. The opposite factors have the opposite hash.
+    var hashes: Array<long>;
+
+    constructor(width: int) {
+        this.width = width; this.count = 0; this.isFull = 0;
+        this.cells = []; this.highs = []; this.lows = []; this.hashes = [];
+    }
+}
+
+impl Table {
+    func constant(row: int) -> Wide { return Wide(high=this.highs[row], low=this.lows[row]); }
+    func factor(row: int, column: int) -> long { return this.cells[(row * this.width) + column]; }
+    // Makes room for the factors of the next row, which have to be set before add().
+    func next() -> int {
+        let end: int = (this.count + 1) * this.width;
+        while (this.cells.length < end) { this.cells.push(0); }
+        return this.count;
+    }
+    func setNext(column: int, factor: long) { this.cells[(this.count * this.width) + column] = factor; }
+    func copyNext(from: Table, row: int) {
+        let to: int = this.next() * this.width;
+        let start: int = row * this.width;
+        var i: int = 0;
+        while (i < this.width) { this.cells[to + i] = from.cells[start + i]; i = i + 1; }
+    }
+    // The sum of two rows of other tables, each multiplied by a number.
+    func combineNext(work: Work, a: Table, x: int, p: long, b: Table, y: int, q: long) {
+        let to: int = this.next() * this.width;
+        let left: int = x * this.width;
+        let right: int = y * this.width;
+        var cells: Array<long> = this.cells;
+        let from: Array<long> = a.cells;
+        let other: Array<long> = b.cells;
+        var i: int = 0;
+        while (i < this.width) {
+            let first: long = from[left + i];
+            let second: long = other[right + i];
+            if (first == 0 && second == 0) { cells[to + i] = 0; }
+            else { cells[to + i] = addLong(work, multiplyLong(work, first, p), multiplyLong(work, second, q)); }
+            i = i + 1;
+        }
+    }
+    // Adds the next row. This does nothing if the work is already too complex.
+    func add(work: Work, constant: Wide) {
+        if (work.isTooComplex) { return 0; }
+        work.count(this.width);
+        let start: int = this.count * this.width;
+        var hash: long = 0;
+        var step: long = -7046029254386353131;
+        var i: int = 0;
+        while (i < this.width) {
+            hash = hash + (this.cells[start + i] * step);
+            step = step + 4354685564936845354;
+            i = i + 1;
+        }
+        let same: int = this.find(start, hash, 1);
+        if (same >= 0) {
+            if (isLess(this.constant(same), constant)) { this.highs[same] = constant.high; this.lows[same] = constant.low; }
+            return 0;
+        }
+        if (this.count == 600) { this.isFull = 1; return 0; }
+        this.hashes.push(hash);
+        this.highs.push(constant.high);
+        this.lows.push(constant.low);
+        this.count = this.count + 1;
+    }
+    // Makes the factors of the next row smaller, as the sum is an integer, and adds the row.
+    // Returns 0 if it is a number above 0, so that the rows are impossible.
+    func addSmallest(work: Work, constant: Wide) -> int {
+        let start: int = this.count * this.width;
+        var divisor: long = 0;
+        var i: int = 0;
+        while (i < this.width && divisor != 1) {
+            if (this.cells[start + i] != 0) { divisor = commonDivisor(divisor, this.cells[start + i]); }
+            i = i + 1;
+        }
+        if (divisor == 0) { return isPositive(constant) == 0; }
+        if (divisor <= 1) { this.add(work, constant); return 1; }
+        i = 0;
+        while (i < this.width) { this.cells[start + i] = this.cells[start + i] / divisor; i = i + 1; }
+        this.add(work, negateWide(work, divideWide(negateWide(work, constant), wide(divisor))));
+        return 1;
+    }
+    // Whether the row with the opposite factors says that this one is not only <= 0, but 0.
+    func isZero(row: int) -> int {
+        let other: int = this.find(row * this.width, 0 - this.hashes[row], -1);
+        return other >= 0 && isEqual(this.constant(other), opposite(this.constant(row)));
+    }
+
+    // --- Internal ---
+
+    // The row with the factors that start in this cell, or with the opposite ones if the sign
+    // is -1. Otherwise -1.
+    func find(start: int, hash: long, sign: long) -> int {
+        let hashes: Array<long> = this.hashes;
+        var row: int = 0;
+        while (row < this.count) {
+            if (hashes[row] == hash && this.matches(start, row * this.width, sign)) { return row; }
+            row = row + 1;
+        }
+        return -1;
+    }
+    func matches(start: int, other: int, sign: long) -> int {
+        var i: int = 0;
+        while (i < this.width) {
+            if (this.cells[start + i] != this.cells[other + i] * sign) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+}
+
+// The largest number that divides both. It is calculated without signs as negative numbers,
+// because the smallest number has no opposite.
+func commonDivisor(a: long, b: long) -> long {
+    var x: long = a;
+    var y: long = b;
+    if (x > 0) { x = 0 - x; }
+    if (y > 0) { y = 0 - y; }
+    while (y != 0) {
+        let left: long = x % y;
+        x = y;
+        y = left;
+    }
+    return 0 - x;
+}
+
+// An atom that was eliminated, and the rows with it.
+class Step {
+    var column: int;
+    var rows: Table;
+
+    constructor(column: int, rows: Table) { this.column = column; this.rows = rows; }
+}
+
+// Fourier-Motzkin elimination. Where an atom is equal to something, it is replaced.
+class Elimination {
+    var work: Work;
+    var atoms: IdSet;
+    var now: Table;
+    var steps: Array<Step>;
+
+    constructor(work: Work) {
+        this.work = work; this.atoms = IdSet(); this.now = Table(0); this.steps = [];
+    }
+}
+
+impl Elimination {
+    func run(given: Array<Lin>, example: IdMap) -> int {
+        if (this.start(given) == 0) { return impossible(); }
+        while (this.work.isTooComplex == 0 && this.now.isFull == 0 && this.now.count > 0) {
+            if (this.eliminate() == 0) { return impossible(); }
+        }
+        if (this.work.isTooComplex || this.now.isFull) { return unsure(); }
+        return this.findExample(example);
+    }
+
+    // --- Internal: these return 0 if the rows are impossible ---
+
+    func start(given: Array<Lin>) -> int {
+        var i: int = 0;
+        while (i < given.length) { this.atoms.addTerms(given[i]); i = i + 1; }
+        this.now = Table(this.atoms.size());
+        i = 0;
+        while (i < given.length) {
+            let l: Lin = given[i];
+            var term: int = 0;
+            var column: int = 0;
+            this.now.next();
+            // Both are in ascending order.
+            while (column < this.atoms.size()) {
+                if (term < l.count() && l.id(term) == this.atoms.at(column)) { this.now.setNext(column, l.factor(term)); term = term + 1; }
+                else { this.now.setNext(column, 0); }
+                column = column + 1;
+            }
+            if (this.now.addSmallest(this.work, wide(l.constant)) == 0) { return 0; }
+            if (this.work.isTooComplex) { return 1; }
+            i = i + 1;
+        }
+        return 1;
+    }
+    // The atom that leaves the fewest rows.
+    func cheapest() -> int {
+        let width: int = this.now.width;
+        let cells: Array<long> = this.now.cells;
+        let end: int = this.now.count * width;
+        var above: Array<long> = [];
+        var below: Array<long> = [];
+        var best: int = 0;
+        var least: long = longMost();
+        var i: int = 0;
+        var row: int = 0;
+        while (i < width) { above.push(0); below.push(0); i = i + 1; }
+        while (row < end) {
+            i = 0;
+            while (i < width) {
+                if (cells[row + i] > 0) { above[i] = above[i] + 1; }
+                if (cells[row + i] < 0) { below[i] = below[i] + 1; }
+                i = i + 1;
+            }
+            row = row + width;
+        }
+        i = 0;
+        while (i < width) {
+            let cost: long = (above[i] * below[i]) - above[i] - below[i];
+            if (above[i] + below[i] > 0 && cost < least) { least = cost; best = i; }
+            i = i + 1;
+        }
+        return best;
+    }
+    // The first row that says what the atom is, or -1. With other factors, it could be a fraction.
+    func definition(column: int) -> int {
+        var row: int = 0;
+        while (row < this.now.count) {
+            let factor: long = this.now.factor(row, column);
+            if ((factor == 1 || factor == -1) && this.now.isZero(row)) { return row; }
+            row = row + 1;
+        }
+        return -1;
+    }
+    func eliminate() -> int {
+        let column: int = this.cheapest();
+        let equal: int = this.definition(column);
+        let now: Table = this.now;
+        let rows: Table = Table(now.width);
+        let next: Table = Table(now.width);
+        var row: int = 0;
+        while (row < now.count) {
+            let factor: long = now.factor(row, column);
+            if (factor != 0 && equal >= 0) {
+                if (this.replace(next, row, equal, column) == 0) { return 0; }
+                if (this.work.isTooComplex) { return 1; }
+            } else if (factor != 0) {
+                rows.copyNext(now, row);
+                rows.add(this.work, now.constant(row));
+            } else {
+                next.copyNext(now, row);
+                next.add(this.work, now.constant(row));
+            }
+            row = row + 1;
+        }
+        if (equal >= 0) {
+            this.addDefinition(rows, equal, 1);
+            this.addDefinition(rows, equal, -1);
+        } else if (this.addPairs(next, rows, column) == 0) {
+            return 0;
+        }
+        this.steps.push(Step(column, rows));
+        this.now = next;
+        return 1;
+    }
+    // Adds the row with what the other row says the atom is.
+    func replace(next: Table, row: int, equal: int, column: int) -> int {
+        var factor: long = this.now.factor(row, column);
+        if (this.now.factor(equal, column) > 0) { factor = negateLong(this.work, factor); }
+        return this.addSum(next, this.now, row, 1, equal, factor);
+    }
+    func addDefinition(rows: Table, equal: int, sign: long) {
+        var i: int = 0;
+        rows.next();
+        while (i < rows.width) { rows.setNext(i, multiplyLong(this.work, this.now.factor(equal, i), sign)); i = i + 1; }
+        if (sign < 0) { rows.add(this.work, opposite(this.now.constant(equal))); } else { rows.add(this.work, this.now.constant(equal)); }
+    }
+    // Each row that limits the atom from above, with each that limits it from below.
+    func addPairs(next: Table, rows: Table, column: int) -> int {
+        var a: int = 0;
+        while (a < rows.count) {
+            let p: long = rows.factor(a, column);
+            var b: int = 0;
+            while (p > 0 && b < rows.count) {
+                let n: long = rows.factor(b, column);
+                if (n < 0) {
+                    if (this.addSum(next, rows, a, negateLong(this.work, n), b, p) == 0) { return 0; }
+                    if (this.work.isTooComplex) { return 1; }
+                }
+                b = b + 1;
+            }
+            a = a + 1;
+        }
+        return 1;
+    }
+    func addSum(next: Table, from: Table, x: int, p: long, y: int, q: long) -> int {
+        next.combineNext(this.work, from, x, p, from, y, q);
+        let constant: Wide = addWide(this.work, multiplyWide(this.work, from.constant(x), wide(p)), multiplyWide(this.work, from.constant(y), wide(q)));
+        if (this.work.isTooComplex) { return 1; }
+        return next.addSmallest(this.work, constant);
+    }
+
+    // A number for each atom, starting with the one that was eliminated last.
+    func findExample(example: IdMap) -> int {
+        let values: Array<long> = [];
+        let isKnown: Array<int> = [];
+        var i: int = 0;
+        while (i < this.atoms.size()) { values.push(0); isKnown.push(0); i = i + 1; }
+        i = this.steps.length - 1;
+        while (i >= 0) {
+            if (this.choose(this.steps[i], values, isKnown) == 0) { return unsure(); }
+            i = i - 1;
+        }
+        i = 0;
+        example.clear();
+        while (i < this.atoms.size()) {
+            if (isKnown[i]) { example.append(this.atoms.at(i), values[i]); }
+            i = i + 1;
+        }
+        return possible();
+    }
+    // The number closest to 0 that the rows allow. Returns 0 if only fractions or larger numbers
+    // would do.
+    func choose(step: Step, values: Array<long>, isKnown: Array<int>) -> int {
+        let rows: Table = step.rows;
+        var low: Wide = wide(longLeast());
+        var high: Wide = wide(longMost());
+        var row: int = 0;
+        while (row < rows.count) {
+            let factor: long = rows.factor(row, step.column);
+            var sum: Wide = rows.constant(row);
+            var i: int = 0;
+            while (i < rows.width) {
+                let other: long = rows.factor(row, i);
+                if (other != 0 && i != step.column) { sum = addWide(this.work, sum, multiplyLongs(other, values[i])); }
+                i = i + 1;
+            }
+            // factor * number <= most
+            let most: Wide = negateWide(this.work, sum);
+            if (this.work.isTooComplex) { return 0; }
+            if (factor > 0) { high = smaller(high, divideWide(most, wide(factor))); }
+            else { low = larger(low, negateWide(this.work, divideWide(most, opposite(wide(factor))))); }
+            row = row + 1;
+        }
+        if (isLess(high, low)) { return 0; }
+        isKnown[step.column] = 1;
+        values[step.column] = 0;
+        if (isPositive(low)) { values[step.column] = low.low; }
+        if (isNegative(high)) { values[step.column] = high.low; }
+        return 1;
+    }
+}
+
+func solveRows(work: Work, rows: Array<Lin>, example: IdMap) -> int {
+    example.clear();
+    return Elimination(work).run(rows, example);
+}

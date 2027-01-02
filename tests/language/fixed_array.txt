@@ -1,0 +1,557 @@
+### Arrays with a fixed size, and the checks of indices and divisors.
+### docs/spec/language-tests.md describes this form.
+
+### #220: the elements of a fixed array have the width and the kind of its element type
+=== initial values
+func main() -> int {
+    var xs: @T[3] = {@1, @2, @3};
+    var b: @T = @8;
+    if (xs[0] != @1) { return 1; }
+    if (xs[1] != @2) { return 2; }
+    if (xs[2] != @3) { return 3; }
+    if (b != @8) { return 4; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== initial values are expressions
+func twice(x: @T) -> @T { return x * @2; }
+func main() -> int {
+    var xs: @T[3] = {@3, @3 + @1, twice(@3)};
+    if (xs[0] != @3) { return 1; }
+    if (xs[1] != @4) { return 2; }
+    if (xs[2] != @6) { return 3; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== integer initial values of real elements
+func main() -> int {
+    var n: int = 2;
+    var xs: @T[3] = {1, n, 2.5};
+    if (xs[0] != 1.0) { return 1; }
+    if (xs[1] != 2.0) { return 2; }
+    if (xs[2] != 2.5) { return 3; }
+    if (xs[0] / 2.0 != 0.5) { return 4; }
+    if (xs[1] / 4.0 != 0.5) { return 5; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== an element is an operand of every operator
+func main() -> int {
+    var xs: @T[3];
+    xs[1] = @8;
+    xs[2] = @2;
+    if (xs[1] + xs[2] != @8 + @2) { return 1; }
+    if (xs[1] - xs[2] != @6) { return 2; }
+    if (xs[1] * xs[2] != @8 * @2) { return 3; }
+    if (xs[1] / xs[2] != @4) { return 4; }
+    if (-xs[1] != -@8) { return 5; }
+    if (xs[1] < xs[2]) { return 6; }
+    if (xs[1] <= xs[2]) { return 7; }
+    if (xs[2] > xs[1]) { return 8; }
+    if (xs[2] >= xs[1]) { return 9; }
+    if (xs[1] == xs[2]) { return 10; }
+    if (xs[1] != @8 || xs[2] != 2) { return 11; }
+    xs[0] = xs[1] + xs[2];
+    if (xs[0] != @8 + @2) { return 12; }
+    var x = xs[1];
+    if (x != @8) { return 13; }
+    var y: @T = xs[2];
+    if (y != @2) { return 14; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== an element is an argument and a return value
+func same(x: @T) -> @T { return x; }
+func second() -> @T { var xs: @T[2] = {@3, @5}; return xs[1]; }
+func main() -> int {
+    var xs: @T[3] = {@1, @6, @7};
+    if (same(xs[1]) != @6) { return 1; }
+    if (second() != @5) { return 2; }
+    xs[0] = same(xs[2]);
+    if (xs[0] != @7) { return 3; }
+    if (xs[1] != @6) { return 4; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+### #240: a negative `char` in a fixed array stays negative
+=== negative char elements (1)
+func main() -> int {
+    @
+    return 42;
+}
+--- @ var xs: char[2]; xs[0] = -4; if (xs[0] != -4) { return 1; }
+--- @ var xs: char[2] = {-4, 1}; if (xs[0] != -4) { return 1; }
+--- @ var xs: char[2]; xs[0] = -4; if (*&xs[0] != -4) { return 1; }
+--- @ var x: char = -4; if (x != -4) { return 1; }
+--- exit 42
+--- vm
+
+=== negative char elements (2)
+func main() -> int {
+    var xs: char[2];
+    @
+    return 42;
+}
+--- @ xs[0] = -4; if (xs[0] != *&xs[0]) { return 1; }
+--- @ xs[0] = -128; xs[1] = 127; if (xs[0] != -128) { return 1; } if (xs[1] != 127) { return 2; } if (xs[0] + xs[1] != -1) { return 3; } if (xs[0] > 0) { return 4; }
+--- @ xs[0] = -4; var x = xs[0]; xs[1] = xs[0]; if (x != -4) { return 1; } if (xs[1] != -4) { return 2; }
+--- exit 42
+--- vm
+
+=== negative elements of every type
+func main() -> int {
+    var xs: @T[2];
+    xs[1] = -@4;
+    if (xs[1] != -@4) { return 1; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+### The bytes of a string are 0 to 255, also after a fixed array of the same name.
+=== string bytes stay unsigned
+func first(xs: string) -> int { return xs[0]; }
+func main() -> int {
+    if (1) {
+        var xs: char[2] = {-4, 1};
+        if (xs[0] != -4) { return 1; }
+    }
+    var s: string = "あ";
+    if (s[0] != 227) { return 2; }
+    if (s[1] != 129) { return 3; }
+    if (s[2] != 130) { return 4; }
+    if (s[3] != 0) { return 5; }
+    var xs: string = s;
+    if (xs[0] != 227) { return 6; }
+    if (first(s) != 227) { return 7; }
+    return 42;
+}
+--- exit 42
+
+### #233: an initialized array can be declared anywhere in a function.
+=== initial values after other variables (1)
+func main() -> int {
+    @
+    return n * 10 + xs[1];
+}
+--- @ var n: int = 3; var xs: int[3] = {4, 5, 6};
+--- @ var xs: int[3] = {4, 5, 6}; var n: int = 3;
+--- exit 35
+--- vm
+
+=== initial values after other variables (2)
+func main() -> int {
+    var a: @T = @7;
+    var xs: @T[2] = {@1, @2};
+    var b: @T = @8;
+    var ys: @T[3] = {@3, xs[1], a};
+    var c: @T = @9;
+    if (a != @7) { return 1; }
+    if (b != @8) { return 2; }
+    if (c != @9) { return 3; }
+    if (xs[0] != @1) { return 4; }
+    if (xs[1] != @2) { return 5; }
+    if (ys[0] != @3) { return 6; }
+    if (ys[1] != @2) { return 7; }
+    if (ys[2] != @7) { return 8; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== initial values in a function with parameters
+func pick(a: @T, i: int, b: @T) -> @T {
+    var xs: @T[3] = {a, @5, b};
+    if (a != @3) { return @1; }
+    if (b != @7) { return @2; }
+    if (i < 3) { return xs[i]; }
+    return @9;
+}
+func main() -> int {
+    var n: @T = @6;
+    if (pick(@3, 0, @7) != @3) { return 1; }
+    if (pick(@3, 1, @7) != @5) { return 2; }
+    if (pick(@3, 2, @7) != @7) { return 3; }
+    if (pick(@3, 3, @7) != @9) { return 4; }
+    if (n != @6) { return 5; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== initial values in a loop
+func main() -> int {
+    var sum: int = 0;
+    var i: int = 0;
+    while (i < 3) {
+        var xs: int[2] = {i, i * 10};
+        sum = sum + xs[0] + xs[1];
+        i = i + 1;
+    }
+    return sum + i;
+}
+--- exit 36
+--- vm
+
+### #245: indices of fixed arrays and divisors are checked at run time
+=== indices of fixed arrays
+func main() -> int {
+    var xs: int[3] = {5, 6, 7};
+    var i: int = 0;
+    var n: int = 0;
+    @
+    return 42;
+}
+--- @ i = 3; n = xs[i];
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 3
+--- vm
+--- @ i = -1; n = xs[i];
+--- exit 1
+--- output
+IndexOutOfBoundsException: index -1
+--- vm
+--- @ for (i = 0; i < 9; i = i + 1) { xs[i] = 1; }
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 3
+--- vm
+--- @ i = -2; xs[i] = 1;
+--- exit 1
+--- output
+IndexOutOfBoundsException: index -2
+--- vm
+--- @ xs[3] = 1;
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 3
+--- vm
+--- @ n = xs[0 - 1];
+--- exit 1
+--- output
+IndexOutOfBoundsException: index -1
+--- vm
+--- @ i = 3; var p = &xs[i];
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 3
+--- vm
+--- @ n = xs[xs[0]];
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 5
+--- vm
+--- @ var ys: char[2]; ys[xs[1]] = 1;
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 6
+--- vm
+--- @ var ys: double[2]; if (ys[i + 2] == 0.0) { return 2; }
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 2
+--- vm
+--- @ for (i = 0; i < 3; i = i + 1) { xs[i] = xs[2 - i]; } if (xs[0] + xs[2] != 14) { return 1; }
+--- @ i = 3; if (i < 3 && xs[i]) { return 1; }
+--- @ var p = &xs[1]; if (p[i] != 6) { return 1; }
+--- exit 42
+--- vm
+
+=== the length is that of the variable in scope (1)
+func get(xs: int[], i: int) -> int { return xs[i]; }
+func main() -> int {
+    var i: int = 4;
+    var xs: int[5] = {1, 2, 3, 4, 42};
+    if (1) { var xs: int[6]; xs[i + 1] = 3; }
+    if (1) {
+        var xs: int[] = [1, 2, 3, 4, 5, 6, 7];
+        if (xs[6] != 7) { return 2; }
+    }
+    if (get([0, 0, 0, 0, 0, 0, 3], 6) != 3) { return 3; }
+    if (xs[i] != 42) { return 4; }
+    return xs[i + 1];
+}
+--- exit 1
+--- output
+IndexOutOfBoundsException: index 5
+
+=== the length is that of the variable in scope (2)
+struct P {
+    var v: int;
+    constructor(xs: pointer<int>) {
+        this.v = 0;
+        if (xs != null) { this.v = xs[2]; }
+    }
+}
+func main() -> int {
+    var ys: int[3] = {1, 2, 42};
+    var xs: int[1];
+    var p = P(&ys[0]);
+    return p.v + xs[0];
+}
+--- exit 42
+--- vm
+
+=== divisors (1)
+func main() -> int {
+    var xs: int[3] = {5, 6, 7};
+    var i: int = 0;
+    var n: int = 0;
+    @
+    return 42;
+}
+--- @ i = 5 / n;
+--- @ i = 5 % n;
+--- @ i = 5 / 0;
+--- @ i = 5 % (xs[0] - 5);
+--- @ if (5 / n) { return 2; }
+--- exit 1
+--- output
+ArithmeticException: division by zero
+--- vm
+--- @ if (n != 0 && 5 / n) { return 1; }
+--- @ n = -4; if (9 / n != -2 || 9 % n != 1 || -9 / 4 != -2 || -9 % 4 != -1) { return 1; }
+--- @ n = -1; if (7 / n != -7 || 7 % n != 0 || 7 / -1 != -7 || 7 % -1 != 0) { return 1; }
+--- @ var x: int = 1; for (i = 0; i < 31; i = i + 1) { x = x * 2; } n = -1; i = x / n; if (i != x || x % n != 0) { return 1; }
+--- exit 42
+--- vm
+
+=== divisors (2)
+func main() -> int {
+    @
+    return 42;
+}
+--- @ var x: long = 1; var i: int = 0; for (i = 0; i < 63; i = i + 1) { x = x * 2; } var n: int = -1; if (x / n != x || x % n != 0) { return 1; }
+--- exit 42
+--- @ var xs: int[3] = {5, 6, 7}; var i: int = 0; var n: int = 0; var d: double = 1.0; if (d / n < 100.0) { return 1; }
+--- exit 42
+--- vm
+
+=== what is known before is an error
+class Node { var x: int; var xs: int[]; constructor() { this.x = 1; this.xs = [1]; } }
+func node() -> Node { return Node(); }
+func list() -> int[] { return [1]; }
+func take(n: long) -> int { return 0; }
+func main() -> int {
+    var xs: int[] = [1, 2, 3];
+    var s: string = "abc";
+    var a = Node();
+    var d: double = 1.0;
+    var n: long = 0;
+    @
+    return 0;
+}
+--- @ var ys: int[2] = {1, 2}; n = ys[1.0];
+--- @ var ys: int[2] = {1, 2}; ys[d] = 1;
+--- error
+11:30: error[array.index]: a real number cannot be used as an index; it must be an integer (in main)
+--- @ var ys: int[2] = {1, 2}; n = ys["a"];
+--- error
+11:30: error[array.index]: a string cannot be used as an index; it must be an integer (in main)
+--- @ var ys: int[2] = {1, 2}; n = ys[xs];
+--- error
+11:30: error[array.index]: a dynamic array cannot be used as an index; it must be an integer (in main)
+--- @ var ys: int[] = [1, 2]; n = ys[1.0];
+--- @ var ys: int[] = [1, 2]; ys[d] = 1;
+--- error
+11:29: error[array.index]: a real number cannot be used as an index; it must be an integer (in main)
+--- @ var ys: int[] = [1, 2]; n = ys["a"];
+--- error
+11:29: error[array.index]: a string cannot be used as an index; it must be an integer (in main)
+--- @ var ys: int[] = [1, 2]; n = ys[xs];
+--- error
+11:29: error[array.index]: a dynamic array cannot be used as an index; it must be an integer (in main)
+--- @ var ys: int[2] = {1, 2}; var zs: int[2]; ys = zs;
+--- @ var ys: int[2] = {1, 2}; var zs: int[2]; ys = 5;
+--- @ var ys: int[2] = {1, 2}; var zs: int[2]; ys = &n;
+--- error
+11:46: error[array.assign]: the fixed-size array 'ys' cannot be assigned; assign its elements (in main)
+
+### #253: elements without an initial value are 0, and there cannot be too many values.
+=== missing initial values are zero (1)
+// `dirty` leaves other values on the stack.
+func dirty() -> int { var xs: @T[9] = {@9, @9, @9, @9, @9, @9, @9, @9, @9}; return xs[3]; }
+func main() -> int {
+    dirty();
+    var xs: @T[5] = {@1, @2};
+    if (xs[0] != @1 || xs[1] != @2) { return 1; }
+    if (xs[2] != @0 || xs[3] != @0 || xs[4] != @0) { return 2; }
+    var ys: @T[2] = {};
+    if (ys[0] != @0 || ys[1] != @0) { return 3; }
+    var zs: @T[2];
+    if (zs[0] != @0 || zs[1] != @0) { return 4; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+=== missing initial values are zero (2)
+func main() -> int {
+    var sum: int = 0;
+    var i: int = 0;
+    while (i < 3) {
+        var xs: int[3] = {i};
+        var ys: int[1];
+        xs[2] = xs[2] + 1;
+        ys[0] = ys[0] + 1;
+        sum = sum * 10 + xs[2] + ys[0];
+        i = i + 1;
+    }
+    return sum;
+}
+--- exit 222
+--- vm
+
+=== missing initial values are zero (3)
+func main() -> int {
+    var xs: char[6] = "abc";
+    if (xs[2] != 99) { return 1; }
+    return xs[3] + xs[4] + xs[5];
+}
+--- vm
+
+=== too many initial values are an error
+func main() -> int { @ }
+--- @ var xs: int[2] = {1, 2, 3}; return 0;
+--- @ let xs: int[2] = {1, 2, 3}; return 0;
+--- @ var xs: char[2] = "ab"; return 0;
+--- error
+1:22: error[array.initializer]: array 'xs' has 2 elements, but 3 initial values (in main)
+--- @ if (1) { var xs: double[2] = {1.0, 2.0, 3.0}; } return 0;
+--- error
+1:31: error[array.initializer]: array 'xs' has 2 elements, but 3 initial values (in main)
+--- @ var xs: char[3] = "ab"; return xs[1];
+--- exit 98
+--- vm
+--- @ var xs: int[0]; return 0;
+--- error
+1:22: error[array.length]: the length of array 'xs' must be at least 1 (in main)
+
+### #238: the VM also computes with the type of the elements.
+=== arithmetic on real elements
+func main() -> int {
+    var n: int = 1;
+    var xs: @T[2];
+    xs[0] = 8.0;
+    xs[1] = 2.5;
+    if (xs[0] + xs[n] != 10.5) { return 1; }
+    if (xs[0] - xs[n] != 5.5) { return 2; }
+    if (xs[0] * xs[n] != 20.0) { return 3; }
+    if (xs[n] / xs[0] != 0.3125) { return 4; }
+    if (-xs[0] != -8.0) { return 5; }
+    if (-xs[0] + -xs[1] != -10.5) { return 6; }
+    xs[0] = xs[0] + xs[1] * xs[1];
+    if (xs[0] != 14.25) { return 7; }
+    return 42;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== compares negative real elements
+func main() -> int {
+    var xs: @T[3];
+    xs[0] = -8.0;
+    xs[1] = -2.0;
+    xs[2] = 0.0;
+    if (xs[0] >= xs[1]) { return 1; }
+    if (xs[0] > xs[1]) { return 2; }
+    if (xs[1] <= xs[0]) { return 3; }
+    if (xs[1] < xs[0]) { return 4; }
+    if (xs[1] >= xs[2]) { return 5; }
+    if (xs[2] * xs[0] != xs[2]) { return 6; }
+    if (xs[2] * xs[0] == xs[2] && xs[0] == xs[1] * 4.0) { return 42; }
+    return 7;
+}
+--- @T float double
+--- exit 42
+--- vm
+
+=== the address of an array is not real
+func second(p: pointer<@T>) -> @T {
+    if (p == null) { return @1; }
+    return p[1];
+}
+func main() -> int {
+    var xs: @T[2] = {@3, @5};
+    var p: pointer<@T>;
+    p = &xs[0];
+    if (*xs != @3) { return 1; }
+    if (second(&xs[0]) != @5) { return 2; }
+    if (p[1] != @5) { return 3; }
+    *xs = @7;
+    if (xs[0] != @7) { return 4; }
+    return 42;
+}
+--- @T char int long float double
+--- exit 42
+--- vm
+
+### #259: strings need an owner, which the elements of a fixed-size array do not have. Pointers do not.
+=== strings are an error
+func main() -> int {
+    @
+    return 0;
+}
+--- @ var xs: string[2] = {"a", "b"};
+--- @ var xs: string[2];
+--- @ let xs: string[1] = {"a"};
+--- @ var xs: string[2] = {};
+--- @ var xs: string[2] = "a";
+--- error
+2:5: error[array.reference]: the fixed-size array 'xs' cannot hold strings; use 'Array<string>' (in main)
+
+=== pointers (1)
+func main() -> int {
+    var a: long = 5;
+    var b: long = 6;
+    var ps: pointer[3] = {&a};
+    if (ps[1] != null || ps[2] != null) { return 1; }
+    ps[1] = &b;
+    ps[2] = ps[0];
+    var p = ps[2];
+    if (p == null) { return 2; }
+    *p = 7;
+    if (a != 7) { return 3; }
+    var q = ps[1];
+    if (q == null) { return 4; }
+    if (*q != 6) { return 5; }
+    var pp = ps + 1;
+    if (*pp != q) { return 6; }
+    *pp = null;
+    if (ps[1] != null) { return 7; }
+    var qs: pointer[2];
+    if (qs[0] != null || qs[1] != null) { return 8; }
+    return 42;
+}
+--- exit 42
+--- vm
+
+=== pointers (2)
+func main() -> int { @ }
+--- @ var ps: pointer[2]; return *ps[0];
+--- error
+1:42: null safety in main: possibly null operand; check against null first
+--- @ var ps: pointer[2] = {1}; return 0;
+--- error
+1:22: null safety in main: non-reference value cannot be used as fixed array element; use null for nullable references

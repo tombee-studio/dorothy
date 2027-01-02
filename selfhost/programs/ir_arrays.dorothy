@@ -1,0 +1,44 @@
+import "ir_arrays.spec.dorothy";
+import "stdio.h";
+import "string.h";
+
+struct Item { var name: string?; var count: int; var parts: Array<double>?; }
+struct Small { var letter: char; }
+impl Item { func add(n: int) -> int { this.count = this.count + n; return this.count; } }
+
+func numbers(n: int) -> Array<int> { let list: Array<int> = []; while (n > 0) { list.push(n); n = n - 1; } return list; }
+func words(a: string) -> Array<string> { let list: Array<string> = [a, a + "x", "k"]; list.push(a + "y"); return list; }
+func item(name: string) -> Item { return Item(name=name + "+", count=1); }
+func last(list: Array<Item>) -> Item { return list[list.length - 1]; }
+
+func fixed(n: int) -> int {
+    var bytes: char[300]; var list: int[4] = {1, 2}; var reals: double[2] = {1, 2.5}; var places: long[1] = {n};
+    var i: int = 0;
+    for (i = 0; i < 4; i = i + 1) { list[i] = list[i] + i * 1.5; }
+    bytes[n] = 'a'; bytes[299] = bytes[n] - 200; reals[n - 1] = list[3]; places[0] = list[1 - 1] = 9;
+    let p: pointer<int> = list; let q = &list[n]; *q = p[1] + *(list + 2);
+    printf("%d %d %g %lld %d\n", bytes[n], bytes[299], reals[0] + reals[1], places[0], list[n]);
+    var text: char[24]; snprintf(text, 24, "%d", list[2]); printf("%s %zu %s\n", text, strlen(text), "" + text);
+    return list[2];
+}
+func values() {
+    var a: Array<int> = numbers(3); a[0] = a[a.length - 1] + 2; a[numbers(1)[0]] = a.remove(3) + 1.5; a = a;
+    var reals: Array<double> = [1, 2.5]; reals.push(3); reals[1] = a[0]; reals.remove(3);
+    let small: Array<float> = [0.1]; small.push(small[0]); let letters: Array<char> = ['a', "b"[0]];
+    var texts: Array<string> = words("w"); texts[0] = texts[1] + "q"; texts.remove("k"); texts.push(words("v")[0]);
+    var lists: Array<Array<int>> = [[1], a, numbers(2)]; lists[0].push(4); lists[1][0] = lists[2].size();
+    let plain = [1, 2, 3, 4, 5, 6]; let mixed: Array<Array<string>> = []; mixed.push([]); mixed.push(texts);
+    printf("%d %g %g %d %s %d\n", a[0], reals[1], small[1], letters[1], texts[0], lists[0][1] + plain.length);
+    printf("%s %d %d\n", mixed[1][texts.size() - 1], mixed[0].length, a == lists[1]);
+}
+func items() -> int {
+    var list: Array<Item> = [Item(count=1), item("a")]; var i: int = 0;
+    list.push(Item(name="c", parts=[1, 2])); list.push(list[0]); list[3].count = list[1].add(4);
+    list[0] = last(list); list[1] = list[0]; list[1].name = "b" + "d"; list[2].parts = null;
+    let copy: Item = list[1]; let moved = last(list); var other: Item = copy; other = list[2]; other.add(1);
+    let small: Array<Small> = [Small(letter='s')]; let inner: Array<Array<Small>> = [small, []];
+    while (i < list.size()) { printf("%d;", list[i].add(list[0].count)); i = i + 1; }
+    printf("%d %d %d\n", copy.count, moved.count + other.count, inner[0][0].letter);
+    return list[1].count;
+}
+func main() -> int { values(); return fixed(2) + items(); }

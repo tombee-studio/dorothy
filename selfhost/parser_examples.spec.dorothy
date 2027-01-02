@@ -1,0 +1,145 @@
+// The examples for the parser and for the text of the tree. See #310 and #311.
+
+spec class NoPaths {}
+spec func parsed(text: string) -> Program;
+spec func parsedFile(name: string, text: string) -> Program;
+spec func typeIn(text: string, name: string) -> Definition;
+spec func parsedFunction(text: string) -> Function;
+spec func returned(text: string) -> any Expression;
+spec func lastPart(node: any Expression) -> any Expression;
+spec func firstDeclaration(text: string) -> Declare;
+spec func typeOfFirst(text: string) -> string;
+spec func treeOf(text: string) -> string;
+
+example "the operators that bind more are deeper in the tree" {
+    let product: Binary? = returned("1 + 2 * x") as Binary;
+    expect product != null && product.operator == '+';
+    let last: Binary? = lastPart(returned("1 + 2 * x")) as Binary;
+    expect last != null && last.operator == '*';
+    let first: Binary? = returned("a - b - c").parts()[0] as Binary;
+    expect first != null && first.operator == '-';
+    let right: Binary? = lastPart(returned("a == b == c")) as Binary;
+    expect right != null && right.operator == tkEq();
+}
+
+example "an implication has the negation of its left side" {
+    let whole: Binary? = returned("a ==> b") as Binary;
+    expect whole != null && whole.operator == tkImplies();
+    let left: Unary? = returned("a ==> b").parts()[0] as Unary;
+    expect left != null && left.operator == '!';
+}
+
+example "the numbers of the tokens give the source of an operation" {
+    // func f ( ) { return ( a + b ) / c ; }: the '(' after `return` is the token 6
+    let whole: Binary? = returned("(a + b) / c") as Binary;
+    expect whole != null && whole.start == 6 && whole.center == 11 && whole.end == 13;
+    let element: Index? = returned("list[i + 1]") as Index;
+    expect element != null && element.start == 6 && element.center == 7 && element.end == 12;
+}
+
+example "names of types are known from the program" {
+    let object: NewClass? = returned("Shape(1)") as NewClass;
+    let record: NewStruct? = returned("Point(x=1, y=2)") as NewStruct;
+    let call: Call? = returned("shape(1)") as Call;
+    let target: As? = returned("value as Shape") as As;
+    expect object != null && object.name == "Shape";
+    expect record != null && record.arguments.length == 2;
+    expect call != null && call.name == "shape";
+    expect target != null && target.name == "Shape";
+}
+
+example "the parameters of a function have a type" {
+    let function: Function = parsedFunction("func f(let a: any Drawable?, b: Point[]) -> pointer<char> { }");
+    let result: Type? = function.result;
+    expect function.parameters.length == 2;
+    expect function.parameters[0].isConstant == 1;
+    expect function.parameters[0].type.text() == "any Drawable?";
+    expect function.parameters[1].type.text() == "Array<Point>";
+    expect result != null && result.text() == "pointer<char>";
+}
+
+example "a '>=' after a type is its end and a '='" {
+    let declaration: Declare = firstDeclaration("var p: Array<pointer<int>>=c;");
+    expect declaration.variable.type.text() == "Array<pointer<int>>";
+    expect declaration.value != null;
+}
+
+example "a variable gets its type from what it starts with" {
+    expect typeOfFirst("let a = \"text\";") == "string";
+    expect typeOfFirst("let a = \"text\" + b;") == "auto";
+    expect typeOfFirst("let a = Shape();") == "Shape";
+    expect typeOfFirst("let a = [Point(x=1)];") == "Array<Point>";
+    expect typeOfFirst("let a = [1];") == "Array";
+    expect typeOfFirst("let a: char[3] = \"ab\";") == "char[3]";
+}
+
+example "a type has its fields, its constructor and its methods" {
+    let type: Definition = typeIn("impl A { func m() { } } class A { var b: int; weak var c: A?; constructor(b: int) { } }", "A");
+    let field: Field? = type.field("c");
+    let method: Function? = type.method("m");
+    expect type.kind == kwClass() && type.fields.length == 2;
+    expect field != null && field.isWeak == 1 && field.type.text() == "A?";
+    expect type.maker != null;
+    expect method != null && method.owner == "A" && method.fromTrait == "";
+}
+
+example "a class gets the default methods that it does not replace" {
+    let text: string = "trait T { func a() { } func b() { } func c(); } class A { } impl T for A { func c() { } func b() { } }";
+    let type: Definition = typeIn(text, "A");
+    expect type.methods.length == 3;
+    expect type.methods[0].name == "c" && type.methods[1].name == "b" && type.methods[2].name == "a";
+    expect type.methods[2].owner == "A" && type.methods[2].fromTrait == "T";
+    expect type.implementation("T") != null && type.implementation("A") == null;
+}
+
+example "the methods of all traits have the same place in each vtable" {
+    let text: string = "trait U { func u(); } trait T { func t(); } class A { } impl A { func m() { } } impl U for A { func u() { } }";
+    let type: Definition = typeIn(text, "A");
+    expect type.slots.length == 3;
+    expect type.slots[0] == null;
+    let second: Function? = type.slots[1];
+    let third: Function? = type.slots[2];
+    expect second != null && second.name == "u";
+    expect third != null && third.name == "m";
+    expect typeIn(text, "T").slots.length == 2;
+}
+
+example "the methods of a struct are functions too" {
+    let program: Program = parsed("struct S { } impl S { func m() { } } func f() { }");
+    expect program.items.length == 2;
+    expect program.items[0].label() == "f" && program.items[1].label() == "m";
+    expect program.functions.size() == 1;
+}
+
+example "a signature has the types, and `long` for a missing result" {
+    let function: Function = parsedFunction("func f(a: pointer<char>, b: int[]) { }");
+    expect function.signature() == "func f(a: pointer, b: Array<int>) -> long";
+    expect function.matches(parsedFunction("func g(x: pointer, y: int[]) -> long { }")) == 1;
+    expect function.matches(parsedFunction("func f(a: pointer?, b: Array<int>?) { }")) == 0;
+}
+
+example "the first initial state of a flow is the number 0" {
+    let program: Program = parsedFile("a.spec.dorothy", "spec flow F { Open -> Done; initial New; New -> Open; terminal Done; }");
+    let flow: Flow? = program.flow("F");
+    expect flow != null && flow.states.length == 3 && flow.transitions.length == 2;
+    expect flow != null && flow.states[0].text == "New" && flow.states[1].text == "Open" && flow.states[2].text == "Done";
+}
+
+example "specs and examples are kept for a later stage" {
+    let program: Program = parsedFile("a.spec.dorothy", "spec class A { var b: int; } spec func f(); example \"e\" { }");
+    expect program.specs.length == 2 && program.examples.length == 1;
+    expect program.specs[0].start().text == "spec" && program.specs[0].end == 10;
+    expect program.specs[1].first == 10 && program.specs[1].hasBody == 0;
+    // The program only knows the name, as long as no file has the class itself.
+    expect program.types.get("A", 0) == kwClass() && program.onlySpecs.has("A") && program.definition("A") == null;
+}
+
+example "types come before functions in the text of the tree" {
+    expect treeOf("func f() { } class A { } struct S { }") ==
+        "struct a.dorothy:1:33 S\nclass a.dorothy:1:20 A\nfunc a.dorothy:1:6 f -\n  block -\n";
+}
+
+example "the text of the tree has a line for each node" {
+    expect treeOf("func f() { }") == "func a.dorothy:1:6 f -\n  block -\n";
+    expect treeOf("import puts; import \"stdio.h\";") == "import a.dorothy:1:8 puts\ninclude - \"stdio.h\"\n";
+}

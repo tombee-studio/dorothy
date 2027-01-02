@@ -1,0 +1,113 @@
+// The design of the C headers. See #314.
+
+spec class CFunction {
+    var result: string;
+    var parameters: Array<string>;
+    var areTexts: Array<int>;
+    var isVariadic: int;
+    var isUnsigned: int;
+
+    func returnsReal() -> int { writes none; }
+    func text() -> string { writes none; }
+    func add(type: string, types: CTypes);
+}
+spec class CHeader {
+    var indices: StringMap;
+    var isComplete: int;
+
+    func get(name: string) -> CFunction? { writes none; }
+    func names() -> Array<string> { writes none; }
+    func add(name: string, function: CFunction);
+    func setComplete();
+}
+spec class CHeaders {
+    exposes only {
+        open
+        find
+    }
+}
+spec func isRealType(type: string) -> int { ensures result == 0 || result == 1; }
+
+spec class CTypes {
+    func define(name: string, llvm: string);
+    func defineTypedef(name: string, type: string);
+    func toLlvm(type: string) -> string { writes none; }
+    func isUnsigned(type: string) -> int { writes none; }
+    func toFunction(type: string) -> CFunction;
+}
+spec func parametersIn(type: string) -> long;
+spec func fixedType(name: string) -> string { uses only none; }
+spec func longDoubleType(digits: int) -> string { uses only none; }
+spec func isText(type: string) -> int { ensures result == 0 || result == 1; }
+spec func without(text: string, part: string) -> string;
+spec func closing(text: string, open: long) -> long { requires open >= 0; ensures result >= -1; }
+
+spec func longProbe() -> string { uses only none; }
+spec func longDoubleProbe() -> string { uses only none; }
+spec class CHeaderReader {
+    var types: CTypes;
+    var header: CHeader;
+
+    func read(output: pointer);
+    func readLine(line: string);
+}
+spec func isBlank(byte: int) -> int { ensures result == 0 || result == 1; }
+spec func isPublicName(name: string) -> int { ensures result == 0 || result == 1; }
+spec func withoutColors(text: string) -> string;
+spec func headerProgram(path: string) -> string;
+spec func clangCommand(file: string, target: string) -> string;
+spec func onWindows() -> int;
+spec func environment(name: string) -> string;
+spec func temporaryFolder() -> string;
+spec func writeTemporary(text: string) -> string;
+spec func readHeader(path: string, target: string) -> CHeader;
+
+example "C types become LLVM types" {
+    let types: CTypes = CTypes();
+    types.define("long", "i32");
+    types.defineTypedef("size_t", "unsigned long long");
+    expect types.toLlvm("const char *restrict") == "ptr";
+    expect types.toLlvm("unsigned long") == "i32";
+    expect types.toLlvm("const size_t") == "i64";
+    expect types.toLlvm("struct size_t") == "i32";
+    expect types.isUnsigned("const size_t");
+    expect types.isUnsigned("struct size_t") == 0;
+    expect types.isUnsigned("unsigned char *") == 0;
+}
+example "a function has a result and parameters" {
+    let types: CTypes = CTypes();
+    expect types.toFunction("int (const char *, ...)").text() == "i32 ptr ...";
+    expect types.toFunction("unsigned char (void)").text() == "unsigned i8";
+    expect types.toFunction("void (int (*)(int, int), double) __attribute__((cdecl))").text() == "void ptr double";
+    expect types.toFunction("callback").text() == "i64";
+}
+example "a function can return a pointer to a function" {
+    let types: CTypes = CTypes();
+    expect types.toFunction("void (*(int, void (*)(int)))(int)").text() == "ptr i32 ptr";
+    expect types.toFunction("void (* _Nullable (int, void (* _Nullable)(int)))(int)").text() == "ptr i32 ptr";
+    expect types.toFunction("void (*const  _Nonnull (const char *, double))(int)").text() == "ptr ptr double";
+    expect types.toFunction("unsigned int (*(void))(char, char)").text() == "ptr";
+    expect types.toFunction("int (*(const char *, ...))(int)").text() == "ptr ptr ...";
+    expect types.toFunction("int (*(*(char, double))(long long))(int, int)").text() == "ptr i8 double";
+    expect types.toFunction("double (*(short))[4]").text() == "ptr i16";
+    expect types.toFunction("void (^(void (^)(void)))(int)").text() == "ptr ptr";
+}
+example "a text is not any other address" {
+    expect isText("const char *restrict");
+    expect isText("char*");
+    expect isText("unsigned char *") == 0;
+    expect isText("char **") == 0;
+    expect isText("LPCSTR") == 0;
+    expect CTypes().toFunction("int (char *, void *, ...)").areTexts.length == 2;
+}
+example "the lines of clang are read" {
+    let reader: CHeaderReader = CHeaderReader();
+    reader.readLine("|-TypedefDecl 0x1 <a.c:1:1, col:9> col:9 _dorothy_sizeof_long 'char[4]'");
+    reader.readLine("|-FunctionDecl 0x2 <a.h:2:1, col:9> col:5 used size 'long (long)' extern");
+    reader.readLine("|-FunctionDecl 0x3 prev 0x2 <a.h:3:1, col:9> col:5 size 'int (int)' extern");
+    reader.readLine("|-FunctionDecl 0x4 <a.h:4:1, col:9> col:5 _private 'int (int)' extern");
+    reader.readLine("|-FunctionDecl 0x5 <a.h:5:1, col:9> col:5 invalid wrong 'int (int)'");
+    expect reader.header.names().length == 1;
+    let size: CFunction? = reader.header.get("size");
+    expect size != null && size.text() == "i32 i32";
+}

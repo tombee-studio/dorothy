@@ -1,0 +1,59 @@
+// The design of writing LLVM IR. See #315. The examples are in generator_examples.spec.dorothy.
+
+spec class Generator {
+    exposes only {
+        generate
+    }
+
+    func generate();
+}
+spec func generate(program: Program, functions: CFunctions, out: Buffer, errors: Diagnostics);
+
+// generate_types.dorothy
+spec func storedKind(node: any Expression) -> int;
+spec func isBytes(kind: int) -> int;
+spec func variableKind(variable: Variable?) -> int;
+spec func resultKind(kind: int) -> int;
+spec func returnType(kind: int) -> string;
+spec func computedKind(node: any Expression) -> int;
+spec func computed(kind: int) -> int;
+spec func commonKind(left: int, right: int) -> int;
+spec func isCounted(kind: int) -> int;
+spec func isStringOrArray(kind: int) -> int;
+spec func referenceKind(node: any Expression) -> int;
+spec func llvmType(kind: int) -> string;
+spec func llvmZero(kind: int) -> string;
+spec func sizeOf(kind: int) -> int;
+
+// generate_references.dorothy
+spec func counterOf(kind: int) -> string;
+
+// generate_expressions.dorothy
+spec func isPointer(node: any Expression) -> int;
+
+// generate_operators.dorothy
+spec func instructionOf(operator: int) -> string;
+spec func predicateOf(operator: int) -> string;
+spec func realPredicateOf(operator: int) -> string;
+spec func isSafeDivisor(node: any Expression) -> int;
+spec func isLiteral(node: any Expression) -> int;
+spec func literalValue(node: any Expression) -> long;
+
+// generate_calls.dorothy
+spec func joined(arguments: Array<string>) -> string;
+spec func parametersOf(function: CFunction) -> string;
+
+// generate_structs.dorothy
+spec func isNewStruct(node: any Expression) -> int;
+spec func addresses(places: Array<string>) -> Array<string>;
+
+// generate_arrays.dorothy
+spec func ownedCode(kind: int) -> string;
+spec func ownedKind(node: any Expression, kind: int) -> int;
+spec func ownedKindIn(array: any Expression, node: any Expression) -> int;
+spec func isUntypedElement(node: any Expression) -> int;
+spec func fixedVariable(node: any Expression) -> Variable? { writes none; }
+
+// generate_classes.dorothy
+spec func isNewObject(node: any Expression) -> int;
+spec func llvmTypes(kinds: Array<int>) -> string;

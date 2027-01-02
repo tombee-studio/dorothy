@@ -1,0 +1,190 @@
+// The design of the check of cases. See #320.
+
+spec func checkCases(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics);
+spec func checkContract(program: Program, parser: Parser, design: Design, method: DesignMethod, errors: Diagnostics, warnings: Diagnostics);
+
+spec class CaseItem {
+    var conditions: Array<any Expression>;
+    var value: any Expression;
+    var clause: CaseClause;
+}
+
+spec class PlaceUse {
+    var isStated: int;
+    var isValue: int;
+    var isInOld: int;
+    var isAfter: int;
+    var isWritable: int;
+    var isOfResult: int;
+
+    func setInOld();
+    func addAfter(isStated: int, isValue: int);
+}
+spec func noInput() -> int;
+spec func maybeInput() -> int;
+spec func hasInput() -> int;
+
+spec class Witness {
+    var found: int;
+    var reason: string;
+    var names: Array<string>;
+    var values: Array<string>;
+
+    func add(name: string, value: string);
+    func better(other: Witness) -> Witness { writes none; }
+    func text() -> string { writes none; }
+}
+
+spec class CaseChecker {
+    writes {
+        CasePath.rows
+        CasePath.different
+        CaseBranches.yes
+        CaseBranches.no
+        CaseLimits.rows
+    }
+    exposes only {
+        run
+    }
+
+    func run();
+}
+spec func changing(text: string) -> string;
+spec func addValues(found: Diagnostic, witness: Witness);
+
+// case_conditions.dorothy
+spec class CaseAtom {
+    var text: string;
+    var kind: int;
+    var tag: string;
+    var flow: string;
+    var isOld: int;
+    var isOutput: int;
+    var isLoose: int;
+    var facts: Array<Lin>;
+
+    func setKind(kind: int);
+    func setUse(isOld: int, isOutput: int, isLoose: int);
+    func addFact(row: Lin);
+}
+
+spec class CasePath {
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var vague: string;
+
+    func copy() -> CasePath { writes none; }
+    func setVague(vague: string);
+}
+
+spec class CaseBranches {
+    var yes: Array<CasePath>;
+    var no: Array<CasePath>;
+}
+
+spec class CaseValue {
+    var path: CasePath;
+    var kind: int;
+    var value: Lin;
+}
+
+spec class Solution {
+    var answer: int;
+    var used: IdSet;
+    var example: IdMap;
+}
+spec func noLow() -> long;
+spec func noHigh() -> long;
+
+spec class Range {
+    var id: int;
+    var low: long;
+    var high: long;
+    var excluded: Array<long>;
+
+    exposes only {
+        exclude
+        limit
+        shrink
+    }
+
+    func exclude(value: long);
+    func limit(row: Lin);
+    func shrink() -> int;
+}
+
+spec class Ranges {
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+
+    exposes only {
+        tighten
+    }
+
+    func tighten(rows: Array<Lin>, different: Array<Lin>) -> int;
+}
+
+spec class RowSet {
+    var rows: Array<Lin>;
+
+    exposes only {
+        add
+        has
+    }
+
+    func add(row: Lin);
+    func has(row: Lin) -> int { writes none; }
+}
+spec func isBefore(a: Lin, b: Lin) -> int;
+spec func isLimit(row: Lin) -> int;
+spec func touches(row: Lin, ids: IdSet) -> int;
+spec func atomsIn(row: Lin) -> IdSet;
+spec func rowText(row: Lin) -> string;
+spec func addPaths(out: Array<CasePath>, paths: Array<CasePath>);
+spec func markVague(paths: Array<CasePath>, first: int);
+spec func keyOf(text: string, isAfter: int) -> string;
+spec func firstText() -> long;
+
+// case_conflicts.dorothy
+spec class CaseLimits {
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var isExact: int;
+
+    func setInexact();
+    func isOpen() -> int { writes none; }
+}
+spec func clausesOf(items: Array<CaseItem>) -> Array<CaseClause>;
+spec func numbersOf(clauses: Array<CaseClause>) -> string;
+spec func quoted(clauses: Array<CaseClause>) -> string;
+spec func rowsFrom(rows: Array<Lin>, first: int) -> Array<Lin>;
+spec func hasCommon(a: StringMap, b: StringMap) -> int;
+
+// case_gaps.dorothy
+spec class CaseTable {
+    var first: CaseItem;
+    var conditions: StringMap;
+    var values: StringMap;
+    var isOwn: int;
+
+    func add(conditions: string, value: string, isOwn: int);
+    func isDecision() -> int { writes none; }
+}
+
+example "an input in a message" {
+    let found: Witness = Witness(hasInput(), "");
+    expect found.text() == "";
+    found.add("a", "0");
+    found.add("this.size", "1");
+    expect found.text() == " when a = 0, this.size = 1";
+    expect found.better(Witness(maybeInput(), "it is too complex")).found == hasInput();
+}
+example "the rows of a path" {
+    let work: Work = Work();
+    let rows: RowSet = RowSet();
+    rows.add(atomOf(1));
+    rows.add(atomOf(0));
+    rows.add(atomOf(1));
+    expect rows.rows.length == 2;
+    expect rows.has(plusLong(work, atomOf(0), 1)) == 0;
+}

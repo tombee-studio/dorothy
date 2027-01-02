@@ -1,0 +1,393 @@
+// The diagrams of `dorothy graph`, as Mermaid text, for the compiler written in Dorothy.
+//
+//     let graph: Graph = graphOf(program);  // what the designs allow the types and functions to use
+//     graph.keepAround(names);            // only these and their direct neighbours
+//     graph.write(out);
+//     writeFlow(flow, out);
+//     writeRelations(design, program, out);
+//
+// Only the designs count, so a program can be drawn before it is implemented or while it is wrong.
+import "ctype.h";
+import "text.dorothy";
+import "string_map.dorothy";
+import "buffer.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "relations.dorothy";
+import "relation_contracts.dorothy";
+import "graph.spec.dorothy";
+
+// A type, a trait or a function.
+class GraphNode {
+    var name: string;
+    var kind: int; // dsType(), dsTrait() or dsFunction()
+    var stereotype: string;
+    var isUnrestricted: int; // there is no `uses only`
+
+    constructor(name: string, kind: int) { this.name = name; this.kind = kind; this.stereotype = ""; this.isUnrestricted = 0; }
+}
+impl GraphNode {
+    func setKind(kind: int) { this.kind = kind; }
+    func setStereotype(stereotype: string) { this.stereotype = stereotype; }
+    func setUnrestricted(isUnrestricted: int) { this.isUnrestricted = isUnrestricted; }
+    func text() -> string {
+        var text: string = idOf(this.name) + "[\"" + this.name + "\"]";
+        if (this.kind == dsTrait()) { text = idOf(this.name) + "{{\"" + this.name + "\"}}"; }
+        if (this.kind == dsFunction()) { text = idOf(this.name) + "([\"" + this.name + "\"])"; }
+        if (this.isUnrestricted) { return text + ":::unrestricted"; }
+        return text;
+    }
+}
+// The prefix keeps names such as `end` apart from the keywords of Mermaid.
+func idOf(name: string) -> string { return "n_" + name; }
+
+// An arrow, with the fields that are written or "".
+class GraphEdge {
+    var from: string;
+    var to: string;
+    var fields: string;
+
+    constructor(from: string, to: string) { this.from = from; this.to = to; this.fields = ""; }
+}
+impl GraphEdge {
+    func addField(name: string) {
+        if (this.fields != "") { this.fields = this.fields + ", "; }
+        this.fields = this.fields + name;
+    }
+}
+// Arrows sorted by their names, one for each pair.
+class GraphEdges {
+    var numbers: StringMap; // "from to" -> its number in edges
+    var edges: Array<GraphEdge>;
+
+    constructor() { this.numbers = StringMap(); this.edges = []; }
+}
+impl GraphEdges {
+    func edge(from: string, to: string) -> GraphEdge {
+        let key: string = from + " " + to;
+        if (!this.numbers.has(key)) { this.numbers.set(key, this.edges.length); this.edges.push(GraphEdge(from, to)); }
+        return this.edges[this.numbers.get(key, 0)];
+    }
+    func sorted() -> Array<GraphEdge> {
+        let keys: Array<string> = this.numbers.sorted();
+        let sorted: Array<GraphEdge> = [];
+        var i: int = 0;
+        while (i < keys.length) { sorted.push(this.edges[this.numbers.get(keys[i], 0)]); i = i + 1; }
+        return sorted;
+    }
+    // Only those that begin or end at one of the names, whose neighbours become a part of `kept`.
+    func around(names: StringMap, kept: StringMap) -> GraphEdges {
+        let result: GraphEdges = GraphEdges();
+        var i: int = 0;
+        while (i < this.edges.length) {
+            let edge: GraphEdge = this.edges[i];
+            if (names.has(edge.from) || names.has(edge.to)) {
+                result.edge(edge.from, edge.to).addField(edge.fields);
+                kept.set(edge.from, 1);
+                kept.set(edge.to, 1);
+            }
+            i = i + 1;
+        }
+        return result;
+    }
+}
+
+class Graph {
+    var program: Program;
+    var numbers: StringMap; // the name -> its number in nodes
+    var nodes: Array<GraphNode>;
+    var uses: GraphEdges;
+    var writes: GraphEdges;
+
+    constructor(program: Program) {
+        this.program = program; this.numbers = StringMap(); this.nodes = [];
+        this.uses = GraphEdges(); this.writes = GraphEdges();
+    }
+}
+func graphOf(program: Program) -> Graph {
+    let graph: Graph = Graph(program);
+    graph.addNodes();
+    graph.addEdges();
+    return graph;
+}
+impl Graph {
+    func has(name: string) -> int { return this.numbers.has(name); }
+    func keepAround(names: StringMap) {
+        let nodes: Array<GraphNode> = this.nodes;
+        let kept: StringMap = StringMap();
+        var i: int = 0;
+        this.uses = this.uses.around(names, kept);
+        this.writes = this.writes.around(names, kept);
+        this.numbers = StringMap();
+        this.nodes = [];
+        while (i < nodes.length) {
+            if (names.has(nodes[i].name) || kept.has(nodes[i].name)) {
+                this.numbers.set(nodes[i].name, this.nodes.length);
+                this.nodes.push(nodes[i]);
+            }
+            i = i + 1;
+        }
+    }
+    func write(out: Buffer) {
+        let uses: Array<GraphEdge> = this.uses.sorted();
+        let writes: Array<GraphEdge> = this.writes.sorted();
+        var i: int = 0;
+        out.add("flowchart LR\n");
+        let isUnrestricted: int = this.writeNodes(out);
+        while (i < uses.length) {
+            out.addFilled("    $ --> $\n", [idOf(uses[i].from), idOf(uses[i].to)]);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < writes.length) {
+            out.addFilled("    $ -. \"$\" .-> $\n", [idOf(writes[i].from), writes[i].fields, idOf(writes[i].to)]);
+            i = i + 1;
+        }
+        if (isUnrestricted) { out.add("    classDef unrestricted stroke-dasharray: 5 5\n"); }
+    }
+
+    // --- Internal: reading the designs ---
+
+    // graphOf() calls addNodes() and addEdges().
+    func node(name: string, kind: int) -> GraphNode {
+        if (!this.has(name)) { this.numbers.set(name, this.nodes.length); this.nodes.push(GraphNode(name, kind)); }
+        return this.nodes[this.numbers.get(name, 0)];
+    }
+    func addNodes() {
+        let definitions: Array<Definition> = this.program.definitions;
+        let designs: Array<Design> = this.program.designs;
+        var i: int = 0;
+        while (i < definitions.length) {
+            var kind: int = dsType();
+            if (definitions[i].kind == kwTrait()) { kind = dsTrait(); }
+            this.node(definitions[i].at.text, kind);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < designs.length) {
+            let design: Design = designs[i];
+            let role: Token? = design.stereotype;
+            if (design.kind == dsTrait() || design.kind == dsFunction()) { this.node(design.name, design.kind).setKind(design.kind); }
+            if (design.kind == dsType()) {
+                let node: GraphNode = this.node(design.name, dsType());
+                if (role != null) { node.setStereotype(role.text); }
+            }
+            i = i + 1;
+        }
+    }
+    func stereotype(name: string) -> Design? { return this.program.design(dsStereotype(), name); }
+    // The types and functions of the program in a list, where a stereotype means all of its types. The
+    // other names are C functions.
+    func namesIn(list: NameList) -> StringMap {
+        let names: StringMap = StringMap();
+        var i: int = 0;
+        while (i < list.names.length) {
+            let name: string = list.names[i].name;
+            if (this.stereotype(name) != null) {
+                this.addMembers(names, name);
+            } else if (this.has(name)) {
+                names.set(name, 1);
+            }
+            i = i + 1;
+        }
+        return names;
+    }
+    func addMembers(names: StringMap, stereotype: string) {
+        var i: int = 0;
+        while (i < this.nodes.length) {
+            if (this.nodes[i].stereotype == stereotype) { names.set(this.nodes[i].name, 1); }
+            i = i + 1;
+        }
+    }
+    // `used only by` of the stereotype of a type limits what can use it.
+    func isUsable(name: string, user: string) -> int {
+        let stereotype: Design? = this.stereotype(this.nodes[this.numbers.get(name, 0)].stereotype);
+        if (stereotype == null) { return 1; }
+        let users: NameList? = stereotype.usedBy;
+        return users == null || this.namesIn(users).has(user);
+    }
+    func addEdges() {
+        let designs: Array<Design> = this.program.designs;
+        var i: int = 0;
+        while (i < designs.length) {
+            if (designs[i].kind == dsType() || designs[i].kind == dsFunction()) {
+                this.addUses(designs[i]);
+                this.addWrites(designs[i]);
+            }
+            i = i + 1;
+        }
+    }
+    func addUses(design: Design) {
+        let role: Token? = design.stereotype;
+        var uses: NameList? = design.uses;
+        var limit: NameList? = null;
+        if (role != null) {
+            let stereotype: Design? = this.stereotype(role.text);
+            if (stereotype != null) { limit = stereotype.uses; }
+        }
+        if (uses == null) { uses = limit; }
+        if (uses == null) { this.node(design.name, design.kind).setUnrestricted(1); return 0; }
+        // The design and its stereotype must both allow a name.
+        let allowed: StringMap = this.namesIn(uses);
+        let names: Array<string> = allowed.sorted();
+        var limited: StringMap = allowed;
+        var i: int = 0;
+        if (limit != null) { limited = this.namesIn(limit); }
+        while (i < names.length) {
+            if (names[i] != design.name && limited.has(names[i]) && this.isUsable(names[i], design.name)) {
+                this.uses.edge(design.name, names[i]);
+            }
+            i = i + 1;
+        }
+    }
+    func addWrites(design: Design) {
+        let writes: NameList? = design.writes;
+        var i: int = 0;
+        while (writes != null && i < writes.names.length) {
+            let item: DesignName = writes.names[i];
+            if (item.owner != "this" && item.owner != design.name && this.has(item.owner) && this.isUsable(item.owner, design.name)) {
+                this.writes.edge(design.name, item.owner).addField(item.name);
+            }
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: writing ---
+
+    // In a group for each stereotype. Returns whether some node is not restricted.
+    func writeNodes(out: Buffer) -> int {
+        let names: Array<string> = this.numbers.sorted();
+        let groups: StringMap = StringMap();
+        var isUnrestricted: int = 0;
+        var i: int = 0;
+        while (i < this.nodes.length) { groups.set(this.nodes[i].stereotype, 1); i = i + 1; }
+        let sorted: Array<string> = groups.sorted();
+        i = 0;
+        while (i < sorted.length) {
+            let group: string = sorted[i];
+            var indent: string = "    ";
+            var j: int = 0;
+            if (group != "") { out.addFilled("    subgraph s_$[\"$\"]\n", [group, group]); indent = "        "; }
+            while (j < names.length) {
+                let node: GraphNode = this.nodes[this.numbers.get(names[j], 0)];
+                if (node.stereotype == group) {
+                    out.addFilled("$$\n", [indent, node.text()]);
+                    isUnrestricted = isUnrestricted || node.isUnrestricted;
+                }
+                j = j + 1;
+            }
+            if (group != "") { out.add("    end\n"); }
+            i = i + 1;
+        }
+        return isUnrestricted;
+    }
+}
+
+// A state diagram. A flow with mistakes can be drawn too.
+func writeFlow(flow: Flow, out: Buffer) {
+    var i: int = 0;
+    out.add("stateDiagram-v2\n");
+    while (i < flow.states.length) {
+        out.addFilled("    state \"$\" as s_$\n", [flow.states[i].text, flow.states[i].text]);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < flow.initials.length) { out.addFilled("    [*] --> s_$\n", [flow.initials[i].text]); i = i + 1; }
+    i = 0;
+    while (i < flow.transitions.length) {
+        out.addFilled("    s_$ --> s_$\n", [flow.transitions[i].from.text, flow.transitions[i].to.text]);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < flow.terminals.length) { out.addFilled("    s_$ --> [*]\n", [flow.terminals[i].text]); i = i + 1; }
+}
+
+// An entity relationship diagram: the types in the order of the source with their unique properties, and
+// the relations.
+func writeRelations(design: RelationDesign, program: Program, out: Buffer) {
+    let table: TypeTable = TypeTable(program);
+    let types: NameOrder = NameOrder();
+    var i: int = 0;
+    while (i < design.relations.length) {
+        types.add(design.relations[i].left.name());
+        types.add(design.relations[i].right.name());
+        i = i + 1;
+    }
+    i = 0;
+    while (i < design.uniques.length) { types.add(design.uniques[i].key.type()); i = i + 1; }
+    out.add("erDiagram\n");
+    i = 0;
+    while (i < types.names.length) {
+        let name: string = types.names[i];
+        let keys: Array<string> = keysOf(design, name, table);
+        var j: int = 0;
+        out.addFilled("    $[\"$\"]", [idOf(name), name]);
+        if (keys.length > 0) { out.add(" {\n"); }
+        while (j < keys.length) { out.addFilled("        $\n", [keys[j]]); j = j + 1; }
+        if (keys.length > 0) { out.add("    }"); }
+        out.add("\n");
+        i = i + 1;
+    }
+    i = 0;
+    while (i < design.relations.length) { writeRelation(design.relations[i], out); i = i + 1; }
+}
+// Names in the order in which they were added, each of them once.
+class NameOrder {
+    var names: Array<string>;
+    var found: StringMap;
+
+    constructor() { this.names = []; this.found = StringMap(); }
+}
+impl NameOrder {
+    func add(name: string) {
+        if (this.found.has(name)) { return 0; }
+        this.found.set(name, 1);
+        this.names.push(name);
+    }
+}
+// Such as "int id UK".
+func keysOf(design: RelationDesign, type: string, table: TypeTable) -> Array<string> {
+    let keys: NameOrder = NameOrder();
+    var i: int = 0;
+    while (i < design.uniques.length) {
+        let key: PropertyName = design.uniques[i].key;
+        if (key.type() == type) {
+            let field: DesignField? = table.field(type, key.name);
+            var text: string = "unknown";
+            if (field != null) { text = lettersOf(field.field.type.shortText()); }
+            keys.add(text + " " + key.name + " UK");
+        }
+        i = i + 1;
+    }
+    return keys.names;
+}
+// Without `?` and spaces, which Mermaid does not allow in a type.
+func lettersOf(text: string) -> string {
+    var letters: string = "";
+    var i: long = 0;
+    while (text[i] != 0) {
+        if (isalnum(text[i]) || text[i] == '_') { letters = letters + substr(text, i, 1); }
+        i = i + 1;
+    }
+    return letters;
+}
+// The marks only tell 0, 1 and many apart, so the label has the numbers.
+func writeRelation(relation: Relation, out: Buffer) {
+    let left: Multiplicity = relation.left.count;
+    let right: Multiplicity = relation.right.count;
+    var marks: string = "";
+    var label: string = left.text() + " -> " + right.text();
+    var i: int = 0;
+    if (left.isMany()) { marks = "}"; } else { marks = "|"; }
+    if (left.low) { marks = marks + "|--"; } else { marks = marks + "o--"; }
+    if (right.low) { marks = marks + "|"; } else { marks = marks + "o"; }
+    if (right.isMany()) { marks = marks + "{"; } else { marks = marks + "|"; }
+    while (i < relation.by.length) {
+        if (i == 0) { label = label + " by "; } else { label = label + ", "; }
+        label = label + relation.by[i].text();
+        i = i + 1;
+    }
+    out.addFilled("    $ $ $ : \"$\"\n", [idOf(relation.left.name()), marks, idOf(relation.right.name()), label]);
+}

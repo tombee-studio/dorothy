@@ -1,0 +1,200 @@
+// The part of the generator for operators with two operands. See generator.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "value.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: operators ---
+
+    func binary(node: Binary) -> string {
+        let operator: int = node.operator;
+        if (operator == tkAnd() || operator == tkOr() || operator == tkImplies()) { return this.logical(node); }
+        if (isArithmetic(operator) == 0) { return this.compare(node); }
+        // Also of a string and a `pointer<char>`.
+        if (computedKind(node) == kwString()) { return this.join(node); }
+        if (isPointer(node.left) || isPointer(node.right)) { return this.move(node); }
+        return this.calculate(node);
+    }
+    // The right side only runs if the left side does not decide the result.
+    func logical(node: Binary) -> string {
+        let left: string = this.truth(node.left);
+        let result: string = this.code.register("logical");
+        let slot: string = this.code.register("logical.slot");
+        let more: string = this.code.block("logical.right");
+        let end: string = this.code.block("logical.end");
+        let temporaries: int = this.frame.temporaries.count;
+        this.code.reserve(slot, "i1");
+        this.code.line("store i1 $, ptr $", [left, slot]);
+        if (node.operator == tkAnd()) { this.code.branch(left, more, end); } else { this.code.branch(left, end, more); }
+        this.code.start(more);
+        // What it creates is released in its block, as the statement cannot know whether it has run.
+        this.code.line("store i1 $, ptr $", [this.truth(node.right), slot]);
+        this.endStatement(temporaries);
+        this.code.jump(end);
+        this.code.start(end);
+        this.code.set(result, "zext i1 $ to i64", [this.code.value("logical.value", "load i1, ptr $", [slot])]);
+        return result;
+    }
+    // `a + b` for strings.
+    func join(node: Binary) -> string {
+        let left: string = this.value(node.left);
+        this.hold(node.left, left, node.right);
+        let right: string = this.value(node.right);
+        let first: string = this.code.register("str.l");
+        let second: string = this.code.register("str.r");
+        this.code.set(first, "inttoptr i64 $ to ptr", [left]);
+        this.code.set(second, "inttoptr i64 $ to ptr", [right]);
+        let result: string = this.code.value("str.concat", "call ptr @_dorothy_str_concat(ptr $, ptr $)", [first, second]);
+        this.frame.temporaries.add(result, kwString());
+        return this.addressValue(result, "str.concat.i64");
+    }
+    func compare(node: Binary) -> string {
+        let left: string = this.value(node.left);
+        this.ownNew(node.left, left);
+        this.hold(node.left, left, node.right);
+        let right: string = this.value(node.right);
+        this.ownNew(node.right, right);
+        let kind: int = commonKind(computedKind(node.left), computedKind(node.right));
+        let condition: string = this.code.register("cmp");
+        let result: string = this.code.register("t");
+        let hasNull: int = (node.left as NullLiteral) != null || (node.right as NullLiteral) != null;
+        if (kind == kwString() && !hasNull) {
+            let first: string = this.code.register("str.cmp.l");
+            let second: string = this.code.register("str.cmp.r");
+            this.code.set(first, "inttoptr i64 $ to ptr", [left]);
+            this.code.set(second, "inttoptr i64 $ to ptr", [right]);
+            let difference: string = this.code.value("str.diff", "call i32 @_dorothy_str_cmp(ptr $, ptr $)", [first, second]);
+            this.code.set(condition, "icmp $ i32 $, 0", [predicateOf(node.operator), difference]);
+        } else if (kind == kwDouble()) {
+            let first: string = this.toDouble(left, computedKind(node.left));
+            let second: string = this.toDouble(right, computedKind(node.right));
+            this.code.set(condition, "fcmp $ double $, $", [realPredicateOf(node.operator), first, second]);
+        } else {
+            this.code.set(condition, "icmp $ i64 $, $", [predicateOf(node.operator), left, right]);
+        }
+        this.code.set(result, "zext i1 $ to i64", [condition]);
+        return result;
+    }
+
+    // --- Internal: arithmetic ---
+
+    func calculate(node: Binary) -> string {
+        if (node.negates && computedKind(node) == kwDouble()) { return this.negate(node.right); }
+        let left: string = this.value(node.left);
+        let right: string = this.value(node.right);
+        let name: string = instructionOf(node.operator);
+        if (computedKind(node) == kwDouble()) {
+            let first: string = this.toDouble(left, computedKind(node.left));
+            let second: string = this.toDouble(right, computedKind(node.right));
+            return this.code.value("t", "f$ double $, $", [name, first, second]);
+        }
+        if (node.operator != '/' && node.operator != '%') { return this.code.value("t", "$ i64 $, $", [name, left, right]); }
+        // LLVM does not define a division by 0, or of the smallest integer by -1.
+        if (isSafeDivisor(node.right)) { return this.code.value("t", "s$ i64 $, $", [name, left, right]); }
+        return this.divide(node, left, right);
+    }
+    // Not `0 - x`, which is 0.0 and not -0.0 if x is 0.0.
+    func negate(node: any Expression) -> string {
+        let value: string = this.value(node);
+        return this.code.value("t", "fneg double $", [this.toDouble(value, computedKind(node))]);
+    }
+    // A division by 0 ends the program, and one by -1 wraps around.
+    func divide(node: Binary, left: string, right: string) -> string {
+        let isZero: string = this.code.register("div.zero");
+        let isNegation: string = this.code.register("div.negate");
+        let divisor: string = this.code.register("div.by");
+        let quotient: string = this.code.register("div");
+        let negated: string = this.code.register("div.negated");
+        let result: string = this.code.register("t");
+        this.code.set(isZero, "icmp eq i64 $, 0", [right]);
+        this.panicIf(isZero, "@_dorothy_panic_division()");
+        this.code.set(isNegation, "icmp eq i64 $, -1", [right]);
+        this.code.set(divisor, "select i1 $, i64 1, i64 $", [isNegation, right]);
+        this.code.set(quotient, "s$ i64 $, $", [instructionOf(node.operator), left, divisor]);
+        // The remainder is 0 for both 1 and -1.
+        if (node.operator == '%') { return quotient; }
+        this.code.set(negated, "sub i64 0, $", [left]);
+        this.code.set(result, "select i1 $, i64 $, i64 $", [isNegation, negated, quotient]);
+        return result;
+    }
+    // Ends the program with this function of the runtime if the i1 is true.
+    func panicIf(condition: string, panic: string) {
+        let failed: string = this.code.block("check.failed");
+        let passed: string = this.code.block("check.ok");
+        this.code.branch(condition, failed, passed);
+        this.code.start(failed);
+        this.code.line("call void $", [panic]);
+        this.code.end("unreachable", []);
+        this.code.start(passed);
+    }
+    // `p + n`, `n + p`, `p - n` or `p - q`. The program counts in elements, and an address in bytes. A
+    // plain `pointer` does not say what its elements are, so it counts in bytes too.
+    func move(node: Binary) -> string {
+        let isLeft: int = isPointer(node.left);
+        let isRight: int = isPointer(node.right);
+        var address: Type = typeOf(node.right);
+        var size: int = 1;
+        if (isLeft) { address = typeOf(node.left); }
+        if (hasElement(address)) { size = sizeOf(address.element().kind); }
+        var left: string = this.value(node.left);
+        var right: string = this.value(node.right);
+        if (isLeft == 0) { left = this.scaled(left, size); }
+        if (isRight == 0) { right = this.scaled(right, size); }
+        let result: string = this.code.value("t", "$ i64 $, $", [instructionOf(node.operator), left, right]);
+        if (isLeft == 0 || isRight == 0 || size == 1) { return result; }
+        return this.code.value("distance", "sdiv i64 $, $", [result, fromLong(size)]);
+    }
+    func scaled(count: string, size: int) -> string {
+        if (size == 1) { return count; }
+        return this.code.value("offset", "mul i64 $, $", [count, fromLong(size)]);
+    }
+}
+
+// Without the letter in front that says whether the numbers are real, or have a sign.
+func instructionOf(operator: int) -> string {
+    if (operator == '+') { return "add"; }
+    if (operator == '-') { return "sub"; }
+    if (operator == '*') { return "mul"; }
+    if (operator == '/') { return "div"; }
+    return "rem";
+}
+func predicateOf(operator: int) -> string {
+    if (operator == tkEq()) { return "eq"; }
+    if (operator == tkNe()) { return "ne"; }
+    if (operator == '<') { return "slt"; }
+    if (operator == tkLe()) { return "sle"; }
+    if (operator == '>') { return "sgt"; }
+    return "sge";
+}
+// Only `!=` is true if one of them is not a number.
+func realPredicateOf(operator: int) -> string {
+    if (operator == tkEq()) { return "oeq"; }
+    if (operator == tkNe()) { return "une"; }
+    if (operator == '<') { return "olt"; }
+    if (operator == tkLe()) { return "ole"; }
+    if (operator == '>') { return "ogt"; }
+    return "oge";
+}
+// A literal other than 0 and -1, which is `0 - 1`.
+func isSafeDivisor(node: any Expression) -> int {
+    return isLiteral(node) && literalValue(node) != 0 && literalValue(node) != -1;
+}
+func isLiteral(node: any Expression) -> int {
+    let difference: Binary? = node as Binary;
+    if (difference == null) { return (node as IntLiteral) != null || (node as State) != null; }
+    return difference.operator == '-' && isLiteral(difference.left) && isLiteral(difference.right);
+}
+func literalValue(node: any Expression) -> long {
+    let number: IntLiteral? = node as IntLiteral;
+    if (number != null) { return number.value; }
+    let state: State? = node as State;
+    if (state != null) { return state.value; }
+    let difference: Binary? = node as Binary;
+    if (difference == null) { return 0; }
+    return literalValue(difference.left) - literalValue(difference.right);
+}

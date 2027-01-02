@@ -75,7 +75,7 @@ class Parser {
     map<string, string> bound; // variables of the quantifiers around this
     vector<Statement *> olds;  // declarations that save the values of `old`
     map<string, string> shown; // see ContractSt::shown
-    std::set<FlowStateExp *> ambiguous; // states of several flows
+    vector<FlowStateExp *> ambiguous; // states of several flows, in the order of the source
   };
   // Something that gets checks around it.
   struct Checked {
@@ -87,7 +87,8 @@ class Parser {
   };
   ClauseScope *_clause = nullptr;
   int _old_count = 0, _quantifier_count = 0;
-  bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false;
+  bool _emit_runtime_checks = true, _require_spec = true, _strict_contracts = false, _verify = true;
+  std::ostream *_code_facts = nullptr;
   string _main_file;
   map<string, std::set<string>> _units; // type or function -> the functions in it
   map<string, Proof> _proofs;
@@ -104,6 +105,12 @@ class Parser {
 public:
   vector<Function *> parse(vector<Token> &tokens, const string &base_dir = "");
   vector<Function *> parse_file(const string &filepath);
+  // The program without any check, and without its specs and examples.
+  const vector<Function *> &parse_syntax(const string &filepath) {
+    load_file(filepath);
+    resolve_impls();
+    return _functions;
+  }
   // The specs of a program, without checking that the program follows them.
   const vector<SpecDef> &parse_specs(const string &filepath);
   const vector<FlowDef> &getFlows() const { return _flows; }
@@ -122,6 +129,8 @@ public:
   // The `example` blocks. They are not part of the program.
   const vector<Function *> &getExamples() const { return _examples; }
   void setEmitRuntimeChecks(bool on) { _emit_runtime_checks = on; }
+  // `--no-verify`: proves nothing, so that every clause is checked at run time.
+  void setVerify(bool on) { _verify = on; }
   const ContractSummary &getContractSummary() const { return _summary; }
   proof::Z3Usage &getZ3Usage() { return _z3; }
   // `dorothy check --strict`, see StrictContracts.
@@ -129,6 +138,8 @@ public:
   // Every class, struct and function except `main` needs a spec. Only the tests
   // of the compiler turn this off, to parse short pieces of code.
   void setRequireSpec(bool on) { _require_spec = on; }
+  // Writes what the code does here, for `--emit-code-facts`.
+  void setCodeFactOutput(std::ostream *out) { _code_facts = out; }
   // The file that an import in a file of the folder `base_dir` means.
   static string resolve_path(const string &path, const string &base_dir);
 
@@ -208,6 +219,7 @@ private:
   Statement *parse_statement(vector<Token> &);
   Statement *parse_statement_body(vector<Token> &);
   Statement *parse_declvarst(vector<Token> &);
+  Statement *parse_body(vector<Token> &);
   Statement *parse_ifst(vector<Token> &);
   Statement *parse_whilest(vector<Token> &);
   Statement *parse_forst(vector<Token> &tokens);

@@ -50,8 +50,13 @@ public:
 // block, as the code after it also has to be valid without contracts.
 class ContractBlock : public Block {
 public:
-  using Block::Block;
+  bool at_end; // of a constructor, so that a `return` in the constructor goes on here
+  explicit ContractBlock(vector<Statement *> checks, bool at_end = false) : Block(checks), at_end(at_end) {}
 };
+inline bool runs_after_return(const Statement *s) {
+  auto checks = dynamic_cast<const ContractBlock *>(s);
+  return checks && checks->at_end;
+}
 
 // Contracts are not checked while a contract is being evaluated.
 class ContractModeSt : public Statement {

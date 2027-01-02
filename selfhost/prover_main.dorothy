@@ -1,0 +1,5 @@
+// The program that answers verification conditions, for Linux and macOS. See prover.dorothy.
+import "processes_posix.dorothy";
+import "prover.dorothy";
+
+func main(argc: int, argv: pointer<string>) -> int { return runProver(argc, argv, PosixProcesses()); }

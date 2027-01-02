@@ -80,7 +80,9 @@ The release holds only the compiler. To use the Glinda or Munchkin framework, cl
 dorothy script.txt
 ```
 
-The exit code of the process is the return value of `main()`.
+The exit code of the process is the return value of `main()`, which must be a number. To read the
+arguments of the command line, write `func main(argc: int, argv: pointer<string>) -> int`; `main()` cannot
+have other parameters.
 
 ### Emit LLVM IR & Compile to Native Binary
 
@@ -153,6 +155,9 @@ let greeting = "Hello";  // Type inferred as string
 maxUsers = 200; // Compile Error: cannot assign to constant 'maxUsers'
 ```
 
+The fields and the elements of a constant cannot be assigned either (`constant.assign`). For a fixed-size
+array this includes `*xs = 1` and `*(xs + 1) = 1`.
+
 #### Variables (`var`)
 Variables can be reassigned:
 
@@ -160,6 +165,22 @@ Variables can be reassigned:
 var count: int = 0;
 count = count + 1;
 ```
+
+Only a variable, a field, an element or `*p` can be assigned. Anything else on the left of `=`, such as
+`1 = n` or `xs.length = 3`, is a compile error (`assign.target`), and so is the address of a value that is
+not stored, such as `&(n + 1)` (`address.target`).
+
+A variable or constant can be used until the end of the block that declares it, which releases its value.
+After that, its name is an error (`undefined.variable`), so declare it before the block to use it later:
+
+```dorothy
+if (found) { let name = "Dorothy"; }
+printf("%s\n", name); // Compile Error: undefined variable 'name'
+```
+
+A block can declare a variable with the name of one outside, which it hides until it ends. The value
+of the new one can still use the one outside, as in `{ let x = x + 1; }`. The code of an `if`, `else`, `while` or
+`for` is a block also without braces.
 
 #### Type Inference
 Type annotations can be omitted when an initializer expression is provided:
@@ -265,6 +286,9 @@ fields of a C struct. The memory of the VM has no bytes, so the VM reports arith
 `pointer` as a compile error rather than giving another result. Other arithmetic, such as
 `p * 2`, `p + 1.5` or the sum of two pointers, is a compile error (`pointer.arithmetic`).
 
+Pointers can be compared with each other, with `null` and with integers, but not with a real number
+(`operand.type`).
+
 The value of a dynamic array, a `string` or an object is not an address for the program:
 `*xs`, `*s` and `*obj` are compile errors (`pointer.dereference`), and so are arithmetic on
 an array or an object (`operand.type`) and storing an array in a number (`array.type`).
@@ -274,6 +298,10 @@ array, `*xs` is the first element.
 Writing a class, string, or array through a `pointer<T>` releases the old value, as
 an assignment to the variable does, so memory from C must be zeroed first. A pointer
 to a struct cannot be dereferenced; point to one of its fields.
+
+A struct has no address, because its fields are stored apart from each other. `&p` and `&line.start`
+are compile errors for a struct (`struct.type`); take the address of a field that is not a struct,
+such as `&p.x` or `&line.start.x`.
 
 An unchecked nullable pointer dereference is rejected by static null analysis, but a
 pointer that is itself read through a pointer (`**ptr`) counts as checked.
@@ -290,6 +318,8 @@ Dorothy supports native heap-allocated string operations:
 - **String Literals**: `"Hello, World!"`
 - **Concatenation (`+`)**: Chained string concatenation with dynamic memory allocation
 - **Comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`)**: Lexicographical comparison
+- **Text from C**: a `pointer<char>`, a `char[n]` or the address that a C function returns can also be added to or
+  compared with a string. `"" + buffer` copies the text to a string.
 
 ```dorothy
 import "stdio.h";
@@ -306,6 +336,23 @@ func main() {
 }
 ```
 
+Anything else next to a string is a compile error (`operand.type`), such as `s + 65`, `s == n` or `s - 1`.
+A byte `s[i]` is a number, so `t + s[i]` is an error too. Write a number or a character to a `char[n]` first:
+
+```dorothy
+var digits: char[32];
+snprintf(digits, 32, "%d", n);
+let text: string = "n = " + digits;
+var one: char[2];
+one[0] = s[i];
+one[1] = 0;
+let longer: string = text + one;
+```
+
+A string cannot be stored in an `int`, `char`, `float` or `double`, and is not a condition: write
+`if (s != "")` or `if (s != null)`. A `long` variable counts as text only while it holds the result of a C function;
+declare a parameter or a field for such an address as `pointer<char>`.
+
 On the LLVM target, strings created at runtime (by `+`) are reference counted
 and freed when nothing uses them any more:
 
@@ -317,8 +364,8 @@ and freed when nothing uses them any more:
   is freed at the end of the statement, after it has been passed to any call in that
   statement. A C function must therefore not keep a string pointer it was given.
 - String literals and `char*` values from C are never freed.
-- A string stored in a non-string variable, field or parameter (such as `long` or
-  `pointer`) is kept alive for the rest of the program.
+- A string stored in a `long` variable, field or parameter is kept alive for the rest of
+  the program.
 
 See [Memory management](#memory-management-arc-and-weak) for the rules shared by
 strings, classes, structs and arrays.
@@ -339,8 +386,19 @@ func main() {
 A function from a C header, such as `sqrt` after `import "math.h";`, takes and returns numbers of
 the types in the header. An argument is converted to the type of the parameter, as in an
 assignment: `sqrt(1764)` passes `1764.0`, and `abs(-42.5)` passes `-42`. A `float`, `double` or
-`long double` result is a `double`, also in `var root = sqrt(2.0);`. A wrong number of arguments,
-or a real number for an address, is a compile error in the LLVM backend.
+`long double` result is a `double`, also in `var root = sqrt(2.0);`.
+
+The compiler reads the headers with clang, also in `dorothy check`, and reports these errors:
+
+- a function that no imported header declares (`undefined.function`), such as `toupper` without
+  `import "ctype.h";`. A C macro is not a function. Nothing is reported if clang cannot read one of the headers.
+- a wrong number of arguments (`argument.count`)
+- a string, a dynamic array or an object for a number, and a real number for an address
+  (`operand.type`, `array.type`)
+- for a `char *`, an integer constant other than `0`, and an `int` or `char` value, such as `puts(65)` or
+  `strcmp(s[0], "a")` (`operand.type`). A `long` is allowed, as it can hold an address from C. Other
+  addresses, such as a `void *`, take any integer, because C uses numbers there too, such as an offset in
+  OpenGL or `-1` for a handle that is not valid.
 
 A program can define a function with the name of a C function, such as its own `abs` together with
 `import "stdlib.h";`. The calls in the program then use that function, whatever the header declares.
@@ -459,6 +517,15 @@ func main() {
 ```
 
 There is no inheritance: `class A: B`, `abstract`, `override`, `super`, and methods inside a `class` or `struct` body are errors. To share data, hold it in a field and call its methods.
+
+A variable, field, parameter, result or array element of one class cannot hold an instance of another one
+(`class.type`). To keep instances of several classes in one place, give it the type `any Trait`, and write
+an `impl` of the trait for each class:
+
+```dorothy
+let pet: Dog = Cat();            // Compile Error: class Cat cannot be used as variable 'pet', which is class Dog
+let pets: Array<any Animal> = [Dog("Pochi"), Cat()];
+```
 
 #### Behaviour with `impl` and `trait`
 
@@ -654,8 +721,8 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Type Annotations**: `int[]`, `string[]`, `Array<int>`, `Array<string>`, `Array<Player>`
 - **Array Literals**: `[]`, `[1, 2, 3]`, `["Alice", "Bob"]`
 - **Inferred Types**: `var xs = [["a"], ["b"]];` is an `Array<Array<string>>`, so `var ys = xs[0];` is an
-  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types
-  are a compile error (`array.element`), and so is using an array as one of
+  `Array<string>`. Integers and real numbers together give `Array<double>`. Other elements of different types,
+  such as instances of two classes, are a compile error (`array.element`), and so is using an array as one of
   other numbers, such as an `int[]` as a `long[]` or a `double[]` (`array.type`).
 - **Inferred Integers**: without a declared type, `[1, 2]` is an `int[]` if every element fits in an `int`, and a
   `long[]` otherwise. Calculations with literals only, such as `60 * 60`, count by their value, and comparisons
@@ -669,7 +736,7 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
-  - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise.
+  - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, the same text for `string`, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise. `null` only matches `null`, not `""`. An argument that `==` cannot compare with an element is a compile error (`operand.type`), such as a position in an array of objects: `players.remove(0)`.
   - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
   - `&arr[index]` is a compile error (`array.address`) for every element type and index. `push` can move
     the elements, which would leave the pointer dangling, and each element is kept in an 8-byte slot whose
@@ -683,6 +750,11 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
     does not change the array. `arr[i].x = 1;` and `arr[i].method()` work on the element itself, as
     they do for a struct in a field. `p = arr[i];` replaces an existing variable with a copy.
     `arr.remove` does not accept structs; `dorothy check` reports this as `struct.element`.
+- **Comparison**: `==` and `!=` tell whether both sides are the same array, not whether the elements are
+  equal. The same holds for instances of a class. Both can also be compared with `null`, a plain
+  `pointer` and an address that a C function returned, and an instance with a `long`, which can hold its
+  address. Any other comparison is a compile error (`operand.type`): `a < b`, `a == 1`, or two arrays or
+  classes of different types. Compare `a.length`, an element or a field instead.
 - **Memory**: On the LLVM target an array is freed together with the strings, objects
   and arrays it holds when its last reference goes away (see
   [Memory management](#memory-management-arc-and-weak)).
@@ -765,6 +837,8 @@ bank.dorothy:9:12: error[contract.requires]: 'amount > 0' of Account.withdraw do
 ```
 
 A clause that depends on something the compiler cannot know, such as the result of a C function, gives a `contract.unproved` warning and is checked when the program runs. `--no-contracts` leaves those checks out.
+
+Proving can take most of the time of a build. While you work on a large program, `--no-verify` builds or runs it without proving anything: every clause is checked when the program runs, even one that never holds, and the indices, divisions, loops and overflows described below are not reported. Errors in types, null safety and the other rules of a `spec` are still found. `dorothy check` always proves, so run it before you share the code.
 
 `forall` and `exists` say something about every number of a range, or about one of them. The end of the range is not part of it. They can be used in `requires` and `ensures`:
 
@@ -1226,7 +1300,7 @@ dorothy/
 ├── include/    # Headers (lexer, parser, AST, codegen, typechecker)
 ├── src/        # Implementation (lexer, parser, AST, VM, LLVM codegen, typechecker)
 ├── example/    # Example programs (Breakout, Glinda demo, etc.)
-├── tests/      # Unit & integration tests (Google Test)
+├── tests/      # Tests of the language (tests/language/) and of the parts of the compiler (Google Test)
 ├── Lib/        # Built static library
 ├── obj/        # Object files
 └── dist/       # Built binary
@@ -1247,6 +1321,7 @@ The binaries of a release also contain parts of the runtime libraries of their c
 
 Structs get instance methods from `impl` blocks. Calls use runtime call frames,
 so direct and mutual recursion preserve each invocation's parameters and locals.
+The same is true of constructors, which can make other structs of their own type.
 The receiver is passed by reference: updates through `this` affect the original
 struct, while separate struct instances remain independent.
 

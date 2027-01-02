@@ -1,0 +1,262 @@
+### Traits, `impl`, `any` and `as`.
+### docs/spec/language-tests.md describes this form.
+
+=== file shapes.dorothy
+import "stdio.h";
+class Square { var side: int; constructor(side: int) { this.side = side; } }
+class Circle { var r: int; constructor(r: int) { this.r = r; } }
+class Plain { var x: int; constructor() { this.x = 1; } }
+struct Point { var x: int; constructor(x: int) { this.x = x; } }
+trait Shape { func area() -> int; func twice() -> int { return this.area() * 2; } }
+trait Named { func name() -> string; }
+impl Shape for Square { func area() -> int { return this.side * this.side; } }
+impl Shape for Circle { func area() -> int { return 3 * this.r; } func twice() -> int { return 7; } }
+impl Named for Square { func name() -> string { return "square"; } }
+
+=== tokens have positions
+// c
+  var x
+--- command --emit-tokens
+--- output
+2:3 var
+2:7 ID x
+3:1 EOF
+
+=== errors have positions in a function
+func main() {
+  let s: string = null;
+  return 0;
+}
+--- error
+2:3: null safety in main: possibly null variable 's'; check against null first
+
+=== errors have positions outside a function
+struct A { }
+impl B { }
+func main() -> int { return 0; }
+--- syntax error
+2:6: error[impl.unknown_type]: 'B' is not a class or struct
+
+=== dispatch defaults and downcast
+import "shapes.dorothy";
+
+func sum(s: any Shape) -> int { return s.area() * 100 + s.twice(); }
+func main() {
+    var sq: Square = Square(3);
+    let shapes: Array<any Shape> = [sq, Circle(5)];
+    sq.side = 4;
+    if (sum(shapes[0]) != 1632) return 1;
+    if (sum(shapes[1]) != 1507) return 2;
+    let s: any Shape = shapes[0];
+    let back: Square? = s as Square;
+    if (back == null) return 3;
+    if (back.side != 4) return 4;
+    if ((s as Circle) != null) return 5;
+    var none: any Shape? = null;
+    if ((none as Square) != null) return 6;
+    let n: any Named = sq;
+    if (n.name() != "square") return 7;
+    if (s != sq) return 8;
+    if (s == shapes[1]) return 9;
+    return 0;
+}
+
+=== order split impls and static calls
+func main() {
+    let c: Counter = Counter();
+    c.add(2); c.add(3);
+    if (c.get() != 5) return 1;
+    if (c.describe() != "thing") return 2;
+    return 0;
+}
+impl Describe for Counter { }
+trait Describe { func describe() -> string { return "thing"; } }
+impl Counter { func get() -> int { return this.n; } }
+impl Counter { func add(k: int) { this.n = this.get() + k; } }
+class Counter { var n: int; constructor() { this.n = 0; } }
+
+=== struct impl changes the original on both backends
+struct Point { var x: int; constructor(x: int) { this.x = x; } }
+trait Movable { func move(d: int); func jump() { this.move(10); } }
+impl Point { func get() -> int { return this.x; } }
+impl Movable for Point { func move(d: int) { this.x = this.x + d; } }
+func main() {
+    var p: Point = Point(1);
+    p.move(2); p.jump();
+    return p.get();
+}
+--- exit 13
+--- vm
+
+=== any values are counted
+import "shapes.dorothy";
+
+class Holder { var s: any Shape; weak var w: Square?;
+    constructor(s: any Shape) { this.s = s; this.w = null; } }
+func make(n: int) -> any Shape { return Square(n); }
+func track() -> Holder {
+    let sq: Square = Square(2);
+    var h: Holder = Holder(sq);
+    h.w = sq;
+    return h;
+}
+func main() {
+    var h: Holder = track();
+    if (h.w == null) return 1;
+    if (h.s.area() != 4) return 2;
+    h.s = make(5);
+    if (h.w != null) return 3;
+    if (h.s.area() != 25) return 4;
+    let q: Square? = make(6) as Square;
+    if (q == null) return 5;
+    if (q.side != 6) return 6;
+    return 0;
+}
+
+=== any and as stay usable as names
+class R { var as: int; constructor() { this.as = 2; } }
+impl R { func any() -> int { return this.as; } }
+func main() {
+    let any: R = R();
+    let as: int = any.any();
+    if (as + 1 != 3) return 1;
+    return 0;
+}
+
+=== impl errors (1)
+impl Missing { }
+func main() -> int { return 0; }
+--- syntax error
+1:6: error[impl.unknown_type]: 'Missing' is not a class or struct
+
+=== impl errors (2)
+import "shapes.dorothy";
+@
+func main() -> int { return 0; }
+--- @ impl Shape { }
+--- syntax error
+2:6: error[impl.unknown_type]: 'Shape' is not a class or struct
+--- @ impl Plain for Square { }
+--- syntax error
+2:6: error[impl.unknown_trait]: 'Plain' is not a trait
+--- @ impl Plain { var y: int; }
+--- syntax error
+2:14: error[impl.member]: an impl can only contain 'func'
+--- @ impl Plain { func f(); }
+--- syntax error
+2:14: error[impl.member]: a method in an impl needs a body
+--- @ impl Named for Square { func name() -> string { return ""; } }
+--- syntax error
+2:6: error[impl.duplicate_trait]: Square already implements Named at shapes.dorothy:10:6
+--- @ impl Square { func twice() -> int { return 1; } }
+--- syntax error
+2:15: error[impl.duplicate_method]: Square already has a method 'twice' at shapes.dorothy:6:35
+--- @ impl Named for Plain { }
+--- syntax error
+2:6: error[impl.missing_method]: Plain does not implement all of Named
+  missing: func name() -> string (shapes.dorothy:7:15)
+
+=== impl errors (3)
+import "shapes.dorothy";
+impl Named for Plain { @ }
+func main() -> int { return 0; }
+--- @ func name() -> string { return ""; } func f() { }
+--- syntax error
+2:61: error[impl.extra_method]: trait Named has no method 'f'
+--- @ func name() -> string? { return null; }
+--- syntax error
+2:24: error[impl.signature]: 'func name() -> string?' differs from 'func name() -> string' at shapes.dorothy:7:15
+--- @ func name(x: int) -> string { return ""; }
+--- syntax error
+2:24: error[impl.signature]: 'func name(x: int) -> string' differs from 'func name() -> string' at shapes.dorothy:7:15
+
+=== trait errors (1)
+@
+func main() -> int { return 0; }
+--- @ trait T { var x: int; }
+--- syntax error
+1:11: error[trait.member]: a trait can only contain 'func'
+--- @ trait A { } trait B: A { }
+--- syntax error
+1:20: error[trait.inheritance]: a trait cannot inherit from another one
+--- @ trait T { func f() -> int { return this.x; } }
+--- syntax error
+1:36: error[trait.default_this]: a default method can only use 'this' to call methods of trait T
+--- @ trait T { func f() { let t: any T = this; } }
+--- syntax error
+1:37: error[trait.default_this]: a default method can only use 'this' to call methods of trait T
+
+=== trait errors (2)
+trait T { } class T { }
+func main() -> int { return 0; }
+--- syntax error
+1:19: redefinition of type 'T'
+
+=== trait errors (3)
+trait T { func f() -> string { return 1; } }
+func main() -> int { return 0; }
+--- error
+1:32: null safety in T.f: non-reference value cannot be used as return value; write the number to a 'char[32]' with 'snprintf', and add that to a string, as in '"" + buffer'
+
+=== any errors (1)
+import "shapes.dorothy";
+func main() {
+    @
+    return 0;
+}
+--- @ let s: Shape = Square(1);
+--- syntax error
+3:12: error[any.missing]: 'Shape' is a trait; write 'any Shape'
+--- @ let s: any Plain = Plain();
+--- syntax error
+3:16: error[any.unknown_trait]: 'Plain' is not a trait
+--- @ let s: any Shape = Plain();
+--- error
+3:5: error[any.not_implemented]: 'Plain' cannot be converted to 'any Shape' in variable 's'; write 'impl Shape for ...' for the class (in main)
+--- @ let s: any Shape = Square(1); let n: any Named = s;
+--- error
+3:35: error[any.not_implemented]: 'any Shape' cannot be converted to 'any Named' in variable 'n'; write 'impl Named for ...' for the class (in main)
+--- @ let s: any Shape = Square(1); let q: Square = s;
+--- error
+3:35: error[any.not_implemented]: 'any Shape' cannot be converted to 'Square' in variable 'q'; use 'as Square' (in main)
+--- @ let a: Array<Square> = []; let b: Array<any Shape> = a;
+--- error
+3:32: error[any.not_implemented]: 'Array<Square>' cannot be converted to 'Array<any Shape>' in variable 'b' (in main)
+--- @ let a: Array<any Shape> = []; a.push(Plain());
+--- error
+3:35: error[any.not_implemented]: 'Plain' cannot be converted to 'any Shape' in array element; write 'impl Shape for ...' for the class (in main)
+--- @ let s: any Shape = Square(1); if (s == Plain()) return 1;
+--- error
+3:35: error[any.not_implemented]: 'Plain' cannot be converted to 'any Shape' in comparison; write 'impl Shape for ...' for the class (in main)
+--- @ let p: Point = Point(1); let s: any Shape = p;
+--- error
+3:30: error[any.struct]: struct Point cannot be converted to 'any Shape' in variable 's' (in main)
+--- @ let s: any Shape = Square(1); printf("%p", s);
+--- error
+3:35: error[any.c_argument]: 'any Shape' cannot be passed to external function printf (in main)
+
+=== any errors (2)
+import "shapes.dorothy";
+@
+--- @ class H { weak var s: any Shape?; } func main() -> int { return 0; }
+--- syntax error
+2:20: error[any.weak]: weak field 's' cannot have an 'any' type
+--- @ func main() { let s: any Shape? = null; return s.area(); }
+--- error
+2:41: null safety in main: possibly null receiver of method area; check against null first
+
+=== as errors
+import "shapes.dorothy";
+func main() {
+    @
+    return 0;
+}
+--- @ let q: Square = Square(1); let r: Square? = q as Square;
+--- error
+3:32: error[as.source]: the left side of 'as' must be an 'any' value (in main)
+--- @ let s: any Shape = Square(1); let r: Plain? = s as Plain;
+--- error
+3:35: error[as.target]: class Plain does not implement Shape (in main)
+--- @ let s: any Shape = Square(1); let r: any Named? = s as Named;
+--- syntax error
+3:60: error[as.target]: 'Named' is not a class

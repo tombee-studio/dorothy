@@ -1,0 +1,127 @@
+// The part of the parser for the designs in a .spec.dorothy file. See parser.dorothy.
+//
+// The program itself only needs the flows, since their states are values. Relations are read in
+// parse_relations.dorothy. Everything else is kept in Program.specs and Program.examples for
+// parse_designs.dorothy.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "parser.dorothy";
+
+impl Parser {
+    // At a name on the top level. Returns 0 if it does not start a spec or an example.
+    func parseSpec() -> int {
+        let word: Token = this.token();
+        if (word.text == "example") {
+            if (this.kindAfter(1) != tkString()) { this.advance(); this.fail("expected the name of the example"); }
+            this.program.addExample(this.takeSlice());
+            return 1;
+        }
+        if (word.text != "spec" && word.text != "stereotype") { return 0; }
+        this.requireSpecFile(word);
+        if (this.kindAfter(1) == tkId() && this.tokens[this.at + 1].text == "relation" && word.text == "spec") {
+            this.parseRelations();
+            return 1;
+        }
+        let spec: Slice = this.takeSlice();
+        // declareNames() has read the flows.
+        if (!this.isSpecOf(spec, "flow")) { this.program.addSpec(spec); }
+        return 1;
+    }
+    // Whether it starts with `spec` and this word.
+    func isSpecOf(spec: Slice, name: string) -> int {
+        let word: Token = spec.file.tokens[spec.first + 1];
+        return spec.start().text == "spec" && word.kind == tkId() && word.text == name;
+    }
+    func requireSpecFile(at: Token) {
+        if (!this.file.isSpec()) {
+            this.failWithCode(at, "spec.location", "'" + at.text + "' can only be written in a .spec.dorothy file");
+        }
+    }
+
+    // --- Internal: flows ---
+
+    // spec flow Name { initial A; A -> B; terminal B; }
+    func parseFlow() {
+        let start: Token = this.take();
+        this.requireSpecFile(start);
+        this.advance();
+        let name: Token = this.takeKind(tkId(), "expected flow name");
+        let other: Flow? = this.program.flow(name.text);
+        if (other != null) {
+            this.failWithCode(start, "spec.duplicate", "'" + name.text + "' already has a spec at " + other.at.location());
+        }
+        if (this.program.types.has(name.text) || this.program.defined.has(name.text)) { this.failRedefined(name); }
+        let flow: Flow = Flow(start, name.text);
+        this.expect('{', "expected '{'");
+        while (this.kind != '}') { this.parseFlowItem(flow); }
+        this.advance();
+        if (flow.initials.length > 0) { moveToFront(flow.states, numberOf(flow.states, flow.initials[0].text)); }
+        this.program.addFlow(flow);
+    }
+    func parseFlowItem(flow: Flow) {
+        // `initial` and `terminal` can also be the names of states.
+        if (this.kindAfter(1) == tkId() && this.atWord("initial")) {
+            this.advance();
+            this.addMark(flow.initials, this.parseState(flow), "initial");
+        } else if (this.kindAfter(1) == tkId() && this.atWord("terminal")) {
+            this.advance();
+            this.addMark(flow.terminals, this.parseState(flow), "terminal");
+        } else {
+            if (this.kind != tkId()) { this.fail("expected 'initial', 'terminal' or a transition 'A -> B;'"); }
+            let from: Token = this.parseState(flow);
+            this.expect(tkArrow(), "expected '->'");
+            this.addTransition(flow, Transition(from, this.parseState(flow)));
+        }
+        this.expect(';', "expected ';'");
+    }
+    func parseState(flow: Flow) -> Token {
+        let state: Token = this.takeKind(tkId(), "expected the name of a state");
+        flow.addState(state);
+        return state;
+    }
+    func addMark(list: Array<Token>, state: Token, mark: string) {
+        let other: int = numberOf(list, state.text);
+        if (other >= 0) {
+            this.failWithCode(state, "spec.duplicate", "'" + state.text + "' is already " + mark + " at " + list[other].location());
+        }
+        list.push(state);
+    }
+    func addTransition(flow: Flow, added: Transition) {
+        var i: int = 0;
+        while (i < flow.transitions.length) {
+            let other: Transition = flow.transitions[i];
+            if (other.from.text == added.from.text && other.to.text == added.to.text) {
+                this.failWithCode(added.from, "spec.duplicate", "'" + added.from.text + " -> " + added.to.text +
+                                  "' is already written at " + other.from.location());
+            }
+            i = i + 1;
+        }
+        flow.addTransition(added);
+    }
+
+    // Flow.state in an expression, or null.
+    func parseFlowState() -> any Expression? {
+        if (this.kindAfter(1) != '.') { return null; }
+        let flow: Flow? = this.program.flow(this.token().text);
+        if (flow == null) { return null; }
+        this.advance();
+        this.advance();
+        let state: Token = this.takeKind(tkId(), "expected the name of a state");
+        let value: int = numberOf(flow.states, state.text);
+        if (value < 0) { this.rejectState(state, flow); }
+        return State(state, flow.name, state.text, value);
+    }
+    func rejectState(state: Token, flow: Flow) {
+        this.failWithCode(state, "flow.state", "'" + state.text + "' is not a state of " + flow.name);
+    }
+}
+
+// Moves the token with this number to the front, and those before it one place back.
+func moveToFront(list: Array<Token>, number: int) {
+    let token: Token = list[number];
+    var i: int = number;
+    while (i > 0) { list[i] = list[i - 1]; i = i - 1; }
+    list[0] = token;
+}

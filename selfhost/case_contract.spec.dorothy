@@ -1,0 +1,63 @@
+// The design of what the check of cases reads in a contract. See #320.
+
+spec class CaseClause {
+    var number: int;
+    var value: any Expression;
+    var text: string;
+    var location: string;
+    var isInherited: int;
+}
+
+spec class Place {
+    var node: any Expression;
+    var text: string;
+    var isAfter: int;
+}
+
+spec class Decision {
+    var target: string;
+    var value: string;
+}
+
+spec class CaseContract {
+    var program: Program;
+    var work: Work;
+    var requires: Array<CaseClause>;
+    var ensures: Array<CaseClause>;
+    var invariants: Array<CaseClause>;
+
+    exposes only {
+        addClauses
+        addInvariants
+        isMaker
+        target
+        typeOfValue
+        field
+        textOf
+        places
+        isWritable
+        isOfResult
+        decision
+        old
+    }
+
+    func addClauses(parser: Parser, from: Design, declared: DesignMethod, isInherited: int);
+    func addInvariants(parser: Parser, type: Design);
+    func isMaker() -> int;
+    func target() -> string;
+    func typeOfValue(node: any Expression) -> Type;
+    func field(owner: string, name: string) -> Field?;
+    func textOf(node: any Expression) -> string;
+    func places(node: any Expression, isAfter: int) -> Array<Place>;
+    func isWritable(node: any Expression) -> int;
+    func isOfResult(node: any Expression) -> int;
+    func decision(node: any Expression) -> Decision?;
+    func old(name: string) -> Old?;
+}
+spec func fieldIn(design: Design, name: string) -> Field?;
+spec func isResult(node: any Expression) -> int;
+spec func isNumberValue() -> int;
+spec func isRealValue() -> int;
+spec func isTextValue() -> int;
+spec func isObjectValue() -> int;
+spec func valueKind(type: Type) -> int;

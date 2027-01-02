@@ -1,0 +1,362 @@
+// The part of the generator for classes. See generator.dorothy.
+//
+// An object is a block of memory that starts with the address of its vtable and two counts: of its
+// references, and of its weak ones. Its fields follow. A struct in a field is in a block of its own.
+//
+// An expression that makes or returns an object gives its reference to whatever stores it. If nothing
+// does, the statement releases it (see ownNew()).
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "code.dorothy";
+import "frame.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: what the module has for each class ---
+
+    func declareClassLiterals(types: Array<Definition>) {
+        var i: int = 0;
+        while (i < types.length) {
+            let maker: Function? = types[i].maker;
+            let methods: Array<Function> = sortedMethods(types[i]);
+            var j: int = 0;
+            if (maker != null) { this.declareLiteralsOf(maker); }
+            while (j < types[i].slots.length) {
+                let method: Function? = types[i].slots[j];
+                if (method != null) { this.declareLiteralsOf(method); }
+                j = j + 1;
+            }
+            j = 0;
+            // Those that only contracts add have no place in the vtable.
+            while (j < methods.length) { this.declareLiteralsOf(methods[j]); j = j + 1; }
+            i = i + 1;
+        }
+    }
+    func declareLiteralsOf(function: Function) {
+        let body: any Statement? = function.body;
+        if (body != null) { this.declareLiterals(body); }
+    }
+    func writeClasses(types: Array<Definition>) {
+        var i: int = 0;
+        if (types.length == 0) { return 0; }
+        while (i < types.length) { this.writeLayout(types[i]); i = i + 1; }
+        this.code.module.add("\n");
+        i = 0;
+        while (i < types.length) { if (types[i].kind == kwClass()) { this.writeTable(types[i]); } i = i + 1; }
+        this.code.module.add("\n");
+        i = 0;
+        while (i < types.length) { this.writeMethods(types[i]); i = i + 1; }
+    }
+    func writeLayout(type: Definition) {
+        let out: Buffer = this.code.module;
+        var i: int = 0;
+        out.addFilled("%class.$ = type { ptr, i64, i64", [type.name()]);
+        while (i < type.fields.length) { out.add(", "); out.add(llvmType(type.fields[i].type.kind)); i = i + 1; }
+        out.add(" }\n");
+    }
+    // The destructor comes first. null is the place of a trait that the class does not have.
+    func writeTable(type: Definition) {
+        let out: Buffer = this.code.module;
+        var i: int = 0;
+        out.addFilled("@vtable.$ = global [$ x ptr] [ptr @$.destructor", [type.name(), fromLong(type.slots.length + 1), type.name()]);
+        while (i < type.slots.length) {
+            let method: Function? = type.slots[i];
+            if (method == null) { out.add(", ptr null"); } else { out.addFilled(", ptr @$.$", [method.owner, method.name]); }
+            i = i + 1;
+        }
+        out.add("]\n");
+    }
+    func writeMethods(type: Definition) {
+        let maker: Function? = type.maker;
+        let methods: Array<Function> = sortedMethods(type);
+        var i: int = 0;
+        if (type.kind == kwClass()) { this.writeDestructor(type); }
+        if (maker != null) { this.function(maker); }
+        while (i < methods.length) { this.function(methods[i]); i = i + 1; }
+    }
+    // Releases what the fields own. The runtime frees the object itself after its last weak reference.
+    func writeDestructor(type: Definition) {
+        var i: int = 0;
+        this.code.startFunction("void @" + type.name() + ".destructor(ptr %this)");
+        while (i < type.fields.length) {
+            let kind: int = type.fields[i].type.kind;
+            if (isCounted(kind)) {
+                let child: string = this.code.value("dtor.child", "load ptr, ptr $", [this.field("dtor.fptr", type.name(), "%this", i)]);
+                if (type.fields[i].isWeak) { this.releaseWeak(child); } else { this.release(kind, child); }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < type.fields.length) {
+            if (type.fields[i].type.kind == kwStruct()) {
+                this.destroyStruct(type.fields[i].type.name, this.field("dtor.struct.slot", type.name(), "%this", i));
+            }
+            i = i + 1;
+        }
+        this.code.end("ret void", []);
+        this.code.endFunction();
+    }
+    func destroyStruct(name: string, slot: string) {
+        let kinds: Array<int> = this.layouts.get(name).kinds;
+        let type: string = this.storageType(name);
+        let storage: string = this.code.value("dtor.struct", "load ptr, ptr $", [slot]);
+        var i: int = 0;
+        while (i < kinds.length) {
+            if (isCounted(kinds[i])) {
+                let place: string = this.leaf("dtor.struct.field", type, storage, i);
+                this.release(kinds[i], this.code.value("dtor.struct.child", "load ptr, ptr $", [place]));
+            }
+            i = i + 1;
+        }
+        this.code.line("call void @free(ptr $)", [storage]);
+    }
+
+    // --- Internal: new objects ---
+
+    func newObject(node: NewClass) -> string {
+        let type: Definition? = this.program.definition(node.name);
+        if (type == null) { return "0"; }
+        let maker: Function? = type.maker;
+        let object: string = this.allocate("%class." + node.name, "size.ptr", "size.i64", "raw.inst");
+        this.setHeader("vtable.slot", node.name, object, 0, "ptr @vtable." + node.name);
+        this.setHeader("ref.slot", node.name, object, 1, "i64 1");
+        this.setHeader("weak.slot", node.name, object, 2, "i64 1");
+        var i: int = 0;
+        while (i < type.fields.length) {
+            let place: string = this.field("init.fptr", node.name, object, i);
+            this.clearField(type.fields[i].type, place);
+            i = i + 1;
+        }
+        if (maker != null) {
+            let all: Array<string> = ["ptr " + object];
+            this.addArguments(all, node.arguments, maker.parameters, "ctor.ptr");
+            this.markCall(node.name, node.at);
+            this.code.line("call void @$.constructor($)", [node.name, joined(all)]);
+        }
+        return this.addressValue(object, "inst.i64");
+    }
+    // Memory for one value of this LLVM type. The names are for the registers.
+    func allocate(type: string, end: string, size: string, name: string) -> string {
+        let bytes: string = this.code.value(end, "getelementptr $, ptr null, i32 1", [type]);
+        return this.code.value(name, "call ptr @malloc(i64 $)", [this.code.value(size, "ptrtoint ptr $ to i64", [bytes])]);
+    }
+    func setHeader(name: string, type: string, object: string, number: int, value: string) {
+        let slot: string = this.code.value(name, "getelementptr %class.$, ptr $, i32 0, i32 $", [type, object, fromLong(number)]);
+        this.code.line("store $, ptr $", [value, slot]);
+    }
+    // A field without a value has 0 or null.
+    func clearField(type: Type, place: string) {
+        if (type.kind != kwStruct()) {
+            this.code.line("store $ $, ptr $", [llvmType(type.kind), llvmZero(type.kind), place]);
+            return 0;
+        }
+        let kinds: Array<int> = this.layouts.get(type.name).kinds;
+        let layout: string = this.storageType(type.name);
+        let storage: string = this.allocate(layout, "struct.end", "struct.size", "struct.storage");
+        this.code.line("store ptr $, ptr $", [storage, place]);
+        var i: int = 0;
+        while (i < kinds.length) {
+            let leaf: string = this.leaf("struct.init.field", layout, storage, i);
+            this.code.line("store $ $, ptr $", [llvmType(kinds[i]), llvmZero(kinds[i]), leaf]);
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: fields ---
+
+    // The place of a field, by its number. The first name is for the register.
+    func field(name: string, type: string, object: string, number: int) -> string {
+        return this.code.value(name, "getelementptr %class.$, ptr $, i32 0, i32 $", [type, object, fromLong(number + 3)]);
+    }
+    // The block of a struct in a field, such as "{ i32, ptr }", and the place of a leaf in it.
+    func storageType(name: string) -> string { return "{ " + llvmTypes(this.layouts.get(name).kinds) + " }"; }
+    func leaf(name: string, type: string, storage: string, number: int) -> string {
+        return this.code.value(name, "getelementptr $, ptr $, i32 0, i32 $", [type, storage, fromLong(number)]);
+    }
+    // A `ptr` register with the object, which is not null. If it is new, the statement owns it when the
+    // caller says so, and otherwise the caller has to release it.
+    func objectAt(node: any Expression, isOwned: int) -> string {
+        let name: Name? = node as Name;
+        var object: string = "%this";
+        if (name != null) {
+            object = this.code.value("obj.ptr", "load ptr, ptr $", [this.placeOf(name)]);
+        } else if ((node as This) == null) {
+            let value: string = this.value(node);
+            if (isOwned) { this.ownNew(node, value); }
+            object = this.code.value("obj.ptr", "inttoptr i64 $ to ptr", [value]);
+        }
+        this.demandObject(object);
+        return object;
+    }
+    func demandObject(object: string) { this.code.line("call void @_dorothy_check_null(ptr $)", [object]); }
+    func numberOfField(node: Member) -> int {
+        let type: Definition? = this.program.definition(typeOf(node.object).name);
+        var i: int = 0;
+        while (type != null && i < type.fields.length && type.fields[i].at.text != node.name) { i = i + 1; }
+        return i;
+    }
+    func isWeakField(node: Member) -> int {
+        let type: Definition? = this.program.definition(typeOf(node.object).name);
+        if (type == null) { return 0; }
+        return type.fields[this.numberOfField(node)].isWeak;
+    }
+    func placeOfField(node: Member) -> string {
+        let object: string = this.objectAt(node.object, 1);
+        return this.field("field.ptr", typeOf(node.object).name, object, this.numberOfField(node));
+    }
+    func readField(node: Member) -> string {
+        let kind: int = typeOf(node).kind;
+        let type: string = llvmType(kind);
+        let place: string = this.placeOfField(node);
+        if (type != "ptr") {
+            let name: string = typeOf(node.object).name + "_" + node.name;
+            return this.toComputed(this.code.value(name, "load $, ptr $", [type, place]), kind);
+        }
+        var value: string = this.code.value("field.ptr", "load ptr, ptr $", [place]);
+        // It is null once the object has been destroyed.
+        if (this.isWeakField(node)) { value = this.code.value("field.weak", "call ptr @_dorothy_weak_load(ptr $)", [value]); }
+        return this.addressValue(value, "field.i64");
+    }
+    // The leaves of a struct in a field. See structPlaces().
+    func storagePlaces(node: Member, owners: Array<string>?) -> Array<string> {
+        let name: string = typeOf(node).name;
+        let type: string = this.storageType(name);
+        let count: int = this.layouts.get(name).kinds.length;
+        let places: Array<string> = [];
+        let value: string = this.value(node.object);
+        let object: string = this.code.value("receiver.object", "inttoptr i64 $ to ptr", [value]);
+        this.demandObject(object);
+        if (owners != null) { this.keep(node.object, object, owners); } else { this.ownNew(node.object, value); }
+        let slot: string = this.field("receiver.slot", typeOf(node.object).name, object, this.numberOfField(node));
+        let storage: string = this.code.value("receiver.storage", "load ptr, ptr $", [slot]);
+        while (places.length < count) { places.push(this.leaf("receiver.field", type, storage, places.length)); }
+        return places;
+    }
+    func assignField(node: Member, value: any Expression) -> string {
+        let owners: Array<string> = [];
+        let object: string = this.code.value("assign.owner", "inttoptr i64 $ to ptr", [this.value(node.object)]);
+        this.demandObject(object);
+        this.keep(node.object, object, owners);
+        let place: string = this.field("assign.field", typeOf(node.object).name, object, this.numberOfField(node));
+        if (this.isWeakField(node)) { return this.storeWeak(value, place, owners); }
+        return this.store(value, typeOf(node).kind, place, owners);
+    }
+    // A weak field keeps the memory of the object, but not the object itself.
+    func storeWeak(node: any Expression, place: string, owners: Array<string>) -> string {
+        let value: string = this.value(node);
+        let reference: string = this.code.value("assign.ptr", "inttoptr i64 $ to ptr", [value]);
+        this.code.line("call void @_dorothy_weak_retain(ptr $)", [reference]);
+        let old: string = this.code.value("old.ptr", "load ptr, ptr $", [place]);
+        this.code.line("store ptr $, ptr $", [reference, place]);
+        this.releaseWeak(old);
+        if (isNewObject(node)) { this.release(kwClass(), reference); }
+        this.releaseOwners(owners);
+        return value;
+    }
+    func releaseWeak(register: string) { this.code.line("call void @_dorothy_weak_release(ptr $)", [register]); }
+
+    // --- Internal: methods ---
+
+    // The places are for a struct that the method returns, or none if the program does not use it.
+    func callObject(node: CallMethod, places: Array<string>) -> string {
+        let object: string = this.objectAt(node.object, 0);
+        let type: Definition? = this.program.definition(typeOf(node.object).name);
+        if (type == null) { return "0"; }
+        let method: Function? = type.method(node.at.text);
+        if (method == null) { return "0"; }
+        let result: Type = resultType(method);
+        var address: string = "@" + method.owner + "." + node.name;
+        // Another name is that of a method that contracts add, which is in no vtable. See weave.dorothy.
+        if (node.name == node.at.text) { address = this.addressOfMethod(object, type, node.name); }
+        let owners: Array<string> = [];
+        let all: Array<string> = ["ptr " + object];
+        let owned: int = this.frame.owned.count;
+        this.keep(node.object, object, owners);
+        if (result.kind == kwStruct()) {
+            var results: Array<string> = places;
+            var i: int = 0;
+            if (places.length == 0) { results = this.createStruct(this.code.unique("$unused"), result.name, null); }
+            while (i < results.length) { all.push("ptr " + results[i]); i = i + 1; }
+        }
+        let called: string = returnType(result.kind) + " (" + this.typesOfMethod(all.length, method) + ") " + address;
+        this.addArguments(all, node.arguments, method.parameters, "arg.ptr");
+        this.markCall(node.at.text, node.at);
+        var value: string = "0";
+        if (result.kind == kwStruct()) {
+            this.code.line("call $($)", [called, joined(all)]);
+        } else {
+            value = this.code.value("call.res", "call $($)", [called, joined(all)]);
+        }
+        this.releaseOwners(owners);
+        this.endScope(owned);
+        return this.received(value, result.kind);
+    }
+    // The object says which method it has in this place of its vtable.
+    func addressOfMethod(object: string, type: Definition, name: string) -> string {
+        var i: int = 0;
+        var isFound: int = 0;
+        while (i < type.slots.length && isFound == 0) {
+            let method: Function? = type.slots[i];
+            isFound = method != null && method.name == name;
+            i = i + 1;
+        }
+        // The destructor is before the first one.
+        let slot: string = this.code.value("vtable.addr", "getelementptr ptr, ptr $, i32 0", [object]);
+        let table: string = this.code.value("vtable.ptr", "load ptr, ptr $", [slot]);
+        let place: string = this.code.value("fn.addr", "getelementptr ptr, ptr $, i32 $", [table, fromLong(i)]);
+        return this.code.value("fn.ptr", "load ptr, ptr $", [place]);
+    }
+    // The types of its parameters, after this many addresses: of the object, and of the result.
+    func typesOfMethod(addresses: int, method: Function) -> string {
+        let kinds: Array<int> = this.leafKinds(method.parameters);
+        var text: string = "ptr";
+        var i: int = 1;
+        while (i < addresses) { text = text + ", ptr"; i = i + 1; }
+        if (kinds.length == 0) { return text; }
+        return text + ", " + llvmTypes(kinds);
+    }
+
+    // --- Internal: as ---
+
+    // null if the object is of another class. Each class has one vtable, which tells them apart.
+    func cast(node: As) -> string {
+        let value: string = this.value(node.value);
+        this.ownNew(node.value, value);
+        let object: string = this.code.register("as.obj");
+        let isNull: string = this.code.register("as.null");
+        let check: string = this.code.block("as.check");
+        let done: string = this.code.block("as.done");
+        let slot: string = this.code.register("as.slot");
+        this.code.reserve(slot, "i64");
+        this.code.set(object, "inttoptr i64 $ to ptr", [value]);
+        this.code.line("store i64 0, ptr $", [slot]);
+        this.code.set(isNull, "icmp eq ptr $, null", [object]);
+        this.code.branch(isNull, done, check);
+        this.code.start(check);
+        let table: string = this.code.value("as.vtable", "load ptr, ptr $", [object]);
+        let isSame: string = this.code.value("as.same", "icmp eq ptr $, @vtable.$", [table, node.name]);
+        let found: string = this.code.value("as.value", "select i1 $, i64 $, i64 0", [isSame, value]);
+        this.code.line("store i64 $, ptr $", [found, slot]);
+        this.code.jump(done);
+        this.code.start(done);
+        return this.code.value("as.result", "load i64, ptr $", [slot]);
+    }
+}
+
+// Whether the expression gives a reference to an object that nobody else has.
+func isNewObject(node: any Expression) -> int {
+    if (typeOf(node).kind != kwClass()) { return 0; }
+    return (node as NewClass) != null || (node as Call) != null || (node as CallMethod) != null;
+}
+// Such as "i32, ptr".
+func llvmTypes(kinds: Array<int>) -> string {
+    let types: Array<string> = [];
+    var i: int = 0;
+    while (i < kinds.length) { types.push(llvmType(kinds[i])); i = i + 1; }
+    return joined(types);
+}

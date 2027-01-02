@@ -1,0 +1,110 @@
+// The part of the checker for the clauses of contracts. See checker.dorothy and weave.dorothy.
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: clauses ---
+
+    func check(node: Check) {
+        let isMaker: int = this.isMaker;
+        let values: Array<ShownValue> = [];
+        let before: Facts = this.facts.copy();
+        if (isMaker && node.kind != forRequires()) { this.demandFields(); }
+        // A clause of a constructor can use the whole object.
+        this.isMaker = 0;
+        this.demandCondition(node.value);
+        this.isMaker = isMaker;
+        addClauseValues(values, node.value, before);
+        this.refine(node.value, 1);
+        // When a `forall` does not hold, its variable still has the number for which it does not.
+        var all: Quantifier? = node.value as Quantifier;
+        while (all != null && all.isAll) {
+            let name: Name = nameFor(all.at, all.variable);
+            name.setType(simpleType(kwLong()));
+            values.push(ShownValue(sourceName(all.variable.name), name));
+            all = all.body as Quantifier;
+        }
+        node.setValues(values);
+    }
+    func checks(node: Checks) {
+        let before: Facts = this.facts.copy();
+        var i: int = 0;
+        while (i < node.checks.length) { this.statement(node.checks[i]); i = i + 1; }
+        this.facts = before;
+    }
+    func oldValue(node: Declare) {
+        this.declaration(node);
+        let type: Type = node.variable.type;
+        if (type.kind != kwString() && (isReference(type) || type.kind == kwStruct())) {
+            this.failType("contract.old", "'old' can only save a number or a string");
+        }
+    }
+    func quantifier(node: Quantifier) -> Value {
+        let name: string = "'" + sourceName(node.variable.name) + "'";
+        this.demandEnd(node.low, name);
+        this.demandEnd(node.high, name);
+        // Nothing that the body proves is known afterwards.
+        let outside: Facts = this.facts.copy();
+        this.facts.setSource(node.variable, fromProgram());
+        this.startVariable(node.variable, 1);
+        let value: Value = this.value(node.body, null);
+        if (value.isNull || !isInteger(value.type)) {
+            this.failType("contract.type", "the condition for " + name + " must be an integer, where 0 means that it does not hold");
+        }
+        this.facts = outside.joined(this.facts);
+        return Value(simpleType(kwLong()));
+    }
+    func demandEnd(node: any Expression, name: string) {
+        let value: Value = this.value(node, null);
+        if (value.isNull || !isInteger(value.type)) {
+            this.failType("contract.type", "the range of " + name + " must be given by integers");
+        }
+    }
+}
+
+// Adds the variables and fields in a clause that can be read safely without running it. They have types. A part of
+// the clause may only run for some values, so what it finds out does not count: the facts are those before it.
+func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: Facts) {
+    let parts: Array<any Expression> = node.parts();
+    let name: Name? = node as Name;
+    var i: int = 0;
+    while (i < parts.length) { addClauseValues(values, parts[i], facts); i = i + 1; }
+    if (pathOf(node) == "" || (node as This) != null || (name != null && isQuantifierName(name.name))) { return 0; }
+    let kind: int = typeOf(node).kind;
+    if (!canRead(node, facts) || kind == kwStruct()) { return 0; }
+    if (kind == kwString()) {
+        if (!isKnownNonNull(node, facts)) { return 0; }
+    } else if (isReference(typeOf(node))) {
+        return 0;
+    }
+    let text: string = clausePath(node);
+    i = 0;
+    while (i < values.length) { if (values[i].name == text) { return 0; } i = i + 1; }
+    values.push(ShownValue(text, node));
+}
+// Whether no part of `a.b.c` needs what an earlier part of the clause proves.
+func canRead(node: any Expression, facts: Facts) -> int {
+    let member: Member? = node as Member;
+    if (member == null) { return 1; }
+    return canRead(member.object, facts) && (!isReference(typeOf(member.object)) || isKnownNonNull(member.object, facts));
+}
+func isKnownNonNull(node: any Expression, facts: Facts) -> int {
+    let name: Name? = node as Name;
+    if (name == null) { return !typeOf(node).isNullable || facts.checked.has(pathOf(node)); }
+    let variable: Variable? = name.variable;
+    return variable != null && facts.isNonNull(variable);
+}
+// As in the source of the clause.
+func clausePath(node: any Expression) -> string {
+    let name: Name? = node as Name;
+    if (name != null) { return name.at.text; }
+    let member: Member? = node as Member;
+    if (member == null) { return "this"; }
+    return clausePath(member.object) + "." + member.name;
+}

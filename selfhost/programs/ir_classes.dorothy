@@ -1,0 +1,130 @@
+import "ir_classes.spec.dorothy";
+import "stdio.h";
+
+// Objects in every place where a program can keep or use them. tests/selfhost_test.sh compares the IR.
+trait Shape { func area() -> int; func name() -> string { return "shape"; } func twice() -> int { return this.area() * 2; } }
+trait Named { func label(prefix: string) -> string; }
+
+struct Mark { var x: int; var text: string; var node: Node?; constructor(x: int) { this.x = x; this.text = "m" + "k"; } }
+struct Pair { var left: Mark; var size: double; constructor(x: int) { this.left = Mark(x); this.size = x; } }
+
+class Node {
+    var n: int;
+    var letter: char;
+    var ratio: float;
+    var size: double;
+    var name: string;
+    var next: Node?;
+    weak var parent: Node?;
+    var children: Array<Node>;
+    var mark: Mark;
+    var pair: Pair;
+    var address: pointer?;
+
+    constructor(n: int) { this.n = n; this.name = "node"; this.children = []; this.mark = Mark(n); this.pair = Pair(n + 1); }
+}
+impl Node {
+    func itself() -> Node { return this; }
+    func copy() -> Node { return Node(this.n + 1); }
+    func marked() -> Mark { return this.mark; }
+    func real() -> float { return this.ratio; }
+    func small() -> char { return this.letter; }
+    func list() -> Array<Node> { return this.children; }
+    func where() -> pointer? { return this.address; }
+    func add(child: Node) -> int { child.parent = this; this.children.push(child); return this.children.length; }
+    func set(mark: Mark, next: Node?, name: string, letter: char, ratio: float, children: Array<Node>) -> string {
+        this.mark = mark; this.next = next; this.name = name; this.letter = letter; this.ratio = ratio; this.children = children;
+        return this.name;
+    }
+}
+impl Shape for Node { func area() -> int { return this.n; } }
+
+class Empty { }
+impl Named for Empty { func label(prefix: string) -> string { return prefix + "empty"; } }
+impl Shape for Empty { func area() -> int { return 1; } func name() -> string { return "nothing"; } }
+
+class Holder {
+    var node: Node;
+    var shape: any Shape;
+    var named: any Named?;
+    var mark: Mark;
+    var text: string;
+
+    constructor(node: Node, shape: any Shape, mark: Mark, text: string, more: double) {
+        this.node = node; this.shape = shape; this.mark = mark; this.text = text + "!";
+        if (more > 1) { this.named = Empty(); }
+    }
+}
+
+class Early {
+    var n: int;
+    constructor(n: int) {
+        this.n = n; let node = Node(n);
+        if (n > 1) { let text = node.name + "!"; puts(text); return node.copy(); }
+        this.n = 5; return 1;
+    }
+}
+
+func make(n: int) -> Node { return Node(n); }
+func maybe(n: int) -> Node? { if (n > 1) { return make(n); } return null; }
+func shape(n: int) -> any Shape { if (n == 1) { return Empty(); } return make(n); }
+func moved(node: Node) -> any Shape { return node.next = node.copy(); }
+func marked(node: Node) -> Mark { return node.pair.left; }
+
+func fields(node: Node) -> int {
+    var n = node; let p: pointer<int> = &n.n; let q = &n.pair.left.x;
+    *p = 3; *q = 4; n.letter = n.n = 7.5; n.ratio = n.letter; n.size = n.ratio + n.real();
+    n.name = n.name + n.copy().name; n.copy().name = n.name; make(1).n = 3;
+    n.parent = make(1); let gone = n.parent; n.parent = n; n.next = n.parent; n.parent = n.next; n.parent = null;
+    printf("%d %d %g %s %d %d %d\n", n.n, n.small(), n.size, n.name, gone == null, n.next == node, n.next != null);
+    n.next = null;
+    return n.pair.left.x + make(5).copy().itself().n;
+}
+func structs(node: Node) -> int {
+    var n = node; let a = n.marked(); var b: Mark = n.mark; b = n.copy().marked(); n.marked(); n.mark = b; n.mark = make(3).mark;
+    n.pair.left = make(4).pair.left; n.pair.left.node = make(6); n.copy().mark.x = 3;
+    let list: Array<Mark> = [n.marked(), b, n.mark, marked(n)]; list.push(n.marked()); n.mark = list[1];
+    n.set(n.marked(), n.copy(), "x" + n.name, 3, 2, n.list()); n.set(Mark(1), null, n.name, n.letter, n.ratio, [n.copy(), make(1)]);
+    return a.x + b.x + n.copy().mark.x + list.length + n.pair.left.x;
+}
+func arrays(node: Node) -> int {
+    var list: Array<Node> = [node, make(1), Node(2), node.copy(), node.itself()]; var maybes: Array<Node?> = [null, node, make(1)];
+    list.push(node); list.push(make(2)); list[0] = node; list[1] = make(3); list.remove(node); list.remove(make(1));
+    maybes.push(null); maybes[1] = null; maybes.remove(null); list[0].n = 2; list[0].next = list[1]; list[0].next = make(1);
+    let shapes: Array<any Shape> = [node, Empty(), shape(2)]; shapes.push(list[0]);
+    var all: Array<Array<Node>> = [list, node.list()]; all[0][1].n = 9; all[0][make(1).n].children.push(node.copy());
+    return list[0].n + all[0][1].children.size() + shapes[1].area() + shapes.length + maybes.length;
+}
+func casts() -> int {
+    let first = shape(1); let node = first as Node; let empty = shape(1) as Empty; var other: any Shape? = null;
+    other = first; other = shape(3); if (node != null) { return node.n; }
+    if ((other as Node) != null && empty != null) { printf("%s %s\n", empty.label("is "), first.name() + shape(2).name()); }
+    other = null;
+    return first.twice() + moved(make(4)).area() + (shape(2) == first);
+}
+func holders(node: Node) -> int {
+    let one = Holder(node, Empty(), node.marked(), "a" + "b", 2); let two = Holder(make(1), shape(3), Mark(5), one.text, node.size);
+    let named = one.named; if (named != null) { puts(named.label(two.text)); }
+    Holder(node.copy(), node, two.mark, make(1).name, 1); node.copy(); make(2); Node(3); two.shape.twice();
+    printf("%d\n", node == one.node); printf("%p %p %p\n", node, node.list(), node.where());
+    return two.shape.area() + two.node.n + two.mark.x;
+}
+func forever(node: Node, n: int) -> int {
+    var i: int = 0;
+    if (n == 1) { while (node.copy()) { i = i + 1; if (i > 5) { return i; } } }
+    for (i = 0; make(i); i = i + 1) { if (i > 2) { return i; } }
+    return 0;
+}
+func unused(node: Node) -> int {
+    var i: int = 0;
+    for (make(1); i < 2; node.copy()) { i = i + 1; } for (node.copy(); i < 4; shape(i)) { i = i + 1; }
+    if (make(1)) { i = i + 1; } if (maybe(1)) { i = i + 1; } if (Node(1)) { i = i + 1; } if (shape(2)) { i = i + 1; }
+    printf("%d %d %d\n", i, *&make(5).n + *&node.copy().n, forever(node, 1) + forever(node, 2));
+    return i + Early(2).n + Early(0).n;
+}
+func main() -> int {
+    let node = Node(1); let child = make(2); node.add(child); node.add(make(3)); let none = maybe(1); let some = maybe(2);
+    { let node = node; let child: Node? = child.parent; if (child != null) { child.add(node.copy()); } }
+    printf("%d %d\n", fields(node), structs(node)); printf("%d %d\n", arrays(node), casts());
+    return holders(child) + (none == some) + unused(child);
+}

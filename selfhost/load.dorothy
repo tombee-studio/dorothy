@@ -1,0 +1,54 @@
+// Reads the files of a program, for the compiler written in Dorothy. See parser.dorothy.
+//
+// Each file is read once, so files can import each other. Program.files has all of them in the
+// order in which they were read.
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "files.dorothy";
+import "paths.dorothy";
+import "token.dorothy";
+import "lexer.dorothy";
+import "program.dorothy";
+import "parser.dorothy";
+import "load.spec.dorothy";
+
+// Adds the file and everything that it imports to the program. Parser.addMethods() has to follow.
+func loadProgram(path: string, paths: any Paths, program: Program, errors: Diagnostics) {
+    let full: string = paths.full(path);
+    if (full == "") { errors.fail("", "", "file not found: " + path); }
+    let file: SourceFile? = readSource(full, folderOf(path, paths), paths, errors);
+    if (file == null) { errors.fail("", "", "cannot open file: " + path); return 0; }
+    program.addFile(file, full);
+    Parser(file, paths, program, errors).parseFile();
+}
+
+// The tokens of a file, or null if it cannot be read.
+func readSource(full: string, folder: string, paths: any Paths, errors: Diagnostics) -> SourceFile? {
+    let source: Buffer = Buffer();
+    let name: string = shownPath(full, paths);
+    if (readFile(full, source) < 0) { source.release(); return null; }
+    let tokens: Array<Token> = Lexer(source, name, errors).lex();
+    source.release();
+    return SourceFile(name, folder, tokens);
+}
+
+// The full path of a file that one in the folder imports, or "". Where the C++ version looks: in that
+// folder, and then in the current one.
+func importedPath(path: string, folder: string, paths: any Paths) -> string {
+    let full: string = paths.full(paths.join(folder, path));
+    if (full != "") { return full; }
+    return paths.full(path);
+}
+
+impl Parser {
+    // `at` is the word `import`.
+    func importFile(path: string, at: Token) {
+        let full: string = importedPath(path, this.file.folder, this.paths);
+        if (full == "") { this.failAt(at, "cannot open file: " + path); }
+        if (this.program.loaded.has(full)) { return 0; }
+        let file: SourceFile? = readSource(full, folderOf(full, this.paths), this.paths, this.errors);
+        if (file == null) { this.failAt(at, "cannot open file: " + path); return 0; }
+        this.program.addFile(file, full);
+        Parser(file, this.paths, this.program, this.errors).parseFile();
+    }
+}

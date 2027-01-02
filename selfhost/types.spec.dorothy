@@ -1,0 +1,62 @@
+// The design of the types. See #310.
+
+spec class Type {
+    var kind: int;
+    var name: string;
+    var isAny: int;
+    var isNullable: int;
+    var arguments: Array<Type>?;
+    var length: int;
+
+    uses only {
+        fromLong
+        kwLong
+        kwPointer
+        simpleType
+        spellingOf
+        tyArray
+        tyAuto
+        tyFixedArray
+    }
+    exposes only {
+        element
+        text
+        shortText
+    }
+
+    func element() -> Type { writes none; }
+    func text() -> string { writes none; }
+    func shortText() -> string { writes none; }
+
+    example "the text of a type is what the source has" {
+        let number: Type = simpleType(kwInt());
+        let text: Type = Type(kwPointer(), "", 0, 1, [simpleType(kwChar())]);
+        expect number.text() == "int";
+        expect text.text() == "pointer<char>";
+        expect arrayOf(arrayOf(text)).text() == "Array<Array<pointer<char>>>";
+        expect fixedArrayOf(number, 3).text() == "int[3]";
+        expect Type(kwClass(), "Shape", 1, 1, null).text() == "any Shape?";
+        expect Type(kwStruct(), "Point", 0, 0, null).text() == "Point";
+        expect simpleType(tyAuto()).text() == "auto";
+        expect Type(kwInt(), "OrderFlow", 0, 0, null).text() == "OrderFlow";
+    }
+    example "a signature does not say what a pointer points to" {
+        let text: Type = Type(kwPointer(), "", 0, 1, [simpleType(kwChar())]);
+        expect text.shortText() == "pointer";
+        expect Type(tyArray(), "", 0, 1, [text]).shortText() == "Array<pointer>?";
+        expect Type(tyArray(), "", 0, 0, null).shortText() == "Array<long>";
+    }
+    example "an array without a type has the elements of a long" {
+        expect Type(tyArray(), "", 0, 0, null).element().text() == "long";
+        expect arrayOf(simpleType(kwInt())).element().text() == "int";
+    }
+}
+
+spec func tyArray() -> int;
+spec func tyFixedArray() -> int;
+spec func tyAuto() -> int;
+spec func tyFlow() -> int;
+spec func simpleType(kind: int) -> Type;
+spec func arrayOf(element: Type) -> Type;
+spec func fixedArrayOf(element: Type, length: int) -> Type { writes { Type.length } }
+spec func isTypeWord(kind: int) -> int;

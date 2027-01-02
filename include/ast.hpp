@@ -185,6 +185,8 @@ public:
 
 class InitializedDeclVar : public DeclVar {
   Expression *_init;
+  void initialize(LLVMGenCtx &, const string &id);
+  void initialize(vector<Code> &, map<string, int> &, map<string, int> &, int, const string &id);
 
 public:
   InitializedDeclVar(string id, VarType type, bool is_const, Expression *init,
@@ -223,6 +225,8 @@ public:
 
 class InitializedDeclArrayVar : public DeclArrayVar {
   vector<Expression *> _values;
+  void initialize(LLVMGenCtx &, const string &id);
+  void initialize(vector<Code> &, map<string, int> &, map<string, int> &, int, const string &id);
 
 public:
   const vector<Expression *> &getValues() const { return _values; }
@@ -289,6 +293,9 @@ public:
 // `functions` receives the address of each function.
 void compile_program(const vector<Function *> &program, vector<Code> &,
                      map<string, int> &functions, int offset);
+
+// The constructor of a struct as a function, whose receiver is the new struct.
+Function struct_constructor(const string &name);
 
 class ImportFunction : public Function {
 public:
@@ -581,6 +588,8 @@ public:
   vector<Expression *> children() const override { return {_left, _right}; }
   PointerArithmetic pointers;
   string location, text; // see DivExp
+  // `-x`, where the left side is 0. For a real number this changes the sign, also that of 0.0.
+  bool negates = false;
   SubExp(Expression *left, Expression *right) : _left(left), _right(right) {}
 
   void print(ostream &, int tab) override;
@@ -915,10 +924,9 @@ public:
   void lcompile(vector<Code> &, map<string, int> &, map<string, int> &,
                 int) override;
   string llvm_rval(LLVMGenCtx &) override;
-  // Integer literals are int-sized (matching C's default type for integer
-  // constants)
+  // As in C, an integer literal is an `int` if it fits.
   VarType llvm_declared_type(LLVMGenCtx &) const override {
-    return VarType::INT;
+    return _int_val == (int)_int_val ? VarType::INT : VarType::LONG;
   }
 };
 
@@ -1211,6 +1219,7 @@ public:
 
 class ThisExpr : public Expression {
 public:
+  string location; // "file:line:column", or ""
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int);

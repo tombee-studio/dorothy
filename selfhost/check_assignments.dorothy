@@ -1,0 +1,134 @@
+// The part of the checker for assignments and fields. See checker.dorothy.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "names.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: fields ---
+
+    func fieldValue(node: Member) -> Value {
+        let value: Value = this.member(node, 0);
+        this.copyField(node, value);
+        return value;
+    }
+    // The field is assigned, or its address is taken, if isWritten is 1.
+    func member(node: Member, isWritten: int) -> Value {
+        let object: Value = this.receiver(node.object);
+        this.demand(object, "receiver of .", node.name);
+        this.demandStored(node.object, object);
+        if (object.type.kind == tyArray() && node.name == "length") {
+            if (isWritten) {
+                this.failType("assign.target", "the length of an array cannot be assigned, and has no address; 'push' and 'remove' change it");
+            }
+            node.setType(simpleType(kwLong()));
+            return Value(simpleType(kwLong()));
+        }
+        let field: Field? = this.fieldOf(object.type, node.name);
+        if (field == null) { this.failField(object.type, node.name); return object; }
+        let value: Value = valueOf(field.type);
+        node.setType(field.type);
+        if (isWritten == 0) { this.readField(node, value); }
+        return value;
+    }
+    // In a constructor, `this` can be used for a field before the object is complete.
+    func receiver(node: any Expression) -> Value {
+        let member: Member? = node as Member;
+        if (member != null) { return this.member(member, 0); }
+        if (this.isMaker == 0 || (node as This) == null) { return this.value(node, null); }
+        node.setType(this.self);
+        return Value(this.self);
+    }
+    func fieldOf(type: Type, name: string) -> Field? {
+        if (type.kind != kwClass() && type.kind != kwStruct()) { return null; }
+        let definition: Definition? = this.program.definition(type.name);
+        if (definition == null) { return null; }
+        return definition.field(name);
+    }
+    func failField(type: Type, name: string) {
+        if (type.kind == kwClass() || type.kind == kwStruct()) { this.fail("unknown field '" + name + "' in " + type.name); }
+        this.fail("field receiver is not a struct or class value");
+    }
+    // The fields and methods of a struct belong to a variable, a field or an array element.
+    func demandStored(node: any Expression, value: Value) {
+        if (value.type.kind != kwStruct()) { return 0; }
+        if ((node as Call) != null || (node as CallMethod) != null || (node as NewStruct) != null || (node as Assign) != null) {
+            this.failType("struct.type", "this value of struct " + value.type.name +
+                          " is not stored; copy it to a variable to use its fields and methods");
+        }
+    }
+
+    // --- Internal: assignments ---
+
+    func assign(node: Assign) -> Value {
+        let target: any Expression = node.target;
+        let name: Name? = target as Name;
+        let member: Member? = target as Member;
+        let element: Index? = target as Index;
+        var type: Type = simpleType(kwLong());
+        if (hasPlace(target) == 0) {
+            this.failType("assign.target", "only a variable, a field, an element or '*p' can be assigned; use '==' to compare");
+        }
+        if (element != null) { return this.assignElement(node, element); }
+        if (name != null) {
+            type = this.assignedName(name);
+        } else if (member != null) {
+            type = this.member(member, 1).type;
+        } else {
+            type = this.value(target, null).type;
+        }
+        if (member != null) { this.changeInside(member); }
+        let value: Value = this.value(node.value, type);
+        this.convert(value, type, "assignment target", "");
+        this.demandRange(node.value, type, "assignment target", null);
+        this.demandNoCopy(node.value, value, "the value of another assignment");
+        this.forgetFields();
+        if (name != null) { this.changeName(name, value); }
+        if (member != null) { this.changeField(member, type, value); }
+        return assigned(value, type);
+    }
+    func assignElement(node: Assign, element: Index) -> Value {
+        let array: Value = this.value(element.object, null);
+        this.demandElements(element.object, array);
+        this.demand(array, "array receiver", "");
+        this.index(element.index);
+        var type: Type = array.type.element();
+        if (array.type.kind == kwPointer() && this.isFixed(element.object) == 0) { type = this.pointee(array); }
+        this.changeInside(element);
+        let value: Value = this.value(node.value, type);
+        element.setType(type);
+        if (array.type.kind == kwString()) {
+            element.setType(simpleType(kwChar()));
+            this.demandNumber(value, "a byte of a string");
+        }
+        this.store(node.value, value, type, "array element", array.untyped);
+        this.forgetFields();
+        return assigned(value, type);
+    }
+    // The type of the variable, which does not count as used.
+    func assignedName(node: Name) -> Type {
+        let variable: Variable? = node.variable;
+        if (variable == null) { return simpleType(kwLong()); }
+        // The checks of its indices need the array it was declared with.
+        if (variable.type.kind == tyFixedArray()) {
+            this.failType("array.assign", "the fixed-size array '" + node.name + "' cannot be assigned; assign its elements");
+        }
+        node.setType(variable.type);
+        return variable.type;
+    }
+    func changeName(node: Name, value: Value) {
+        let variable: Variable? = node.variable;
+        if (variable == null) { return 0; }
+        this.facts.setSource(variable, value.source);
+        this.changeVariable(variable, value.isNonNull);
+    }
+}
+
+// The value of an assignment. For a number, it is the one of the left side.
+func assigned(value: Value, type: Type) -> Value {
+    if (isNumber(type)) { value.convert(type); }
+    return value;
+}

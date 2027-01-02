@@ -1,0 +1,5 @@
+// The design of reading the files of a program. See #311.
+
+spec func loadProgram(path: string, paths: any Paths, program: Program, errors: Diagnostics);
+spec func readSource(full: string, folder: string, paths: any Paths, errors: Diagnostics) -> SourceFile?;
+spec func importedPath(path: string, folder: string, paths: any Paths) -> string;

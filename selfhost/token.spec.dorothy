@@ -1,0 +1,112 @@
+// The design of the tokens. See #309.
+
+spec class Token {
+    var kind: int;
+    var text: string;
+    var more: Array<string>?;
+    var number: long;
+    var real: double;
+    var line: int;
+    var column: int;
+    var file: string;
+
+    uses only {
+        Buffer
+        locationOf
+        strlen
+    }
+    exposes only {
+        location
+        setText
+        setValue
+        addValue
+    }
+
+    func location() -> string { writes none; }
+    func setText(text: string) { writes this.text; }
+    func setValue(value: Buffer) {
+        writes {
+            this.text
+            this.more
+        }
+    }
+    func addValue(out: Buffer) { writes none; }
+
+    example "a string literal keeps the byte 0" {
+        let value: Buffer = Buffer();
+        let token: Token = Token(tkString(), "a.dorothy", 3, 7);
+        value.add("a");
+        value.addByte(0);
+        value.addByte(0);
+        value.add("b");
+        value.addByte(0);
+        token.setValue(value);
+        expect token.text == "a";
+        value.clear();
+        token.addValue(value);
+        expect value.length == 5;
+        expect value.at(0) == 'a';
+        expect value.at(2) == 0;
+        expect value.at(3) == 'b';
+        expect value.at(4) == 0;
+        expect token.location() == "a.dorothy:3:7";
+        value.release();
+    }
+}
+
+spec func tkEof() -> int;
+spec func tkId() -> int;
+spec func tkInt() -> int;
+spec func tkFloat() -> int;
+spec func tkString() -> int;
+spec func tkEq() -> int;
+spec func tkNe() -> int;
+spec func tkLe() -> int;
+spec func tkGe() -> int;
+spec func tkAnd() -> int;
+spec func tkOr() -> int;
+spec func tkImplies() -> int;
+spec func tkArrow() -> int;
+spec func tkRange() -> int;
+spec func kwIf() -> int;
+spec func kwElse() -> int;
+spec func kwWhile() -> int;
+spec func kwFor() -> int;
+spec func kwReturn() -> int;
+spec func kwFunc() -> int;
+spec func kwImport() -> int;
+spec func kwVar() -> int;
+spec func kwLet() -> int;
+spec func kwWeak() -> int;
+spec func kwStruct() -> int;
+spec func kwClass() -> int;
+spec func kwTrait() -> int;
+spec func kwImpl() -> int;
+spec func kwConstructor() -> int;
+spec func kwThis() -> int;
+spec func kwNull() -> int;
+spec func kwAbstract() -> int;
+spec func kwOverride() -> int;
+spec func kwSuper() -> int;
+spec func kwInt() -> int;
+spec func kwChar() -> int;
+spec func kwLong() -> int;
+spec func kwFloat() -> int;
+spec func kwDouble() -> int;
+spec func kwString() -> int;
+spec func kwPointer() -> int;
+spec func firstWord() -> int;
+spec func lastWord() -> int;
+
+spec func spellingOf(kind: int) -> string;
+spec func reservedWords() -> StringMap;
+
+example "every reserved word has a kind" {
+    let words: StringMap = reservedWords();
+    expect words.get("if", -1) == kwIf();
+    expect words.get("pointer", -1) == kwPointer();
+    expect words.get("String", -1) == kwString();
+    expect words.get("spec", -1) == -1;
+    expect spellingOf('+') == "+";
+    expect spellingOf(tkImplies()) == "==>";
+}

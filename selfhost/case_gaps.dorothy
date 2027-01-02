@@ -1,0 +1,149 @@
+// The part of the check of cases that searches for an input without a case. See cases.dorothy.
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "ast.dorothy";
+import "linear.dorothy";
+import "case_contract.dorothy";
+import "case_conditions.dorothy";
+import "cases.dorothy";
+
+// The cases that decide one target.
+class CaseTable {
+    var first: CaseItem;
+    var conditions: StringMap; // the text of those of each case
+    var values: StringMap;
+    var isOwn: int; // not all cases are from the trait
+
+    constructor(first: CaseItem) { this.first = first; this.conditions = StringMap(); this.values = StringMap(); this.isOwn = 0; }
+}
+impl CaseTable {
+    func add(conditions: string, value: string, isOwn: int) {
+        this.conditions.set(conditions, 1);
+        this.values.set(value, 1);
+        this.isOwn = this.isOwn || isOwn;
+    }
+    func isDecision() -> int { return this.conditions.size() >= 2 && this.values.size() >= 2 && this.isOwn; }
+}
+
+impl CaseChecker {
+    // --- Internal: gaps ---
+
+    // Clauses with conditions that give the same target different values are the cases of a decision,
+    // which should cover every input.
+    func checkGaps(inputs: Array<CasePath>) {
+        let numbers: StringMap = StringMap(); // a target -> its number in tables
+        let tables: Array<CaseTable> = [];
+        let settled: StringMap = StringMap(); // given by a clause without conditions
+        var i: int = 0;
+        while (i < this.items.length) {
+            let item: CaseItem = this.items[i];
+            let decision: Decision? = this.contract.decision(item.value);
+            if (decision != null && item.conditions.length == 0) {
+                settled.set(decision.target, 1);
+            } else if (decision != null) {
+                if (!numbers.has(decision.target)) { numbers.set(decision.target, tables.length); tables.push(CaseTable(item)); }
+                tables[numbers.get(decision.target, 0)].add(this.textOfConditions(item), decision.value, !item.clause.isInherited);
+            }
+            i = i + 1;
+        }
+        let targets: Array<string> = numbers.sorted();
+        i = 0;
+        while (i < targets.length && !this.work.isTooComplex) {
+            let table: CaseTable = tables[numbers.get(targets[i], 0)];
+            if (table.isDecision() && !settled.has(targets[i])) { this.checkGap(targets[i], table, inputs); }
+            i = i + 1;
+        }
+    }
+    func textOfConditions(item: CaseItem) -> string {
+        var text: string = "";
+        var i: int = 0;
+        while (i < item.conditions.length) { text = text + this.contract.textOf(item.conditions[i]) + "\n"; i = i + 1; }
+        return text;
+    }
+    func checkGap(target: string, table: CaseTable, inputs: Array<CasePath>) {
+        let cases: string = "the cases of " + this.contract.target();
+        var found: Witness = this.findGap(target, inputs);
+        if (this.work.recovers()) { found = Witness(maybeInput(), "the contract is too complex"); }
+        if (found.found == noInput()) { return 0; }
+        var code: string = "contract.incomplete";
+        var message: string = cases + " do not decide '" + target + "'" + found.text();
+        if (found.found == maybeInput()) {
+            code = "contract.undecided";
+            message = "cannot decide whether " + cases + " decide '" + target + "' for every input, because " + found.reason;
+        }
+        let warning: Diagnostic = this.diagnostic(code, table.first.clause, message);
+        warning.setClause("", ""); // it is about all of them
+        if (found.found == hasInput()) { addValues(warning, found); }
+        this.warnings.addFound(warning);
+    }
+    func findGap(target: string, inputs: Array<CasePath>) -> Witness {
+        let cases: Array<CaseItem> = [];
+        let read: StringMap = StringMap(); // the outputs in the conditions
+        var best: Witness = Witness(noInput(), "");
+        var i: int = 0;
+        while (i < this.items.length) {
+            let item: CaseItem = this.items[i];
+            let outputs: StringMap = StringMap();
+            var j: int = 0;
+            this.addOutputs(outputs, item.value);
+            if (item.conditions.length > 0 && (outputs.size() == 0 || outputs.has(target))) {
+                cases.push(item);
+                while (j < item.conditions.length) { this.addOutputs(read, item.conditions[j]); j = j + 1; }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < inputs.length && !this.work.isTooComplex) {
+            best = this.gapIn(best, this.withoutCase(inputs[i], cases, read), inputs[i]);
+            i = i + 1;
+        }
+        return best;
+    }
+    func withoutCase(input: CasePath, cases: Array<CaseItem>, read: StringMap) -> Array<CasePath> {
+        var left: Array<CasePath> = [input];
+        var i: int = 0;
+        while (i < this.items.length) {
+            let item: CaseItem = this.items[i];
+            if (item.conditions.length == 0 && this.readsOutput(item.value, 1, read)) { left = this.whereHolds(left, item.value, 1); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.invariants.length) {
+            if (this.readsOutput(this.invariants[i].value, 1, read)) { left = this.whereHolds(left, this.invariants[i].value, 1); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < cases.length) { left = this.outside(left, cases[i]); i = i + 1; }
+        return left;
+    }
+    // Looks first for an input where the call changes nothing that the contract does not mention.
+    func gapIn(known: Witness, left: Array<CasePath>, input: CasePath) -> Witness {
+        var best: Witness = known;
+        var what: string = "";
+        var i: int = 0;
+        while (i < left.length) {
+            let path: CasePath = left[i].copy();
+            let changed: string = this.assumeUnchanged(path);
+            if (changed == "") { best = best.better(this.witness(path, input, 0)); } else { what = changed; }
+            i = i + 1;
+        }
+        if (what != "" && best.found == noInput()) { return Witness(maybeInput(), changing(what)); }
+        return best;
+    }
+    // The first place that has to change on the path, or "".
+    func assumeUnchanged(path: CasePath) -> string {
+        let keys: Array<string> = this.ids.sorted();
+        var i: int = 0;
+        while (i < keys.length) {
+            let id: int = this.ids.get(keys[i], 0);
+            let text: string = this.atoms[id].text;
+            let use: int = this.uses.get(text, -1);
+            let before: int = this.ids.get(keyOf(text, 0), -1);
+            if (keys[i] == keyOf(text, 1) && use >= 0 && before >= 0 && !this.isChanged(this.useList[use])) {
+                if (!this.assumeEqual(path, combine(this.work, atomOf(id), atomOf(before), -1))) { return text; }
+            }
+            i = i + 1;
+        }
+        return "";
+    }
+}

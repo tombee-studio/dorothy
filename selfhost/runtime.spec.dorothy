@@ -1,0 +1,41 @@
+// The design of the fixed parts of the LLVM IR. See #315.
+
+spec func addStringRuntime(out: Buffer, declared: StringMap);
+spec func addArrayRuntime(out: Buffer, declared: StringMap);
+spec func addContractRuntime(out: Buffer, declared: StringMap, write: CFunction?);
+spec func addObjectRuntime(out: Buffer);
+
+spec func declareOnce(name: string, result: string, parameters: string, out: Buffer, declared: StringMap);
+
+spec func addContractState(out: Buffer);
+spec func addReports(out: Buffer, write: CFunction?);
+spec func addNumberReport(out: Buffer, name: string, type: string);
+spec func addStringJoining(out: Buffer);
+spec func addStringCounting(out: Buffer);
+spec func addStringComparison(out: Buffer);
+spec func addNullCheck(out: Buffer);
+spec func addPanics(out: Buffer);
+spec func addElementCounting(out: Buffer, name: string);
+spec func addArrayCreation(out: Buffer);
+spec func addArrayCounting(out: Buffer);
+spec func addArrayPush(out: Buffer);
+spec func addArrayAccess(out: Buffer);
+spec func addArrayRemoval(out: Buffer);
+spec func addArrayShift(out: Buffer);
+spec func addWeakCounting(out: Buffer);
+spec func addObjectCounting(out: Buffer);
+
+spec func isLookedUp(name: string) -> int;
+spec func addOpenGLLookup(out: Buffer, declared: StringMap, names: Array<string>);
+spec func addDriverLookup(out: Buffer, declared: StringMap);
+
+example "a function of a header is not declared again" {
+    let out: Buffer = Buffer();
+    let declared: StringMap = StringMap();
+    declared.set("puts", 1);
+    declareOnce("puts", "i32", "ptr", out, declared);
+    declareOnce("free", "void", "ptr", out, declared);
+    declareOnce("free", "void", "ptr", out, declared);
+    expect out.text() == "declare void @free(ptr)\n\n";
+    out.release();
+}

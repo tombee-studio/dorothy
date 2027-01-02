@@ -1,0 +1,630 @@
+### Contracts: `forall` and `exists`.
+### docs/spec/language-tests.md describes this form.
+
+=== uses what is known about all numbers
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { @ }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @SPEC }
+--- verify
+--- @SPEC: requires 0 <= k && k < a.length; requires forall i in 0..a.length : a[i] > 0; ensures result > 0;
+--- @ return a[k];
+--- @SPEC: requires a.length > 3; requires forall i in 0..a.length : a[i] > 0; ensures result >= 1;
+--- @ if (a[0] < a[3]) { return a[0]; } return a[3];
+--- @SPEC: requires 0 <= k && k < a.length; requires forall i in 0..a.length : a[i] >= i; ensures result >= k;
+--- @ return a[k];
+--- @SPEC: requires forall i in 0..a.length : a[i] > 0; ensures forall j in 0..a.length : a[j] >= 1;
+--- @ return 0;
+--- @SPEC: requires 0 <= k && k < a.length; requires forall i in 0..a.length : a[i] > 0; ensures exists i in 0..a.length : a[i] == result;
+--- @ return a[k];
+### `exists` that does not hold says something about all numbers as well.
+--- @SPEC: requires 0 <= k && k < a.length; requires !(exists i in 0..a.length : a[i] == n); ensures result != n;
+--- accepted
+### Nothing is known about other numbers.
+--- @SPEC: requires 0 <= n && n < a.length; requires forall i in 0..n : a[i] > 0; ensures result > 0;
+--- @ return a[n];
+--- warning
+main.spec.dorothy:1:123: warning[contract.unproved]: 'result > 0' in f will be checked when the program runs, because the value of 'a[n]' is not known
+
+=== two quantifiers
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { return 0; }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long {
+    requires forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j];
+    @
+}
+--- verify
+--- @ requires 0 <= n && n < k && k < a.length; ensures a[n] <= a[k];
+--- accepted
+--- @ requires 0 <= n && n < k && k < a.length; ensures a[n] < a[k];
+--- warning
+main.spec.dorothy:3:47: warning[contract.unproved]: 'a[n] < a[k]' in f will be checked when the program runs, because the value of 'a[n]' is not known
+--- @ ensures forall i in 0..a.length : forall j in i + 1..a.length : a[i] <= a[j];
+
+=== changed elements
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { @ }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @SPEC }
+--- verify
+--- @SPEC: requires 0 <= k && k < a.length; requires forall i in 0..a.length : a[i] > 0; ensures forall i in 0..a.length : a[i] > 0;
+--- @ a[k] = 7; return 0;
+--- accepted
+--- @ a[k] = n; return 0;
+--- warning
+main.spec.dorothy:1:130: warning[contract.unproved]: 'forall i in 0..a.length : a[i] > 0' in f will be checked when the program runs, because two indices of an array may be the same
+--- @ a.remove(n); return 0;
+--- warning
+main.spec.dorothy:1:130: warning[contract.unproved]: 'forall i in 0..a.length : a[i] > 0' in f will be checked when the program runs, because it is not known whether 'remove' finds the value
+--- @SPEC: requires forall i in 0..a.length : a[i] > 0; ensures forall i in 0..a.length : a[i] > 0;
+--- @ a.push(1); return 0;
+### It is known from before the change.
+--- @SPEC: requires 0 <= k && k < a.length; requires forall i in 0..a.length : a[i] > 0; ensures result > 0;
+--- @ let x: long = a[k]; a[k] = 0 - 1; return x;
+
+### What a loop does to the elements of arrays.
+=== loops that fill an array (1)
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { @ return 0; }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures forall i in 0..a.length : a[i] == 0;
+--- @ var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 1; }
+--- @ var i: long = a.length - 1; while (i >= 0) { a[i] = 0; i = i - 1; }
+--- @ var i: long = a.length; while (i > 0) { i = i - 1; a[i] = 0; }
+--- @SPEC: requires a.length == 3; ensures forall i in 0..3 : a[i] == 0;
+--- @ var i: long = 0; while (i < 3) { a[i] = 0; i = i + 1; }
+--- @SPEC: ensures forall i in 0..a.length : a[i] >= 0;
+--- @ var i: long = 0; while (i < a.length) { if (a[i] < 0) { a[i] = 0; } i = i + 1; }
+--- accepted
+### One element, the first, every other one, or another value.
+--- @SPEC: ensures forall i in 0..a.length : a[i] == 0;
+--- @ var i: long = 0; while (i < a.length) { a[0] = 0; i = i + 1; }
+--- @ var i: long = 1; while (i < a.length) { a[i] = 0; i = i + 1; }
+--- @ var i: long = 0; while (i < a.length) { a[i] = 0; i = i + 2; }
+--- @ var i: long = 0; while (i < a.length) { a[i] = i; i = i + 1; }
+--- @ var i: long = 0; while (i < a.length) { a[i] = 0; if (i > 0) { a[i - 1] = n; } i = i + 1; }
+--- warning
+main.spec.dorothy:1:52: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == 0' in f will be checked when the program runs, because the loop at main.dorothy:2:64 may change a value
+
+=== loops that fill an array (2)
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long {
+    var i: long = 0;
+    while (i < a.length) { a[i] = 0; i = i + 1; }
+    if (a.length > 0) { a[0] = n; }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { ensures forall i in 0..a.length : a[i] == 0; }
+--- verify
+--- error
+main.spec.dorothy:1:52: error[contract.ensures]: 'forall i in 0..a.length : a[i] == 0' in f does not hold when a.length = 1, i = 0 (implemented at main.dorothy:2:6)
+
+=== loops that fill an array (3)
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long {
+    var i: long = 0;
+    while (i < a.length) {
+        a[i] = 0;
+        @
+        i = i + 1;
+    }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { ensures forall i in 0..a.length : a[i] == 0; }
+--- verify
+--- @ if (i == k) { return 0; }
+--- warning
+main.spec.dorothy:1:52: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == 0' in f will be checked when the program runs, because two indices of an array may be the same
+--- @ a.remove(n);
+--- warning
+main.spec.dorothy:1:52: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == 0' in f will be checked when the program runs, because the loop at main.dorothy:4:5 may change a value
+
+=== loops with two arrays
+import "main.spec.dorothy";
+func f(a: long[], b: long[]) -> int {
+    var i: long = 0;
+    while (i < a.length) { @ i = i + 1; }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], b: long[]) -> int { requires a.length == b.length; @SPEC }
+--- verify
+--- @SPEC: requires a != b; ensures forall i in 0..a.length : b[i] == a[i];
+--- @ b[i] = a[i];
+--- accepted
+### They may be the same array.
+--- @SPEC: ensures forall i in 0..a.length : a[i] == 0;
+--- @ a[i] = 0; b[i] = 1;
+--- warning
+main.spec.dorothy:1:75: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == 0' in f will be checked when the program runs, because the loop at main.dorothy:4:5 may change a value
+--- @SPEC: requires a != b; ensures forall i in 0..a.length : a[i] == 0;
+--- accepted
+--- @SPEC: ensures forall i in 0..a.length : a[i] == 0;
+--- @ a[i] = 0; var c: long[] = b; c[0] = 1;
+--- warning
+main.spec.dorothy:1:75: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == 0' in f will be checked when the program runs, because the loop at main.dorothy:4:5 may change a value
+
+=== loops that make an array
+import "main.spec.dorothy";
+func f(a: long[], n: int) -> long[] {
+    let b: long[] = [];
+    var i: int = 0;
+    @
+    return b;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: int) -> long[] { @SPEC }
+--- verify
+--- @SPEC: ensures forall i in 0..result.length : result[i] == 1;
+--- @ while (i < n) { b.push(1); i = i + 1; }
+--- @SPEC: ensures result.length == a.length; ensures forall i in 0..a.length : result[i] == a[i];
+--- @ while (i < a.length) { b.push(a[i]); i = i + 1; }
+--- @SPEC: ensures forall i in 0..result.length : result[i] > 0;
+--- @ while (i < a.length) { if (a[i] > 0) { b.push(a[i]); } i = i + 1; }
+--- accepted
+--- @SPEC: ensures forall i in 0..result.length : result[i] == 1;
+--- @ while (i < n) { b.push(1); i = i + 1; } b.push(i);
+--- error
+main.spec.dorothy:1:44: error[contract.ensures]: 'forall i in 0..result.length : result[i] == 1' in f does not hold when result.length = 1, i = 0 (implemented at main.dorothy:2:6)
+
+=== loops that search
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { @ }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures result < 0 ==> forall i in 0..a.length : a[i] != n; ensures result >= 0 ==> a[result] == n;
+--- @ var i: long = 0; while (i < a.length) { if (a[i] == n) { return i; } i = i + 1; } return 0 - 1;
+--- @SPEC: ensures result == 0 - 1 ==> !(exists i in 0..a.length : a[i] == n);
+--- @SPEC: requires a.length > 0; ensures forall i in 0..a.length : a[i] <= result;
+--- @ var m: long = a[0]; var i: long = 1; while (i < a.length) { if (a[i] > m) { m = a[i]; } i = i + 1; } return m;
+--- accepted
+--- @SPEC: ensures result < 0 ==> forall i in 0..a.length : a[i] != n;
+--- @ var i: long = 1; while (i < a.length) { if (a[i] == n) { return i; } i = i + 1; } return 0 - 1;
+--- @ var i: long = 0; while (i < a.length) { if (a[i] == n) { if (i > 5) { return i; } } i = i + 1; } return 0 - 1;
+--- warning
+main.spec.dorothy:1:52: warning[contract.unproved]: 'result < 0 ==> forall i in 0..a.length : a[i] != n' in f will be checked when the program runs, because the value of 'a[i]' is not known
+
+### A number that wraps around is not larger than before.
+=== loops that may wrap around
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long {
+    var i: long = 0;
+    while (i < a.length) { a[i] = n + 1; i = i + 1; }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @ }
+--- verify
+--- @ ensures forall i in 0..a.length : a[i] > n;
+--- warning
+4:37: warning[overflow.unproved]: 'n + 1' in f may not fit in long, because the loop at main.dorothy:4:5 may end before that, so 'forall i in 0..a.length : a[i] > n' of f will be checked when the program runs
+--- @ requires n < 1000; ensures forall i in 0..a.length : a[i] > n;
+
+### What is known about the variables of a loop does not hide a violation without any iteration.
+=== loops that may not run
+import "main.spec.dorothy";
+func f(a: long[], b: long[], k: long) -> long {
+    var i: long = 1;
+    while (i < b.length) {
+        if (i == k) { return 0; }
+        if (b[i] < 0) { b[i] = 0; }
+        i = i + 1;
+    }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], b: long[], k: long) -> long {
+    requires a.length == b.length;
+    ensures exists i in 1..a.length : b[i] >= 0;
+}
+--- verify
+--- error
+main.spec.dorothy:3:5: error[contract.ensures]: 'exists i in 1..a.length : b[i] >= 0' in f does not hold when a.length = 0 (implemented at main.dorothy:2:6)
+
+### The elements of `double[]` are not followed, and NaN is not equal to itself.
+=== loops with floating point numbers (1)
+import "main.spec.dorothy";
+func f(a: double[], b: long[], x: double, n: long) -> long {
+    var i: long = 0;
+    var m: double = x;
+    while (i < n) {
+        if (i >= a.length || i >= b.length) { return 0; }
+        @
+        i = i + 1;
+    }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: double[], b: long[], x: double, n: long) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures forall i in 0..n : x == x;
+--- @ b[i] = 0;
+--- warning
+main.spec.dorothy:1:67: warning[contract.unproved]: 'forall i in 0..n : x == x' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures forall i in 0..a.length : a[i] == x;
+--- @ a[i] = x;
+--- warning
+main.spec.dorothy:1:67: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == x' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures forall i in 0..a.length : a[i] == a[i];
+--- @ a[i] = m;
+--- warning
+main.spec.dorothy:1:67: warning[contract.unproved]: 'forall i in 0..a.length : a[i] == a[i]' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures forall i in 0..b.length : b[i] < x;
+--- @ b[i] = 0; m = m + 1.0;
+--- warning
+main.spec.dorothy:1:67: warning[contract.unproved]: 'forall i in 0..b.length : b[i] < x' in f will be checked when the program runs, because it uses floating-point numbers
+--- @SPEC: ensures forall i in 0..a.length : a[i] > 0.5;
+--- @ a[i] = 0.5;
+--- warning
+main.spec.dorothy:1:67: warning[contract.unproved]: 'forall i in 0..a.length : a[i] > 0.5' in f will be checked when the program runs, because it uses floating-point numbers
+
+=== loops with floating point numbers (2)
+import "main.spec.dorothy";
+func f(a: double[], b: long[], x: double, n: long) -> long {
+    var i: long = 0;
+    var m: double = x;
+    while (i < n) {
+        if (i >= a.length || i >= b.length) { return 0; }
+        @
+        i = i + 1;
+    }
+    return 1;
+}
+--- file main.spec.dorothy
+spec func f(a: double[], b: long[], x: double, n: long) -> long { @SPEC }
+--- verify
+### `!(b[i] < x)` does not say that `b[i] >= x`.
+--- @SPEC: ensures result != 0 ==> forall i in 0..n : b[i] >= x;
+--- @ if (b[i] < x) { return 0; }
+--- warning
+main.spec.dorothy:1:67: warning[contract.unproved]: 'result != 0 ==> forall i in 0..n : b[i] >= x' in f will be checked when the program runs, because it uses floating-point numbers
+main.spec.dorothy:1:111: warning[array.unproved]: 'b[i]' in f may be out of bounds, because the loop at main.dorothy:5:5 changes 'i'
+### They do not get in the way of integers.
+--- @SPEC: ensures result != 0 ==> forall i in 0..n : i >= b.length || b[i] == 0;
+--- @ b[i] = 0; a[i] = m; m = m * x;
+
+### Nothing checks the calls in a clause, so they only help if the contract of the function is proved.
+=== loops with calls in the clause
+import "main.spec.dorothy";
+func g(n: long) -> long {
+    var i: long = 0;
+    while (i < n) { i = i + 1; }
+    @
+}
+func f(a: long[], n: long) -> long {
+    var i: long = 0;
+    while (i < a.length) { a[i] = 0; i = i + 1; }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func g(n: long) -> long { ensures result >= 0; }
+spec func f(a: long[], n: long) -> long { @SPEC }
+--- verify
+--- @SPEC: ensures forall i in 0..a.length : g(a[i]) >= 0;
+--- @ return i;
+--- accepted
+--- @ return i - 1;
+--- error
+main.spec.dorothy:2:43: error[contract.ensures]: 'forall i in 0..a.length : g(a[i]) >= 0' in f does not hold when a.length = 1, i = 0 (implemented at main.dorothy:7:6)
+--- @SPEC: ensures forall i in 0..a.length : a[i] <= g(n);
+--- error
+main.spec.dorothy:2:43: error[contract.ensures]: 'forall i in 0..a.length : a[i] <= g(n)' in f does not hold when a.length = 1, n = 0, i = 0 (implemented at main.dorothy:7:6)
+--- @SPEC: ensures !(exists i in 0..a.length : g(i) < a[i]);
+--- error
+main.spec.dorothy:2:43: error[contract.ensures]: '!(exists i in 0..a.length : g(i) < a[i])' in f does not hold when a.length = 1 (implemented at main.dorothy:7:6)
+
+### The elements of an object that may not be there say nothing about whether it is.
+=== loops and null
+import "main.spec.dorothy";
+class Box { var items: int[]; constructor(items: int[]) { this.items = items; } }
+func f(n: int) -> Box? {
+    var box: Box? = null;
+    var i: int = 0;
+    while (i < n) {
+        if (i == 7) { box = Box([1, 1]); }
+        i = i + 1;
+    }
+    return box;
+}
+--- file main.spec.dorothy
+spec class Box { var items: int[]; constructor(items: int[]) { } }
+spec func f(n: int) -> Box? {
+    ensures result != null ==> forall i in 0..result.items.length : result.items[i] == 1;
+    ensures result != null;
+}
+--- verify
+--- error
+main.spec.dorothy:4:5: error[contract.ensures]: 'result != null' in f does not hold when result = null (implemented at main.dorothy:3:6)
+
+### What is known about the elements does not hide what is certainly wrong.
+=== loops with violations
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long {
+    var i: long = 0;
+    while (i < a.length) { a[i] = 0; i = i + 1; }
+    return 0;
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long {
+    ensures forall i in 0..a.length : a[i] == 0;
+    ensures exists i in 0..a.length : a[i] == 0;
+}
+--- verify
+--- error
+main.spec.dorothy:3:5: error[contract.ensures]: 'exists i in 0..a.length : a[i] == 0' in f does not hold when a.length = 0 (implemented at main.dorothy:2:6)
+
+=== empty and short ranges
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { return 0; }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @ }
+--- verify
+--- @ requires k < 9; ensures forall i in 3..3 : a[i] > i;
+--- @ requires k < 9; ensures !(exists i in 3..3 : 1 == 1);
+--- accepted
+--- @ requires k < 9; ensures exists i in 3..3 : 1 == 1;
+--- error
+main.spec.dorothy:1:68: error[contract.ensures]: 'exists i in 3..3 : 1 == 1' in f does not hold (implemented at main.dorothy:2:6)
+--- @ requires k < 9; ensures forall i in 5..2 : a[i] > i;
+--- @ requires k < 9; ensures !(exists i in 5..2 : 1 == 1);
+--- accepted
+--- @ requires k < 9; ensures exists i in 5..2 : 1 == 1;
+--- error
+main.spec.dorothy:1:68: error[contract.ensures]: 'exists i in 5..2 : 1 == 1' in f does not hold (implemented at main.dorothy:2:6)
+--- @ requires k < 9; ensures forall i in n..n : a[i] > i;
+--- @ requires k < 9; ensures !(exists i in n..n : 1 == 1);
+--- accepted
+--- @ requires k < 9; ensures exists i in n..n : 1 == 1;
+--- error
+main.spec.dorothy:1:68: error[contract.ensures]: 'exists i in n..n : 1 == 1' in f does not hold when n = 0 (implemented at main.dorothy:2:6)
+--- @ requires k < 9; ensures forall i in k + 1..k : a[i] > i;
+--- @ requires k < 9; ensures !(exists i in k + 1..k : 1 == 1);
+--- accepted
+--- @ requires k < 9; ensures exists i in k + 1..k : 1 == 1;
+--- error
+main.spec.dorothy:1:68: error[contract.ensures]: 'exists i in k + 1..k : 1 == 1' in f does not hold when k = 0 (implemented at main.dorothy:2:6)
+--- @ ensures forall i in 0..8 : i * i <= 49;
+--- @ ensures exists i in 0..5 : i * i == 9;
+--- accepted
+--- @ ensures forall i in 0..5 : i < 4;
+--- error
+main.spec.dorothy:1:52: error[contract.ensures]: 'forall i in 0..5 : i < 4' in f does not hold when i = 4 (implemented at main.dorothy:2:6)
+--- @ ensures exists i in 0..5 : i > 4;
+--- error
+main.spec.dorothy:1:52: error[contract.ensures]: 'exists i in 0..5 : i > 4' in f does not hold (implemented at main.dorothy:2:6)
+
+=== finds violations
+import "main.spec.dorothy";
+@
+--- file main.spec.dorothy
+@SPEC
+--- verify
+--- @SPEC: spec func f(a: long[], n: long, k: long) -> long { ensures forall i in 0..n : i < 5; }
+--- @ func f(a: long[], n: long, k: long) -> long { return 0; }
+--- error
+main.spec.dorothy:1:52: error[contract.ensures]: 'forall i in 0..n : i < 5' in f does not hold when n = 6, i = 5 (implemented at main.dorothy:2:6)
+--- @SPEC: spec func f(n: long) -> int { requires forall i in 0..n : i < 5; }
+--- @ func f(n: long) -> int { return 0; } func main() { return f(7); }
+--- error
+2:59: error[contract.requires]: 'forall i in 0..n : i < 5' of f does not hold when n = 7, i = 5
+--- @SPEC: spec func f(a: long[], n: long, k: long) -> long { requires 0 <= k && k < a.length; requires forall i in 0..a.length : a[i] > a[0]; ensures result == 1; }
+--- @ func f(a: long[], n: long, k: long) -> long { return 0; }
+--- warning
+main.spec.dorothy:1:133: warning[contract.unproved]: 'result == 1' in f will be checked when the program runs, because it depends on a 'forall' or 'exists' that the compiler cannot decide
+### Such an array has to be empty, so the code never runs. It depends on the prover whether that is known.
+--- @SPEC: spec func f(a: long[], n: long, k: long) -> long { requires 0 <= k && k < a.length; requires forall i in 0..a.length : exists j in i + 1..a.length : 1 == 1; ensures result == 1; }
+
+=== is checked when the program runs
+import "main.spec.dorothy";
+func f(n: long, k: long) -> long { return far(k); }
+func far(n: long) -> long { return far2(n); }
+func far2(n: long) -> long { return far3(n); }
+func far3(n: long) -> long { return far4(n); }
+func far4(n: long) -> long { return far5(n); }
+func far5(n: long) -> long { return n; }
+func main() -> int {
+    @
+    return 7;
+}
+--- file main.spec.dorothy
+spec func f(n: long, k: long) -> long {
+    requires forall i in 0..n : i + i != k;
+    ensures exists i in 0..n : i * 3 == result;
+}
+spec func far(n: long) -> long { }
+spec func far2(n: long) -> long { }
+spec func far3(n: long) -> long { }
+spec func far4(n: long) -> long { }
+spec func far5(n: long) -> long { }
+--- verify
+--- @ let r: long = f(far(5), far(9));
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'exists i in 0..n : i * 3 == result' in f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+9:19: warning[contract.unproved]: 'forall i in 0..n : i + i != k' of f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+--- @ let r: long = f(far(4), far(9));
+--- exit 7
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'exists i in 0..n : i * 3 == result' in f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+9:19: warning[contract.unproved]: 'forall i in 0..n : i + i != k' of f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+--- vm
+### 3 is not in the range.
+--- @ let r: long = f(far(3), far(9));
+--- exit 1
+--- output
+main.spec.dorothy:3:5: error[contract.ensures]: f: 'exists i in 0..n : i * 3 == result' does not hold
+  implemented at: main.dorothy:2:6
+  n = 3
+  result = 9
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'exists i in 0..n : i * 3 == result' in f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+9:19: warning[contract.unproved]: 'forall i in 0..n : i + i != k' of f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+--- vm
+### 3 + 3 is 6.
+--- @ let r: long = f(far(4), far(6));
+--- exit 1
+--- output
+main.spec.dorothy:2:5: error[contract.requires]: f: 'forall i in 0..n : i + i != k' does not hold
+  called from: main.dorothy:9:19
+  n = 4
+  k = 6
+  i = 3
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'exists i in 0..n : i * 3 == result' in f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+9:19: warning[contract.unproved]: 'forall i in 0..n : i + i != k' of f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+--- vm
+### The range has no numbers.
+--- @ let r: long = f(far(0), far(9));
+--- exit 1
+--- output
+main.spec.dorothy:3:5: error[contract.ensures]: f: 'exists i in 0..n : i * 3 == result' does not hold
+  implemented at: main.dorothy:2:6
+  n = 0
+  result = 9
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'exists i in 0..n : i * 3 == result' in f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+9:19: warning[contract.unproved]: 'forall i in 0..n : i + i != k' of f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+--- vm
+--- @ let r: long = f(far(0 - 5), far(9));
+--- exit 1
+--- output
+main.spec.dorothy:3:5: error[contract.ensures]: f: 'exists i in 0..n : i * 3 == result' does not hold
+  implemented at: main.dorothy:2:6
+  n = -5
+  result = 9
+--- warning
+main.spec.dorothy:3:5: warning[contract.unproved]: 'exists i in 0..n : i * 3 == result' in f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+9:19: warning[contract.unproved]: 'forall i in 0..n : i + i != k' of f will be checked when the program runs, because the contract of 'far5' does not say enough about its result
+--- vm
+
+=== elements are checked when the program runs (1)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: long[], n: long, k: long) -> long { return 5; }
+func main() -> int {
+    let a: long[] = [];
+    a.push(atoi("1"));
+    a.push(atoi("3"));
+    @
+    return f(a, 3, 0);
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long {
+    requires forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n;
+}
+--- verify
+--- @ a.push(atoi("2"));
+--- exit 5
+--- warning
+9:12: warning[contract.unproved]: 'forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n' of f will be checked when the program runs, because it depends on the C function 'atoi'
+--- @ a.push(atoi("4"));
+--- exit 1
+--- output
+main.spec.dorothy:2:5: error[contract.requires]: f: 'forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n' does not hold
+  called from: main.dorothy:9:12
+  a.length = 3
+  n = 3
+  i = 0
+--- warning
+9:12: warning[contract.unproved]: 'forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n' of f will be checked when the program runs, because it depends on the C function 'atoi'
+
+### The program has no checks.
+=== elements are checked when the program runs (2)
+import "main.spec.dorothy";
+import "stdlib.h";
+func f(a: long[], n: long, k: long) -> long { return 5; }
+func main() -> int {
+    let a: long[] = [];
+    a.push(atoi("1"));
+    a.push(atoi("3"));
+    a.push(atoi("4"));
+    return f(a, 3, 0);
+}
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long {
+    requires forall i in 0..a.length : exists j in 0..a.length : a[j] == a[i] + 1 || a[i] == n;
+}
+--- exit 5
+
+=== words are still names
+import "main.spec.dorothy";
+func exists(forall: int, in: int) -> int { return forall; }
+func forall(n: int) -> int { return n; }
+func g(n: int) -> int { var exists: int = n; return exists; }
+--- file main.spec.dorothy
+spec func exists(forall: int, in: int) -> int {
+    ensures result == forall && (forall > in ==> result > in);
+}
+spec func forall(n: int) -> int { ensures result == n; }
+spec func g(n: int) -> int {
+    ensures result == forall(n) && exists(n, 1) == n;
+    ensures forall forall_ in 0..n : forall(n) > forall_;
+}
+--- verify
+
+=== mistakes (1)
+import "main.spec.dorothy";
+func f(a: long[], n: long, k: long) -> long { return 0; }
+--- file main.spec.dorothy
+spec func f(a: long[], n: long, k: long) -> long { @ }
+--- verify
+--- @ ensures forall i in 0 : i < 5;
+--- error
+main.spec.dorothy:1:74: expected '..'; write 'forall i in low..high : condition'
+--- @ ensures forall i in 0..5;
+--- error
+main.spec.dorothy:1:76: expected ':'; write 'forall i in low..high : condition'
+--- @ ensures forall i in 0..5 : ;
+--- error
+main.spec.dorothy:1:79: expected a condition; write 'forall i in low..high : condition'
+--- @ ensures forall i in ..5 : i > 0;
+--- error
+main.spec.dorothy:1:72: expected the first number; write 'forall i in low..high : condition'
+--- @ ensures forall n in 0..5 : n < 5;
+--- error
+main.spec.dorothy:1:67: error[contract.name]: 'n' already has a meaning here; use another name
+--- @ ensures forall i in 0..5 : exists i in 0..5 : i > 0;
+--- error
+main.spec.dorothy:1:86: error[contract.name]: 'i' already has a meaning here; use another name
+--- @ ensures (forall i in 0..5 : i < 5) && i > 0;
+--- error
+main.spec.dorothy:1:90: error[contract.name]: 'i' is not a parameter
+--- @ ensures old(forall i in 0..5 : i < 5);
+--- error
+main.spec.dorothy:1:64: error[contract.name]: 'forall' cannot be used in 'old'
+--- @ ensures forall i in 0..5 : old(i) < 5;
+--- error
+main.spec.dorothy:1:83: error[contract.name]: 'i' cannot be used in 'old', whose value is saved once before the call
+--- @ ensures forall i in 0..a : i < 5;
+--- error
+main.spec.dorothy:1:52: error[contract.type]: the range of 'i' must be given by integers (in f)
+
+=== mistakes (2)
+import "main.spec.dorothy";
+func main() { return 0; }
+--- file main.spec.dorothy
+class C { var n: int; constructor() { this.n = 0; } }
+spec class C { var n: int; invariant forall i in 0..3 : this.n >= 0; constructor(); }
+--- verify
+--- error
+main.spec.dorothy:2:38: error[invariant.expression]: an invariant cannot use 'forall'
+
+=== stays fast with many arrays
+import "main.spec.dorothy";
+func f(a0: long[], a1: long[], a2: long[], a3: long[]) -> int { a1.push(3); return 0; }
+--- file main.spec.dorothy
+spec func f(a0: long[], a1: long[], a2: long[], a3: long[]) -> int {
+    requires forall i in 0..a0.length : forall j in i + 1..a0.length : a0[i] <= a0[j];
+    requires forall i in 0..a1.length : forall j in i + 1..a1.length : a1[i] <= a1[j];
+    requires forall i in 0..a2.length : forall j in i + 1..a2.length : a2[i] <= a2[j];
+    requires forall i in 0..a3.length : forall j in i + 1..a3.length : a3[i] <= a3[j];
+    ensures forall i in 0..a0.length : forall j in i..a0.length : a0[i] <= a0[j];
+}
+--- verify
+--- warning
+main.spec.dorothy:6:5: warning[contract.unproved]: 'forall i in 0..a0.length : forall j in i..a0.length : a0[i] <= a0[j]' in f will be checked when the program runs, because two references may be to the same object, unless a contract requires 'a0 != a1'

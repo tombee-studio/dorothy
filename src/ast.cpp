@@ -165,12 +165,40 @@ static void vm_push_leaf(const VMStructReceiver &value, int leaf, vector<Code> &
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
 }
 
+// Move what the tables know about the variable `from` to the name `to`.
+static void rename_variable(map<string, int> &vars, const string &from, const string &to) {
+    for (auto kind : {"", "$t:", "$const:", "$n:", "$e:"}) {
+        vars.erase(kind + to);
+        auto it = vars.find(kind + from);
+        if (it == vars.end()) continue;
+        vars[kind + to] = it->second;
+        vars.erase(it);
+    }
+    g_var_struct_types.erase(to);
+    auto type = g_var_struct_types.find(from);
+    if (type == g_var_struct_types.end()) return;
+    g_var_struct_types[to] = type->second;
+    g_var_struct_types.erase(type);
+}
+
+// Give a declared variable its initial value. In `let x = x;`, the value still uses the
+// variable that the new one hides, so `initialize` gets another name for the new one.
+// Block::compile keeps the hidden one as `$outer:x`.
+template <typename Initialize>
+static void with_outer_variable(map<string, int> &vars, const string &id, Initialize initialize) {
+    const string outer = "$outer:" + id, added = "$new:" + id;
+    rename_variable(vars, id, added);
+    rename_variable(vars, outer, id);
+    initialize(added);
+    rename_variable(vars, added, id);
+}
+
 // Copy the struct value of an expression into existing storage.
 static void vm_store_struct(const VMStructReceiver &target, Expression *value, vector<Code> &ofs,
                             map<string, int> &vars, map<string, int> &functions, int offset) {
     VMStructReceiver source;
     if (dynamic_cast<StructInit *>(value)) {
-        string id = "$value." + to_string(vars.size());
+        string id = "$value." + to_string(++vars["$values"]);
         InitializedDeclVar(id, VarType::STRUCT, false, value, target.type).compile(ofs, vars, functions, offset);
         source = {id, target.type, 0};
     } else {
@@ -246,14 +274,23 @@ void InitializedDeclVar::print(ostream& os, int tab) {
     _init->print(os, tab);
 }
 
+static int call_address(map<string, int>& functions, const string& name);
+static void compile_argument(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                             int offset, Expression* argument, VarType type);
+
 void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                  map<string, int>& functions, int offset) {
     DeclVar::compile(ofs, vars, functions, offset);  // allocate slots + zero-init
+    with_outer_variable(vars, _id, [&](const string& added) { initialize(ofs, vars, functions, offset, added); });
+}
 
+// Give the variable, which the tables know as `id`, its initial value.
+void InitializedDeclVar::initialize(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                                    int offset, const string& id) {
     if (_type == VarType::STRUCT) {
         // Copy the selected value's leaves, including a nested hidden receiver.
         if (!dynamic_cast<StructInit *>(_init)) {
-            vm_store_struct({_id, _struct_name, 0}, _init, ofs, vars, functions, offset);
+            vm_store_struct({id, _struct_name, 0}, _init, ofs, vars, functions, offset);
             return;
         }
 
@@ -262,13 +299,10 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
             throw CompileError("struct variable must be initialized with struct literal or another struct variable");
         const auto& sdef = g_struct_defs[_struct_name];
 
-        // Constructors remain inline, but their receiver and parameter bindings
-        // must not replace an enclosing recursive method's call-frame bindings.
-        const auto ctor = sdef.constructor;
         for (auto &field : si->getFieldArgs()) {
             // Another name for the variable, which may be constant.
-            string alias = "$init:" + _id;
-            vars[alias] = vars.at(_id);
+            string alias = "$init:" + id;
+            vars[alias] = vars.at(id);
             g_var_struct_types[alias] = _struct_name;
             Variable self(alias);
             MemberAccess target(&self, field.first);
@@ -281,64 +315,25 @@ void InitializedDeclVar::compile(vector<Code>& ofs, map<string, int>& vars,
             Assign(&target, field.second).compile(ofs, vars, functions, offset);
             ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         }
-        if (!ctor) return;
-        auto saved_vars = vars;
-        auto saved_types = g_var_struct_types;
-        string saved_this = g_this_struct;
-        int before_params = vars["."];
-        int receiver_slot = vars.at(_id);
-        auto restore = [&]() {
-            vars = saved_vars; g_var_struct_types = saved_types; g_this_struct = saved_this;
-        };
-        try {
-            vector<int> slots;
-            for (int pi = 0; pi < (int)ctor->params.size(); ++pi) {
-                int slot = ++vars["."];
-                slots.push_back(slot);
-                ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-                ofs.push_back(Code::makeCode(Code::PUSHI, slot, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-                ofs.push_back(Code::makeCode(Code::MOVE, 1, 2));
-                // Evaluate against the caller before installing any constructor parameter.
-                si->getArgs().at(pi)->compile(ofs, vars, functions, offset);
-                ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-                ofs.push_back(Code::makeCode(Code::PUSHI, slot, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-                ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-                convert(ofs, 3, si->getArgs()[pi]->compile_declared_type(vars), ctor->params[pi].second);
-                ofs.push_back(Code::makeCode(Code::STORE, 2, 3));
-            }
-            compile_call_site(ofs, _struct_name, si->location);
-            int param_end = vars["."];
-            reset_vars(vars, functions, param_end); vars["$this"] = receiver_slot;
-            g_var_struct_types.clear(); g_var_struct_types["$this"] = _struct_name;
-            g_this_struct = _struct_name;
-            for (int pi = 0; pi < (int)slots.size(); ++pi) {
-                vars[ctor->params[pi].first] = slots[pi];
-                vars["$t:" + ctor->params[pi].first] = (int)ctor->params[pi].second;
-            }
-            ctor->body->compile(ofs, vars, functions, offset);
-            ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-            ofs.push_back(Code::makeCode(Code::PUSHI, before_params, 0));
-            ofs.push_back(Code::makeCode(Code::POP, 3, 0));
-            ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
-            ofs.push_back(Code::makeCode(Code::MOVE, 1, 2));
-        } catch (...) { restore(); throw; }
-        restore();
+        if (!sdef.constructor) return;
+        Variable(id).lcompile(ofs, vars, functions, offset);
+        for (size_t i = 0; i < si->getArgs().size(); ++i)
+            compile_argument(ofs, vars, functions, offset, si->getArgs()[i], sdef.constructor->params.at(i).second);
+        compile_call_site(ofs, _struct_name, si->location);
+        ofs.push_back(Code::makeCode(Code::CALL, call_address(functions, _struct_name + ".constructor"), 0));
+        for (size_t i = 0; i < si->getArgs().size() + 1; ++i) ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         return;
     }
 
     VarType init_type = _init->compile_declared_type(vars), type = _type;
     if (type == VarType::INFERRED) {
         type = canonical_type(init_type);
-        if (is_float_type(type)) vars["$t:" + _id] = (int)type;
+        if (is_float_type(type)) vars["$t:" + id] = (int)type;
     }
 
     // Primitive: push address, compile init, store
     ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-    ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
+    ofs.push_back(Code::makeCode(Code::PUSHI, vars[id], 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
     ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
     ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
@@ -397,9 +392,14 @@ void InitializedDeclArrayVar::print(ostream& os, int tab) {
 void InitializedDeclArrayVar::compile(vector<Code>& ofs, map<string, int>& vars,
                                       map<string, int>& functions, int offset) {
     DeclArrayVar::compile(ofs, vars, functions, offset); // elements without a value are 0
+    with_outer_variable(vars, _id, [&](const string& added) { initialize(ofs, vars, functions, offset, added); });
+}
+
+void InitializedDeclArrayVar::initialize(vector<Code>& ofs, map<string, int>& vars, map<string, int>& functions,
+                                         int offset, const string& id) {
     for (int i = 0; i < _values.size(); i++) {
         ofs.push_back(Code::makeCode(Code::MOVE, 2, 0));
-        ofs.push_back(Code::makeCode(Code::PUSHI, vars[_id], 0));
+        ofs.push_back(Code::makeCode(Code::PUSHI, vars[id], 0));
         ofs.push_back(Code::makeCode(Code::POP, 3, 0));
         ofs.push_back(Code::makeCode(Code::SUB, 0, 0));
         ofs.push_back(Code::makeCode(Code::LOAD, 2, 2));
@@ -519,11 +519,34 @@ void Block::print(ostream& os, int tab) {
     os << "}" << endl;
 }
 
+// In the body of a constructor with checks after it, the jumps of each `return` to them.
+static bool g_has_checks_after = false;
+static vector<size_t> g_returns;
+
 void Block::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
-    for (Statement* statement : _statements) {
+    // A variable of the block can hide one outside, which can be used again after the block.
+    const auto outer = vars;
+    const auto outer_types = g_var_struct_types;
+    for (size_t i = 0; i < _statements.size(); ++i) {
+        auto statement = _statements[i];
+        auto st = dynamic_cast<DeclVarSt *>(statement);
+        const bool is_body = i + 1 < _statements.size() && runs_after_return(_statements[i + 1]);
+        const string id = st ? st->getDecl()->getId() : "";
+        const auto hidden = outer.find(id);
+        if (hidden != outer.end() && vars[id] == hidden->second)
+            rename_variable(vars, id, "$outer:" + id);
+        if (is_body) g_has_checks_after = true;
         statement->compile(ofs, vars, functions, offset);
+        if (!is_body) continue;
+        for (auto jump : g_returns) ofs[jump].op1 = ofs.size() - 1 + offset;
+        g_has_checks_after = false;
+        g_returns.clear();
     }
+    const int slots = vars["."];
+    vars = outer;
+    vars["."] = slots;
+    g_var_struct_types = outer_types;
 }
 
 void CallFuncSt::print(ostream& os, int tab) {
@@ -582,10 +605,30 @@ void Function::declare(map<string, int>& functions) const {
         functions["$param:" + _id + ":" + to_string(i)] = (int)_args[i]->getType();
 }
 
+Function struct_constructor(const string& name) {
+    const auto& constructor = *g_struct_defs.at(name).constructor;
+    Function function(name + ".constructor", constructor.param_decls, constructor.body);
+    function.setReceiverStruct(name);
+    return function;
+}
+
 void compile_program(const vector<Function*>& program, vector<Code>& codes, map<string, int>& functions, int offset) {
+    vector<Function> constructors;
+    for (auto& entry : g_struct_defs)
+        if (entry.second.constructor) constructors.push_back(struct_constructor(entry.first));
     for (auto function : program) function->declare(functions);
+    for (auto& constructor : constructors) constructor.declare(functions);
     map<string, int> vars;
     for (auto function : program) function->compile(codes, vars, functions, offset);
+    // The VM does not have what some constructors use, so only those that are called have code.
+    for (bool found = true; found;) {
+        found = false;
+        for (auto& constructor : constructors) {
+            if (!functions.count("$pending:" + constructor.getName())) continue;
+            constructor.compile(codes, vars, functions, offset);
+            found = true;
+        }
+    }
 }
 
 // The address to call before the function has one; resolve_calls fills it in.
@@ -623,6 +666,8 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
     reset_vars(vars, functions, 0);
     g_var_struct_types.clear();
     g_this_struct.clear();
+    g_has_checks_after = false;
+    g_returns.clear();
     functions[_id] = ofs.size() - 1 + offset;
     resolve_calls(ofs, functions, _id);
     ofs.push_back(Code::makeCode(Code::PUSHR, 0, 0));
@@ -705,6 +750,11 @@ void ReturnSt::compile(vector<Code>& ofs, map<string, int>& vars,
     _exp->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     auto return_type = vars.find("$return-type");
+    if (g_has_checks_after) {
+        g_returns.push_back(ofs.size());
+        ofs.push_back(Code::makeCode(Code::JMP, 0, 0));
+        return;
+    }
     if (return_type != vars.end()) convert(ofs, 2, _exp->compile_declared_type(vars), (VarType)return_type->second);
     ofs.push_back(Code::makeCode(Code::MOVE, 1, 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
@@ -812,6 +862,15 @@ void SubExp::print(ostream& os, int tab) {
 void SubExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
     check_vm_address(pointers);
+    const VarType type = _right->compile_type(vars);
+    if (negates && promote_canonical(VarType::LONG, type) == VarType::DOUBLE) {
+        _right->compile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        convert(ofs, 2, type, VarType::DOUBLE);
+        ofs.push_back(Code::makeCode(Code::FNEG, 0, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        return;
+    }
     compile_binary(ofs, vars, functions, offset, _left, _right, Code::SUB, Code::FSUB);
 }
 

@@ -21,19 +21,29 @@ struct CImportedFunc {
     std::vector<std::string> param_types;  // LLVM types for known (non-variadic) params
     bool is_variadic;
     bool ret_unsigned = false;       // widen the returned integer without a sign
+    std::set<size_t> texts = {};     // the parameters declared as `char *`, from 0
 };
 
 // C functions that the generated code declares itself, so that a program can
 // call them without importing their header.
 bool is_runtime_c_function(const std::string &name);
 
-// Whether a C function that the header declares returns a real number. Reads the
-// header with clang, once; false when clang or the header is missing.
-bool c_function_returns_real(const std::string &header_path, const std::string &name);
-// The same for all headers of a program, in the order of the imports. UNKNOWN if
+// The target whose headers the functions below read, as for LLVMGenCtx. Set it before
+// a program is parsed; the default is the host.
+void set_c_target(const std::string &target_triple);
+// The C function that a program with these headers calls, which a header or the runtime
+// declares. Null if none of them does, as far as clang can tell.
+const CImportedFunc *c_function(const std::vector<std::string> &header_paths, const std::string &name);
+// Whether clang could read all of the headers, so that they have no other functions.
+bool c_headers_are_known(const std::vector<std::string> &header_paths);
+// What a C function returns, from the headers of a program in the order of the imports. UNKNOWN if
 // none of them, nor the runtime, declares the function as far as clang can tell.
-enum class CResult { UNKNOWN, REAL, OTHER };
+enum class CResult { UNKNOWN, REAL, ADDRESS, OTHER };
 CResult c_function_result(const std::vector<std::string> &header_paths, const std::string &name);
+
+// Writes the functions of a header, one on each line, for `--emit-c-functions`.
+// See docs/spec/selfhost-compare.md. The triple is empty for the host.
+void print_c_functions(const std::string &header_path, const std::string &target_triple, std::ostream &out);
 
 struct LLVMGenCtx {
     std::ostream& out;
@@ -65,6 +75,9 @@ struct LLVMGenCtx {
     std::set<std::string> func_return_string;  // Dorothy functions returning string (+1)
     bool current_ret_is_pointer = false;
     bool current_ret_is_class = false;         // true if current func returns class
+    bool in_constructor = false;               // it returns nothing
+    std::string constructor_end;               // the block with the checks after its body, or ""
+    size_t kept_scopes = 0;                    // the scopes that are released after those checks
     bool current_ret_is_string = false;        // true if current func returns string
     // nested struct support: var -> (dotted-path -> struct_name)
     std::map<std::string, std::map<std::string, std::string>> struct_subfield_types;
@@ -149,7 +162,7 @@ struct LLVMGenCtx {
 
     void emit_release_scope(const Scope& scope);
     void pop_scope();
-    void emit_release_all_scopes();
+    void emit_release_all_scopes(size_t kept = 0);
 
     explicit LLVMGenCtx(std::ostream& o, const std::string& triple = "")
         : out(o), target_triple(triple), counter(0), terminated(false), classes_emitted(false) {}

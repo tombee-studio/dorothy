@@ -1,0 +1,12 @@
+// Every escape, and text that is not ASCII: あ
+func main() -> int {
+    let zero: string = "a\0b";
+    let escapes: string = "\n\t\r\\\"\q";
+    let japanese: string = "文字列 é";
+    let lines: string = "one
+two";
+    let comment: string = "// not a comment";
+    let empty: string = "";
+    let letter: int = 'a' + '"' + '\' + ' ';
+    return 0;
+}

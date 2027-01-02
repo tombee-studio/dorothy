@@ -1,0 +1,21 @@
+// The design of the names that files declare. See #326.
+
+spec class FoundNames {
+    var names: StringMap;
+    var headers: StringMap;
+    var visited: StringMap;
+}
+spec class FileNames {
+    var program: Program;
+
+    exposes only {
+        pathOf
+        imported
+        collect
+    }
+
+    func pathOf(number: int) -> string;
+    func imported(file: SourceFile, path: string) -> int;
+    func collect(number: int, found: FoundNames);
+}
+spec func isDeclaring(token: Token) -> int;

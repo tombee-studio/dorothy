@@ -1,0 +1,54 @@
+// The design of the facts about all numbers of a range. See #322.
+
+spec func reachedUniversals(work: Work, question: Condition, ids: IdSet, memories: IdSet) -> Array<int>;
+spec func addMemories(fact: Universal, memories: IdSet);
+
+spec class Grounded {
+    var atoms: Array<Atom>;
+    var original: Array<int>;
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var reals: Array<RealFact>;
+    var elements: Array<ElementAccess>;
+    var never: Array<Facts>;
+    var empty: Array<Lin>;
+    var involved: IdSet;
+    var range: Lin?;
+
+    func replaceNever(never: Array<Facts>);
+    func addRow(l: Lin);
+    func start(involved: IdSet);
+    func setAtoms(atoms: Array<Atom>, original: Array<int>);
+    func setRange(range: Lin);
+    func setRows(rows: Array<Lin>, different: Array<Lin>, empty: Array<Lin>);
+    func setReals(reals: Array<RealFact>);
+    func addNever(facts: Facts);
+    func addElement(access: ElementAccess);
+}
+spec class Values {
+    func get(id: int) -> Lin? { writes none; }
+    func set(id: int, value: Lin);
+    func copy() -> Values { writes none; }
+}
+spec class Instance {
+    var access: ElementAccess;
+    var position: int;
+}
+spec class Grounder {
+    var result: Grounded;
+    exposes only run;
+}
+spec class IdList {
+    var ids: Array<int>;
+
+    func size() -> int { writes none; }
+    func first() -> int { writes none; }
+    func add(id: int);
+    func addAll(others: Array<int>);
+}
+
+spec func isSamePlace(a: ElementAccess, b: ElementAccess) -> int;
+spec func mayChange(change: ElementAccess, read: ElementAccess) -> int;
+spec func hasLin(list: Array<Lin>, l: Lin) -> int;
+spec func keyOf(ids: Array<int>) -> string;
+spec func textOf(l: Lin) -> string;

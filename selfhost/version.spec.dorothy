@@ -1,0 +1,3 @@
+// The design of the version. See #326.
+
+spec func version() -> string { uses only none; }

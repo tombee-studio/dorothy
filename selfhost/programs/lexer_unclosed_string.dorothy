@@ -1,0 +1,4 @@
+func main() -> int {
+    let text: string = "abc;
+    return 0;
+}

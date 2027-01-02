@@ -1,0 +1,41 @@
+// The design of the conditions in SMT-LIB. See #325.
+
+spec func toSmt(work: Work, question: Condition, ids: IdSet, withLimits: int) -> string;
+spec class SmtWriter {
+    var out: Buffer;
+    exposes only {
+        select
+        atoms
+        rows
+        elements
+    }
+}
+spec func smtInteger(value: long) -> string;
+spec func smtSum(l: Lin, names: Array<string>) -> string;
+spec func smtDouble(number: string) -> string { uses only none; }
+spec func smtReal(value: double) -> string;
+spec func toReal(value: long, isSingle: int) -> double;
+spec func addAround(to: Array<long>, value: long);
+spec func addOrdered(to: Array<long>, value: long);
+
+example "a condition becomes a script" {
+    let question: Condition = Condition([integerAtom("", 0, 9), integerAtom("", noLow(), noHigh())], Facts());
+    let ids: IdSet = IdSet();
+    question.against.addLe(Lin(3).withConstant(-3));
+    question.shown.add(1);
+    expect toSmt(Work(), question, ids, 1) == "(declare-const a0 Int)\n(assert (>= a0 (- 9223372036854775808)))\n(assert (<= a0 9223372036854775807))\n(assert (<= (- 3) 0))\n";
+    expect ids.size() == 1 && ids.at(0) == 1;
+}
+example "numbers are written exactly" {
+    expect smtReal(1.5) == "((_ to_fp 11 53) #x3ff8000000000000)";
+    expect smtReal(-0.0) == "((_ to_fp 11 53) #x8000000000000000)";
+    expect smtReal(0.0 / 0.0) == "(_ NaN 11 53)";
+    // Just above the middle of two numbers of type float, and exactly there.
+    expect toReal(1152921573326323713, 1) == 1152921642045800448.0;
+    expect toReal(-1152921573326323713, 1) == -1152921642045800448.0;
+    expect toReal(1152921573326323712, 1) == 1152921504606846976.0;
+    expect toReal(16777217, 1) == 16777216.0;
+    expect toReal(6442451300, 1) == 6442451456.0;
+    expect toReal(9007199254740993, 1) == 9007199254740992.0;
+    expect toReal(9223372036854775807, 1) == 9223372036854775808.0;
+}

@@ -1,0 +1,94 @@
+// The types of a program, for the compiler written in Dorothy.
+//
+//     let type: Type = arrayOf(simpleType(kwInt()));
+//     type.text();          // "Array<int>"
+//     type.element().kind;  // kwInt()
+//
+// A Type does not change after it is made, so several nodes of the syntax tree can share one.
+import "text.dorothy";
+import "token.dorothy";
+import "types.spec.dorothy";
+
+class Type {
+    // A type with a reserved word has the kind of that word, from kwChar() to kwPointer(). The
+    // others are kwClass(), kwStruct(), tyArray(), tyFixedArray() and tyAuto().
+    var kind: int;
+    // Of the class, struct or trait, or of the flow of a kwInt(), or "".
+    var name: string;
+    // 1 for `any Trait`, which is a kwClass() with the name of the trait.
+    var isAny: int;
+    var isNullable: int;
+    // What is written between '<' and '>', or the type of the elements of a tyFixedArray().
+    var arguments: Array<Type>?;
+    var length: int; // of a tyFixedArray()
+
+    constructor(kind: int, name: string, isAny: int, isNullable: int, arguments: Array<Type>?) {
+        this.kind = kind; this.name = name; this.isAny = isAny; this.isNullable = isNullable;
+        this.arguments = arguments; this.length = 0;
+    }
+}
+
+impl Type {
+    // Of an array or a pointer. `long` if it is not written, as in `var list: Array;`.
+    func element() -> Type {
+        let arguments: Array<Type>? = this.arguments;
+        if (arguments == null || arguments.length == 0) { return simpleType(kwLong()); }
+        return arguments[0];
+    }
+    // As in the source: "int?", "any Shape", "Array<pointer<char>>" or "int[3]".
+    func text() -> string {
+        let arguments: Array<Type>? = this.arguments;
+        var text: string = this.baseText();
+        var i: int = 0;
+        if (this.kind == tyFixedArray()) { return this.element().text() + "[" + fromLong(this.length) + "]"; }
+        if (arguments != null && arguments.length > 0) {
+            while (i < arguments.length) {
+                if (i == 0) { text = text + "<"; } else { text = text + ", "; }
+                text = text + arguments[i].text();
+                i = i + 1;
+            }
+            text = text + ">";
+        }
+        // A pointer can always be null.
+        if (this.isNullable && this.kind != kwPointer()) { return text + "?"; }
+        return text;
+    }
+    // In the messages about the signature of a method. Two types with the same text are the same
+    // there, so it does not say what a pointer points to.
+    func shortText() -> string {
+        if (this.kind == kwPointer()) { return "pointer"; }
+        var text: string = this.baseText();
+        if (this.kind == tyArray()) { text = "Array<" + this.element().shortText() + ">"; }
+        if (this.isNullable) { return text + "?"; }
+        return text;
+    }
+    // --- Internal: without the arguments and the '?' ---
+    func baseText() -> string {
+        if (this.isAny) { return "any " + this.name; }
+        if (this.name != "") { return this.name; }
+        if (this.kind == tyArray()) { return "Array"; }
+        if (this.kind == tyAuto()) { return "auto"; }
+        return spellingOf(this.kind);
+    }
+}
+
+// Array<T>, which is also written T[].
+func tyArray() -> int { return 1000; }
+// T[3], which is only the type of a variable.
+func tyFixedArray() -> int { return 1001; }
+// Of a variable without a type, until the types are checked.
+func tyAuto() -> int { return 1002; }
+
+// Not the kind of a Type, but of a name in Program.types: a value of a flow is a kwInt().
+func tyFlow() -> int { return 1003; }
+
+// A type that is only a reserved word, or tyAuto().
+func simpleType(kind: int) -> Type { return Type(kind, "", 0, kind == kwPointer(), null); }
+func arrayOf(element: Type) -> Type { return Type(tyArray(), "", 0, 0, [element]); }
+func fixedArrayOf(element: Type, length: int) -> Type {
+    var type: Type = Type(tyFixedArray(), "", 0, 0, [element]);
+    type.length = length;
+    return type;
+}
+// Whether the word is a type without a name, such as `int`.
+func isTypeWord(kind: int) -> int { return kind >= kwInt() && kind <= kwPointer(); }

@@ -100,6 +100,10 @@ struct CodeRecord {
   vector<pair<string, CallMethodExp *>> self_calls; // calls on `this`, with its type
 };
 
+// One line for each fact, sorted, to compare this compiler with the one written
+// in Dorothy. The form is described in docs/spec/selfhost-compare.md.
+void write_code_facts(const std::set<CodeFact> &facts, std::ostream &out);
+
 // The kinds of types that need a stereotype, from
 // `architecture.requireStereotype`: the location of the setting, or "".
 struct StereotypeRule {

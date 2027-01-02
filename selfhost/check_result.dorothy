@@ -1,0 +1,48 @@
+// What `dorothy check` found out so far, for the compiler written in Dorothy. See check.dorothy.
+import "stdio.h";
+import "text.dorothy";
+import "diagnostics.dorothy";
+import "reports.dorothy";
+import "proofs.dorothy";
+import "check_result.spec.dorothy";
+
+// What is known so far. Also prints it when a mistake ends the program.
+class CheckResult {
+    var report: Report;
+    var warnings: Diagnostics; // that are not shown yet
+    var hasStats: int;
+    var proofs: Proofs?; // null until then
+    var examples: int; // 0 after a mistake in the program
+    var passed: int;
+
+    constructor(report: Report, warnings: Diagnostics, hasStats: int) {
+        this.report = report; this.warnings = warnings; this.hasStats = hasStats; this.proofs = null;
+        this.examples = 0; this.passed = 0;
+    }
+}
+impl CheckResult {
+    func setProofs(proofs: Proofs?) { this.proofs = proofs; }
+    func setExamples(count: int) { this.examples = count; }
+    func addPassed() { this.passed = this.passed + 1; }
+    func showWarnings() { this.report.showAll(this.warnings.found); this.warnings.clear(); }
+    // The last lines.
+    func finish() {
+        let proofs: Proofs? = this.proofs;
+        if (proofs == null && !this.report.isJson) { printError("contracts: not verified because of the errors above\n"); }
+        if (proofs != null && this.report.isJson) { printf("%s\n%s\n", proofs.solverJson(), proofs.json()); }
+        if (proofs != null && !this.report.isJson) {
+            if (this.hasStats) { printLines(proofs.lines()); }
+            printError("contracts: " + proofs.text() + "\n" + proofs.solverText() + "\n");
+        }
+        if (this.report.isJson && this.report.errors == 0) { return 0; }
+        printError(counted(this.report.errors, "error") + ", " + fromLong(this.passed) + " of " +
+                   counted(this.examples, "example") + " passed\n");
+    }
+}
+impl ProgramEnd for CheckResult {
+    func end(found: Array<Diagnostic>) { this.showWarnings(); this.report.showAll(found); this.finish(); }
+}
+func printLines(lines: Array<string>) {
+    var i: int = 0;
+    while (i < lines.length) { printf("%s\n", lines[i]); i = i + 1; }
+}

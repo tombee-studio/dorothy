@@ -1,0 +1,147 @@
+// The part of the generator for how values are stored and computed. See generator.dorothy.
+//
+// A value is stored with the size of its type, as in C. It is computed as one of three kinds: a
+// kwDouble(), a kwString(), or a kwLong(), which also holds the address of any other reference. A
+// string is an address in an i64 too, but `+` and the comparisons use its text.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "value.dorothy";
+import "code.dorothy";
+import "generator.dorothy";
+
+impl Generator {
+    // --- Internal: conversions ---
+
+    // From how it is computed to how the kind is stored.
+    func toStored(value: string, from: int, to: int) -> string {
+        let type: string = llvmType(to);
+        var number: string = value;
+        if (to == kwPointer()) {
+            if (from == kwDouble()) { this.errors.fail("", "", "a real number cannot be used as a pointer"); }
+            return this.code.value("pointer", "inttoptr i64 $ to ptr", [value]);
+        }
+        if (to == kwFloat() || to == kwDouble()) {
+            if (from == kwLong()) { return this.code.value("conv", "sitofp i64 $ to $", [value, type]); }
+            if (to == kwFloat()) { return this.code.value("conv", "fptrunc double $ to float", [value]); }
+            return value;
+        }
+        // One that is too large for a small type wraps around, like a `long`. fptosi to that type would
+        // give an undefined value.
+        if (from == kwDouble()) { number = this.code.value("conv", "fptosi double $ to i64", [value]); }
+        if (to == kwInt() || to == kwChar()) { return this.code.value("conv", "trunc i64 $ to $", [number, type]); }
+        return number;
+    }
+    // And back.
+    func toComputed(value: string, kind: int) -> string {
+        if (kind == kwInt() || kind == kwChar()) { return this.code.value("sext", "sext $ $ to i64", [llvmType(kind), value]); }
+        if (kind == kwFloat()) { return this.code.value("fpext", "fpext float $ to double", [value]); }
+        if (kind == kwLong() || kind == kwDouble()) { return value; }
+        return this.code.value("reference.i64", "ptrtoint ptr $ to i64", [value]);
+    }
+    func toDouble(value: string, kind: int) -> string {
+        if (kind == kwDouble()) { return value; }
+        return this.code.value("sitofp", "sitofp i64 $ to double", [value]);
+    }
+}
+
+// --- Kinds ---
+
+// The kind of the place that the expression names, or of the value that it creates.
+func storedKind(node: any Expression) -> int {
+    let name: Name? = node as Name;
+    if (name != null) { return variableKind(name.variable); }
+    if ((node as IntLiteral) != null || (node as State) != null) { return kwInt(); }
+    // `this` is a register with the address, and not a place.
+    if ((node as RealLiteral) != null || (node as Binary) != null || (node as This) != null) { return kwLong(); }
+    if ((node as StringLiteral) != null) { return kwString(); }
+    let none: NullLiteral? = node as NullLiteral;
+    if (none != null && none.isPointer == 0) { return kwClass(); }
+    let unary: Unary? = node as Unary;
+    if (unary != null && unary.operator == '!') { return kwLong(); }
+    let assign: Assign? = node as Assign;
+    if (assign != null) { return storedKind(assign.target); }
+    let element: Index? = node as Index;
+    if (element != null && isBytes(typeOf(element.object).kind)) { return kwChar(); }
+    let kind: int = typeOf(node).kind;
+    if ((node as Call) != null) { return resultKind(kind); }
+    return kind;
+}
+// Whether `[i]` reads a byte: of a string, or at an address that the types say is a number, as in
+// `var p = malloc(4);`.
+func isBytes(kind: int) -> int { return kind != kwPointer() && kind != tyArray() && kind != tyFixedArray(); }
+func variableKind(variable: Variable?) -> int {
+    if (variable == null || variable.type.kind == tyFixedArray()) { return kwLong(); }
+    return variable.type.kind;
+}
+// A function returns every integer, string and object in an i64.
+func resultKind(kind: int) -> int {
+    if (kind == kwFloat() || kind == kwDouble()) { return kwDouble(); }
+    if (kind == kwPointer() || kind == tyArray()) { return kind; }
+    return kwLong();
+}
+// How LLVM returns it.
+func returnType(kind: int) -> string {
+    if (kind == kwStruct()) { return "void"; }
+    if (kind == tyArray()) { return "i64"; }
+    return llvmType(resultKind(kind));
+}
+func computedKind(node: any Expression) -> int {
+    let binary: Binary? = node as Binary;
+    if (binary != null) {
+        if (isArithmetic(binary.operator) == 0) { return kwLong(); }
+        return commonKind(computedKind(binary.left), computedKind(binary.right));
+    }
+    if ((node as RealLiteral) != null) { return kwDouble(); }
+    if ((node as Call) != null) { return computed(typeOf(node).kind); }
+    return computed(storedKind(node));
+}
+func computed(kind: int) -> int {
+    if (kind == kwString()) { return kind; }
+    if (kind == kwFloat() || kind == kwDouble()) { return kwDouble(); }
+    return kwLong();
+}
+// Of the operands of an operator.
+func commonKind(left: int, right: int) -> int {
+    if (left == kwString() || right == kwString()) { return kwString(); }
+    if (left == kwDouble() || right == kwDouble()) { return kwDouble(); }
+    return kwLong();
+}
+
+// --- References ---
+
+// Whether the kind has a count of its references.
+func isCounted(kind: int) -> int { return isStringOrArray(kind) || kind == kwClass(); }
+func isStringOrArray(kind: int) -> int { return kind == kwString() || kind == tyArray(); }
+// The kind of string, array or object that the value is, and is not only used as, or 0.
+func referenceKind(node: any Expression) -> int {
+    let assign: Assign? = node as Assign;
+    if (assign != null && typeOf(node).kind != kwClass()) { return referenceKind(assign.value); }
+    if (computedKind(node) == kwString()) { return kwString(); }
+    if (storedKind(node) == tyArray()) { return tyArray(); }
+    if ((node as NullLiteral) == null && typeOf(node).kind == kwClass()) { return kwClass(); }
+    return 0;
+}
+
+// --- LLVM IR ---
+
+func llvmType(kind: int) -> string {
+    if (kind == kwInt()) { return "i32"; }
+    if (kind == kwLong()) { return "i64"; }
+    if (kind == kwChar()) { return "i8"; }
+    if (kind == kwFloat()) { return "float"; }
+    if (kind == kwDouble()) { return "double"; }
+    return "ptr";
+}
+// What a variable without a value has.
+func llvmZero(kind: int) -> string {
+    if (kind == kwInt() || kind == kwLong() || kind == kwChar()) { return "0"; }
+    if (kind == kwFloat() || kind == kwDouble()) { return "0.0"; }
+    return "null";
+}
+// In bytes, in an array or behind a pointer.
+func sizeOf(kind: int) -> int {
+    if (kind == kwChar()) { return 1; }
+    if (kind == kwInt() || kind == kwFloat()) { return 4; }
+    return 8;
+}

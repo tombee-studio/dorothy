@@ -1,0 +1,151 @@
+// The design of errors and warnings. See #307.
+
+spec class Diagnostic {
+    var severity: string;
+    var location: string;
+    var code: string;
+    var message: string;
+    var target: string;
+    var blame: string;
+    var names: Array<string>;
+    var values: Array<string>;
+    var example: string;
+    var related: Array<string>;
+
+    uses only {
+        Buffer
+        jsonText
+        startMember
+        addMember
+    }
+    exposes only {
+        text
+        json
+        setTarget
+        setClause
+        setExample
+        addValue
+        setSeverity
+        setMessage
+        relate
+        continueWith
+        nameKind
+    }
+
+    func text() -> string { writes none; }
+    func json() -> string { writes none; }
+    func setTarget(target: string);
+    func setClause(clause: string, blame: string);
+    func setExample(example: string);
+    func addValue(name: string, value: string);
+    func setSeverity(severity: string) { ensures this.severity == severity; }
+    func setMessage(message: string) { ensures this.message == message; }
+    func relate(location: string);
+    func continueWith(line: string);
+    func nameKind();
+
+    example "an error has a position and a code" {
+        let found: Diagnostic = Diagnostic("error", "a.dorothy:3:7", "spec.kind", "wrong");
+        expect found.text() == "a.dorothy:3:7: error[spec.kind]: wrong";
+    }
+    example "a syntax error has no code" {
+        expect Diagnostic("error", "a.dorothy:3:7", "", "wrong").text() == "a.dorothy:3:7: wrong";
+        expect Diagnostic("error", "", "", "wrong").text() == "wrong";
+    }
+    example "something unimplemented is not an error" {
+        let found: Diagnostic = Diagnostic("unimplemented", "1:2", "unimplemented", "no body");
+        expect found.text() == "1:2: unimplemented: no body";
+    }
+    example "JSON leaves out what does not apply" {
+        let found: Diagnostic = Diagnostic("error", "", "contract.requires", "a \"b\"\n" + fromByte(1));
+        found.addValue("n", "-1");
+        found.addValue("m", "0");
+        found.relate("a.dorothy:1:1");
+        expect found.json() == "{\"code\":\"contract.requires\",\"severity\":\"error\",\"message\":\"a \\\"b\\\"\\n\\u0001\"," +
+               "\"values\":{\"n\":\"-1\",\"m\":\"0\"},\"related\":[\"a.dorothy:1:1\"]}";
+    }
+}
+
+spec trait ProgramEnd { func end(found: Array<Diagnostic>) { } }
+// The only part that ends the program because of an error in the source.
+spec class Diagnostics {
+    var found: Array<Diagnostic>;
+
+    uses only {
+        Diagnostic
+        ProgramEnd
+        textOfAll
+        printError
+        exit
+    }
+    exposes only {
+        setEnd
+        add
+        addFound
+        clear
+        text
+        fail
+        failIfAny
+    }
+
+    func add(severity: string, location: string, code: string, message: string);
+    func addFound(found: Diagnostic);
+    func clear() { ensures this.found.length == 0; }
+    func text() -> string { writes none; }
+    func fail(location: string, code: string, message: string) { writes none; }
+    func failIfAny() { writes none; }
+
+    example "nothing ends without an error" {
+        let errors: Diagnostics = Diagnostics();
+        errors.failIfAny();
+        expect errors.text() == "";
+    }
+    example "errors are shown in the order in which they were found" {
+        let errors: Diagnostics = Diagnostics();
+        errors.add("error", "2:1", "", "second line");
+        errors.add("error", "1:1", "", "first line");
+        expect errors.found.length == 2;
+        expect errors.text() == "2:1: second line\n1:1: first line";
+    }
+}
+
+spec func startMember(out: Buffer, name: string);
+spec func addMember(out: Buffer, name: string, value: string);
+spec func jsonText(text: string) -> string;
+spec func parseDiagnostics(text: string) -> Array<Diagnostic>;
+spec func parseDiagnostic(line: string) -> Diagnostic?;
+spec func endOfLocation(line: string) -> long;
+spec func endOfPosition(line: string, at: long) -> long;
+spec func endOfDigits(line: string, at: long) -> long;
+spec func textOfAll(found: Array<Diagnostic>) -> string;
+spec func locationOf(file: string, line: int, column: int) -> string;
+spec func printError(text: string) {
+    uses only {
+        rest
+        fflush
+        strlen
+        write
+    }
+}
+
+example "a location can have no file" {
+    expect locationOf("a.dorothy", 3, 7) == "a.dorothy:3:7";
+    expect locationOf("", 3, 7) == "3:7";
+    expect locationOf("a.dorothy", 0, 0) == "";
+}
+example "what was written can be read again" {
+    let found: Array<Diagnostic> = parseDiagnostics("C:\\a.dorothy:3:7: error[spec.kind]: wrong\n  note\n1:2: unimplemented: no body\nerror[a.b]: c");
+    expect found.length == 3;
+    expect found[0].location == "C:\\a.dorothy:3:7";
+    expect found[0].code == "spec.kind";
+    expect found[0].message == "wrong\n  note";
+    expect found[1].severity == "unimplemented";
+    expect found[2].text() == "error[a.b]: c";
+}
+example "a line without a code is an error of the compiler" {
+    let found: Array<Diagnostic> = parseDiagnostics("3:7: wrong");
+    expect found[0].code == "compile";
+    expect found[0].location == "3:7";
+    expect parseDiagnostics("wrong")[0].message == "wrong";
+    expect parseDiagnostics("").length == 0;
+}

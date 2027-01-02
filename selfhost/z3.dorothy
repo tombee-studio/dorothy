@@ -1,0 +1,323 @@
+// Runs the SMT solver Z3 as a separate program, when there is one, for the compiler written in
+// Dorothy. See chapters 2 to 4 of docs/spec/z3.md.
+//
+//     let solver: Solver = findSolver(processes);  // solver.isReady(), and solver.text() for the user
+//     let reply: Reply = solver.ask("(declare-const a Int)(assert (> a 3))", ["a"], solverWork());
+//     reply.answer;  // satisfiable(), unsatisfiable() or unknownAnswer()
+//     reply.values;  // for satisfiable(): one SMT-LIB term for each name, such as "4"
+//
+// Whatever goes wrong, such as a crash, an error in the script or output that is not understood,
+// gives unknownAnswer(). The texts are the same as those of src/z3.cpp.
+import "ctype.h";
+import "stdio.h";
+import "string.h";
+import "text.dorothy";
+import "buffer.dorothy";
+import "processes.dorothy";
+import "z3.spec.dorothy";
+
+func satisfiable() -> int { return 0; }
+func unsatisfiable() -> int { return 1; }
+func unknownAnswer() -> int { return 2; }
+
+// What Z3 calls rlimit. Unlike time, it gives the same result on each run.
+func solverWork() -> int { return 1000000; }
+
+class Reply {
+    var answer: int;
+    // For satisfiable().
+    var values: Array<string>;
+    // For unknownAnswer().
+    var reason: string;
+    // unknownAnswer() is what Z3 itself answered; nothing went wrong.
+    var gaveUp: int;
+
+    constructor(answer: int, reason: string) { this.answer = answer; this.reason = reason; this.values = []; this.gaveUp = 0; }
+}
+
+impl Reply {
+    func giveUp() { this.gaveUp = 1; }
+    func add(value: string) { this.values.push(value); }
+}
+
+// The states of a solver. turnedOff(): DOROTHY_Z3 is "off". missing(): nothing was asked for, and
+// there is none in PATH. unusable(): there is one, or DOROTHY_Z3 names one, but it does not work.
+func ready() -> int { return 0; }
+func turnedOff() -> int { return 1; }
+func missing() -> int { return 2; }
+func unusable() -> int { return 3; }
+
+class Solver {
+    var processes: any Processes;
+    var state: int;
+    // Absolute.
+    var path: string;
+    // Such as "4.16.0".
+    var version: string;
+    // For unusable().
+    var problem: string;
+    // Only for a Z3 that does not stop by itself.
+    var seconds: double;
+
+    constructor(processes: any Processes, state: int, path: string) {
+        this.processes = processes; this.state = state; this.path = path; this.version = ""; this.problem = ""; this.seconds = 60.0;
+    }
+}
+
+// Looks at the environment variable DOROTHY_Z3: "off", or the path of the program. If it is not set
+// or empty, looks for z3 in the folders of PATH, but never in the current folder. Runs what it
+// finds to get its version.
+func findSolver(processes: any Processes) -> Solver {
+    var path: string = processes.variable("DOROTHY_Z3");
+    if (path == "off") { return Solver(processes, turnedOff(), ""); }
+    if (path == "") { path = findProgram("z3", processes); }
+    if (path == "") { return Solver(processes, missing(), ""); }
+    if (processes.isAbsolute(path) == 0) { path = processes.absolute(path); }
+    let solver: Solver = Solver(processes, unusable(), path);
+    if (processes.isProgram(path) == 0) { solver.fail("it is not a program"); } else { solver.findVersion(); }
+    return solver;
+}
+impl Solver {
+    func isReady() -> int { return this.state == ready(); }
+    func setSeconds(seconds: double) { this.seconds = seconds; }
+    // For the user, such as "Z3 4.16.0 (/usr/bin/z3)".
+    func text() -> string {
+        if (this.state == ready()) { return "Z3 " + this.version + " (" + this.path + ")"; }
+        if (this.state == turnedOff()) { return "Z3 is turned off by DOROTHY_Z3"; }
+        if (this.state == missing()) { return "Z3 was not found"; }
+        return "Z3 (" + this.path + ") cannot be used: " + this.problem;
+    }
+    // Asks whether there are values that meet all conditions of the script, which consists of
+    // SMT-LIB 2 declarations and assertions. The names are the constants to get the values of.
+    func ask(script: string, names: Array<string>, work: int) -> Reply {
+        let input: Buffer = Buffer();
+        var i: int = 0;
+        if (this.isReady() == 0) { return Reply(unknownAnswer(), this.text()); }
+        input.add(script);
+        input.add("\n(check-sat)\n(get-info :reason-unknown)\n");
+        if (names.length > 0) { input.add("(get-value ("); }
+        while (i < names.length) {
+            if (isSimpleName(names[i]) == 0) { return Reply(unknownAnswer(), "'" + names[i] + "' is not a simple name"); }
+            input.add(names[i]);
+            input.add(" ");
+            i = i + 1;
+        }
+        if (names.length > 0) { input.add("))\n"); }
+        input.add("(echo \"" + endMark() + "\")\n");
+        // The seeds are the defaults, but that may change.
+        let run: Run = this.processes.run(this.path, ["-smt2", "-in", "rlimit=" + fromLong(work), "-memory:2048", "smt.random_seed=0",
+                                                      "sat.random_seed=0", "nlsat.seed=0", "parallel.enable=false"], input, this.seconds);
+        let reply: Reply = understand(run, names);
+        input.release();
+        run.release();
+        return reply;
+    }
+
+    // --- Internal ---
+
+    func fail(problem: string) { this.problem = problem; }
+    func findVersion() {
+        let input: Buffer = Buffer();
+        let run: Run = this.processes.run(this.path, ["--version"], input, 20.0);
+        var major: int = 0;
+        var minor: int = 0;
+        var patch: int = 0;
+        if (run.problem != "") { this.problem = run.problem; }
+        else if (run.status != 0 || sscanf(run.output.text(), "Z3 version %9d.%9d.%9d", &major, &minor, &patch) != 3) {
+            this.problem = "it did not tell its version";
+        } else {
+            this.version = fromLong(major) + "." + fromLong(minor) + "." + fromLong(patch);
+            if (isKnownVersion(major, minor, patch)) { this.state = ready(); }
+            else { this.problem = "version " + this.version + " is not supported, only 4.8.12 to 5.x"; }
+        }
+        input.release();
+        run.release();
+    }
+}
+func isKnownVersion(major: int, minor: int, patch: int) -> int {
+    if (major != 4) { return major == 5; }
+    return minor > 8 || (minor == 8 && patch >= 12);
+}
+func isSimpleName(name: string) -> int {
+    var i: long = 0;
+    if (name == "" || (name[0] >= '0' && name[0] <= '9')) { return 0; }
+    while (name[i] != 0) {
+        if (isalnum(name[i]) == 0 && name[i] != '_') { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+// --- The output ---
+
+// After this, nothing is missing.
+func endMark() -> string { return "dorothy-end"; }
+
+// An SMT-LIB expression: a word, or a list. The text has single spaces.
+class SmtReply {
+    var text: string;
+    var items: Array<SmtReply>;
+    var isList: int;
+
+    constructor() { this.text = ""; this.items = []; this.isList = 0; }
+}
+
+impl SmtReply {
+    func setText(text: string) { this.text = text; }
+    func beList() { this.isList = 1; }
+    func add(item: SmtReply) { this.items.push(item); }
+    func isError() -> int {
+        if (this.isList == 0 || this.items.length != 2) { return 0; }
+        return this.items[0].text == "error";
+    }
+}
+
+class ExpressionReader {
+    var output: Buffer;
+    var at: long;
+
+    constructor(output: Buffer) { this.output = output; this.at = 0; }
+}
+
+impl ExpressionReader {
+    func isAtEnd() -> int { return this.at >= this.output.length; }
+    func skipSpace() { while (this.isAtEnd() == 0 && isSpace(this.byte())) { this.at = this.at + 1; } }
+    // Null if there is no complete one.
+    func read(depth: int) -> SmtReply? {
+        let result: SmtReply = SmtReply();
+        this.skipSpace();
+        if (this.isAtEnd() || this.byte() == ')' || depth > 1000) { return null; }
+        if (this.byte() == '(') {
+            if (this.readList(result, depth)) { return result; }
+            return null;
+        }
+        let start: long = this.at;
+        if (this.byte() == '"' || this.byte() == '|') {
+            if (this.skipQuoted() == 0) { return null; }
+        } else {
+            while (this.isAtEnd() == 0 && isInWord(this.byte())) { this.at = this.at + 1; }
+        }
+        result.setText(this.output.part(start, this.at - start));
+        return result;
+    }
+
+    // --- Internal ---
+
+    func byte() -> int { return this.output.at(this.at); }
+    func readList(result: SmtReply, depth: int) -> int {
+        let text: Buffer = Buffer();
+        var isDone: int = 0;
+        result.beList();
+        text.add("(");
+        this.at = this.at + 1;
+        this.skipSpace();
+        while (isDone == 0 && this.byte() != ')') {
+            let item: SmtReply? = this.read(depth + 1);
+            if (item == null) { isDone = 1; }
+            else {
+                if (result.items.length > 0) { text.add(" "); }
+                text.add(item.text);
+                result.add(item);
+                this.skipSpace();
+            }
+        }
+        this.at = this.at + 1;
+        text.add(")");
+        result.setText(text.text());
+        text.release();
+        return isDone == 0;
+    }
+    // To the place after the last quote. 0 if there is none.
+    func skipQuoted() -> int {
+        let quote: int = this.byte();
+        this.at = this.at + 1;
+        while (this.isAtEnd() == 0) {
+            let isQuote: int = this.byte() == quote;
+            this.at = this.at + 1;
+            if (isQuote) {
+                if (quote == '|' || this.byte() != '"') { return 1; }
+                // "" is a quote inside a string.
+                this.at = this.at + 1;
+            }
+        }
+        return 0;
+    }
+}
+func isSpace(byte: int) -> int { return byte == ' ' || (byte >= 9 && byte <= 13); }
+func isInWord(byte: int) -> int { return isSpace(byte) == 0 && byte != '(' && byte != ')' && byte != '"' && byte != '|'; }
+
+// Only accepts exactly what ask() expects. Z3 goes on after an error, without the assertion that
+// it did not understand, so the answer after one is wrong.
+func understand(run: Run, names: Array<string>) -> Reply {
+    let parts: Array<SmtReply> = [];
+    let reader: ExpressionReader = ExpressionReader(run.output);
+    var isMore: int = 1;
+    if (run.problem != "") { return Reply(unknownAnswer(), run.problem); }
+    while (isMore) {
+        let part: SmtReply? = reader.read(0);
+        if (part == null) { isMore = 0; } else { parts.push(part); }
+    }
+    reader.skipSpace();
+    if (parts.length > 0) { if (parts[0].isError()) { return Reply(unknownAnswer(), "it reported " + parts[0].items[1].text); } }
+    if (reader.isAtEnd() == 0 || parts.length != 3 + (names.length > 0)) { return notUnderstood(); }
+    if (parts[parts.length - 1].text != endMark() || parts[1].items.length != 2) { return notUnderstood(); }
+    if (parts[1].items[0].text != ":reason-unknown") { return notUnderstood(); }
+    return answerIn(run.status, parts, names);
+}
+func notUnderstood() -> Reply { return Reply(unknownAnswer(), "its output was not understood"); }
+func answerIn(status: int, parts: Array<SmtReply>, names: Array<string>) -> Reply {
+    let answer: string = parts[0].text;
+    var isFailed: int = 0;
+    var reply: Reply = Reply(unknownAnswer(), "");
+    var i: int = 0;
+    // For an answer without values, Z3 reports that as an error.
+    if (names.length > 0) { isFailed = parts[2].isError(); }
+    if (status != isFailed) { return notUnderstood(); }
+    if (answer == "unknown") {
+        let reason: string = parts[1].items[1].text;
+        reply = Reply(unknownAnswer(), "it gave up: " + withoutEnds(reason));
+        reply.giveUp();
+        return reply;
+    }
+    if (answer == "unsat") {
+        if (names.length > 0 && isFailed == 0) { return notUnderstood(); }
+        return Reply(unsatisfiable(), "");
+    }
+    if (answer != "sat") { return notUnderstood(); }
+    reply = Reply(satisfiable(), "");
+    if (names.length == 0) { return reply; }
+    if (isFailed || parts[2].items.length != names.length) { return notUnderstood(); }
+    while (i < names.length) {
+        let pair: Array<SmtReply> = parts[2].items[i].items;
+        if (pair.length != 2) { return notUnderstood(); }
+        if (pair[0].text != names[i]) { return notUnderstood(); }
+        reply.add(pair[1].text);
+        i = i + 1;
+    }
+    return reply;
+}
+// Without the quotes.
+func withoutEnds(text: string) -> string {
+    if (strlen(text) < 2) { return ""; }
+    return substr(text, 1, strlen(text) - 2);
+}
+
+// Reads an integer as it is in Reply.values: "5" or "(- 5)". It has an error if it is something
+// else or does not fit.
+func smtToLong(value: string) -> LongResult {
+    let isNegative: int = startsWith(value, "(- ") && endsWith(value, ")");
+    var digits: string = value;
+    if (isNegative) { digits = substr(value, 3, strlen(value) - 4); }
+    if (strspn(digits, "0123456789") != strlen(digits)) { return LongResult(error=notNumber()); }
+    if (isNegative) { return toLong("-" + digits); }
+    return toLong(digits);
+}
+
+// --- For the examples ---
+
+func replyTo(output: string, status: int, names: Array<string>) -> Reply {
+    let run: Run = Run();
+    run.output.add(output);
+    run.end(status);
+    return understand(run, names);
+}

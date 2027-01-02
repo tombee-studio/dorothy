@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <fstream>
 #include <random>
 
+#include "../include/condition_text.hpp"
 #include "../include/linear_prover.hpp"
 
 using namespace proof;
@@ -12,6 +15,16 @@ using linear::value_in;
 
 // The conditions are written by hand, without any code behind them.
 namespace {
+// With DOROTHY_TEST_CONDITIONS=<file>, the conditions of all tests are written to this file, to
+// compare two provers with them. See docs/spec/selfhost-compare.md.
+const bool kWritesConditions = [] {
+    const char *file = std::getenv("DOROTHY_TEST_CONDITIONS");
+    if (!file) return false;
+    static std::ofstream out(file); // the rest is written when the program ends
+    condition_log = &out;
+    return true;
+}();
+
 const int X = 0, Y = 1, C = 2; // C is the result of a C function
 const vector<Atom> kAtoms = {{"", kNoLow, kNoHigh}, {"", INT_MIN, INT_MAX}, {"it is not known", kNoLow, kNoHigh}};
 Lin var(int id) { return linear::atom(id); }
@@ -192,7 +205,7 @@ TEST(ProductConditionTest, ChecksRangesUpToTheLimitsOfLong) {
     EXPECT_EQ(ask(c).kind, Verdict::VIOLATED);
     known.le = {plus(var(A), -3037000499LL), plus(scaled(var(A), -1), -3037000499LL)}; // the root of the limit
     EXPECT_EQ(ask(c).kind, Verdict::PROVED);
-    known.le[0].constant--;
+    known.le.change()[0].constant--;
     EXPECT_EQ(ask(c).kind, Verdict::VIOLATED);
     c.range = Range{var(AAB), LLONG_MIN, LLONG_MAX}; // it does not even fit in 128 bits
     known.le.clear();
@@ -493,4 +506,41 @@ TEST(ElementConditionTest, AgreesWithTryingAllNumbersForProducts) {
     }
     EXPECT_GT(answers[Verdict::PROVED], 200);
     EXPECT_GT(answers[Verdict::VIOLATED], 200);
+}
+
+// ----- Shared -----
+
+TEST(SharedTest, CopiesAreTheSameObjectUntilOneChanges) {
+    Shared<std::map<string, int>> a;
+    EXPECT_TRUE(a.empty());
+    EXPECT_EQ(a.find(string("x")), a.end());
+    a.change()["x"] = 1;
+    auto b = a;
+    EXPECT_EQ(&a.get(), &b.get());
+    b.change()["y"] = 2;
+    EXPECT_NE(&a.get(), &b.get());
+    EXPECT_EQ(a.size(), 1u);
+    EXPECT_EQ(b.size(), 2u);
+    EXPECT_EQ(b.at(string("x")), 1);
+    const auto *own = &b.get();
+    b.change()["x"] = 3; // no other copy has it
+    EXPECT_EQ(own, &b.get());
+    EXPECT_EQ(a.at(string("x")), 1);
+    auto c = b;
+    c.clear();
+    EXPECT_TRUE(c.empty());
+    EXPECT_EQ(b.size(), 2u);
+}
+TEST(SharedTest, FactsOfACopyAreItsOwn) {
+    Facts first;
+    first.le.push_back(var(X));
+    first.ne = {var(Y), var(C)};
+    Facts second = first;
+    second.le.push_back(var(Y));
+    second.ne.change()[0] = number(1);
+    EXPECT_EQ(first.le.size(), 1u);
+    EXPECT_EQ(second.le.size(), 2u);
+    EXPECT_TRUE(first.ne[0] == var(Y));
+    EXPECT_TRUE(second.ne[0] == number(1));
+    EXPECT_TRUE(second.ne[1] == var(C));
 }

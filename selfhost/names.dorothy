@@ -1,0 +1,325 @@
+// Finds the variable of each name, for the compiler written in Dorothy, and reports the names that
+// nothing declares, `this` outside of a type, and the assignments to constants.
+//
+//     checkNames(program, functions, errors);  // all errors end the program together
+//     name.variable;                           // is known from here on
+//
+// A variable can be used from its declaration to the end of the block around it.
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
+import "c_functions.dorothy";
+import "names.spec.dorothy";
+
+class Names {
+    var program: Program;
+    var functions: CFunctions;
+    var errors: Diagnostics;
+    var imported: StringMap; // the names in `import puts;`
+    var target: string; // the function that is checked
+    var isInType: int; // whether it is a constructor or a method
+    // The variables of the function so far.
+    var visible: StringMap; // the name -> its number in variables, or -1 after its block
+    var variables: Array<Variable>;
+    // The methods that use the same default share its positions, so each error is only reported once.
+    var reported: StringMap;
+
+    constructor(program: Program, functions: CFunctions, errors: Diagnostics) {
+        this.program = program; this.functions = functions; this.errors = errors;
+        this.target = ""; this.isInType = 0;
+        this.imported = StringMap(); this.visible = StringMap(); this.variables = []; this.reported = StringMap();
+    }
+}
+
+func checkNames(program: Program, functions: CFunctions, errors: Diagnostics) {
+    let names: Names = Names(program, functions, errors);
+    let classes: Array<Definition> = sortedDefinitions(program, 0);
+    let structs: Array<Definition> = sortedDefinitions(program, 1);
+    var i: int = 0;
+    names.checkImports();
+    while (i < classes.length) { names.checkMaker(classes[i]); names.checkAll(classes[i].defaults); i = i + 1; }
+    i = 0;
+    while (i < classes.length) { names.checkAll(sortedMethods(classes[i])); i = i + 1; }
+    i = 0;
+    while (i < structs.length) { names.checkMaker(structs[i]); i = i + 1; }
+    i = 0;
+    // The methods of the structs are among these.
+    while (i < program.items.length) {
+        let function: Function? = program.items[i] as Function;
+        if (function != null) { names.checkFunction(function); }
+        i = i + 1;
+    }
+    names.checkAll(program.tests);
+    errors.failIfAny();
+}
+
+// The structs, or the classes and traits, by their names.
+func sortedDefinitions(program: Program, areStructs: int) -> Array<Definition> {
+    let names: Array<string> = program.defined.sorted();
+    let sorted: Array<Definition> = [];
+    var i: int = 0;
+    while (i < names.length) {
+        let type: Definition? = program.definition(names[i]);
+        if (type != null && (type.kind == kwStruct()) == areStructs) { sorted.push(type); }
+        i = i + 1;
+    }
+    return sorted;
+}
+func sortedMethods(type: Definition) -> Array<Function> {
+    let names: Array<string> = type.numbers.sorted();
+    let sorted: Array<Function> = [];
+    var i: int = 0;
+    while (i < names.length) { sorted.push(type.methods[type.numbers.get(names[i], 0)]); i = i + 1; }
+    return sorted;
+}
+
+impl Names {
+    // `import puts;` declares a C function, so the program cannot define it too.
+    func checkImports() {
+        var i: int = 0;
+        while (i < this.program.items.length) {
+            let item: ImportFunction? = this.program.items[i] as ImportFunction;
+            if (item != null) { this.checkImport(item.at); }
+            i = i + 1;
+        }
+    }
+    func checkImport(at: Token) {
+        this.imported.set(at.text, 1);
+        this.target = at.text;
+        if (this.program.functions.has(at.text)) {
+            this.report(at, "function.duplicate", "'import " + at.text + ";' declares a C function, but the program defines a function '" +
+                        at.text + "'");
+        }
+    }
+    func checkMaker(type: Definition) {
+        let maker: Function? = type.maker;
+        if (maker != null) { this.checkFunction(maker); }
+    }
+    func checkAll(functions: Array<Function>) {
+        var i: int = 0;
+        while (i < functions.length) { this.checkFunction(functions[i]); i = i + 1; }
+    }
+    func checkFunction(function: Function) {
+        let body: any Statement? = function.body;
+        var i: int = 0;
+        if (body == null) { return 0; }
+        this.target = function.target();
+        this.isInType = function.owner != "";
+        this.visible = StringMap();
+        this.variables = [];
+        while (i < function.parameters.length) { this.declare(function.parameters[i]); i = i + 1; }
+        this.statement(body);
+        function.setVariables(this.variables.length);
+    }
+
+    // --- Internal: statements ---
+
+    func declare(variable: Variable) {
+        variable.setNumber(this.variables.length);
+        this.visible.set(variable.name, variable.number);
+        this.variables.push(variable);
+    }
+    func statement(node: any Statement) {
+        let evaluate: Evaluate? = node as Evaluate;
+        if (evaluate != null) { this.evaluate(evaluate.value); return 0; }
+        let block: Block? = node as Block;
+        if (block != null) { this.scope(block.statements); return 0; }
+        let result: Return? = node as Return;
+        if (result != null) { this.expression(result.value); return 0; }
+        let declaration: Declare? = node as Declare;
+        if (declaration != null) { this.declaration(declaration); return 0; }
+        this.branch(node);
+    }
+    func branch(node: any Statement) {
+        let condition: If? = node as If;
+        if (condition != null) {
+            let otherwise: any Statement? = condition.otherwise;
+            this.expression(condition.condition);
+            this.statement(condition.body);
+            if (otherwise != null) { this.statement(otherwise); }
+        }
+        let loop: While? = node as While;
+        if (loop != null) { this.expression(loop.condition); this.statement(loop.body); }
+        let counted: For? = node as For;
+        if (counted != null) {
+            this.expression(counted.first);
+            this.expression(counted.condition);
+            this.expression(counted.next);
+            this.statement(counted.body);
+        }
+        let expect: Expect? = node as Expect;
+        if (expect != null) { this.expression(expect.value); }
+    }
+    func declaration(node: Declare) {
+        let value: any Expression? = node.value;
+        let values: Array<any Expression>? = node.values;
+        if (value != null) { this.expression(value); }
+        if (values != null) { this.expressions(values); }
+        this.declare(node.variable);
+    }
+    // A variable ends with the block that declares it, which releases its value. Then the variable
+    // that it hides can be used again.
+    func scope(statements: Array<any Statement>) {
+        let hidden: Array<long> = []; // for each declaration, the number of the variable before it
+        var i: int = 0;
+        while (i < statements.length) {
+            let declaration: Declare? = statements[i] as Declare;
+            if (declaration != null) { hidden.push(this.visible.get(declaration.variable.name, -1)); }
+            this.statement(statements[i]);
+            i = i + 1;
+        }
+        var left: int = hidden.length;
+        while (i > 0) {
+            i = i - 1;
+            let declaration: Declare? = statements[i] as Declare;
+            if (declaration != null) { left = left - 1; this.visible.set(declaration.variable.name, hidden[left]); }
+        }
+    }
+    // `break;` is parsed as the use of a variable. It is rejected even when there is such a
+    // variable, as it would do nothing.
+    func evaluate(value: any Expression) {
+        let name: Name? = value as Name;
+        if (name != null && (name.name == "break" || name.name == "continue")) {
+            this.report(name.at, "unsupported.statement", "'" + name.name + "' is not supported");
+        } else {
+            this.expression(value);
+        }
+    }
+
+    // --- Internal: expressions ---
+
+    func expressions(list: Array<any Expression>) {
+        var i: int = 0;
+        while (i < list.length) { this.expression(list[i]); i = i + 1; }
+    }
+    func expression(node: any Expression) {
+        let name: Name? = node as Name;
+        if (name != null) { this.name(name); return 0; }
+        let assign: Assign? = node as Assign;
+        if (assign != null) {
+            this.expression(assign.target);
+            this.checkAssigned(assign.target);
+            this.expression(assign.value);
+            return 0;
+        }
+        let record: NewStruct? = node as NewStruct;
+        if (record != null) { this.newStruct(record); return 0; }
+        let self: This? = node as This;
+        if (self != null && !this.isInType) {
+            this.report(self.at, "undefined.this", "'this' can only be used in a constructor or a method");
+        }
+        let call: Call? = node as Call;
+        if (call != null) { this.checkCalled(call); }
+        this.expressions(node.parts());
+    }
+    func name(node: Name) {
+        let variable: Variable? = this.variable(node.name);
+        if (variable == null) {
+            this.report(node.at, "undefined.variable", "undefined variable '" + node.name + "'");
+        } else {
+            node.setVariable(variable);
+        }
+    }
+    func variable(name: string) -> Variable? {
+        let number: int = this.visible.get(name, -1);
+        if (number < 0) { return null; }
+        return this.variables[number];
+    }
+    // Without a constructor, `x=1` in `Point(x=1)` names a field.
+    func newStruct(node: NewStruct) {
+        let type: Definition? = this.program.definition(node.name);
+        var i: int = 0;
+        while (i < node.arguments.length) {
+            let assign: Assign? = node.arguments[i] as Assign;
+            if (type != null && type.maker == null && assign != null && type.field(labelOf(assign)) != null) {
+                this.expression(assign.value);
+            } else {
+                this.expression(node.arguments[i]);
+            }
+            i = i + 1;
+        }
+    }
+    func checkCalled(node: Call) {
+        let name: string = node.name;
+        var hint: string = "";
+        if (this.program.functions.has(name) || this.imported.has(name)) { return 0; }
+        // A header that clang cannot read may declare any function.
+        if (this.functions.find(name) != null || this.functions.areAllKnown() == 0) { return 0; }
+        if (this.functions.paths.length > 0) { hint = "; no C header that the program imports declares it, and a C macro cannot be called"; }
+        this.report(node.at, "undefined.function", "undefined function '" + name + "'" + hint);
+    }
+
+    // --- Internal: constants ---
+
+    // A constant, its fields and its elements cannot be assigned.
+    func checkAssigned(target: any Expression) {
+        let root: Name? = changedBy(target);
+        var part: string = "a part of ";
+        if (root == null) { return 0; }
+        let variable: Variable? = root.variable;
+        if (variable == null || variable.isConstant == 0) { return 0; }
+        if ((target as Name) != null) { part = ""; }
+        this.report(root.at, "constant.assign", "cannot assign to " + part + "constant '" + root.name + "'; declare it with 'var' to change it");
+    }
+    func report(at: Token, code: string, message: string) {
+        let key: string = at.location() + " " + message;
+        if (this.reported.has(key)) { return 0; }
+        this.reported.set(key, 1);
+        let found: Diagnostic = Diagnostic("error", at.location(), code, message);
+        found.setTarget(this.target);
+        this.errors.addFound(found);
+    }
+}
+
+// The name on the left of an argument such as `x=1`, or "".
+func labelOf(argument: Assign) -> string {
+    let name: Name? = argument.target as Name;
+    if (name == null) { return ""; }
+    return name.name;
+}
+// The variable that an assignment to the expression changes, or null when that is not known.
+func changedBy(target: any Expression) -> Name? {
+    let name: Name? = target as Name;
+    if (name != null) { return name; }
+    let member: Member? = target as Member;
+    if (member != null) { return changedBy(member.object); }
+    let access: Unary? = target as Unary;
+    if (access != null && access.operator == '*') { return pointedBy(access.operand); }
+    let element: Index? = target as Index;
+    if (element == null) { return null; }
+    let array: Name? = changedBy(element.object);
+    if (array != null) { return array; }
+    return pointedBy(element.object);
+}
+// The variable that an address points into: the array in `a` and `a + 1`, and the variable in `&n`.
+func pointedBy(address: any Expression) -> Name? {
+    let name: Name? = address as Name;
+    if (name != null && isFixedArray(name.variable)) { return name; }
+    let target: Unary? = address as Unary;
+    if (target != null && target.operator == '&') { return changedBy(target.operand); }
+    let sum: Binary? = address as Binary;
+    if (sum == null) { return null; }
+    if (sum.operator == '+') {
+        let left: Name? = pointedBy(sum.left);
+        if (left != null) { return left; }
+        return pointedBy(sum.right);
+    }
+    // The difference of two addresses is a number.
+    if (sum.operator == '-' && isCount(sum.right)) { return pointedBy(sum.left); }
+    return null;
+}
+func isFixedArray(variable: Variable?) -> int { return variable != null && variable.written.kind == tyFixedArray(); }
+func isCount(expression: any Expression) -> int {
+    let name: Name? = expression as Name;
+    if (name == null) { return (expression as IntLiteral) != null || (expression as State) != null; }
+    let variable: Variable? = name.variable;
+    if (variable == null) { return 0; }
+    let kind: int = variable.written.kind;
+    return kind == kwInt() || kind == kwLong() || kind == kwChar();
+}
