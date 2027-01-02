@@ -186,6 +186,11 @@ class NullChecker {
                        "; copy it to a variable, or use its fields");
         type_error("struct.type", "struct " + v.type.type_name + " cannot be used as " + where);
     }
+    // An expression whose value nothing uses: a statement, or a part of `for`.
+    void unused(const Expression *e, Flow &f) {
+        auto v = expr(e, f);
+        if (!dynamic_cast<const Assign *>(e) && !dynamic_cast<const CallMethodExp *>(e)) not_struct(e, v, "a statement");
+    }
     void copied(const Expression *e, const Value &v, const string &where) const {
         if (dynamic_cast<const Assign *>(e)) not_struct(e, v, where);
     }
@@ -1160,7 +1165,7 @@ class NullChecker {
             refine(cond, true, iteration);
             iteration = stmt(body, iteration);
             location = start;
-            if (iteration.live) expr(step, iteration);
+            if (step && iteration.live) unused(step, iteration);
             Flow next = join(entry, iteration);
             if (same(head, next)) return exit;
             head = next;
@@ -1280,7 +1285,7 @@ class NullChecker {
         } else if (auto w = dynamic_cast<const WhileSt *>(s)) {
             f = loop(w->getCond(), w->getBody(), nullptr, f);
         } else if (auto l = dynamic_cast<const ForSt *>(s)) {
-            expr(l->getInit(), f);
+            unused(l->getInit(), f);
             f = loop(l->getCond(), l->getBody(), l->getProceed(), f);
         } else if (auto r = dynamic_cast<const ReturnSt *>(s)) {
             auto v = expr(r->getExpr(), f, &result);
@@ -1292,9 +1297,7 @@ class NullChecker {
             }
             f.live = false;
         } else if (auto e = dynamic_cast<const ExpressionSt *>(s)) {
-            auto v = expr(e->getExpr(), f);
-            if (!dynamic_cast<const Assign *>(e->getExpr()) && !dynamic_cast<const StructInit *>(e->getExpr()) &&
-                !dynamic_cast<const CallMethodExp *>(e->getExpr())) not_struct(e->getExpr(), v, "a statement");
+            unused(e->getExpr(), f);
         }
         else if (auto c = dynamic_cast<const CallMethodSt *>(s)) expr(c->getCall(), f);
         else if (auto c = dynamic_cast<const CallFuncSt *>(s)) {

@@ -185,6 +185,56 @@ func main() {
 --- error
 4:5: error[struct.type]: struct Point cannot be used as a statement (in main)
 
+### #400: the value of a struct needs a place. Before, its arguments and its constructor did not run.
+=== a struct that nothing uses is not a statement
+struct Point { var x: int; }
+struct Made { var x: int; constructor(x: int) { this.x = x; } }
+func first() -> Made { return Made(1); }
+func main() -> int {
+    var i: int = 0;
+    var made = Made(2);
+    @
+    return 0;
+}
+--- @ Made(first().x);
+--- error
+7:5: error[struct.type]: this value of struct Made is not stored; copy it to a variable to use its fields and methods (in main)
+--- @ Point(x=1);
+--- error
+7:5: error[struct.type]: struct Point cannot be used as a statement (in main)
+--- @ Made(1);
+--- @ (Made(1));
+--- @ for (Made(1); i < 2; i = i + 1) { }
+--- @ for (i = 0; i < 2; Made(1)) { i = i + 1; }
+--- @ for (first(); i < 2; i = i + 1) { }
+--- @ for (i = 0; i < 2; first()) { i = i + 1; }
+--- @ for (made; i < 2; i = i + 1) { }
+--- error
+7:5: error[struct.type]: struct Made cannot be used as a statement (in main)
+--- @ if (i == 0) { Made(1); }
+--- error
+7:19: error[struct.type]: struct Made cannot be used as a statement (in main)
+
+=== assignments of structs and calls of methods are statements
+import "stdio.h";
+struct Made { var x: int; constructor(x: int) { printf("made %d\n", x); this.x = x; } }
+class K { var n: int; constructor() { this.n = 0; } }
+impl K { func next() -> Made { this.n = this.n + 1; return Made(this.n); } }
+func main() -> int {
+    var made = Made(7);
+    let k = K();
+    k.next();
+    for (made = Made(8); k.n < 3; k.next()) { }
+    return made.x;
+}
+--- exit 8
+--- output
+made 7
+made 1
+made 8
+made 2
+made 3
+
 ### 異なる構造体型を返そうとするとエラー
 === return wrong struct type throws
 struct P { var x: int; }

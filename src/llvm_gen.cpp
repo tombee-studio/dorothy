@@ -176,6 +176,9 @@ static const int kElemOther = 0;
 static const int kElemString = 1;
 static const int kElemClass = 2;
 static const int kElemArray = 3;
+// The array has numbers (or C pointers), and maybe references too, because the type `Array` does not
+// say what its elements are. It owns none of them: a number must never be released.
+static const int kElemNumber = 4;
 
 static int elem_kind_of(VarType type) {
     switch (type) {
@@ -426,11 +429,11 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
 
     // Array header (see the ownership rules above flush_ref_temps):
     //   0: ptr data, 1: i64 size, 2: i64 capacity,
-    //   3: i64 reference count, 4: i64 element kind (kElemKind*)
+    //   3: i64 reference count, 4: i64 element kind (kElem*)
     // Elements are untyped i64 slots; the element kind says which of them are
-    // references the array owns. An array starts with the kind of its
-    // static element type when it is known, and takes the kind of the first
-    // push/set that knows it otherwise.
+    // references the array owns. An array starts with the kind of the elements
+    // of its literal when it is known, and takes the kind of the first push/set
+    // that knows it otherwise. An array that gets a number has kElemNumber from then on.
     ctx.out << "%struct._dorothy_array = type { ptr, i64, i64, i64, i64 }\n\n";
 
     ctx.out << "@.str.bounds_err = private unnamed_addr constant [38 x i8] c\"IndexOutOfBoundsException: index %ld\\0A\\00\", align 1\n\n";
@@ -472,14 +475,23 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
                 << "}\n\n";
     }
 
-    // Returns the element kind of %arr, adopting %kind if it had none yet.
-    ctx.out << "define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind) {\n"
+    // Updates the element kind of %arr for a value that it gets, and returns the kind by which the
+    // value is retained. %kind is 0 if the program does not say what %val is. Then it is like the
+    // other elements, and in an array without a kind it can be a number, unless it is null.
+    ctx.out << "define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind, i64 %val) {\n"
             << "entry:\n"
             << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
             << "  %cur = load i64, ptr %kind_ptr\n"
             << "  %unset = icmp eq i64 %cur, 0\n"
-            << "  %res = select i1 %unset, i64 %kind, i64 %cur\n"
-            << "  store i64 %res, ptr %kind_ptr\n"
+            << "  %unknown = icmp eq i64 %kind, 0\n"
+            << "  %none = icmp eq i64 %val, 0\n"
+            << "  %guess = select i1 %none, i64 0, i64 " << kElemNumber << "\n"
+            << "  %given = select i1 %unknown, i64 %guess, i64 %kind\n"
+            << "  %number = icmp eq i64 %kind, " << kElemNumber << "\n"
+            << "  %change = or i1 %unset, %number\n"
+            << "  %next = select i1 %change, i64 %given, i64 %cur\n"
+            << "  store i64 %next, ptr %kind_ptr\n"
+            << "  %res = select i1 %unknown, i64 %cur, i64 %kind\n"
             << "  ret i64 %res\n"
             << "}\n\n";
 
@@ -542,7 +554,8 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  %size = load i64, ptr %size_ptr\n"
             << "  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n"
             << "  %buf = load ptr, ptr %data_ptr\n"
-            << "  %owns = icmp ne i64 %kind, 0\n"
+            << "  %owned = and i64 %kind, 3\n"
+            << "  %owns = icmp ne i64 %owned, 0\n"
             << "  br i1 %owns, label %loop, label %free_buf\n"
             << "loop:\n"
             << "  %i = phi i64 [ 0, %destroy ], [ %next_i, %body ]\n"
@@ -579,18 +592,18 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  ret void\n"
             << "}\n\n";
 
-    // The array takes its own reference to %val (by element kind). Nothing has
-    // to be counted if neither the array nor the type of the value has a kind.
+    // The array takes its own reference to %val. Nothing has to be counted if
+    // both the array and the value are of kElemNumber.
     ctx.out << "define void @_dorothy_array_push(ptr %arr, i64 %val, i64 %static_kind) alwaysinline {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
             << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
             << "  %cur = load i64, ptr %kind_ptr\n"
-            << "  %any_kind = or i64 %cur, %static_kind\n"
-            << "  %plain = icmp eq i64 %any_kind, 0\n"
+            << "  %both = and i64 %cur, %static_kind\n"
+            << "  %plain = icmp eq i64 %both, " << kElemNumber << "\n"
             << "  br i1 %plain, label %add, label %own\n"
             << "own:\n"
-            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
+            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind, i64 %val)\n"
             << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
             << "  br label %add\n"
             << "add:\n"
@@ -661,25 +674,25 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  %slot = getelementptr i64, ptr %buf, i64 %idx\n"
             << "  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n"
             << "  %cur = load i64, ptr %kind_ptr\n"
-            << "  %any_kind = or i64 %cur, %static_kind\n"
-            << "  %plain = icmp eq i64 %any_kind, 0\n"
+            << "  %both = and i64 %cur, %static_kind\n"
+            << "  %plain = icmp eq i64 %both, " << kElemNumber << "\n"
             << "  br i1 %plain, label %store, label %own\n"
             << "store:\n"
             << "  store i64 %val, ptr %slot\n"
             << "  ret void\n"
             << "own:\n"
-            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n"
+            << "  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind, i64 %val)\n"
             << "  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n"
             << "  %old = load i64, ptr %slot\n"
             << "  store i64 %val, ptr %slot\n"
-            << "  call void @_dorothy_array_release_elem(i64 %kind, i64 %old)\n"
+            << "  call void @_dorothy_array_release_elem(i64 %cur, i64 %old)\n"
             << "  ret void\n"
             << "}\n\n";
 
     // Removes the first element equal to %val and releases the array's
     // reference to it. Strings are compared by their contents; null is only
-    // equal to null.
-    ctx.out << "define i64 @_dorothy_array_remove(ptr %arr, i64 %val) {\n"
+    // equal to null, and a number only to itself.
+    ctx.out << "define i64 @_dorothy_array_remove(ptr %arr, i64 %val, i64 %static_kind) {\n"
             << "entry:\n"
             << "  call void @_dorothy_check_null(ptr %arr)\n"
             << "  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n"
@@ -688,7 +701,9 @@ static void emit_array_runtime(LLVMGenCtx& ctx) {
             << "  %kind = load i64, ptr %kind_ptr\n"
             << "  %strings = icmp eq i64 %kind, " << kElemString << "\n"
             << "  %given = icmp ne i64 %val, 0\n"
-            << "  %by_text = and i1 %strings, %given\n"
+            << "  %text = icmp ne i64 %static_kind, " << kElemNumber << "\n"
+            << "  %maybe_text = and i1 %given, %text\n"
+            << "  %by_text = and i1 %strings, %maybe_text\n"
             << "  br label %loop_cond\n"
             << "loop_cond:\n"
             << "  %i = phi i64 [ 0, %entry ], [ %next_i, %loop_step ]\n"
@@ -1754,15 +1769,47 @@ static int value_ref_kind(LLVMGenCtx &ctx, Expression *expr) {
     return kElemOther;
 }
 
-// The element kind of an array expression's static type (kElemOther when
-// it is unknown or not a reference type).
+// True for an expression whose type does not say what the value is: an element
+// of an array whose type is only `Array`.
+static bool is_untyped_element(LLVMGenCtx &ctx, Expression *expr) {
+    if (auto assign = dynamic_cast<Assign *>(expr)) return is_untyped_element(ctx, assign->getExpr());
+    auto index = dynamic_cast<ArrayIndex *>(expr);
+    if (!index) return false;
+    auto array = resolve_expr_type(ctx, index->getPointer());
+    return array.base_type == VarType::ARRAY && array.generic_args.empty();
+}
+
+// The kind by which an array stores `expr`: that of a reference or a number, and
+// otherwise `kind`, such as for null.
+static int stored_kind(LLVMGenCtx &ctx, Expression *expr, int kind) {
+    int value_kind = value_ref_kind(ctx, expr);
+    if (value_kind != kElemOther) return value_kind;
+    if (dynamic_cast<NullExp *>(expr)) return kind;
+    try {
+        if (is_number(resolve_expr_type(ctx, expr).base_type) && !is_untyped_element(ctx, expr)) return kElemNumber;
+    } catch (const CompileError &) {
+    }
+    return kind;
+}
+
+// The element kind of an array expression's static type (kElemOther when it is unknown).
 static int array_elem_kind(LLVMGenCtx &ctx, Expression *array) {
     try {
         auto type = resolve_expr_type(ctx, array);
-        if (type.base_type == VarType::ARRAY) return elem_kind_of(type.get_element_type().base_type);
+        if (type.base_type == VarType::ARRAY && !type.generic_args.empty()) {
+            auto element = type.get_element_type().base_type;
+            if (is_number(element) || element == VarType::POINTER) return kElemNumber;
+            return elem_kind_of(element);
+        }
     } catch (const CompileError &) {
     }
     return kElemOther;
+}
+
+// The kind by which `array` stores `expr`. Its static type decides, if it has one for references.
+static int stored_kind(LLVMGenCtx &ctx, Expression *array, Expression *expr) {
+    int kind = array_elem_kind(ctx, array);
+    return is_owned_ref_type(type_of_elem_kind(kind)) ? kind : stored_kind(ctx, expr, kind);
 }
 
 static void emit_str_retain(LLVMGenCtx &ctx, const string &ptr) {
@@ -3440,16 +3487,14 @@ static VarType emit_element_number(LLVMGenCtx &ctx, VarType element, VarType typ
 
 // Store `expr` (already evaluated to `val`) into an array element through
 // `call` (push or set, whose argument list is completed here). The runtime
-// retains the value when the array owns elements of its kind; a reference
-// the array does not track is pinned, and a class returned at +1 by a call is
-// handed to the array. A number is first converted to the element type, also in `val`.
+// retains the value, and releases it with the array if it owns its elements;
+// a class returned at +1 by a call is handed to the array. A number is first
+// converted to the element type, also in `val`.
 static void emit_array_store(LLVMGenCtx &ctx, Expression *array, Expression *expr,
                              string &val, const string &call) {
-    int kind = array_elem_kind(ctx, array);
     int value_kind = value_ref_kind(ctx, expr);
+    int kind = stored_kind(ctx, array, expr);
     bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, expr);
-    if (value_kind != kElemOther && value_kind != kind && !returned_class)
-        emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), val);
     VarType et = expr->llvm_etype(ctx);
     if (value_kind == kElemOther)
         et = emit_element_number(ctx, resolve_expr_type(ctx, array).get_element_type().base_type, et, val);
@@ -4385,8 +4430,9 @@ string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
     // The literal owns elements of the kind its elements have.
     int kind = kElemOther;
     for (auto element : _elements) {
-        kind = value_ref_kind(ctx, element);
-        if (kind != kElemOther) break;
+        int found = stored_kind(ctx, element, kind);
+        if (found != kElemOther) kind = found;
+        if (is_owned_ref_type(type_of_elem_kind(kind))) break;
     }
     string arr_reg = ctx.fresh("arr.inst");
     ctx.out << "  " << arr_reg << " = call ptr @_dorothy_array_new(i64 " << cap << ", i64 " << kind << ")\n";
@@ -4404,16 +4450,14 @@ string ArrayLiteralExp::llvm_rval(LLVMGenCtx& ctx) {
         VarType et = _elements[i]->llvm_etype(ctx);
         if (value_kind == kElemOther) et = emit_element_number(ctx, _element_type.base_type, et, elem_rval);
         bool returned_class = value_kind == kElemClass && is_class_returning_call(ctx, _elements[i]);
-        if (value_kind != kElemOther && value_kind != kind && !returned_class)
-            emit_ref_retain_i64(ctx, type_of_elem_kind(value_kind), elem_rval);
         string val_i64 = elem_rval;
         if (et == VarType::DOUBLE || et == VarType::FLOAT) {
             val_i64 = ctx.fresh("elem.bitcast");
             ctx.out << "  " << val_i64 << " = bitcast double " << elem_rval << " to i64\n";
         }
         ctx.out << "  call void @_dorothy_array_push(ptr " << arr_reg << ", i64 " << val_i64
-                << ", i64 " << kind << ")\n";
-        if (returned_class && kind == kElemClass) emit_ref_release_i64(ctx, VarType::CLASS, elem_rval);
+                << ", i64 " << stored_kind(ctx, _elements[i], kind) << ")\n";
+        if (returned_class) emit_ref_release_i64(ctx, VarType::CLASS, elem_rval);
     }
     // The new array belongs to the statement until something stores it.
     track_temp(ctx, arr_reg, VarType::ARRAY);
@@ -4536,7 +4580,8 @@ string CallMethodExp::llvm_rval(LLVMGenCtx& ctx) {
                 ctx.out << "  " << val_i64 << " = bitcast double " << val << " to i64\n";
             }
             string res = ctx.fresh("arr.rm_res");
-            ctx.out << "  " << res << " = call i64 @_dorothy_array_remove(ptr " << obj_ptr << ", i64 " << val_i64 << ")\n";
+            ctx.out << "  " << res << " = call i64 @_dorothy_array_remove(ptr " << obj_ptr << ", i64 " << val_i64
+                    << ", i64 " << stored_kind(ctx, _object, _args[0]) << ")\n";
             return res;
         }
         if (_method_name == "size" || _method_name == "length") {
