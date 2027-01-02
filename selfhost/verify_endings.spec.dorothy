@@ -1,0 +1,2 @@
+// The design of loops that may never end, for the verifier. See #324.
+spec func mayNotEnd(location: string) -> string;

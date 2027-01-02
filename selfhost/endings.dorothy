@@ -1,0 +1,229 @@
+// Whether code ends, for the verifier. See verify_endings.dorothy.
+//
+//     let rounds: Array<Round> = [];   // of a loop, or recursive calls
+//     mustEnd(rounds);                 // whether they cannot go on forever
+import "string_map.dorothy";
+import "text.dorothy";
+import "token.dorothy";
+import "ast.dorothy";
+import "parser.dorothy";
+import "linear.dorothy";
+import "path.dorothy";
+import "diagnostics.dorothy";
+import "findings.dorothy";
+import "endings.spec.dorothy";
+
+// Rounds that are combined before mustEnd() gives up.
+func mostRounds() -> int { return 100; }
+// That a loop or a unit has.
+func mostDifferences() -> int { return 12; }
+
+// --- Rounds ---
+
+// One round of a loop or one recursive call, from the unit `from` to `to`. Each of them has some measures: numbers
+// that matter only while they are >= 0. An arc says that one measure after the step is at most another one before it.
+class Round {
+    var from: string;
+    var to: string;
+    var arcs: IdMap; // arcOf() -> whether it is also less, and the one before was >= 0
+
+    constructor(from: string, to: string) { this.from = from; this.to = to; this.arcs = IdMap(); }
+}
+impl Round {
+    func addArc(before: int, after: int, isLess: int) { this.arcs.set(arcOf(before, after), isLess); }
+    func text() -> string {
+        var text: string = this.from + " " + this.to;
+        var i: int = 0;
+        while (i < this.arcs.size()) { text = text + " " + fromLong(this.arcs.ids[i]) + ":" + fromLong(this.arcs.values[i]); i = i + 1; }
+        return text;
+    }
+    // The two steps, one after the other.
+    func followedBy(next: Round) -> Round {
+        let both: Round = Round(this.from, next.to);
+        var i: int = 0;
+        while (i < this.arcs.size()) {
+            var j: int = 0;
+            while (j < next.arcs.size()) {
+                if (afterOf(this.arcs.ids[i]) == beforeOf(next.arcs.ids[j])) {
+                    let arc: int = arcOf(beforeOf(this.arcs.ids[i]), afterOf(next.arcs.ids[j]));
+                    both.arcs.set(arc, both.arcs.get(arc, 0) || this.arcs.values[i] || next.arcs.values[j]);
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return both;
+    }
+    // Whether a measure becomes less with each of these steps.
+    func hasLess() -> int {
+        var i: int = 0;
+        while (i < this.arcs.size()) {
+            if (this.arcs.values[i] && beforeOf(this.arcs.ids[i]) == afterOf(this.arcs.ids[i])) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+func arcOf(before: int, after: int) -> int { return (before * 4096) + after; }
+func beforeOf(arc: int) -> int { return arc / 4096; }
+func afterOf(arc: int) -> int { return arc % 4096; }
+
+// Whether the steps cannot be taken forever, because in every endless sequence of them some measure would become
+// less again and again (the "size-change principle"). Returns 0 if it cannot tell.
+func mustEnd(steps: Array<Round>) -> int {
+    let known: StringMap = StringMap();
+    let all: Array<Round> = [];
+    var i: int = 0;
+    while (i < steps.length) { addRound(known, all, steps[i]); i = i + 1; }
+    i = 0;
+    while (i < all.length) {
+        var j: int = 0;
+        while (j <= i) {
+            if (all[i].to == all[j].from) { addRound(known, all, all[i].followedBy(all[j])); }
+            if (all[j].to == all[i].from) { addRound(known, all, all[j].followedBy(all[i])); }
+            if (all.length > mostRounds()) { return 0; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < all.length) {
+        let round: Round = all[i];
+        if (round.from == round.to && round.followedBy(round).text() == round.text() && !round.hasLess()) { return 0; }
+        i = i + 1;
+    }
+    return 1;
+}
+func addRound(known: StringMap, all: Array<Round>, round: Round) {
+    let text: string = round.text();
+    if (known.has(text)) { return 0; }
+    known.set(text, 1);
+    all.push(round);
+}
+
+// --- What may become less ---
+
+// `more - less`, where null is 0.
+class Difference {
+    var more: any Expression?;
+    var less: any Expression?;
+
+    constructor(more: any Expression?, less: any Expression?) { this.more = more; this.less = less; }
+}
+// The values of some differences on a path, by their numbers.
+class Measures {
+    var path: Path;
+    var numbers: Array<int>;
+    var values: Array<Lin>;
+
+    constructor(path: Path) { this.path = path; this.numbers = []; this.values = []; }
+}
+impl Measures {
+    func add(number: int, value: Lin) { this.numbers.push(number); this.values.push(value); }
+    func setPath(path: Path) { this.path = path; }
+}
+// The numbers that a condition compares, as `a - b` and `b - a`.
+func addCompared(node: any Expression, out: Array<Difference>) {
+    let binary: Binary? = node as Binary;
+    let unary: Unary? = node as Unary;
+    let call: Call? = node as Call;
+    var i: int = 0;
+    if ((node as Name) != null || (node as Member) != null) { addBoth(out, node, null); return 0; } // as in `while (n)`
+    if (binary != null && isComparison(binary.operator)) { addBoth(out, binary.left, binary.right); return 0; }
+    if (binary != null && (isLogical(binary.operator) || binary.operator == '*' || binary.operator == '+')) {
+        addCompared(binary.left, out);
+        addCompared(binary.right, out);
+    }
+    if (unary != null && unary.operator == '!') { addCompared(unary.operand, out); }
+    while (call != null && i < call.arguments.length) { addCompared(call.arguments[i], out); i = i + 1; }
+}
+func addBoth(out: Array<Difference>, a: any Expression, b: any Expression?) {
+    out.push(Difference(a, b));
+    out.push(Difference(b, a));
+}
+// Those of the conditions that the statement certainly gets to, without loops.
+func addComparedIn(node: any Statement?, out: Array<Difference>) {
+    let block: Block? = node as Block;
+    let condition: If? = node as If;
+    var i: int = 0;
+    while (block != null && i < block.statements.length) { addComparedIn(block.statements[i], out); i = i + 1; }
+    if (condition == null) { return 0; }
+    addCompared(condition.condition, out);
+    addComparedIn(condition.body, out);
+    addComparedIn(condition.otherwise, out);
+}
+func isConstantExpression(node: any Expression) -> int {
+    let binary: Binary? = node as Binary;
+    let unary: Unary? = node as Unary;
+    if ((node as IntLiteral) != null || (node as State) != null) { return 1; }
+    if (binary != null) { return isConstantExpression(binary.left) && isConstantExpression(binary.right); }
+    return unary != null && unary.operator != '&' && isConstantExpression(unary.operand);
+}
+
+// --- What is known about a unit ---
+
+// Whether it returns.
+class Ending {
+    var isComplete: int; // whether the unit was followed to its end
+    var loops: StringMap; // the location -> whether it ends
+    var calls: Array<Round>; // the recursive ones
+    var callSite: string; // of the first one
+    var paths: Array<StringMap>; // for each way to return: the units of its group that have to return before
+    var never: Array<Diagnostic>; // there is no doubt about these
+
+    constructor() { this.isComplete = 0; this.loops = StringMap(); this.calls = []; this.callSite = ""; this.paths = []; this.never = []; }
+}
+impl Ending {
+    func setComplete(isComplete: int) { this.isComplete = isComplete; }
+    func addLoop(location: string, isEnding: int) { this.loops.set(location, this.loops.get(location, 1) && isEnding); }
+    func addNever(diagnostic: Diagnostic) { if (!this.hasNever(diagnostic)) { this.never.push(diagnostic); } }
+    func setNever(diagnostic: Diagnostic) { this.never = [diagnostic]; }
+    // Another way to look at the unit. It ends if one of them shows that.
+    func join(other: Ending) {
+        let places: Array<string> = this.loops.sorted();
+        var i: int = 0;
+        while (i < places.length) {
+            if (other.loops.get(places[i], 1)) { this.loops.set(places[i], 1); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < other.never.length) { this.addNever(other.never[i]); i = i + 1; }
+    }
+    // --- Internal ---
+    func hasNever(diagnostic: Diagnostic) -> int {
+        var i: int = 0;
+        while (i < this.never.length) {
+            if (keyOfDiagnostic(this.never[i]) == keyOfDiagnostic(diagnostic)) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+// Why some units may not return. The first reason counts.
+class Doubts {
+    var places: StringMap;
+    var texts: Array<string>;
+    var locations: Array<string>;
+
+    constructor() { this.places = StringMap(); this.texts = []; this.locations = []; }
+}
+impl Doubts {
+    func has(name: string) -> int { return this.places.has(name); }
+    func textOf(name: string) -> string { return this.texts[this.places.get(name, 0)]; }
+    func locationOf(name: string) -> string { return this.locations[this.places.get(name, 0)]; }
+    func add(name: string, text: string, location: string) {
+        if (this.has(name)) { return 0; }
+        this.places.set(name, this.texts.length);
+        this.texts.push(text);
+        this.locations.push(location);
+    }
+    // To a unit that calls another one. Returns whether that is new.
+    func spread(callee: string, caller: string) -> int {
+        if (this.has(caller) || !this.has(callee)) { return 0; }
+        var text: string = this.textOf(callee);
+        if (!startsWith(text, "it calls ")) { text = "it calls '" + callee + "', and " + text; }
+        this.add(caller, text, this.locationOf(callee));
+        return 1;
+    }
+}

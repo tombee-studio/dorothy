@@ -1,0 +1,264 @@
+// The part of the verifier for loops that may never end. See verifier.dorothy.
+//
+// A loop ends if some number becomes less in each round and only matters while it is >= 0. The numbers that are
+// tried are the differences that its conditions compare.
+import "string_map.dorothy";
+import "verifier.dorothy";
+import "endings.dorothy";
+import "loops.dorothy";
+import "verify_endings.spec.dorothy";
+
+impl Verifier {
+    // --- Numbers that may become less ---
+
+    // The values of the differences on a path. Measures.path is the path after evaluating them, which changes nothing
+    // but what is known.
+    func measured(path: Path, differences: Array<Difference>) -> Measures {
+        let out: Measures = Measures(path);
+        let steps: long = this.steps; // this must not make the code too complex
+        var now: Path = path;
+        var i: int = 0;
+        if (this.work.isTooComplex) { return out; }
+        this.quiet = this.quiet + 1;
+        while (i < differences.length) {
+            let more: Result? = this.amount(now.copy(), differences[i].more);
+            var less: Result? = null;
+            if (more != null) { less = this.amount(more.path, differences[i].less); }
+            if (!this.work.recovers() && more != null && less != null) {
+                now = less.path;
+                out.add(i, combine(this.work, more.value.e, less.value.e, -1));
+            }
+            i = i + 1;
+        }
+        this.quiet = this.quiet - 1;
+        this.steps = steps;
+        out.setPath(now);
+        return out;
+    }
+    // One round of a loop if `from` is "", or else a recursive call.
+    func roundOf(from: string, to: string, before: Measures, after: Measures) -> Round {
+        let round: Round = Round(from, to);
+        var i: int = 0;
+        while (i < before.values.length) {
+            var j: int = 0;
+            while (j < after.values.length && !this.work.isTooComplex) {
+                if (from != "" || before.numbers[i] == after.numbers[j]) { this.addArc(round, before, i, after, j); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return round;
+    }
+    // Whether evaluating the expression changes nothing and uses only names of the path.
+    func isSteady(node: any Expression, path: Path) -> int {
+        let name: Name? = node as Name;
+        let member: Member? = node as Member;
+        let method: CallMethod? = node as CallMethod;
+        let binary: Binary? = node as Binary;
+        if ((node as IntLiteral) != null || (node as State) != null || (node as This) != null) { return 1; }
+        if (name != null) { return path.variable(name.name) != null; }
+        if (member != null) { return this.isSteady(member.object, path); }
+        if (method != null) { // the length of an array
+            if (method.arguments.length > 0 || !this.isSteady(method.object, path)) { return 0; }
+            let object: Array<Result> = this.eval(method.object, path.copy());
+            return object.length == 1 && object[0].value.kind == tyArray();
+        }
+        if (binary == null || (binary.operator != '+' && binary.operator != '-' && binary.operator != '*')) { return 0; }
+        return this.isSteady(binary.left, path) && this.isSteady(binary.right, path);
+    }
+
+    // --- What certainly never ends ---
+
+    // Reports a loop that certainly never ends: its condition can be true where it starts, and is always true again
+    // after an iteration. Numbers that may wrap around are not known here, as that could end it.
+    func findEndless(loop: Loop, start: Path, known: Invariants) {
+        let info: ContractInfo = this.infoOf(this.unit);
+        if (known.overflow != 0 || start.overflow != 0 || start.vague != "" || start.doubt != "" || this.work.isTooComplex) { return 0; }
+        // `while (1 == 1)` is written on purpose, unless there is something to do afterwards.
+        if (isConstantExpression(loop.condition) && info.ensures.length == 0) { return 0; }
+        let begin: Array<Path> = [];
+        let before: StringMap = copyOfNames(this.onThis);
+        let steps: long = this.steps;
+        let isStrict: int = this.isStrict;
+        this.quiet = this.quiet + 1;
+        this.isStrict = 1;
+        this.branch(loop.condition, start.copy(), begin, []);
+        var isEndless: int = this.goesOn(loop, start, known);
+        if (this.work.recovers()) { isEndless = 0; }
+        this.quiet = this.quiet - 1;
+        this.isStrict = isStrict;
+        this.onThis = before;
+        this.steps = steps;
+        if (isEndless) { this.reportEndless(loop, begin); }
+    }
+    // The answer that the program can get to the path, or null if that is not certain.
+    func happens(path: Path) -> Verdict? {
+        if (path.vague != "" || path.doubt != "" || this.isWithoutInvariants()) { return null; }
+        let question: Condition = this.question(path);
+        addPath(question, path);
+        if (this.work.isTooComplex) { return null; }
+        let verdict: Verdict = this.questions.reportQuickly(question);
+        if (verdict.kind != violated()) { return null; }
+        return verdict;
+    }
+    func addNever(path: Path, location: string, values: Array<Named>, what: string, reason: string) {
+        let verdict: Verdict? = this.happens(path);
+        let names: Array<string> = [];
+        let texts: Array<string> = [];
+        var example: IdMap = IdMap();
+        var i: int = 0;
+        if (verdict != null) { example = verdict.example; }
+        while (i < values.length) {
+            let value: Symbolic = values[i].value;
+            if (!value.isNoInteger() && !value.isReference() && value.kind != kwStruct()) {
+                let text: string = this.numberIn(value, example);
+                if (text != "") { names.push(values[i].name); texts.push(text); }
+            }
+            i = i + 1;
+        }
+        let found: Diagnostic = Diagnostic("", location, "termination.never", what + exampleText(names, texts) + reason);
+        found.setTarget(this.labelOf(this.unit));
+        i = 0;
+        while (i < names.length) { found.addValue(names[i], texts[i]); i = i + 1; }
+        this.ending.addNever(found);
+    }
+
+    // --- The whole program ---
+
+    func endingOf(name: string) -> Ending {
+        let place: int = this.places.get(name, -1);
+        if (place < 0) { return Ending(); }
+        return this.endings[place];
+    }
+    func setEnding(name: string, ending: Ending) {
+        let place: int = this.places.get(name, -1);
+        if (place >= 0) { this.endings[place] = ending; }
+    }
+    // Reports the units that do not return, or whose `ensures` only holds if they do.
+    func reportEndings() {
+        let doubts: Doubts = Doubts(); // units that may not return
+        var i: int = 0;
+        while (i < this.units.length) { this.findDoubt(doubts, this.units[i].name); i = i + 1; }
+        this.spreadDoubts(doubts);
+        i = 0;
+        while (i < this.units.length) { this.reportEnding(doubts, this.units[i].name); i = i + 1; }
+    }
+
+    // --- Internal: the whole program ---
+
+    func findDoubt(doubts: Doubts, name: string) {
+        let ending: Ending = this.endingOf(name);
+        let loops: Array<string> = ending.loops.sorted();
+        var i: int = 0;
+        if (!this.mayRepeat(name)) { return 0; }
+        if (!ending.isComplete) { doubts.add(name, "'" + this.labelOf(name) + "' is too complex to follow", this.placeOf(name)); return 0; }
+        while (i < loops.length) {
+            if (!ending.loops.get(loops[i], 1)) { doubts.add(name, "the loop" + mayNotEnd(loops[i]), loops[i]); }
+            i = i + 1;
+        }
+    }
+    // To the units that call them, also in an `ensures`.
+    func spreadDoubts(doubts: Doubts) {
+        let callees: Array<Array<string>> = [];
+        var isMore: int = 1;
+        var i: int = 0;
+        while (i < this.units.length) {
+            let info: ContractInfo = this.infoOf(this.units[i].name);
+            let mentions: Mentions = Mentions();
+            let called: StringMap = StringMap();
+            addClauses(mentions, info.ensures);
+            this.addCalled(called, mentions);
+            called.remove(this.units[i].name);
+            addNames(called, this.callees[i]);
+            callees.push(called.sorted());
+            i = i + 1;
+        }
+        while (isMore) {
+            isMore = 0;
+            i = 0;
+            while (i < callees.length) {
+                var j: int = 0;
+                while (j < callees[i].length) {
+                    if (doubts.spread(callees[i][j], this.units[i].name)) { isMore = 1; }
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+        }
+    }
+    func reportEnding(doubts: Doubts, name: string) {
+        let info: ContractInfo = this.infoOf(name);
+        let never: Array<Diagnostic> = this.endingOf(name).never;
+        var i: int = 0;
+        while (i < never.length) { this.found.addRisk(never[i]); i = i + 1; }
+        if (never.length > 0 || !doubts.has(name) || info.ensures.length == 0) { return 0; }
+        // At the cause, so that the settings for that file apply.
+        let risk: Diagnostic = Diagnostic("", doubts.locationOf(name), "termination.unproved",
+                                          "'" + name + "' may not return, because " + doubts.textOf(name) + ", and its 'ensures' only holds when it returns");
+        risk.setTarget(name);
+        risk.relate(this.placeOf(name));
+        risk.relate(info.ensures[0].at.location());
+        this.found.addRisk(risk);
+    }
+
+    // --- Internal: one unit ---
+
+    // The value of a part of a difference, or null.
+    func amount(path: Path, node: any Expression?) -> Result? {
+        if (node == null) { return Result(path, integerOf(number(0))); }
+        if (!this.isSteady(node, path) || this.work.isTooComplex) { return null; }
+        let results: Array<Result> = this.eval(node, path);
+        if (results.length != 1) { return null; }
+        let value: Symbolic = results[0].value;
+        if (value.isNoInteger() || value.isReference() || value.kind == kwStruct()) { return null; }
+        return results[0];
+    }
+    func addArc(round: Round, before: Measures, i: int, after: Measures, j: int) {
+        let old: Lin = before.values[i];
+        let change: Lin = combine(this.work, after.values[j], old, -1);
+        if (this.work.isTooComplex || !this.isNeverMore(after.path, change)) { return 0; }
+        let isLess: int = this.isNeverMore(after.path, plusLong(this.work, change, 1)) && this.isNeverMore(after.path, scaled(this.work, old, -1));
+        round.addArc(before.numbers[i], after.numbers[j], isLess);
+    }
+    // Whether the condition of the loop is always true again after any iteration.
+    func goesOn(loop: Loop, start: Path, known: Invariants) -> int {
+        let path: Path? = this.tryIteration(loop, start, known);
+        let yes: Array<Path> = [];
+        var i: int = 0;
+        if (path != null) { this.branch(loop.condition, path, yes, []); }
+        let ends: Array<Path> = this.execute(loop.body, yes);
+        while (i < ends.length && !this.work.isTooComplex) {
+            if (ends[i].hasReturned) { return 0; }
+            let after: Array<Path> = this.afterStep(loop, ends[i]);
+            var isOver: int = 0;
+            var j: int = 0;
+            while (j < after.length) {
+                let over: Array<Path> = [];
+                this.branch(loop.condition, after[j], [], over);
+                if (over.length > 0) { isOver = 1; }
+                j = j + 1;
+            }
+            if (isOver) { return 0; }
+            i = i + 1;
+        }
+        return !this.work.isTooComplex;
+    }
+    func reportEndless(loop: Loop, begin: Array<Path>) {
+        var i: int = 0;
+        while (i < begin.length && !this.work.isTooComplex) {
+            if (this.happens(begin[i]) != null) {
+                let values: Array<Named> = [];
+                this.addNamed(begin[i], values, loop.condition);
+                this.addNever(begin[i], loop.location, values, "the loop in " + this.labelOf(this.unit) + " never ends", "");
+                return 0;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// " at a.dorothy:1:2 may never end".
+func mayNotEnd(location: string) -> string {
+    if (location == "") { return " may never end"; }
+    return " at " + location + " may never end";
+}

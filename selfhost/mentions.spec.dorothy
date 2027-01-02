@@ -3,6 +3,9 @@
 spec class Mentions {
     var names: StringMap;
     var calls: StringMap;
+    var assigned: StringMap;
+    var fields: StringMap;
+    var fieldCalls: StringMap;
     var storesElements: int;
     var readsElements: int;
     var hasLoop: int;
@@ -36,6 +39,7 @@ spec class Written {
     func add(more: Written);
 }
 spec func ownerOf(node: any Expression) -> any Expression;
+spec func addFieldNames(to: StringMap, node: any Expression);
 spec func isInMemory(node: any Expression) -> int;
 spec func hasRealLiteral(node: any Expression, variables: Array<string>) -> int;
 spec func valuesOf(node: NewStruct) -> Array<any Expression>;

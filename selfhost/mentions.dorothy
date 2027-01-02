@@ -12,6 +12,9 @@ class Mentions {
     // "&name" for a variable that a pointer may refer to, and "&name." for one of its fields.
     var names: StringMap;
     var calls: StringMap; // functions, methods and classes
+    var assigned: StringMap; // variables that are changed, or may be through a pointer
+    var fields: StringMap; // and fields of any object
+    var fieldCalls: StringMap; // the fields in the objects whose methods are called
     var storesElements: int; // also through a pointer
     var readsElements: int;
     var hasLoop: int;
@@ -21,7 +24,7 @@ class Mentions {
     var others: StringMap; // and the other ones
 
     constructor() {
-        this.names = StringMap(); this.calls = StringMap(); this.storesElements = 0; this.readsElements = 0; this.hasLoop = 0;
+        this.names = StringMap(); this.calls = StringMap(); this.assigned = StringMap(); this.fields = StringMap(); this.fieldCalls = StringMap(); this.storesElements = 0; this.readsElements = 0; this.hasLoop = 0;
         this.divisions = []; this.fractions = StringMap(); this.others = StringMap();
     }
 }
@@ -93,9 +96,9 @@ impl Mentions {
         let object: NewClass? = node as NewClass;
         let binary: Binary? = node as Binary;
         let record: NewStruct? = node as NewStruct;
-        if (assign != null && isInMemory(ownerOf(assign.target))) { this.storesElements = 1; }
+        if (assign != null) { this.addTarget(assign.target); }
         if (unary != null && unary.operator == '&') { this.addAddress(unary.operand); }
-        if (method != null) { this.calls.set(method.name, 1); }
+        if (method != null) { this.calls.set(method.name, 1); addFieldNames(this.fieldCalls, method.object); }
         if (call != null) { this.calls.set(call.name, 1); }
         if (object != null) { this.calls.set(object.name, 1); }
         if ((node as Index) != null) { this.readsElements = 1; }
@@ -132,10 +135,17 @@ impl Mentions {
         var i: int = 0;
         while (i < nodes.length) { this.add(nodes[i]); i = i + 1; }
     }
+    func addTarget(target: any Expression) {
+        let name: Name? = target as Name;
+        if (name != null) { this.assigned.set(name.name, 1); }
+        if (isInMemory(ownerOf(target))) { this.storesElements = 1; }
+        addFieldNames(this.fields, target);
+    }
     func addAddress(target: any Expression) {
         let name: Name? = target as Name;
         let owner: Name? = ownerOf(target) as Name;
-        if (name != null) { this.names.set("&" + name.name, 1); }
+        if (name != null) { this.names.set("&" + name.name, 1); this.assigned.set(name.name, 1); }
+        addFieldNames(this.fields, target);
         if (owner != null) { this.names.set("&" + owner.name + ".", 1); }
     }
     func addDivision(node: Binary) {
@@ -150,6 +160,13 @@ func ownerOf(node: any Expression) -> any Expression {
     let member: Member? = node as Member;
     if (member == null) { return node; }
     return ownerOf(member.object);
+}
+// The names of the fields in `a.b.c`.
+func addFieldNames(to: StringMap, node: any Expression) {
+    let member: Member? = node as Member;
+    if (member == null) { return 0; }
+    to.set(member.name, 1);
+    addFieldNames(to, member.object);
 }
 // An element of an array, or what a pointer points to.
 func isInMemory(node: any Expression) -> int {

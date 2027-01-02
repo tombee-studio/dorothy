@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、検証器のうち状態・式・呼び出し（#323）と `forall`・`exists`（#324）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは、検証器のうちループ、停止性、帰納法（#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、検証器のうち状態・式・呼び出し（#323）、`forall`・`exists`、ループ（#324）、`spec flow`、`spec relation`、図（#321）、`lint`、`check`、ビルドと実行（#326）を移した。残りは、検証器のうち再帰のある関数と帰納法（#324）である。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -642,7 +642,7 @@ C++ 版と違うところは次のとおり。
 
 ### 5.17 検証器（#323、#324）
 
-`Verifier`（`verifier.dorothy`）が、関数を 1 つずつ記号的に実行して契約を証明する。C++ 版の `verify.cpp` に当たる。**ループと再帰のある関数は、まだ調べない（#324）。** そのような関数は「複雑すぎる」とみなし、節を実行時の検査に残す。
+`Verifier`（`verifier.dorothy`）が、関数を 1 つずつ記号的に実行して契約を証明する。C++ 版の `verify.cpp` に当たる。**再帰のある関数は、まだ調べない（#324）。** そのような関数は「複雑すぎる」とみなし、節を実行時の検査に残す。
 
 | ファイル | 内容 |
 |---|---|
@@ -656,6 +656,9 @@ C++ 版と違うところは次のとおり。
 | `verify_sizes`、`verify_fields`、`verify_elements`、`verify_effects` | 型に収まらない整数、フィールド、配列の要素、呼び出しが変えるもの |
 | `verify_branches`、`verify_expressions`、`verify_calls`、`verify_statements` | 条件、式、呼び出し、文 |
 | `verify_quantifiers` | `forall` と `exists` |
+| `verify_loops`、`loops.dorothy`、`equations.dorothy` | ループの 1 回分をたどる処理と、どの回でも成り立つことの推論 |
+| `verify_fillings` | ループが書く配列の要素 |
+| `verify_endings`、`endings.dorothy` | 停止性 |
 | `verify_obligations` | 節、添字、除数の検査と反例 |
 | `verify_units`、`verify_reports` | 関数の順番、強い仮定での調べ直し、警告とエラー |
 | `contract_summary.dorothy` | 契約の集計（`check` と `--emit-summary`） |
@@ -671,13 +674,21 @@ C++ 版と違うところは次のとおり。
 - C++ 版は例外（`TooComplex`）で関数から抜ける。Dorothy 版は `work.giveUp()` で `work.isTooComplex` を立てる。その後は証明器に質問せず、アトムも作らず、道の一覧は空になるので、すぐに終わる。
 - C++ 版が `catch` する場所では、`work.recovers()` で旗を下ろす。その関数のほかは、続けて調べる。
 - **あきらめるまでの仕事の量（`mostWork()` など）は、C++ 版と同じ場所で数える。** 数え方が違うと、大きな関数で診断が変わる。
-- 移していないもの（ループなど）は `giveUpUnsupported()` を呼ぶ。普通のビルドでは複雑すぎる関数と同じ警告になる。`check`、`--emit-conditions`、`--emit-summary` は、C++ 版と同じ結果にならないので、`is not supported yet` のエラーで終わる。
+- 移していないもの（再帰のある関数）は `giveUpUnsupported()` を呼ぶ。普通のビルドでは複雑すぎる関数と同じ警告になる。`check`、`--emit-conditions`、`--emit-summary` は、C++ 版と同じ結果にならないので、`is not supported yet` のエラーで終わる。
 
 **`forall` と `exists`**
 
 - 範囲の長さが定数で 8 以下なら、要素ごとに調べる（`expand()`）。そうでないときは、範囲の中の 1 つの数で調べる（`generalize()`）。
 - すべての要素で成り立つと分かったことは、`Universal` として `Facts.universals` に入れる。証明器が、質問に現れる添字に当てはめる。
 - **`Universal` と仮定は、複数の道が共有する。** 配列に書いたときは、作り直したものと入れ替える（`universalsAfter()`、`universalsWithout()`）。
+
+**ループ**
+
+- 1 回分の本体を、変わるものをすべて「分からない数」にしてたどる（`anyIteration()`）。その前に、どの回でも成り立つことを推論する（`invariantsOf()`）。
+- 推論は、候補を先に作り、ループの前か 1 回分の後で成り立たないものを除く。変わるものがなくなるまでくり返す。候補は、変数の増減と差、条件の `i <= n`（`Bound`）、変数の間の等式（`Equation`）、契約の `forall` と `exists` の範囲を変数で区切ったもの（`Filling`）の 3 種類である。
+- **候補を調べる質問と、新しいアトムの順番は、C++ 版と同じにする。** 1 つの道で、差、等式、次の道、の順に調べる（`keepTrue()`）。
+- 配列の長さもループの変数として扱う。コードでは使えない名前（`#` で始まる）の変数を道に加え、ループの後で消す。
+- 停止性は、条件が比べる 2 つの数の差が、回ごとに小さくなるかで調べる（`roundOf()`、`mustEnd()`）。決して終わらないと分かったものは `termination.never` になる。
 
 **順番**
 
@@ -691,7 +702,7 @@ C++ 版と違うところは次のとおり。
 
 **#324 で加えるもの**
 
-- `execute()` の `While` と `For`、`verify_units.dorothy` の再帰の組（`recursive`）が、`giveUpUnsupported()` を呼ぶ場所である。全部を移せば、`isUnsupported` とエラーは要らなくなる。
+- `verify_units.dorothy` の再帰の組（`recursive`）だけが、`giveUpUnsupported()` を呼ぶ。これを移せば、`isUnsupported` とエラーは要らなくなる。
 
 ## 6. 検討事項の推奨案
 
@@ -829,7 +840,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 **プログラムと期待する結果をファイルに分け、CLI を通して両版で動かす。** ファイルの形と動かし方は [言語の動作のテスト](language-tests.md) に書く。#327 の前の GoogleTest は 984 件あった。
 
 - 言語の動作の 438 件のうち 426 件を、`tests/language/` に移した（#327）。C++ に残した 12 件と理由は、[言語の動作のテスト](language-tests.md) の 5 にある。
-- `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。ループなども移したら（#324）、`--stage verify` で動かす。
+- `spec` と検証の 283 件のうち 275 件も、同じ形で移した（#328）。再帰も移したら（#324）、`--stage verify` で動かす。
 - 部品の API を直接試すファイル（`gtest_lexer`、`gtest_parser`、`gtest_typechecker`、`gtest_code`、`gtest_condition`、`gtest_settings`、`gtest_z3`、`gtest_z3_prover`）は 179 件である。そのままは移さず、出力の比較（#308）と `selfhost/` の example で補う。
 - Dorothy 版は、この言語のテストをビルドして動かす（`--stage run`、#315、#316、#317、#320）。すべてが期待どおりに動く。
 - Dorothy 版がまだ対応していない機能は、`is not supported yet` で終わるエラーにし、「未対応」と数える。成功には含めない。
@@ -852,7 +863,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
 - C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
 
-Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、ループと再帰のある関数の証明（#324）だけである。ビルドでは、そのような関数の契約を実行時に検査する。`check` は、`is not supported yet` のエラーで終わる（5.17）。
+Dorothy 版は、C++ 版と同じコマンドとオプションを受け取る。まだできないのは、再帰のある関数の証明（#324）だけである。ビルドでは、そのような関数の契約を実行時に検査する。`check` は、`is not supported yet` のエラーで終わる（5.17）。
 
 ```sh
 dist/dorothy-selfhost main.dorothy          # ビルドして動かす

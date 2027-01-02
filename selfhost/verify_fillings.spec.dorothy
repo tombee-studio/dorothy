@@ -1,0 +1,10 @@
+// The design of loops over the elements of arrays, for the verifier. See #324.
+spec func mostFilling() -> long;
+spec func mostFillings() -> int;
+spec func mostLengthGuesses() -> int;
+spec func addQuantifiers(node: any Expression, out: Array<Quantifier>);
+spec func usesResult(node: any Expression) -> int;
+spec func addReturned(node: any Statement?, names: StringMap);
+spec func addFillings(out: Array<Filling>, loop: Loop, quantifier: Quantifier, result: string);
+spec func addFilling(out: Array<Filling>, filling: Filling);
+spec func fillingsThat(fillings: Array<Filling>, hold: Array<int>) -> Array<Filling>;

@@ -226,6 +226,7 @@ impl Parser {
     }
 }
 
+func isLogical(kind: int) -> int { return kind == tkAnd() || kind == tkOr() || kind == tkImplies(); }
 func isComparison(kind: int) -> int {
     return kind == tkEq() || kind == tkNe() || kind == '<' || kind == '>' || kind == tkLe() || kind == tkGe();
 }

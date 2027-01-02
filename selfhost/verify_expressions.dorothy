@@ -11,9 +11,7 @@ func pointerReason() -> string { return "it depends on a pointer"; }
 
 impl Verifier {
     func eval(node: any Expression, path: Path) -> Array<Result> {
-        // Counted instead of timed, so that the outcome is always the same.
-        this.steps = this.steps + 1 + (path.heap.size() + path.variables.size() + path.facts.le.length) / 8;
-        if (this.steps > this.mostSteps) { this.work.giveUp(); }
+        this.countWork(path);
         if (this.work.isTooComplex) { return []; }
         let name: Name? = node as Name;
         if (name != null) { return [Result(path, this.readName(path, name.name))]; }
@@ -36,6 +34,11 @@ impl Verifier {
         let element: Index? = node as Index;
         if (element != null) { return this.evalElement(element, path); }
         return this.evalOther(node, path);
+    }
+    // Counted instead of timed, so that the outcome is always the same.
+    func countWork(path: Path) {
+        this.steps = this.steps + 1 + (path.heap.size() + path.variables.size() + path.facts.le.length) / 8;
+        if (this.steps > this.mostSteps) { this.work.giveUp(); }
     }
     func evalBoth(left: any Expression, right: any Expression, path: Path) -> Array<Both> {
         let out: Array<Both> = [];
@@ -261,8 +264,10 @@ impl Verifier {
         var i: int = 0;
         while (i < both.length && !this.work.isTooComplex) {
             let left: Symbolic = both[i].left;
-            let divisor: Lin = both[i].right.e;
-            if (isAlone && !left.isNoInteger() && !left.isReference() && divisor.isConstant() && divisor.constant > 0) {
+            var divisor: Lin = both[i].right.e;
+            let isQuick: int = isAlone && !left.isNoInteger() && !left.isReference();
+            if (isQuick) { divisor = this.settled(both[i].path, divisor); }
+            if (isQuick && divisor.isConstant() && divisor.constant > 0) {
                 out.push(Result(both[i].path, this.quotient(node.operator == '%', left.e, divisor.constant)));
             } else {
                 this.operate(node, both[i].path, left, both[i].right, out);
@@ -295,17 +300,21 @@ impl Verifier {
         if (operator == '*') { out.push(Result(path, this.multiplied(node, path, a, b))); return 0; }
         path.rely(a);
         path.rely(b);
-        this.divides(path, node, b.e);
-        if (b.e.isConstant() && b.e.constant > 0) {
-            this.divide(path, a.e, b.e.constant, operator == '%', out);
+        let divisor: Lin = this.settled(path, b.e);
+        this.divides(path, node, divisor);
+        if (divisor.isConstant() && divisor.constant > 0) {
+            this.divide(path, a.e, divisor.constant, operator == '%', out);
         } else {
-            out.push(Result(path, this.divideByUnknown(path, a.e, b.e, operator == '%')));
+            out.push(Result(path, this.divideByUnknown(path, a.e, divisor, operator == '%')));
         }
     }
     func multiplied(node: Binary, path: Path, a: Symbolic, b: Symbolic) -> Symbolic {
-        if (a.e.isConstant()) { return this.arithmetic(path, a, b, scaled(this.work, b.e, a.e.constant), node); }
-        if (b.e.isConstant()) { return this.arithmetic(path, a, b, scaled(this.work, a.e, b.e.constant), node); }
-        let product: Lin? = this.atoms.multiply(a.e, b.e);
+        var x: Lin = a.e;
+        var y: Lin = b.e;
+        if (!x.isConstant() && !y.isConstant()) { x = this.settled(path, x); y = this.settled(path, y); }
+        if (x.isConstant()) { return this.arithmetic(path, a, b, scaled(this.work, y, x.constant), node); }
+        if (y.isConstant()) { return this.arithmetic(path, a, b, scaled(this.work, x, y.constant), node); }
+        let product: Lin? = this.atoms.multiply(x, y);
         if (product != null) { return this.arithmetic(path, a, b, product, node); }
         return this.atoms.unknownLong("it multiplies two values that are not constant");
     }

@@ -195,6 +195,7 @@ class Path {
     var doubt: string; // why this path may never be taken, or ""
     // As in Symbolic, for what is known here; the first one.
     var overflow: int;
+    var isUncertain: int; // in an iteration of a loop that may never happen, or behind one
     var hasReturned: int;
     var result: Symbolic?;
 
@@ -212,7 +213,7 @@ class Path {
     constructor(variables: Bindings, entry: Bindings, heap: Heap, facts: Facts, replaced: IdSet, implied: Array<Lin>, valid: Array<Lin>, unclear: IdSet, lost: Reasons) {
         this.variables = variables; this.entry = entry; this.heap = heap; this.facts = facts; this.replaced = replaced;
         this.implied = implied; this.valid = valid; this.unclear = unclear; this.lost = lost;
-        this.vague = ""; this.doubt = ""; this.overflow = 0; this.hasReturned = 0; this.result = null;
+        this.vague = ""; this.doubt = ""; this.overflow = 0; this.isUncertain = 0; this.hasReturned = 0; this.result = null;
         this.ownsVariables = 0; this.ownsEntry = 0; this.ownsHeap = 0; this.ownsFacts = 0; this.ownsReplaced = 0;
         this.ownsImplied = 0; this.ownsValid = 0; this.ownsUnclear = 0; this.ownsLost = 0;
     }
@@ -223,7 +224,7 @@ impl Path {
     func copy() -> Path {
         var result: Path = Path(this.variables, this.entry, this.heap, this.facts, this.replaced, this.implied, this.valid, this.unclear, this.lost);
         result.vague = this.vague; result.doubt = this.doubt; result.overflow = this.overflow;
-        result.hasReturned = this.hasReturned; result.result = this.result;
+        result.isUncertain = this.isUncertain; result.hasReturned = this.hasReturned; result.result = this.result;
         this.ownsVariables = 0; this.ownsEntry = 0; this.ownsHeap = 0; this.ownsFacts = 0; this.ownsReplaced = 0;
         this.ownsImplied = 0; this.ownsValid = 0; this.ownsUnclear = 0; this.ownsLost = 0;
         return result;
@@ -296,6 +297,7 @@ impl Path {
     func blur(reason: string) { if (this.vague == "") { this.vague = reason; } }
     func setDoubt(reason: string) { this.doubt = reason; }
     func setOverflow(overflow: int) { this.overflow = overflow; }
+    func setUncertain(isUncertain: int) { this.isUncertain = isUncertain; }
     // What is known here now depends on this value.
     func rely(value: Symbolic) { if (this.overflow == 0) { this.overflow = value.overflow; } }
     func returnWith(result: Symbolic?) { this.hasReturned = 1; this.result = result; }

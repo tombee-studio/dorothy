@@ -22,9 +22,13 @@ impl Verifier {
     // `sites` from 1.
     func mayWrap(path: Path, e: Lin, kind: int, from: any Expression?) -> int {
         if (this.work.isTooComplex) { return 0; }
+        // What is assumed about a loop while looking for what holds in it may be wrong.
+        let isGuess: int = this.isRelating || this.isSimple;
         let question: Condition = this.question(path);
         question.setRange(e, 0 - mostOf(kind) - 1, mostOf(kind));
-        let answer: Verdict = this.questions.decide(question);
+        var answer: Verdict? = null;
+        if (isGuess) { answer = this.ask(question); } else { answer = this.questions.decide(question); }
+        if (answer == null) { return 0; }
         if (answer.kind == proved()) {
             if (answer.isSecond) { this.isHelped = 1; }
             return 0;
@@ -36,7 +40,7 @@ impl Verifier {
         }
         let number: int = this.siteOf(from, kind);
         let site: Site = this.sites[number - 1];
-        if (!site.isCertain && !this.isExact) { this.describeSite(site, path, question, answer, from); }
+        if (!site.isCertain && !isGuess && !this.isExact) { this.describeSite(site, path, question, answer, from); }
         return number;
     }
     // A value stored in a variable or field of a type, or returned as one.
@@ -54,7 +58,7 @@ impl Verifier {
         if (value.kind == tyAuto() && (isInteger || type.kind == kwLong())) { return this.atoms.unknown(type, this.atoms.tagOf(value)); }
         if (isInteger) {
             let tag: string = this.firstTagOf(path, value.e);
-            if (value.e.isAtom() && tag != "") {
+            if (value.e.isAtom() && tag != "" && !this.isCounted(value.e)) {
                 let question: Condition = this.question(path);
                 question.setRange(value.e, 0 - mostOf(type.kind) - 1, mostOf(type.kind));
                 if (this.ask(question).kind != proved()) { return this.atoms.unknown(type, tag); }
@@ -78,6 +82,17 @@ impl Verifier {
     }
 
     // --- Internal: calculations ---
+
+    // Whether all of it are numbers that a loop changes. They are like parameters: only the calculation can be too
+    // large.
+    func isCounted(l: Lin) -> int {
+        var i: int = 0;
+        while (i < l.count()) {
+            if (!this.atoms.loops[l.id(i)]) { return 0; }
+            i = i + 1;
+        }
+        return this.isThorough;
+    }
 
     func firstTagOf(path: Path, l: Lin) -> string {
         var i: int = 0;
