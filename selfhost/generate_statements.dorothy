@@ -2,6 +2,7 @@
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
+import "checks.dorothy";
 import "code.dorothy";
 import "frame.dorothy";
 import "generator.dorothy";
@@ -31,10 +32,23 @@ impl Generator {
         var i: int = 0;
         // Nothing runs after a `return`.
         while (i < statements.length && this.code.isOpen) {
-            this.statement(statements[i]);
+            if (i + 1 < statements.length && isEnd(statements[i + 1])) {
+                this.makerBody(statements[i]);
+            } else {
+                this.statement(statements[i]);
+            }
             i = i + 1;
         }
         this.endScope(owned);
+    }
+    // The checks of a constructor follow its body, also after a `return`.
+    func makerBody(node: any Statement) {
+        let end: string = this.code.block("constructor.end");
+        this.frame.setEnd(end, this.frame.owned.count);
+        this.statement(node);
+        if (this.code.isOpen) { this.code.jump(end); }
+        this.code.start(end);
+        this.frame.setEnd("", 0);
     }
     // The code of a branch or a loop is a block, also without braces.
     func body(node: any Statement) {
@@ -167,8 +181,9 @@ impl Generator {
         if (this.frame.returns == "void") {
             // Nobody gets the value of a constructor.
             this.ownNew(node, value);
-            this.releaseAll();
-            this.code.end("ret void", []);
+            this.releaseOwned(this.frame.kept);
+            this.releaseTemporaries(0);
+            if (this.frame.end == "") { this.code.end("ret void", []); } else { this.code.jump(this.frame.end); }
             this.endStatement(temporaries);
             return 0;
         }

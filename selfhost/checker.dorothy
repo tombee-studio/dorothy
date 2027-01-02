@@ -52,13 +52,14 @@ class Checker {
     // "position.owner" for a field of a struct.
     var isMaker: int;
     var required: Array<string>;
+    var atReturns: Facts; // what is known at each `return` of it so far
     // What is known where the checker is now.
     var facts: Facts;
 
     constructor(program: Program, functions: CFunctions, errors: Diagnostics, at: Token) {
         this.program = program; this.functions = functions; this.errors = errors;
         this.at = at; this.context = ""; this.self = Type(kwClass(), "", 0, 0, null); this.result = simpleType(kwLong());
-        this.isMaker = 0; this.required = []; this.facts = noFacts();
+        this.isMaker = 0; this.required = []; this.atReturns = noFacts(); this.facts = noFacts();
     }
 }
 
@@ -128,6 +129,8 @@ impl Checker {
         let body: any Statement? = function.body;
         var i: int = 0;
         this.facts = noFacts();
+        this.atReturns = noFacts();
+        this.atReturns.setLive(0);
         while (i < function.parameters.length) {
             let parameter: Variable = function.parameters[i];
             this.facts.setSource(parameter, fromProgram());

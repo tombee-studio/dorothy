@@ -73,6 +73,7 @@ class NullChecker {
     TypeInfo result;
     bool constructor = false, struct_constructor = false;
     bool reached = true; // false for code that never runs, where a null is not a mistake
+    Flow at_returns; // what is known at each `return` of a constructor so far
     CodeRecord *record_ = nullptr;
     std::set<CodeFact> *facts = nullptr;
     string unit; // the method or function being checked, or "" when it is not part of the program
@@ -1221,6 +1222,7 @@ class NullChecker {
             map<string, Binding> shadowed;
             std::set<string> declarations;
             for (auto child : b->getStatements()) {
+                if (runs_after_return(child)) f = join(f, at_returns);
                 if (!f.live) break;
                 if (auto d = dynamic_cast<DeclVarSt *>(child)) {
                     string name = d->getDecl()->getId();
@@ -1312,8 +1314,10 @@ class NullChecker {
             f = loop(l->getCond(), l->getBody(), l->getProceed(), f);
         } else if (auto r = dynamic_cast<const ReturnSt *>(s)) {
             auto v = expr(r->getExpr(), f, &result);
-            if (constructor) initialized(f);
-            else {
+            if (constructor) {
+                initialized(f);
+                at_returns = join(at_returns, f);
+            } else {
                 compatible(v, result, "return value");
                 in_range(r->getExpr(), result, "return value");
                 copied(r->getExpr(), v, "a return value");
@@ -1338,6 +1342,7 @@ class NullChecker {
     }
     void body(const Statement *body, const vector<DeclVar *> &parameters) {
         if (!constructor) use(result);
+        at_returns.live = false;
         Flow f = stmt(body, params(parameters));
         if (constructor && f.live) initialized(f);
         if (!constructor && reference(result.base_type) && !result.is_nullable && f.live)

@@ -1447,10 +1447,9 @@ void LLVMGenCtx::pop_scope() {
     }
 }
 
-void LLVMGenCtx::emit_release_all_scopes() {
-    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it) {
-        emit_release_scope(*it);
-    }
+// The first `kept` scopes are not released.
+void LLVMGenCtx::emit_release_all_scopes(size_t kept) {
+    for (size_t i = scopes.size(); i-- > kept;) emit_release_scope(scopes[i]);
 }
 
 // ===== Class resolution helpers =====
@@ -3002,9 +3001,18 @@ void Block::llvm_emit(LLVMGenCtx& ctx) {
 
 void Block::emit_statements(LLVMGenCtx& ctx) {
     ctx.push_scope();
-    for (auto st : _statements) {
-        if (ctx.terminated) break;
-        st->llvm_emit(ctx);
+    for (size_t i = 0; i < _statements.size() && !ctx.terminated; ++i) {
+        if (i + 1 == _statements.size() || !runs_after_return(_statements[i + 1])) {
+            _statements[i]->llvm_emit(ctx);
+            continue;
+        }
+        ctx.constructor_end = ctx.freshLabel("constructor.end");
+        ctx.kept_scopes = ctx.scopes.size();
+        _statements[i]->llvm_emit(ctx);
+        if (!ctx.terminated) ctx.out << "  br label %" << ctx.constructor_end << "\n";
+        ctx.startBlock(ctx.constructor_end);
+        ctx.constructor_end.clear();
+        ctx.kept_scopes = 0;
     }
     if (!ctx.terminated) {
         ctx.pop_scope();
@@ -3147,9 +3155,9 @@ void ReturnSt::llvm_emit(LLVMGenCtx& ctx) {
     string val = _exp->llvm_rval(ctx);
     if (ctx.in_constructor) { // nobody gets the value
         own_class_temporary(ctx, _exp, val);
-        ctx.emit_release_all_scopes();
+        ctx.emit_release_all_scopes(ctx.kept_scopes);
         release_pending_ref_temps(ctx);
-        ctx.out << "  ret void\n";
+        ctx.out << (ctx.constructor_end.empty() ? "  ret void\n" : "  br label %" + ctx.constructor_end + "\n");
         ctx.terminated = true;
         return;
     }

@@ -497,7 +497,7 @@ void Parser::weave_constructor(const string &type, const SpecDef &spec) {
     append(info.exit, after, first);
     if (!before.empty()) body.insert(body.begin(), new ContractBlock(before));
     body.push_back(constructor->body);
-    if (!after.empty()) body.push_back(new ContractBlock(after));
+    if (!after.empty()) body.push_back(new ContractBlock(after, true));
     constructor->body = new Block(body);
 }
 

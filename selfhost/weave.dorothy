@@ -187,6 +187,7 @@ impl Weaver {
         return method;
     }
     // { requires; let x$in = x; what the user wrote; ensures; invariants }
+    // A `return` in what the user wrote goes on with the clauses after it.
     func weaveMaker(type: Definition, design: Design) {
         let declared: DesignMethod? = design.maker;
         let before: Array<any Statement> = [];
@@ -213,8 +214,8 @@ impl Weaver {
         }
         this.addChecks(after, design.invariants, invariant);
         if (body != null) { statements.push(body); }
-        if (after.length > 0) { statements.push(Checks(type.at, after)); }
-        if (before.length > 0) { maker.setBody(Block(type.at, [Checks(type.at, before), Block(type.at, statements)])); }
+        if (after.length > 0) { statements.push(Checks(type.at, after, 1)); }
+        if (before.length > 0) { maker.setBody(Block(type.at, [Checks(type.at, before, 0), Block(type.at, statements)])); }
         if (before.length == 0) { maker.setBody(Block(type.at, statements)); }
         type.setMaker(maker);
     }

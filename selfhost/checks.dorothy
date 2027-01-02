@@ -81,11 +81,16 @@ func codeOf(kind: int) -> string {
 class Checks {
     var at: Token;
     var checks: Array<any Statement>;
+    var isEnd: int; // whether they are at the end, so that a `return` in the constructor goes on here
 
-    constructor(at: Token, checks: Array<any Statement>) { this.at = at; this.checks = checks; }
+    constructor(at: Token, checks: Array<any Statement>, isEnd: int) { this.at = at; this.checks = checks; this.isEnd = isEnd; }
 }
 impl Statement for Checks {
     func start() -> Token { return this.at; }
+}
+func isEnd(node: any Statement) -> int {
+    let checks: Checks? = node as Checks;
+    return checks != null && checks.isEnd;
 }
 
 class SetContract {

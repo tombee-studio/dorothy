@@ -519,18 +519,29 @@ void Block::print(ostream& os, int tab) {
     os << "}" << endl;
 }
 
+// In the body of a constructor with checks after it, the jumps of each `return` to them.
+static bool g_has_checks_after = false;
+static vector<size_t> g_returns;
+
 void Block::compile(vector<Code>& ofs, map<string, int>& vars,
                     map<string, int>& functions, int offset) {
     // A variable of the block can hide one outside, which can be used again after the block.
     const auto outer = vars;
     const auto outer_types = g_var_struct_types;
-    for (Statement* statement : _statements) {
+    for (size_t i = 0; i < _statements.size(); ++i) {
+        auto statement = _statements[i];
         auto st = dynamic_cast<DeclVarSt *>(statement);
+        const bool is_body = i + 1 < _statements.size() && runs_after_return(_statements[i + 1]);
         const string id = st ? st->getDecl()->getId() : "";
         const auto hidden = outer.find(id);
         if (hidden != outer.end() && vars[id] == hidden->second)
             rename_variable(vars, id, "$outer:" + id);
+        if (is_body) g_has_checks_after = true;
         statement->compile(ofs, vars, functions, offset);
+        if (!is_body) continue;
+        for (auto jump : g_returns) ofs[jump].op1 = ofs.size() - 1 + offset;
+        g_has_checks_after = false;
+        g_returns.clear();
     }
     const int slots = vars["."];
     vars = outer;
@@ -655,6 +666,8 @@ void Function::compile(vector<Code>& ofs, map<string, int>& vars,
     reset_vars(vars, functions, 0);
     g_var_struct_types.clear();
     g_this_struct.clear();
+    g_has_checks_after = false;
+    g_returns.clear();
     functions[_id] = ofs.size() - 1 + offset;
     resolve_calls(ofs, functions, _id);
     ofs.push_back(Code::makeCode(Code::PUSHR, 0, 0));
@@ -737,6 +750,11 @@ void ReturnSt::compile(vector<Code>& ofs, map<string, int>& vars,
     _exp->compile(ofs, vars, functions, offset);
     ofs.push_back(Code::makeCode(Code::POP, 2, 0));
     auto return_type = vars.find("$return-type");
+    if (g_has_checks_after) {
+        g_returns.push_back(ofs.size());
+        ofs.push_back(Code::makeCode(Code::JMP, 0, 0));
+        return;
+    }
     if (return_type != vars.end()) convert(ofs, 2, _exp->compile_declared_type(vars), (VarType)return_type->second);
     ofs.push_back(Code::makeCode(Code::MOVE, 1, 0));
     ofs.push_back(Code::makeCode(Code::POP, 3, 0));
