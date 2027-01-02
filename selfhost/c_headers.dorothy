@@ -31,12 +31,14 @@ class CFunction {
     var result: string;
     // Without the "..." of a variadic function. Empty also for `int f();`.
     var parameters: Array<string>;
+    // For each parameter, whether it is declared as `char *`.
+    var areTexts: Array<int>;
     var isVariadic: int;
     // 1 if the result is an unsigned integer, which is widened without a sign.
     var isUnsigned: int;
 
     constructor(result: string, isUnsigned: int) {
-        this.result = result; this.parameters = []; this.isVariadic = 0; this.isUnsigned = isUnsigned;
+        this.result = result; this.parameters = []; this.areTexts = []; this.isVariadic = 0; this.isUnsigned = isUnsigned;
     }
 }
 
@@ -55,7 +57,9 @@ impl CFunction {
     // --- Internal: a parameter of a C type such as "const char *" ---
     func add(type: string, types: CTypes) {
         let trimmed: string = trim(type);
-        if (trimmed == "...") { this.isVariadic = 1; } else { this.parameters.push(types.toLlvm(trimmed)); }
+        if (trimmed == "...") { this.isVariadic = 1; return 0; }
+        this.parameters.push(types.toLlvm(trimmed));
+        this.areTexts.push(isText(trimmed));
     }
 }
 
@@ -64,8 +68,10 @@ class CHeader {
     // The index in functions.
     var indices: StringMap;
     var functions: Array<CFunction>;
+    // Whether clang could read all of it, so that it has no other functions.
+    var isComplete: int;
 
-    constructor() { this.indices = StringMap(); this.functions = []; }
+    constructor() { this.indices = StringMap(); this.functions = []; this.isComplete = 0; }
 }
 
 impl CHeader {
@@ -80,6 +86,7 @@ impl CHeader {
         this.indices.set(name, this.functions.length);
         this.functions.push(function);
     }
+    func setComplete() { this.isComplete = 1; }
 }
 
 // The headers that were read.
@@ -234,6 +241,14 @@ func longDoubleType(digits: int) -> string {
     if (digits == 113) { return "fp128"; }
     if (digits == 106) { return "ppc_fp128"; }
     return "double";
+}
+// Whether a C type is `char *`, such as "const char *restrict". A typedef is not, because Windows
+// has names for it that also stand for a number, such as LPCSTR.
+func isText(type: string) -> int {
+    let star: long = find(type, "*", 0);
+    if (star < 0 || strpbrk(rest(type, star + 1), "*[(") != null) { return 0; }
+    let pointed: string = trim(without(without(substr(type, 0, star) + " ", "const "), "volatile "));
+    return pointed == "char";
 }
 // The text without every place where the part is.
 func without(text: string, part: string) -> string {
@@ -430,6 +445,7 @@ func readHeader(path: string, target: string) -> CHeader {
     if (output != null) {
         reader.read(output);
         status = pclose(output);
+        if (status == 0) { reader.header.setComplete(); }
     }
     remove(file);
     if (status != 0 && target != "") {

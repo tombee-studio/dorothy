@@ -7,6 +7,8 @@
 export LC_ALL=C.UTF-8 # with C, Git Bash loses the Japanese letters of a path
 dorothy=$1
 [ -n "$dorothy" ] || { echo "Usage: sh tests/z3_process_test.sh <dorothy>" >&2; exit 2; }
+. tests/shard.sh
+only_in_shard 0
 case $dorothy in /* | ?:*) ;; *) dorothy=$(pwd)/$dorothy ;; esac
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT

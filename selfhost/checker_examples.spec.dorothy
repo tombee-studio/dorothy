@@ -1,0 +1,30 @@
+// The examples for the names and the types. See #312. The mistakes that they find are in
+// tests/language and tests/selfhost_test.sh, because a mistake ends the compiler.
+
+spec func checkedFunction(text: string) -> Function;
+spec func typeAfter(statements: string) -> string;
+spec func checkedDeclaration(statements: string) -> Declare;
+
+example "each expression has the type of its value" {
+    expect typeAfter("1 + 2;") == "long";
+    expect typeAfter("1 + real;") == "double";
+    expect typeAfter("real < 2;") == "long";
+    expect typeAfter("text + \"a\";") == "string";
+    expect typeAfter("text[0];") == "char";
+    expect typeAfter("let list = [real]; list[0];") == "double";
+    expect typeAfter("var a: int[3]; a;") == "pointer<int>";
+    expect typeAfter("var a: int = 1; *&a;") == "int";
+}
+
+example "a variable without a type gets the type of its value" {
+    expect checkedDeclaration("let a = 1;").variable.type.text() == "long";
+    expect checkedDeclaration("let a = text;").variable.type.text() == "string";
+    expect checkedDeclaration("let a = [[1]];").variable.type.text() == "Array<Array<int>>";
+    expect checkedDeclaration("let a = 1;").variable.written.kind == tyAuto();
+    expect checkedDeclaration("let a: int = 1;").variable.type.text() == "int";
+}
+
+example "a name belongs to the nearest variable" {
+    expect typeAfter("let a = 1; { let a = text; } a;") == "long";
+    expect typeAfter("let a = 1; if (a) { let a = text; } let b = a; b;") == "long";
+}

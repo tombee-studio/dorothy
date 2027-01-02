@@ -16,7 +16,9 @@ struct Project {
     std::filesystem::path dir;
     Project(const string &spec, const string &code) {
         auto info = ::testing::UnitTest::GetInstance()->current_test_info();
-        dir = std::filesystem::temp_directory_path() / (string("dorothy_contract_") + info->name());
+        string name = info->name();
+        std::replace(name.begin(), name.end(), '/', '_'); // a test with a parameter has one
+        dir = std::filesystem::temp_directory_path() / ("dorothy_contract_" + name);
         std::filesystem::create_directories(dir);
         std::ofstream(dir / "s.spec.dorothy") << spec;
         std::ofstream(dir / "main.dorothy") << "import \"s.spec.dorothy\";\n" << code;
@@ -141,7 +143,13 @@ TEST(RecursionTest, AgreesWithRunningIt) {
 
 // Random functions that call each other, also in their contracts. A clause that
 // is not reported as open holds whenever the program gets there.
-TEST(CallsInContractsTest, AgreesWithRunningThem) {
+//
+// Nearly every program has a question about floating-point numbers for Z3, which takes about
+// half a second. So this is split into parts, and CI runs each of them in another job.
+const int kParts = 4;
+class CallsInContractsTest : public ::testing::TestWithParam<int> {};
+INSTANTIATE_TEST_SUITE_P(Part, CallsInContractsTest, ::testing::Range(0, kParts));
+TEST_P(CallsInContractsTest, AgreesWithRunningThem) {
     std::mt19937 random(292);
     auto pick = [&](int low, int high) { return low + (int)(random() % (unsigned)(high - low + 1)); };
     struct Term { int callee, value; }; // a constant, or the result for n + value
@@ -159,6 +167,7 @@ TEST(CallsInContractsTest, AgreesWithRunningThem) {
             if (i + 1 < kCount && pick(0, 3) == 0) f.requires_.push_back({4, pick(i + 1, kCount - 1), 0, pick(1, 3)});
             for (int k = pick(1, 2); k > 0; --k) f.ensures.push_back({pick(0, 3), pick(0, kCount - 1), pick(0, 3) ? 0 : pick(-1, 1), pick(1, 4)});
         }
+        if (round % kParts != GetParam()) continue; // after all random numbers of this round
         vector<string> names;
         auto call = [&](int callee, int shift) { return names[callee] + "(n" + (shift < 0 ? " - 1)" : shift > 0 ? " + 1)" : ")"); };
         auto shown = [&](const Clause &c, const string &end) {
@@ -231,7 +240,7 @@ TEST(CallsInContractsTest, AgreesWithRunningThem) {
         }
     }
     RecordProperty("with_calls", with_calls); RecordProperty("proofs", proofs); RecordProperty("open", open_ones);
-    EXPECT_GT(with_calls, 50);
-    EXPECT_GT(proofs, 200);
-    EXPECT_GT(open_ones, 200);
+    EXPECT_GT(with_calls, 50 / kParts);
+    EXPECT_GT(proofs, 200 / kParts);
+    EXPECT_GT(open_ones, 200 / kParts);
 }

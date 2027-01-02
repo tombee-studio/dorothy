@@ -3,6 +3,8 @@
 # valid calls still work. Run from the repository root:
 #   sh tests/cli_test.sh dist/dorothy
 # For a build with DOROTHY_VERSION set, give that version as a second argument.
+. tests/shard.sh
+only_in_shard 0
 dorothy=${1:-dist/dorothy}
 version=${2:-dev}
 tmp=$(mktemp -d) || exit 1

@@ -1,0 +1,23 @@
+// The design of the C functions that a program can call. See #312.
+
+spec class CFunctions {
+    var paths: Array<string>;
+
+    exposes only {
+        find
+        areAllKnown
+    }
+
+    func find(name: string) -> CFunction?;
+    func areAllKnown() -> int { ensures result == 0 || result == 1; }
+
+    example "the functions of the runtime need no header" {
+        let functions: CFunctions = CFunctions([], "");
+        let print: CFunction? = functions.find("printf");
+        expect print != null && print.text() == "i32 ptr ...";
+        expect functions.find("sqrt") == null;
+        expect functions.areAllKnown();
+    }
+}
+spec func runtimeFunctions() -> CHeader;
+spec func headersOf(program: Program) -> Array<string>;

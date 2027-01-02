@@ -72,7 +72,12 @@ impl Parser {
         let start: int = this.takeNumber();
         let operand: any Expression? = this.operand(this.tokens[start], this.parseUnary());
         if (operand == null) { return null; }
-        if (kind == '-') { return this.binary(start, start, IntLiteral(0), operand); }
+        if (kind == '-') {
+            let negated: Binary = Binary(kind, this.tokens[start], IntLiteral(0), operand);
+            negated.setRange(start, start, this.at);
+            negated.setNegates();
+            return negated;
+        }
         return Unary(kind, operand);
     }
     // The numbers are those of the first token and of the operator. An operator without one of its

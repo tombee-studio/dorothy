@@ -188,8 +188,8 @@ class Grounder {
                         usable = equal ? now.constant != 0 : now.constant <= 0; // or it holds anyway
                     }
                 };
-                take(one.le, facts.le, false, false);
-                take(one.ne, facts.ne, true, false);
+                take(one.le, facts.le.change(), false, false);
+                take(one.ne, facts.ne.change(), true, false);
                 for (auto &read : one.reads) {
                     ElementAccess now = read;
                     usable = usable && written(fact, read.array, own, now.array) && written(fact, read.index, own, now.index);
@@ -197,8 +197,8 @@ class Grounder {
                     const int id = read.value.terms.begin()->first;
                     own[id] = value_of(now, assumption.position, c.atoms[id]);
                 }
-                take(one.le, facts.le, false, true);
-                take(one.ne, facts.ne, true, true);
+                take(one.le, facts.le.change(), false, true);
+                take(one.ne, facts.ne.change(), true, true);
                 if (!usable) continue;
                 any = true;
                 out.never.push_back(facts);
@@ -272,7 +272,7 @@ public:
         }
         renumber(out.rows); renumber(out.different); renumber(out.empty);
         for (auto &fact : out.reals) { fact.a = numbers.at(fact.a); fact.b = numbers.at(fact.b); }
-        for (auto &facts : out.never) { renumber(facts.le); renumber(facts.ne); }
+        for (auto &facts : out.never) { renumber(facts.le.change()); renumber(facts.ne.change()); }
         if (c.range) { out.range = c.range; out.range->e = renumbered(c.range->e); }
         auto put = [&](ElementAccess access) {
             if (!memories.count(access.memory)) return;

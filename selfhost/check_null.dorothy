@@ -1,0 +1,59 @@
+// The part of the checker that depends on null. See checker.dorothy.
+//
+// So far this only rejects the word `null`. #313 has to fill in these methods, which are already
+// called where the C++ version needs them, in the same order; the comment of each says what is
+// missing. What is known about null belongs to Facts, next to the sources: copy(), joined() and
+// matches() have to treat it too.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: null ---
+
+    // Something uses the value in a way that null does not allow.
+    // Missing: a reference for which value.isNonNull is 0 is an error too, except where the code is
+    // not reachable (facts.isLive is 0).
+    func demand(value: Value, use: string, name: string) {
+        if (value.isNull) { this.fail("possibly null " + use + name + "; check against null first"); }
+    }
+    // A variable starts to exist, or gets another value.
+    // Missing: to remember this, and to forget what is known about its fields.
+    func startVariable(variable: Variable, isNonNull: int) { }
+    func changeVariable(variable: Variable, isNonNull: int) { }
+    // A variable is used.
+    // Missing: value.setNonNull() with what is known.
+    func readVariable(variable: Variable, value: Value) { }
+    // A field is used.
+    // Missing: the same, and that a constructor does not read a field before it has set it.
+    func readField(node: Member, value: Value) { }
+    // Missing: in a constructor, all fields of a struct are set before it is copied.
+    func copyField(node: Member, value: Value) { }
+    // A field was assigned.
+    // Missing: what is known about it, and that a constructor has set it.
+    func changeField(node: Member, target: Type, value: Value) { }
+    // Code ran that may have changed any field.
+    // Missing: to forget what is known about fields.
+    func forgetFields() { }
+    // A block that declares the variable ends.
+    // Missing: to forget what is known about its fields.
+    func endVariable(variable: Variable) { }
+    // The object of a constructor is complete here.
+    // Missing: each field in `required` has been set.
+    func demandFields() { }
+    // The constructor of a class uses `this` for something else than a field.
+    // Missing: this is always an error. Before demandFields() does its part, it is not known
+    // whether that one is the first.
+    func failExposed() {
+        if (this.required.length == 0) { this.fail("constructors cannot expose this or call virtual methods"); }
+    }
+    // The condition is true (or false) from here on.
+    // Missing: what a comparison with null says.
+    func refine(condition: any Expression, isTrue: int) { }
+    // Arrays can be changed, so both must agree on whether an element can be null.
+    // Missing: the error. The type of a variable without a declared type has to be right first.
+    func demandSameNull(target: Type, source: Type, place: string) { }
+}

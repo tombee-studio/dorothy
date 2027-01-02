@@ -23,6 +23,8 @@ spec class Name {
     var at: Token;
     var name: string;
     var variable: Variable?;
+
+    func setVariable(variable: Variable);
 }
 spec class Binary {
     var operator: int;
@@ -32,9 +34,12 @@ spec class Binary {
     var start: int;
     var center: int;
     var end: int;
+    var negates: int;
 
     func setRange(start: int, center: int, end: int);
+    func setNegates();
 }
+spec func isArithmetic(operator: int) -> int { ensures result == 0 || result == 1; }
 spec class Unary {
     var operator: int;
     var operand: any Expression;
@@ -98,7 +103,12 @@ spec trait Statement {
 spec class Variable {
     var name: string;
     var type: Type;
+    var written: Type;
     var isConstant: int;
+    var number: int;
+
+    func setType(type: Type);
+    func setNumber(number: int);
 }
 spec class Declare {
     var at: Token;

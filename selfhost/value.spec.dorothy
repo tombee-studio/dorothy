@@ -1,0 +1,73 @@
+// The design of what the checker knows about values and variables. See #312.
+
+spec func hidden() -> int;
+spec func fromProgram() -> int;
+spec func fromC() -> int;
+spec func maybeAddress() -> int;
+
+spec class Value {
+    var type: Type;
+    var isNull: int;
+    var isNonNull: int;
+    var source: int;
+    var isRealFromC: int;
+    var untyped: Variable?;
+
+    func setNull();
+    func setNonNull(isNonNull: int);
+    func setSource(source: int, isRealFromC: int);
+    func setUntyped(variable: Variable?);
+    func convert(type: Type);
+    func isKind(kind: int) -> int { writes none; }
+    func isAddress() -> int { writes none; }
+    func isText() -> int { writes none; }
+    func isObject() -> int { writes none; }
+}
+spec func loaded(type: Type) -> Value;
+spec func valueOf(type: Type) -> Value;
+
+spec class Facts {
+    var isLive: int;
+    var sources: Array<int>;
+
+    func copy() -> Facts;
+    func setLive(isLive: int);
+    func source(variable: Variable) -> int { writes none; }
+    func setSource(variable: Variable, source: int);
+    func joined(other: Facts) -> Facts;
+    func matches(other: Facts) -> int { writes none; }
+
+    example "two ways through a function meet" {
+        let text: Variable = Variable("text", simpleType(kwLong()), 0);
+        let inner: Variable = Variable("inner", simpleType(kwLong()), 0);
+        let one: Facts = Facts();
+        text.setNumber(0);
+        inner.setNumber(1);
+        one.setSource(text, fromProgram());
+        let other: Facts = one.copy();
+        other.setSource(text, maybeAddress());
+        other.setSource(inner, fromC());
+        expect one.source(text) == fromProgram();
+        expect one.joined(other).source(text) == maybeAddress();
+        expect one.joined(other).source(inner) == hidden();
+        expect one.matches(other) == 0;
+        other.setLive(0);
+        expect one.joined(other).matches(one);
+    }
+}
+
+spec func maximum(a: int, b: int) -> int { ensures result >= a && result >= b; }
+
+spec func isReference(type: Type) -> int;
+spec func isManaged(type: Type) -> int;
+spec func isReal(type: Type) -> int;
+spec func isInteger(type: Type) -> int;
+spec func isNumber(type: Type) -> int;
+spec func hasElement(type: Type) -> int;
+spec func pointerTo(element: Type) -> Type;
+spec func withNullable(type: Type, isNullable: int) -> Type;
+spec func canBeSame(a: Type, b: Type) -> int;
+spec func description(type: Type) -> string;
+spec func nameOf(type: Type) -> string;
+spec func hasPlace(expression: any Expression) -> int;
+spec func isInElement(expression: any Expression) -> int;

@@ -1,0 +1,163 @@
+// The part of the checker for arithmetic and comparisons. See checker.dorothy.
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "wide.dorothy";
+import "constants.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: operators ---
+
+    func binary(node: Binary) -> Value {
+        let operator: int = node.operator;
+        if (operator == tkAnd() || operator == tkOr() || operator == tkImplies()) { return this.logical(node); }
+        let left: Value = this.value(node.left, null);
+        this.demandOperand(node, node.left, left);
+        let right: Value = this.value(node.right, null);
+        this.demandOperand(node, node.right, right);
+        if (isEquality(operator)) { this.demandSameTrait(left, right); }
+        if (left.type.kind == kwString() || right.type.kind == kwString()) { this.demandTexts(node, left, right); }
+        if (isArithmetic(operator)) { return this.calculate(node, left, right); }
+        this.demandComparable(node, left, right);
+        return Value(simpleType(kwLong()));
+    }
+    func demandOperand(node: Binary, operand: any Expression, value: Value) {
+        this.demandNoStruct(operand, value, "an operand");
+        if (isEquality(node.operator)) { return 0; }
+        // Comparing the order of objects is another mistake.
+        if (isReference(value.type) && (isArithmetic(node.operator) || value.isObject() == 0)) { this.demand(value, "operand", ""); }
+        if (isArithmetic(node.operator) && (value.type.kind == tyArray() || value.type.kind == kwClass())) {
+            this.failType("operand.type", description(value.type) + " cannot be used in arithmetic");
+        }
+    }
+    func demandSameTrait(left: Value, right: Value) {
+        if (right.type.isAny) {
+            this.demandTrait(left, right.type, "comparison");
+        } else if (left.type.isAny) {
+            this.demandTrait(right, left.type, "comparison");
+        }
+    }
+    // One of the operands is a string. Anything but text would be read as the address of one.
+    func demandTexts(node: Binary, left: Value, right: Value) {
+        let isSum: int = node.operator == '+';
+        if (isArithmetic(node.operator) && !isSum) {
+            this.failType("operand.type", "a string cannot be used in arithmetic; only '+' can join it with another string");
+        }
+        if (left.isNull || right.isNull || (left.isText() && right.isText())) { return 0; }
+        var other: Value = left;
+        var source: any Expression = node.left;
+        var advice: string = "";
+        var action: string = "compared with";
+        if (left.isText()) { other = right; source = node.right; }
+        if (isSum) {
+            advice = textAdvice(other);
+            action = "added to";
+        } else if (isInteger(other.type)) {
+            advice = "; to compare one byte of the string, use an index, such as 's[0]'";
+        }
+        if (other.type.kind == kwLong() && other.source == fromProgram() && isConstant(source) == 0) {
+            advice = advice + ". If it is the address of a text from C, declare it as 'pointer<char>'";
+        }
+        this.failType("operand.type", description(other.type) + " cannot be " + action + " a string" + advice);
+    }
+
+    // --- Internal: arithmetic ---
+
+    func calculate(node: Binary, left: Value, right: Value) -> Value {
+        // Only '+' is left for a string.
+        if (left.type.kind == kwString() || right.type.kind == kwString()) { return Value(simpleType(kwString())); }
+        if (left.type.kind == kwPointer() || right.type.kind == kwPointer()) { return this.moved(node, left, right); }
+        let result: Value = Value(simpleType(kwLong()));
+        if (isReal(left.type) || isReal(right.type)) { result.convert(simpleType(kwDouble())); }
+        // A real number of the program itself says enough about the result.
+        if (isOwnReal(left) || isOwnReal(right)) { return result; }
+        result.setSource(maximum(left.source, right.source), isReal(result.type));
+        return result;
+    }
+    // `+` or `-` with at least one address.
+    func moved(node: Binary, left: Value, right: Value) -> Value {
+        let isLeft: int = left.type.kind == kwPointer();
+        let isDifference: int = isLeft && right.type.kind == kwPointer() && node.operator == '-';
+        let isMoved: int = (isLeft && isInteger(right.type) && (node.operator == '+' || node.operator == '-')) ||
+                           (!isLeft && isInteger(left.type) && node.operator == '+');
+        if (!isDifference && !isMoved) {
+            this.failType("pointer.arithmetic", "only an integer can be added to or subtracted from a pointer, " +
+                          "and a pointer can be subtracted from a pointer");
+        }
+        var address: Type = right.type;
+        if (isLeft) { address = left.type; }
+        if (address.element().kind == kwStruct()) {
+            this.failType("pointer.arithmetic", "a pointer to struct " + address.element().name + " has no next element");
+        }
+        if (!isDifference) { return Value(address); }
+        if (hasElement(left.type) != hasElement(right.type) || left.type.element().kind != right.type.element().kind) {
+            this.failType("pointer.arithmetic", "pointers to different types cannot be subtracted");
+        }
+        return Value(simpleType(kwLong()));
+    }
+
+    // --- Internal: comparisons ---
+
+    func demandComparable(node: Binary, left: Value, right: Value) {
+        if (left.isNull || right.isNull) {
+            if (isReal(left.type) || isReal(right.type)) {
+                this.failType("operand.type", "a real number cannot be compared with null");
+            }
+        } else if (left.isObject()) {
+            this.demandSameObject(node, left, right, node.right);
+        } else if (right.isObject()) {
+            this.demandSameObject(node, right, left, node.left);
+        } else if (left.type.kind == kwPointer() || right.type.kind == kwPointer()) {
+            if (isReal(left.type) || isReal(right.type)) {
+                this.failType("operand.type", "a pointer cannot be compared with a real number");
+            }
+        }
+    }
+    // Arrays and objects are compared by their addresses, which says nothing about their order, or
+    // about another value. `source` is the expression of the other value.
+    func demandSameObject(node: Binary, object: Value, other: Value, source: any Expression) {
+        let isArray: int = object.type.kind == tyArray();
+        var advice: string = "";
+        var kind: string = description(other.type);
+        if (isEquality(node.operator) == 0) { this.failOrder(object.type); }
+        if (canBeSame(object.type, other.type) || other.isAddress()) { return 0; }
+        // Any `long` can keep the address of an object, but not the one of an array.
+        if (!isArray && other.type.kind == kwLong() && other.source == fromProgram() && canKeepAddress(source)) { return 0; }
+        if (isArray && other.type.kind == tyArray()) {
+            this.failType("operand.type", "two arrays with different types of elements cannot be compared; they are never the same array");
+        }
+        if (other.type.kind == kwPointer()) { kind = "a pointer to something else"; }
+        if (isArray && other.type.kind == kwLong() && isConstant(source) == 0) {
+            advice = "; use its length or an element. If it is an address from C, declare it as 'pointer'";
+        }
+        this.failType("operand.type", description(object.type) + " cannot be compared with " + kind + advice);
+    }
+    func failOrder(type: Type) {
+        var advice: string = "its fields";
+        if (type.isAny) { advice = "the results of its methods"; }
+        if (type.kind == tyArray()) { advice = "its length or its elements"; }
+        this.failType("operand.type", description(type) + " has no order; only '==' and '!=' can compare it. Compare " + advice + " instead");
+    }
+}
+
+func isEquality(operator: int) -> int { return operator == tkEq() || operator == tkNe(); }
+// Whether the value is real without the result of a C function.
+func isOwnReal(value: Value) -> int { return isReal(value.type) && value.isRealFromC == 0; }
+func isConstant(expression: any Expression) -> int {
+    let work: Work = Work();
+    let ignored: Wide = exactValue(expression, work);
+    return work.isTooComplex == 0;
+}
+func canKeepAddress(expression: any Expression) -> int {
+    return hasPlace(expression) || (expression as Call) != null || (expression as CallMethod) != null;
+}
+// How to make a string from the value, which is not one.
+func textAdvice(value: Value) -> string {
+    if (value.isText()) { return "; to copy the text at an address, write '\"\" + buffer'"; }
+    if (isNumber(value.type) == 0) { return ""; }
+    var start: string = "; write the number to a 'char[32]' with 'snprintf'";
+    if (value.type.kind == kwChar()) { start = "; write the character to a 'char[2]', with a 0 after it"; }
+    return start + ", and add that to a string, as in '\"\" + buffer'";
+}

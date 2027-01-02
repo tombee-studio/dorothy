@@ -28,7 +28,8 @@ With GTEST_TOTAL_SHARDS and GTEST_SHARD_INDEX, as for GoogleTest, only that part
 programs is used.
 
 A compiler that cannot do something yet ends with an error '... is not supported yet'. Such a
-program counts as 'unsupported', and not as passed.
+program counts as 'unsupported', and not as passed. If it has a mistake that the compiler should
+find, the program is shown.
 
 Exit code: 0 when everything passed, 1 when something failed, 2 for a mistake in the call or
 in a file, 3 when nothing failed but something is unsupported
@@ -630,7 +631,15 @@ judge() {
         total++
         bad = 0
         lines = read_lines(folder (kind == "command" ? "got-command" : stage) ".err", got)
-        if (code[number] != 0 && lines && got[lines] ~ / is not supported yet$/) { unsupported++; next }
+        expect_error = kind == "syntax" || (kind == "errors" && stage != "syntax")
+        if (code[number] != 0 && lines && got[lines] ~ / is not supported yet$/) {
+            unsupported++
+            if (!expect_error) next
+            read_lines(folder "want.error", want)
+            print "UNSUPPORTED: " place ": " name
+            print "  expected: " want[1]
+            next
+        }
         if (flags == "design") { # what `dorothy check` says, except that there is no implementation
             wanted = read_lines(folder "want.design", want)
             lines = read_lines(folder "got-command", got)
@@ -655,7 +664,6 @@ judge() {
             if (i == 1) sub(/^error: /, "", got[i])
             sub(/^main\.dorothy:/, "", got[i])
         }
-        expect_error = kind == "syntax" || (kind == "errors" && stage != "syntax")
         wanted = expect_error || stage != "syntax" ? read_lines(folder (expect_error ? "want.error" : "want.warning"), want) : 0
         if (expect_error && code[number] == 0) problem("the compiler reports no error, expected: " want[1])
         else {
@@ -709,10 +717,12 @@ status=0
 for stage in $stages; do
     options=$(options_of "$stage" "$stage")
     [ "$stage" = syntax ] || options="$options --emit-llvm"
-    # A compiler that does not know the options must not count as one that reports errors.
+    # A compiler that does not know the options must not count as one that reports errors. One that
+    # cannot do the whole stage yet says so, and then each program counts as unsupported.
     mkdir -p "$work/probe"
     echo 'func main() -> int { return 0; }' >"$work/probe/main.dorothy"
-    [ "$stage" = commands ] || (cd "$work/probe" && "$dorothy" $options main.dorothy >out 2>err </dev/null) || {
+    [ "$stage" = commands ] || (cd "$work/probe" && "$dorothy" $options main.dorothy >out 2>err </dev/null) ||
+        tail -n 1 "$work/probe/err" | tr -d '\r' | grep -q ' is not supported yet$' || {
         head -n 5 "$work/probe/err" >&2
         fail "'$dorothy' cannot do the stage '$stage'"
     }

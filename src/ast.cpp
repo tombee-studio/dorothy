@@ -812,6 +812,15 @@ void SubExp::print(ostream& os, int tab) {
 void SubExp::compile(vector<Code>& ofs, map<string, int>& vars,
                      map<string, int>& functions, int offset) {
     check_vm_address(pointers);
+    const VarType type = _right->compile_type(vars);
+    if (negates && promote_canonical(VarType::LONG, type) == VarType::DOUBLE) {
+        _right->compile(ofs, vars, functions, offset);
+        ofs.push_back(Code::makeCode(Code::POP, 2, 0));
+        convert(ofs, 2, type, VarType::DOUBLE);
+        ofs.push_back(Code::makeCode(Code::FNEG, 0, 0));
+        ofs.push_back(Code::makeCode(Code::PUSHR, 2, 0));
+        return;
+    }
     compile_binary(ofs, vars, functions, offset, _left, _right, Code::SUB, Code::FSUB);
 }
 

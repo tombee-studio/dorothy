@@ -1,0 +1,41 @@
+// The design of the type checker. See #312. The examples are in checker_examples.spec.dorothy.
+
+spec class Checker {
+    exposes only {
+        checkClass
+        checkMaker
+        checkFunction
+    }
+
+    func checkClass(type: Definition);
+    func checkMaker(type: Definition);
+    func checkFunction(function: Function);
+}
+spec func checkTypes(program: Program, functions: CFunctions, errors: Diagnostics);
+spec func resultType(function: Function) -> Type;
+
+// check_expressions.dorothy
+spec func nullValue(node: NullLiteral) -> Value;
+spec func hiddenValue(variable: Variable) -> Value;
+spec func isUntypedArray(variable: Variable) -> int;
+
+// check_assignments.dorothy
+spec func assigned(value: Value, type: Type) -> Value;
+
+// check_operators.dorothy
+spec func isEquality(operator: int) -> int;
+spec func isOwnReal(value: Value) -> int;
+spec func isConstant(expression: any Expression) -> int;
+spec func canKeepAddress(expression: any Expression) -> int;
+spec func textAdvice(value: Value) -> string;
+
+// check_calls.dorothy
+spec func resultC(function: CFunction?, expected: Type?) -> Value;
+
+// check_arrays.dorothy
+spec func addressedName(node: Name, facts: Facts) -> Type;
+spec func elementOf(node: any Expression, type: Type) -> Type;
+spec func isEmptyArray(node: any Expression) -> int;
+
+// check_conversions.dorothy
+spec func declarationOf(variable: Variable) -> string;

@@ -1,0 +1,23 @@
+// The design of the search for the variables and functions that a program uses. See #312.
+
+spec class Names {
+    exposes only {
+        checkImports
+        checkMaker
+        checkAll
+        checkFunction
+    }
+
+    func checkImports();
+    func checkMaker(type: Definition);
+    func checkAll(functions: Array<Function>);
+    func checkFunction(function: Function);
+}
+spec func checkNames(program: Program, functions: CFunctions, errors: Diagnostics);
+spec func sortedDefinitions(program: Program, areStructs: int) -> Array<Definition>;
+spec func sortedMethods(type: Definition) -> Array<Function>;
+spec func labelOf(argument: Assign) -> string;
+spec func changedBy(target: any Expression) -> Name? { writes none; }
+spec func pointedBy(address: any Expression) -> Name? { writes none; }
+spec func isFixedArray(variable: Variable?) -> int;
+spec func isCount(expression: any Expression) -> int;

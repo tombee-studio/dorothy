@@ -161,7 +161,7 @@ class TreeWriter {
         if (auto x = dynamic_cast<const ArrayIndex *>(e)) return "index " + position(x->location);
         if (auto x = dynamic_cast<const AsExp *>(e)) return "as - " + x->getClassName();
         if (auto x = dynamic_cast<const AddExp *>(e)) return "add " + position(x->location);
-        if (auto x = dynamic_cast<const SubExp *>(e)) return "sub " + position(x->location);
+        if (auto x = dynamic_cast<const SubExp *>(e)) return (x->negates ? "neg " : "sub ") + position(x->location);
         if (auto x = dynamic_cast<const MulExp *>(e)) return "mul " + position(x->location);
         if (auto x = dynamic_cast<const DivExp *>(e)) return "div " + position(x->location);
         if (auto x = dynamic_cast<const ModExp *>(e)) return "mod " + position(x->location);

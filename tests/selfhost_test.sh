@@ -4,6 +4,8 @@
 #   sh tests/selfhost_test.sh dist/dorothy
 dorothy=$1
 [ -n "$dorothy" ] || { echo "Usage: sh tests/selfhost_test.sh <dorothy>" >&2; exit 2; }
+. tests/shard.sh
+if ! in_this_shard 2; then only_in_shard 1; fi
 mkdir -p dist
 # Not an absolute path, because the C++ version shows a file below the current folder without it.
 tmp=$(mktemp -d dist/selfhost.XXXXXX) || exit 1
@@ -28,6 +30,8 @@ checks() {
     for module in $modules; do
         case $module in *.spec.dorothy) continue ;; esac
         if grep -q "^import \"${module#selfhost/}\"" $modules; then continue; fi
+        # The prover takes longer than the rest of this test together.
+        case $module in */prover_main*) in_this_shard 2 ;; *) in_this_shard 1 ;; esac || continue
         if "$dorothy" check "$module" >"$tmp/check" 2>&1; then
             echo "check $module: $(tail -n 1 "$tmp/check")"
         else
@@ -40,6 +44,12 @@ checks() {
 }
 checks >"$tmp/checks.log" 2>&1 &
 checks=$!
+if ! in_this_shard 1; then
+    wait "$checks" || failed=1
+    cat "$tmp/checks.log"
+    [ "$failed" -ne 0 ] || echo "OK; the rest runs in shard $((1 % shards)) of $shards"
+    exit "$failed"
+fi
 
 # ===== The output =====
 
@@ -49,7 +59,7 @@ checks=$!
 
 # program <name> <text>: a program that is not a good file to keep in the repository.
 # The text is a format of printf.
-mkdir -p "$tmp/characters" "$tmp/programs/lib/example"
+mkdir -p "$tmp/characters" "$tmp/programs/lib/example" "$tmp/types"
 folder=$tmp/characters
 program() { printf "$2" >"$folder/$1.dorothy"; }
 program byte_zero 'a \000 b'
@@ -285,6 +295,106 @@ program import_lost 'import "lib/lost.dorothy";'
 program import_lost_absolute 'import "/no folder/first.dorothy";'
 program import_twice_function 'import "lib/first.dorothy"; func first() { }'
 
+# Names and types, as far as the tests of the language do not have them. Each has a mistake that
+# the version in Dorothy must find: 'not supported yet' counts as a failure here.
+folder=$tmp/types
+types_main() { program "$1" "$3func main() -> int { $2 return 0; }"; }
+types_main names_together 'let k = 1; k = 2; b = c; break; continue; f(d); a();'
+types_main names_duplicate 'var a = 1; var a = 2; b = a;'
+types_main names_after_block 'if (1) { var a = 1; } else { a = 2; } { var b = 1; } c = b;'
+types_main names_loop 'for (i = 0; i < 1; i = i + 1) { var j = i; } return j + k;'
+types_main assign_element 'let a: int[2] = {1, 2}; *(a + 1) = 3;'
+types_main assign_address 'let n = 1; *&n = 2;'
+types_main assign_number 'var n = 1; 1 = n;'
+types_main assign_sum 'var n = 1; n + 1 = n;'
+types_main assign_length 'var a = [1]; a.length = 3;'
+types_main address_of_sum 'var n = 1; var p = &n; p = &(n + 1);'
+types_main null_operand 'let a = *null;'
+types_main null_logical 'if (!null) { }'
+types_main null_untyped 'let a = null;'
+types_main null_number 'let a: int = null;'
+types_main null_sum 'let a = null + 1;'
+types_main compare_arrays 'let a = [1]; let b = ["a"]; if (a == b) { }'
+types_main compare_array_number 'let a = [1]; if (a == 1) { }'
+types_main compare_array_order 'let a = [1]; if (a < a) { }'
+types_main compare_string_number 'let a = "a"; if (a == 1) { }'
+types_main compare_pointer_real 'let n = 1; let p = &n; if (p < 1.5) { }'
+types_main condition_string 'if ("a") { }'
+types_main condition_loop 'while ("a") { }'
+types_main condition_array 'let a = [1]; if (a && 1) { }'
+types_main string_number 'let a = "a" + 1;'
+types_main string_character "let a = \"a\" + 'b';"
+types_main string_minus 'let a = "a" - "b";'
+types_main string_buffer 'var b: char[4]; let a: string = b;'
+types_main string_as_number 'let a: int = "a";'
+types_main string_index 'let a = "a"["b"];'
+types_main real_index 'let a = [1]; let b = a[1.5];'
+types_main real_to_pointer 'let a: pointer<int> = 1.5;'
+types_main negative_string 'let a = -"a";'
+types_main range_int 'let a: int = 2147483648;'
+types_main range_int_computed 'let a: int = 2147483647 + 1;'
+types_main range_int_negative 'let a: int = -2147483647 - 2;'
+types_main range_char 'let a: char = 256;'
+types_main range_long 'let a: long = 9223372036854775807 + 1;'
+types_main range_long_product 'let a = 9223372036854775807 * 9223372036854775807 * 3;'
+types_main range_element 'var a: int[2]; a[0] = 3000000000;'
+types_main range_initial 'let a: char[2] = {1, 300};'
+types_main range_array 'let a: int[] = [1, 3000000000];'
+types_main fixed_empty 'var a: int[0];'
+types_main fixed_values 'let a: int[1] = {1, 2};'
+types_main fixed_more_values 'let a: int[2] = {1, 2, 3};'
+types_main fixed_strings 'var a: string[2];'
+types_main fixed_assigned 'var a: int[2]; var b: int[2]; a = b;'
+types_main fixed_type 'let a: int[2] = {1, "a"};'
+types_main array_mixed 'let a = [1, "a"];'
+types_main array_element_type 'let a: int[] = ["a"];'
+types_main array_of_arrays 'let a: int[][] = [[1], ["a"]];'
+types_main array_push_type 'let a = [1]; a.push("a");'
+types_main array_push_nothing 'let a = [1]; a.push();'
+types_main array_size_argument 'let a = [1]; a.size(1);'
+types_main array_method 'let a = [1]; a.pop();'
+types_main array_field 'let a = [1]; let b = a.size;'
+types_main array_constant 'let a = [1]; a[0] = 2;'
+types_main pointer_sum 'let n = 1; let p = &n; let q = p + p;'
+types_main pointer_real 'let n = 1; let p = &n; let q = p + 1.5;'
+types_main pointer_types 'let n = 1; let x = 1.5; let p = &n; let q = &x; let d = p - q;'
+types_main pointer_field 'let n = 1; let p = &n; p.x = 1;'
+types_main c_unknown 'getchars();' 'import "stdio.h"; '
+types_main c_too_few 'strlen();' 'import "string.h"; '
+types_main c_too_many 'strlen("a", "b");' 'import "string.h"; '
+types_main c_variadic 'snprintf(null, 0);' 'import "stdio.h"; '
+types_main c_number_as_text 'strlen(5);' 'import "string.h"; '
+types_main c_text_as_number 'abs("a");' 'import "stdlib.h"; '
+types_main c_result 'let a: string = strlen("a");' 'import "string.h"; '
+types_main number_call 'let a = 1; a.size();'
+types_main number_field 'let a = 1; let b = a.x;'
+
+# The same with functions and types, which need a spec.
+point='struct P { var x: int; } '
+design call_count 'spec func f(a: int);' 'func f(a: int) { } func main() -> int { f(); return 0; }'
+design call_type 'spec func f(a: int);' 'func f(a: int) { } func main() -> int { f("a"); return 0; }'
+design call_struct 'spec struct P { } spec func f(a: int);' "$point"'func f(a: int) { } func main() -> int { f(P(x=1)); return 0; }'
+design call_order 'spec func f(a: int);' 'func f(a: int) { } func main() -> int { f("a", undefined); return 0; }'
+design return_type 'spec func f() -> string;' 'func f() -> string { return 1; } func main() -> int { return 0; }'
+design return_range 'spec func f() -> int;' 'func f() -> int { return 3000000000; } func main() -> int { return 0; }'
+design struct_pointer_sum 'spec struct P { }' "$point"'func main() -> int { var p = P(x=1); let q = &p + 1; return 0; }'
+design struct_condition 'spec struct P { }' "$point"'func main() -> int { var p = P(x=1); if (p) { } return 0; }'
+design struct_label 'spec struct P { }' "$point"'func main() -> int { let p = P(y=1); return 0; }'
+design struct_field 'spec struct P { }' "$point"'func main() -> int { let p = P(x=1); return p.y; }'
+design struct_compare 'spec struct P { }' "$point"'func main() -> int { let p = P(x=1); let q = P(x=1); return p == q; }'
+design struct_recursive 'spec struct P { } spec class A { }' 'struct P { var p: P; } class A { var p: P; constructor() { } } func main() -> int { return 0; }'
+design class_arguments 'spec class A { }' 'class A { } func main() -> int { A(1); return 0; }'
+design class_field 'spec class A { }' 'class A { } func main() -> int { return A().x; }'
+design class_method 'spec class A { }' 'class A { } func main() -> int { return A().m(); }'
+design class_compare 'spec class A { } spec class B { }' 'class A { } class B { } func main() -> int { return A() == B(); }'
+design class_operator 'spec class A { }' 'class A { } func main() -> int { return A() + 1; }'
+design class_exposes_this 'spec class A { } spec func f(a: A);' 'class A { constructor() { f(this); } } func f(a: A) { } func main() -> int { return 0; }'
+design class_as 'spec class A { }' 'class A { } func main() -> int { let a = 1 as A; return 0; }'
+design trait_type 'spec trait T { } spec class A { }' 'trait T { } class A { } func main() -> int { let t: any T = A(); return 0; }'
+design trait_array 'spec trait T { } spec class A { }' 'trait T { } class A { } impl T for A { } func main() -> int { let a: A[] = [A()]; let t: Array<any T> = a; return 0; }'
+design trait_c_argument 'spec trait T { } spec class A { }' 'import "string.h"; trait T { } class A { } impl T for A { } func main() -> int { let t: any T = A(); strlen(t); return 0; }'
+design method_order 'spec class A { func b(); func a(); }' 'class A { } impl A { func b() { let x: int = "b"; } func a() { let x: int = "a"; } } func main() -> int { return "m"; }'
+
 # The same file by other paths, and one that is not below the current folder.
 outside=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp" "$outside"' EXIT
@@ -300,14 +410,26 @@ compare() {
         "$outside/outside.dorothy" "$outside/lib/first.dorothy"
 }
 
-# The tests of the language, as far as this version goes, take about as long as the rest together.
-sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" >"$tmp/language.log" 2>&1 &
+# The tests of the language, as far as this version goes: all of them, also in a job of the CI. They
+# take about as long as the rest together. The stage 'errors' also covers the syntax, but not in the
+# programs for the verifier.
+language() {
+    unset GTEST_TOTAL_SHARDS
+    sh tests/language_test.sh --stage syntax --jobs 1 "$tmp/dorothy.exe" $(grep -l '^--- verify' tests/language/*.txt) || return 1
+    sh tests/language_test.sh --stage errors --jobs 1 "$tmp/dorothy.exe"
+}
+language >"$tmp/language.log" 2>&1 &
 language=$!
 wait "$checks" || failed=1
 cat "$tmp/checks.log"
+# A program without a mistake is 'not supported yet' (3) until this version makes LLVM IR.
+compare errors
+[ $? -eq 3 ] || failed=1
+sh selfhost/compare.sh --stage errors "$dorothy" "$tmp/dorothy.exe" "$tmp/types" || failed=1
 compare tokens "$tmp/characters" || failed=1
 compare ast "$tmp/characters" "$tmp/programs" || failed=1
-wait "$language" || failed=1
+wait "$language"
+[ $? -eq 3 ] || failed=1
 cat "$tmp/language.log"
 
 for stage in tokens ast; do

@@ -13,7 +13,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/lexer                   
 sh selfhost/compare.sh --stage ast dist/dorothy dist/parser example/primes.dorothy selfhost/programs
 ```
 
-今の Dorothy 版は `--emit-tokens`（#309）と `--emit-ast`（#310、#311）を受け取る。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
+今の Dorothy 版は `--emit-tokens`（#309）、`--emit-ast`（#310、#311）、`--emit-llvm`（#312）を受け取る。`--emit-llvm` は、まだ名前と型のエラーを探すだけで、IR は出力しない。次のようにビルドして比べる。Windows では `selfhost/main_windows.dorothy` を使う。
 
 ```sh
 dist/dorothy --no-verify --emit-llvm selfhost/main.dorothy > main.ll
@@ -23,7 +23,7 @@ sh selfhost/compare.sh --stage tokens dist/dorothy dist/dorothy-selfhost
 
 `.spec.dorothy` の中は、`spec flow` だけを読む。ほかの `spec` と `example` は読み飛ばすので、その中の誤りは Dorothy 版では出ない（#319、#321）。
 
-`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。
+`sh tests/selfhost_test.sh dist/dorothy` は、`selfhost/` の `dorothy check`、このビルド、移した工程の比較、期待する結果を書いたテスト（[言語の動作のテスト](language-tests.md)）を行う。CI でも Linux と Windows で動く。工程を移したら、このスクリプトに `--stage` を加える。時間がかかるので、`dorothy check` と比較を同時に動かす。同時に動かすのは 2 つまでにする。Linux の CI では、証明器の `dorothy check` と残りを別のジョブで動かす。割り当ては `tests/shard.sh` に書く。
 
 1 つ目のコンパイラを基準に、プログラムごとの標準出力、標準エラー、終了コードを比べる。違えば、最初に違う行を示す。
 
@@ -38,10 +38,11 @@ ast: 1 program, 1 different
   other:     0.01 s, 6.0 MB
 ```
 
-- 終了コードは、すべて同じなら 0、違いがあれば 1、呼び出し方の誤りなら 2。
+- 終了コードは、すべて同じなら 0、違いがあれば 1、呼び出し方の誤りなら 2、違いはないが未対応があれば 3。
 - ファイルやフォルダーを指定しなければ、`example`、`frameworks`、`selfhost` の全部を比べる。`selfhost/programs` には、誤りのあるプログラムと、ほかで使わない書き方のプログラムがある。工程を移すときに足りないものがあれば、ここに加える。
 - Linux、macOS、Windows の Git Bash で動く。位置とパスの書き方は OS で変わるので、比べるのは同じ OS で動かした結果どうしにする。
 - 2 つとも 1 より大きい終了コードで終わったときは、異常終了とみなして失敗にする。最初に小さなプログラムを渡し、指定した工程に対応していないコンパイラも失敗にする。どちらも、同じ誤りどうしを一致と数えないためである。
+- 2 つ目のコンパイラが `is not supported yet` で終わるエラーを出したプログラムは、「未対応」（`unsupported`）と数え、一致に含めない。基準のコンパイラがそのプログラムの誤りを見つけたときは、`UNSUPPORTED:` の行と、見つけたエラーを表示する。まだ移していないエラーが、これで分かる。
 - `--keep <フォルダー>` を付けると、両方の出力と、プログラムごとの時間とメモリ（`times.txt`、タブ区切り）を残す。
 
 ### 時間とメモリ
@@ -77,7 +78,7 @@ Dorothy 版も、比べる工程のオプションを C++ 版と同じ名前で�
 - `proofs`、`smt`、`z3` は、プログラムごとに、基準のコンパイラの `--emit-conditions` で検証条件を作り、両方に同じ条件を渡す。条件が 1 つもないプログラムは数えない。名前が `.dorothy` で終わらないファイルを指定すると、それ自体を検証条件とみなす。
 - `smt` に Z3 は要らない。`z3` では、両方が同じ Z3 を探して使う（[Z3 の仕様書](z3.md) の 2 章）。見つからなくても失敗にはせず、どちらも内蔵の証明器だけの答えになるので、最後の行を確かめる。
 - `.spec.dorothy` のファイルを直接渡すのは `tokens` だけである。
-- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。
+- `errors` では標準出力を見ないので、IR を出力しない段階の Dorothy 版でも使える。#315 までは、誤りのないプログラムがすべて「未対応」になる。
 - `--no-contracts` の IR は、検証の結果に左右されない。`--no-verify` を外しても、変わるのは標準エラーの警告だけで、IR は変わらないことを、すべての対象で確かめた。
 
 ## 3. 共通の決まり
@@ -201,7 +202,8 @@ class example/trait_demo.dorothy:5:7 Square
 | `name 位置 名前` | |
 | `state 位置 flow名.状態名` | |
 | `assign -` | 左辺、右辺 |
-| `add`、`sub`、`mul`、`div`、`mod` と演算子の位置 | 左、右。`-x` は `0 - x` なので、`sub` になる |
+| `add`、`sub`、`mul`、`div`、`mod` と演算子の位置 | 左、右 |
+| `neg 位置` | 単項の `-`。`0 - x` と同じ木で持つので、子は `int - 0` と式になる。整数では `0 - x` と同じだが、実数では符号を変える |
 | `eq -`、`ne -`、`lt -`、`le -`、`gt -`、`ge -`、`and -`、`or -` | 左、右 |
 | `not -` | 式 |
 | `implies -` | `a ==> b` は `!a \|\| b` として持つので、`not -` と `b` |

@@ -1,0 +1,158 @@
+// The part of the checker for whether a value can be used as another type. See checker.dorothy.
+//
+// `place` names the use in the messages, such as "argument 'x' to f".
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "wide.dorothy";
+import "constants.dorothy";
+import "value.dorothy";
+import "checker.dorothy";
+
+impl Checker {
+    // --- Internal: conversions ---
+
+    // `brackets` has a "[]" for each array around the target.
+    func convert(value: Value, target: Type, place: string, brackets: string) {
+        this.demandTrait(value, target, place);
+        if (isReference(target) == 0) { this.toNumber(value, target, place); return 0; }
+        if (!value.isNull && value.type.kind != target.kind) { this.failReference(value, target, place); }
+        if (!target.isNullable) { this.demand(value, place, ""); }
+        if (target.kind == tyArray() && value.type.kind == tyArray() && hasElement(target) && hasElement(value.type)) {
+            this.toArray(value, target.element(), place, brackets);
+        }
+    }
+    // To a number or a struct.
+    func toNumber(value: Value, target: Type, place: string) {
+        let isStruct: int = target.kind == kwStruct();
+        if (value.isKind(kwStruct()) && (!isStruct || value.type.name != target.name)) {
+            var other: string = "";
+            if (isStruct) { other = ", which is struct " + target.name; }
+            this.failType("struct.type", "struct " + value.type.name + " cannot be used as " + place + other);
+        }
+        if (value.isKind(tyArray())) {
+            this.failType("array.type", "a dynamic array cannot be used as " + place + ", which is a number");
+        }
+        // Only a `long` has room for an address.
+        if (isNumber(target) && target.kind != kwLong()) { this.demandNumber(value, place); }
+        if (value.isNull) { this.fail("null cannot be used as " + place); }
+        if (isStruct && value.type.kind != kwStruct()) {
+            this.failType("struct.type", "expected struct " + target.name + " as " + place);
+        }
+        if (isReference(value.type)) { this.demand(value, place, ""); }
+    }
+    func failReference(value: Value, target: Type, place: string) {
+        var advice: string = "";
+        if (target.kind == kwString()) { advice = textAdvice(value); }
+        if (isReference(value.type)) { this.fail("reference types differ in " + place + advice); }
+        if (advice == "") { advice = "; use null for nullable references"; }
+        this.fail("non-reference value cannot be used as " + place + advice);
+    }
+    // Between two arrays. An array can be changed through the new type too, so its elements have to
+    // be the same in both directions.
+    func toArray(value: Value, target: Type, place: string, brackets: string) {
+        let source: Type = value.type.element();
+        if (isReference(target) != isReference(source)) { this.fail("array reference element types differ in " + place); }
+        if (isReference(target)) { this.demandSameNull(target, source, place); }
+        if ((target.isAny || source.isAny) && nameOf(target) != nameOf(source)) {
+            this.failType("any.not_implemented", "'Array<" + nameOf(source) + ">' cannot be converted to 'Array<" + nameOf(target) + ">' in " + place);
+        }
+        // The bits of an integer are not those of the same real number.
+        if (isNumber(target) && isNumber(source) && isReal(target) != isReal(source)) {
+            this.failType("array.type", "an array of integers and an array of real numbers cannot be converted into each other in " + place);
+        }
+        // Otherwise, an array of `int` could receive numbers that do not fit.
+        if (isInteger(target) && isInteger(source) && target.kind != source.kind) {
+            this.failElements(value, target, place, brackets);
+        }
+        let inner: Value = valueOf(source);
+        inner.setUntyped(value.untyped);
+        this.convert(inner, target, place + " array element", brackets + "[]");
+    }
+    func failElements(value: Value, target: Type, place: string, brackets: string) {
+        let untyped: Variable? = value.untyped;
+        let name: string = spellingOf(target.kind);
+        var advice: string = "; declare both with the same type of elements";
+        if (untyped != null) {
+            advice = "; declare the type of the variable, as in '" + declarationOf(untyped) + ": " + name + brackets + "[] = ...'";
+        }
+        this.failType("array.type", "an array of " + spellingOf(value.type.element().kind) + " cannot be converted to an array of " + name +
+                      " in " + place + advice);
+    }
+    // The conversions between classes and `any Trait`.
+    func demandTrait(value: Value, target: Type, place: string) {
+        let type: Type = value.type;
+        if (value.isNull) { return 0; }
+        let failure: string = "'" + nameOf(type) + "' cannot be converted to '" + nameOf(target) + "' in " + place;
+        if (target.isAny) {
+            if (type.kind == kwStruct()) {
+                this.failType("any.struct", "struct " + type.name + " cannot be converted to '" + nameOf(target) + "' in " + place);
+            }
+            if (type.kind == kwClass() && type.name != target.name && this.implements(type.name, target.name) == 0) {
+                this.failType("any.not_implemented", failure + "; write 'impl " + target.name + " for ...' for the class");
+            }
+        } else if (type.isAny && target.kind == kwClass()) {
+            this.failType("any.not_implemented", failure + "; use 'as " + target.name + "'");
+        }
+    }
+    // A string or an object is not a number. Its address would be stored instead.
+    func demandNumber(value: Value, place: string) {
+        var advice: string = "";
+        if (value.isKind(kwString())) {
+            advice = "; use a byte of it, such as 's[0]', or read the number in it with 'atoi' or 'atof'";
+        } else if (value.isKind(kwClass()) == 0) {
+            return 0;
+        }
+        this.failType("operand.type", description(value.type) + " cannot be used as " + place + ", which is a number" + advice);
+    }
+    // A number that is known here must not lose its upper bits when it is stored as the target.
+    // `untyped` is the array that the number is for, as in Value.
+    func demandRange(node: any Expression, target: Type, place: string, untyped: Variable?) {
+        var article: string = "a ";
+        var least: long = longLeast();
+        var most: long = longMost();
+        if (isInteger(target) == 0) { return 0; }
+        let work: Work = Work();
+        let value: Wide = exactValue(node, work);
+        if (work.recovers()) { return 0; }
+        if (target.kind == kwInt()) { least = -2147483648; most = 2147483647; article = "an "; }
+        if (target.kind == kwChar()) { least = -128; most = 127; }
+        if (isBetween(value, least, most)) { return 0; }
+        var advice: string = "";
+        if (untyped != null && fitsLong(value)) {
+            advice = "; declare the type of the variable, as in '" + declarationOf(untyped) + ": long[] = ...'";
+        }
+        this.failType("integer.range", digitsOf(value) + " cannot be used as " + place + ", because " + article + spellingOf(target.kind) +
+                      " holds numbers from " + fromLong(least) + " to " + fromLong(most) + advice);
+    }
+    // A value becomes an element of an array.
+    func store(node: any Expression, value: Value, target: Type, place: string, untyped: Variable?) {
+        this.convert(value, target, place, "");
+        this.demandRange(node, target, place, untyped);
+        if (target.kind == kwStruct() && (node as Assign) != null) {
+            this.failType("struct.element", "this struct value cannot be stored in an array; copy it to a variable first");
+        }
+    }
+
+    // --- Internal: structs ---
+
+    // A struct is copied, or one of its fields is used. It cannot be the operand of anything else.
+    func demandNoStruct(node: any Expression, value: Value, place: string) {
+        if (value.type.kind != kwStruct()) { return 0; }
+        if (isInElement(node)) {
+            this.failType("struct.element", "struct " + value.type.name + " in an array cannot be used as " + place +
+                          "; copy it to a variable, or use its fields");
+        }
+        this.failType("struct.type", "struct " + value.type.name + " cannot be used as " + place);
+    }
+    func demandNoCopy(node: any Expression, value: Value, place: string) {
+        if ((node as Assign) != null) { this.demandNoStruct(node, value, place); }
+    }
+}
+
+// How the variable is declared, such as "let list".
+func declarationOf(variable: Variable) -> string {
+    if (variable.isConstant) { return "let " + variable.name; }
+    return "var " + variable.name;
+}

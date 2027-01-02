@@ -286,7 +286,9 @@ impl TreeWriter {
         let binary: Binary? = node as Binary;
         let unary: Unary? = node as Unary;
         if (binary != null) {
-            if (isArithmetic(binary.operator)) {
+            if (binary.negates) {
+                this.placed("neg ", binary.at, "");
+            } else if (isArithmetic(binary.operator)) {
                 this.placed(wordOfOperator(binary.operator), binary.at, "");
             } else {
                 this.line(wordOfOperator(binary.operator), "-");
@@ -313,9 +315,6 @@ func wordOf(node: any Statement) -> string {
     if ((node as Return) != null) { return "return "; }
     if ((node as While) != null) { return "while "; }
     return "for ";
-}
-func isArithmetic(operator: int) -> int {
-    return operator == '+' || operator == '-' || operator == '*' || operator == '/' || operator == '%';
 }
 func wordOfOperator(operator: int) -> string {
     if (operator == '+') { return "add "; }

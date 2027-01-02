@@ -3,6 +3,8 @@
 # Run from the repository root:
 #   sh tests/compare_test.sh dist/dorothy
 # Without a compiler, only the script is checked, with small scripts in place of compilers.
+. tests/shard.sh
+only_in_shard 3
 dorothy=$1
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
@@ -171,6 +173,31 @@ shows "DIFFERENT: errors $programs/sub folder/bad.dorothy"
 shows '  standard error:'
 shows '    reference: error: wrong'
 shows '    other:     error: bad'
+
+# What the other compiler cannot do yet
+compiler unfinished <<'END'
+grep -q three "$file" || exec "${0%/*}/same" "$@"
+echo "error: 'three' is not supported yet" >&2
+exit 1
+END
+compares 3 --stage errors --stage ir "$same" "$tmp/unfinished" "$programs"
+shows 'errors: 2 programs, 0 different, 1 unsupported'
+shows 'ir: 2 programs, 0 different, 1 unsupported'
+compiler unfinished_message <<'END'
+"${0%/*}/message" "$@" || exit 1
+exec "${0%/*}/unfinished" "$@"
+END
+compares 1 --stage errors "$same" "$tmp/unfinished_message" "$programs"
+shows 'errors: 2 programs, 1 different, 1 unsupported'
+compiler unchecked <<'END'
+echo 'error: the check is not supported yet' >&2
+exit 1
+END
+compares 3 --stage errors "$same" "$tmp/unchecked" "$programs"
+shows "UNSUPPORTED: errors $programs/sub folder/bad.dorothy"
+shows '  reference: error: wrong'
+shows 'errors: 2 programs, 0 different, 2 unsupported'
+compares 2 --stage ir "$same" "$tmp/unchecked" "$programs"
 
 compiler success <<'END'
 "${0%/*}/same" "$@"
@@ -466,7 +493,7 @@ func a.dorothy:6:6 main int
       string - "\00 \22\E3\81\82\5C"
     let 8:5 box Box
       new-class 8:15 Box
-        sub 8:19
+        neg 8:19
           int - 0
           int - 3
     var 9:5 list int[2]
@@ -530,7 +557,7 @@ handler set_typedef(int a, handler b);
 function *set_function(int a, function b);
 void (* _Nullable set_nullable(int a, void (* _Nullable b)(int)))(int);
 void (* _Nonnull const set_const(const char * _Nonnull a, int (* const b)(const void *, const void *)))(int);
-void (*set_last(double a) __attribute__((noreturn)))(int);
+__attribute__((noreturn)) void (*set_last(double a))(int);
 unsigned long long (*get_unsigned(void))(void);
 unsigned int (*get_old())(unsigned int);
 int (*get_variadic(const char *a, ...))(const char *, ...);

@@ -17,6 +17,5 @@ spec class TreeWriter {
 
 spec func resultOf(node: Function) -> string;
 spec func wordOf(node: any Statement) -> string;
-spec func isArithmetic(operator: int) -> int;
 spec func wordOfOperator(operator: int) -> string;
 spec func wordOfUnary(operator: int) -> string;

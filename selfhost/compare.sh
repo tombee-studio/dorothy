@@ -33,7 +33,12 @@ Options:
                     program in times.txt
   --help            Show this help
 
-Exit code: 0 when everything is equal, 1 when something differs, 2 for a mistake in the call
+When the other compiler cannot do something yet, it ends with an error '... is not supported
+yet'. Such a program counts as 'unsupported', and not as equal. If the reference finds a
+mistake in it, the program and the mistake are shown.
+
+Exit code: 0 when everything is equal, 1 when something differs, 2 for a mistake in the call, 3
+when nothing differs but something is unsupported
 END
 }
 
@@ -191,6 +196,13 @@ differs() {
     echo "  $1"
 }
 
+# is_unsupported: whether the last run ended because the compiler cannot do something yet.
+is_unsupported() {
+    [ "$code" -eq 1 ] || return 1
+    case $(tail -n 1 "$output.err" | tr -d '\r') in *' is not supported yet') return 0 ;; esac
+    return 1
+}
+
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
 echo 'func main() -> int { return 0; }' >"$work/probe.dorothy"
 echo 'func main() -> int { var n: int = 3; while (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_loop.dorothy"
@@ -203,6 +215,7 @@ for stage in $stages; do
     [ "$stage" != conditions ] || program=$work/probe_loop.dorothy
     for compiler in "$reference" "$other"; do
         run "$compiler" "$work/probe"
+        [ "$stage" != errors ] || ! is_unsupported || continue
         if [ "$code" -ne 0 ] || { [ "$stage" != errors ] && [ ! -s "$work/probe.out" ]; }; then
             echo "compare.sh: '$compiler' cannot do the stage '$stage' (exit code $code)" >&2
             head -n 5 "$work/probe.err" >&2
@@ -219,6 +232,7 @@ for stage in $stages; do
     count=0
     different=0
     skipped=0
+    unsupported=0
     list=$work/programs.txt what=program
     [ "$stage" != c-functions ] || list=$work/headers.txt what=header
     mkdir -p "$work/$stage/reference" "$work/$stage/other" || exit 2
@@ -239,6 +253,7 @@ for stage in $stages; do
         times="$seconds$tab$memory"
         run "$other" "$work/$stage/other/$name"
         echo "$stage$tab$program$tab$times$tab$seconds$tab$memory" >>"$work/times.txt"
+        ! is_unsupported || code=unsupported
         echo "$code_a$tab$code$tab$name$tab$program" >>"$work/codes.txt"
     done <"$list"
 
@@ -250,6 +265,11 @@ for stage in $stages; do
         equal=yes
         a=$work/$stage/reference/$name
         b=$work/$stage/other/$name
+        if [ "$code" = unsupported ]; then
+            unsupported=$((unsupported + 1))
+            [ "$code_a" -eq 0 ] || { echo "UNSUPPORTED: $stage $program" && sed 's/^/  reference: /' "$a.err"; }
+            continue
+        fi
         if [ "$code_a" -ne "$code" ]; then
             differs "exit code: reference $code_a, other $code"
         elif [ "$code" -gt 1 ]; then
@@ -274,9 +294,11 @@ for stage in $stages; do
         fi
     done <"$work/codes.txt"
     [ "$count" -gt 0 ] || fail "no ${what}s for the stage '$stage'"
+    [ "$unsupported" -eq 0 ] || [ "$result" -ne 0 ] || result=3
     [ "$different" -eq 0 ] || result=1
 
-    awk -F '\t' -v stage="$stage" -v count="$count" -v different="$different" -v skipped="$skipped" -v what="$what" '
+    awk -F '\t' -v stage="$stage" -v count="$count" -v different="$different" -v skipped="$skipped" \
+        -v unsupported="$unsupported" -v what="$what" '
         $1 == stage {
             for (i = 3; i <= 6; i++) if ($i == "-") missing[i] = 1
             time_a += $3; time_b += $5
@@ -288,8 +310,8 @@ for stage in $stages; do
                    (no_peak ? "memory not measured" : sprintf("%.1f MB", peak / 1024))
         }
         END {
-            printf "%s: %d %s%s, %d different%s\n", stage, count, what, (count == 1 ? "" : "s"), different, \
-                   (skipped ? ", " skipped " skipped" : "")
+            printf "%s: %d %s%s, %d different%s%s\n", stage, count, what, (count == 1 ? "" : "s"), different, \
+                   (skipped ? ", " skipped " skipped" : ""), (unsupported ? ", " unsupported " unsupported" : "")
             print "  reference: " usage(time_a, peak_a, missing[3], missing[4])
             print "  other:     " usage(time_b, peak_b, missing[5], missing[6])
         }' "$work/times.txt"
