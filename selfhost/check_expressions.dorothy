@@ -3,6 +3,7 @@ import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
+import "designs.dorothy";
 import "names.dorothy";
 import "value.dorothy";
 import "checker.dorothy";
@@ -50,6 +51,8 @@ impl Checker {
         if (list != null) { return this.arrayLiteral(list, expected); }
         let cast: As? = node as As;
         if (cast != null) { return this.cast(cast); }
+        let quantifier: Quantifier? = node as Quantifier;
+        if (quantifier != null) { return this.quantifier(quantifier); }
         // An integer, a character or the state of a flow.
         return Value(simpleType(kwLong()));
     }

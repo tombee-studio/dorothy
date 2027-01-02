@@ -86,26 +86,37 @@ spec class ClauseScope {
     var parameters: Array<Variable>;
     var result: Type?;
     var isInOld: int;
-    var bound: Array<string>;
+    var bound: Array<Variable>;
     var states: Array<State>;
+    var targets: Array<Variable>;
+    var output: Variable?;
+    var olds: Array<Old>;
+    var made: Array<Variable>;
 
     func setMethod(parameters: Array<Variable>, isTrait: int);
     func setResult(result: Type?);
     func setInOld(isInOld: int);
-    func bind(name: string);
-    func unbind(name: string);
+    func setTargets(targets: Array<Variable>, output: Variable?);
+    func bind(variable: Variable);
+    func unbind(variable: Variable);
+    func addOld(old: Old);
     func addState(state: State);
     func parameter(name: string) -> Variable? { writes none; }
+    func nameOf(at: Token) -> Name { writes none; }
+    func nameOfResult(at: Token) -> Name { writes none; }
+    func quantified(name: string) -> Variable? { writes none; }
+    func old(name: string) -> Old? { writes none; }
 }
 spec func scopeOf(kind: int, design: Design, method: DesignMethod) -> ClauseScope;
 
+spec func resultName() -> string;
+spec func isOldName(name: string) -> int;
+spec func isQuantifierName(name: string) -> int;
+spec func nameFor(at: Token, variable: Variable) -> Name;
 spec class Old {
     var at: Token;
+    var variable: Variable;
     var value: any Expression;
-    var text: string;
-}
-spec class ResultValue {
-    var at: Token;
 }
 spec class Quantifier {
     var at: Token;

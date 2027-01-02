@@ -1,0 +1,393 @@
+// Checks each contract by itself, for the compiler written in Dorothy: whether the cases that are
+// written with `==>` leave out an input (a gap), and whether the clauses ask for different results for the
+// same input (a conflict). The implementation does not have to exist yet.
+//
+//     checkCases(program, parser, errors, warnings);  // before checkDeclarations()
+//
+// A conflict is an input for which no outputs satisfy the clauses. So the outputs are eliminated first,
+// and the rest is a condition on the input. Chapter 4.10 of docs/spec/spec-block.md describes what is
+// reported, and chapter 5.14 of docs/spec/selfhost.md the parts:
+//     case_contract.dorothy      what a contract reads and what the call may change
+//     case_conditions.dorothy    the unknown values, and the paths where conditions hold
+//     case_conflicts.dorothy     the search for conflicts
+//     case_gaps.dorothy          the search for gaps
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "token.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "wide.dorothy";
+import "linear.dorothy";
+import "parser.dorothy";
+import "case_contract.dorothy";
+import "case_conditions.dorothy";
+import "case_conflicts.dorothy";
+import "case_gaps.dorothy";
+import "cases.spec.dorothy";
+
+func checkCases(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics) {
+    let designs: Array<Design> = program.designs;
+    var i: int = 0;
+    while (i < designs.length) {
+        let maker: DesignMethod? = designs[i].maker;
+        var j: int = 0;
+        if (designs[i].kind != dsStereotype()) {
+            if (maker != null) { checkContract(program, parser, designs[i], maker, errors, warnings); }
+            while (j < designs[i].methods.length) {
+                checkContract(program, parser, designs[i], designs[i].methods[j], errors, warnings);
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+}
+func checkContract(program: Program, parser: Parser, design: Design, method: DesignMethod, errors: Diagnostics, warnings: Diagnostics) {
+    let contract: CaseContract = CaseContract(program, design, method, Work());
+    var i: int = 0;
+    if (method.ensures.length == 0) { return 0; }
+    // An impl also has the contract of its trait.
+    if (design.kind == dsImpl()) {
+        let declared: Design? = contract.designOf(dsTrait(), design.fromTrait);
+        while (declared != null && i < declared.methods.length) {
+            if (declared.methods[i].name() == method.name()) { contract.addClauses(parser, declared, declared.methods[i], 1); }
+            i = i + 1;
+        }
+    }
+    contract.addClauses(parser, design, method, 0);
+    if (design.kind == dsType() || design.kind == dsImpl()) {
+        let type: Design? = contract.designOf(dsType(), design.name);
+        if (type != null) { contract.addInvariants(parser, type); }
+    }
+    CaseChecker(contract, errors, warnings).run();
+}
+
+// One requirement: when all of the conditions hold, so does the value.
+class CaseItem {
+    var conditions: Array<any Expression>;
+    var value: any Expression;
+    var clause: CaseClause;
+
+    constructor(conditions: Array<any Expression>, value: any Expression, clause: CaseClause) {
+        this.conditions = conditions; this.value = value; this.clause = clause;
+    }
+}
+// How the contract uses a place.
+class PlaceUse {
+    var isStated: int; // a clause says what it is after the call
+    var isValue: int; // the result is compared with it
+    var isInOld: int;
+    var isAfter: int;
+    var isWritable: int;
+    var isOfResult: int;
+
+    constructor(isWritable: int, isOfResult: int) {
+        this.isStated = 0; this.isValue = 0; this.isInOld = 0; this.isAfter = 0;
+        this.isWritable = isWritable; this.isOfResult = isOfResult;
+    }
+}
+impl PlaceUse {
+    func setInOld() { this.isInOld = 1; }
+    func addAfter(isStated: int, isValue: int) {
+        this.isAfter = 1;
+        this.isStated = this.isStated || isStated;
+        this.isValue = this.isValue || isValue;
+    }
+}
+
+// The answers about an input.
+func noInput() -> int { return 0; }
+func maybeInput() -> int { return 1; }
+func hasInput() -> int { return 2; }
+class Witness {
+    var found: int;
+    var reason: string; // why it is only maybeInput()
+    var names: Array<string>; // what the input is
+    var values: Array<string>;
+
+    constructor(found: int, reason: string) { this.found = found; this.reason = reason; this.names = []; this.values = []; }
+}
+impl Witness {
+    func add(name: string, value: string) { this.names.push(name); this.values.push(value); }
+    func better(other: Witness) -> Witness {
+        if (other.found > this.found) { return other; }
+        return this;
+    }
+    // Such as " when n = 0, this.size = 1".
+    func text() -> string {
+        var text: string = "";
+        var i: int = 0;
+        while (i < this.names.length) {
+            if (i == 0) { text = " when "; } else { text = text + ", "; }
+            text = text + this.names[i] + " = " + this.values[i];
+            i = i + 1;
+        }
+        return text;
+    }
+}
+
+class CaseChecker {
+    var contract: CaseContract;
+    var errors: Diagnostics;
+    var warnings: Diagnostics;
+    var work: Work;
+    var solves: int; // how often the solver was used
+    var items: Array<CaseItem>;
+    var outputs: Array<StringMap>; // what the call decides in each of the items
+    var invariants: Array<CaseClause>; // those that the call has to restore
+    // The text of each place -> its number in useList.
+    var uses: StringMap;
+    var useList: Array<PlaceUse>;
+    // The unknown values: a key such as "after this.size" -> its number in atoms.
+    var ids: StringMap;
+    var atoms: Array<CaseAtom>;
+    // The contents of strings, which have numbers too.
+    var textNumbers: StringMap;
+    var texts: Array<string>;
+    // While conflicts are searched.
+    var hasConflict: int;
+    var undecided: Array<CaseItem>; // the first items that are not decided
+    var doubt: Witness; // why
+    var reported: StringMap; // the numbers of the clauses of each conflict
+
+    constructor(contract: CaseContract, errors: Diagnostics, warnings: Diagnostics) {
+        this.contract = contract; this.errors = errors; this.warnings = warnings; this.work = contract.work;
+        this.solves = 0; this.items = []; this.outputs = []; this.invariants = [];
+        this.uses = StringMap(); this.useList = []; this.ids = StringMap(); this.atoms = [];
+        this.textNumbers = StringMap(); this.texts = [];
+        this.hasConflict = 0; this.undecided = []; this.doubt = Witness(noInput(), ""); this.reported = StringMap();
+    }
+}
+
+impl CaseChecker {
+    func run() {
+        let ensures: Array<CaseClause> = this.contract.ensures;
+        let known: int = this.errors.found.length;
+        var hasCases: int = 0;
+        var i: int = 0;
+        while (i < ensures.length) { this.split(ensures[i].value, [], ensures[i]); i = i + 1; }
+        i = 0;
+        while (i < this.items.length) { hasCases = hasCases || this.items[i].conditions.length > 0; i = i + 1; }
+        if (this.items.length < 2 && !hasCases) { return 0; }
+        this.check();
+        if (!this.work.recovers() || !hasCases || this.errors.found.length > known) { return 0; }
+        let warning: Diagnostic = this.diagnostic("contract.undecided", ensures[0], "cannot decide whether the clauses of " +
+            this.contract.target() + " can hold together for every input, because the contract is too complex");
+        warning.setClause("", "");
+        this.warnings.addFound(warning);
+    }
+
+    // --- Internal: the clauses ---
+
+    func check() {
+        this.findUses();
+        let inputs: Array<CasePath> = this.findInputs();
+        if (this.work.isTooComplex) { return 0; }
+        this.checkGaps(inputs);
+        if (this.work.isTooComplex) { return 0; }
+        this.solves = 0;
+        this.checkConflicts(inputs);
+    }
+    func split(node: any Expression, conditions: Array<any Expression>, clause: CaseClause) {
+        let binary: Binary? = node as Binary;
+        if (binary != null && binary.operator == tkAnd()) {
+            this.split(binary.left, conditions, clause);
+            this.split(binary.right, conditions, clause);
+            return 0;
+        }
+        if (binary == null || binary.operator != tkImplies()) { this.items.push(CaseItem(conditions, node, clause)); return 0; }
+        let all: Array<any Expression> = [];
+        let without: Unary? = binary.left as Unary; // `a ==> b` is `!a || b`
+        var i: int = 0;
+        while (i < conditions.length) { all.push(conditions[i]); i = i + 1; }
+        if (without != null) { all.push(without.operand); }
+        this.split(binary.right, all, clause);
+    }
+    // What the callers can pass, and which invariants the call can break.
+    func findInputs() -> Array<CasePath> {
+        let invariants: Array<CaseClause> = this.contract.invariants;
+        let requires_: Array<CaseClause> = this.contract.requires;
+        var inputs: Array<CasePath> = [CasePath()];
+        var i: int = 0;
+        while (!this.contract.isMaker() && i < invariants.length) {
+            inputs = this.whereHolds(inputs, invariants[i].value, 0);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < requires_.length) { inputs = this.whereHolds(inputs, requires_[i].value, 0); i = i + 1; }
+        i = 0;
+        while (i < invariants.length) {
+            if (this.readsOutput(invariants[i].value, 1, null)) {
+                this.invariants.push(invariants[i]);
+            } else {
+                inputs = this.whereHolds(inputs, invariants[i].value, 1);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.items.length) { inputs = this.accepted(inputs, this.items[i]); i = i + 1; }
+        return inputs;
+    }
+
+    // --- Internal: what the call decides ---
+
+    func findUses() {
+        var i: int = 0;
+        while (i < this.items.length) {
+            let item: CaseItem = this.items[i];
+            let decision: Decision? = this.contract.decision(item.value);
+            var j: int = 0;
+            while (j < item.conditions.length) { this.note(item.conditions[j], 0, 0); j = j + 1; }
+            let isResult: int = decision != null && decision.target == "result";
+            this.note(item.value, !isResult, isResult);
+            i = i + 1;
+        }
+    }
+    func note(node: any Expression, isStated: int, isValue: int) {
+        let places: Array<Place> = this.contract.places(node, 1);
+        var i: int = 0;
+        while (i < places.length) {
+            if (!this.uses.has(places[i].text)) {
+                let use: PlaceUse = this.useOf(places[i]);
+                this.uses.set(places[i].text, this.useList.length);
+                this.useList.push(use);
+            }
+            if (places[i].isAfter) { this.useOf(places[i]).addAfter(isStated, isValue); } else { this.useOf(places[i]).setInOld(); }
+            i = i + 1;
+        }
+    }
+    func useOf(place: Place) -> PlaceUse {
+        let number: int = this.uses.get(place.text, -1);
+        if (number >= 0) { return this.useList[number]; }
+        return PlaceUse(this.contract.isWritable(place.node), this.contract.isOfResult(place.node));
+    }
+    // The contract says how the call changes it.
+    func isChanged(use: PlaceUse) -> int { return this.contract.isMaker() || use.isStated || (use.isInOld && use.isAfter); }
+    func isOutput(use: PlaceUse) -> int { return use.isOfResult || this.isChanged(use) || (use.isValue && use.isWritable); }
+    // Whether it reads an output, or one of these.
+    func readsOutput(node: any Expression, isAfter: int, among: StringMap?) -> int {
+        let places: Array<Place> = this.contract.places(node, isAfter);
+        var i: int = 0;
+        while (i < places.length) {
+            let place: Place = places[i];
+            if (place.isAfter && this.isOutput(this.useOf(place)) && (among == null || among.has(place.text))) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func addOutputs(out: StringMap, node: any Expression) {
+        let places: Array<Place> = this.contract.places(node, 1);
+        var i: int = 0;
+        while (i < places.length) {
+            if (places[i].isAfter && this.isOutput(this.useOf(places[i]))) { out.set(places[i].text, 1); }
+            i = i + 1;
+        }
+    }
+    func outputsOf(item: CaseItem) -> StringMap {
+        let outputs: StringMap = StringMap();
+        var i: int = 0;
+        while (i < item.conditions.length) { this.addOutputs(outputs, item.conditions[i]); i = i + 1; }
+        this.addOutputs(outputs, item.value);
+        return outputs;
+    }
+
+    // --- Internal: items ---
+
+    // Where some condition of the item does not hold.
+    func outside(paths: Array<CasePath>, item: CaseItem) -> Array<CasePath> {
+        let branches: CaseBranches = CaseBranches();
+        var inside: Array<CasePath> = paths;
+        var i: int = 0;
+        while (i < item.conditions.length) {
+            let next: CaseBranches = CaseBranches();
+            var j: int = 0;
+            while (j < inside.length) { this.branch(item.conditions[i], 1, inside[j], next); j = j + 1; }
+            addPaths(branches.no, next.no);
+            inside = next.yes;
+            i = i + 1;
+        }
+        return branches.no;
+    }
+    func satisfying(paths: Array<CasePath>, item: CaseItem) -> Array<CasePath> {
+        var inside: Array<CasePath> = paths;
+        var i: int = 0;
+        while (i < item.conditions.length) { inside = this.whereHolds(inside, item.conditions[i], 1); i = i + 1; }
+        let satisfied: Array<CasePath> = this.outside(paths, item);
+        addPaths(satisfied, this.whereHolds(inside, item.value, 1));
+        return satisfied;
+    }
+    // Where the conditions on the input hold. Those on outputs are left to satisfying().
+    func whereItApplies(paths: Array<CasePath>, item: CaseItem) -> Array<CasePath> {
+        var inside: Array<CasePath> = paths;
+        var i: int = 0;
+        while (i < item.conditions.length) {
+            if (!this.readsOutput(item.conditions[i], 1, null)) { inside = this.whereHolds(inside, item.conditions[i], 1); }
+            i = i + 1;
+        }
+        return inside;
+    }
+
+    // --- Internal: answers ---
+
+    // An input on the path, or why there may be none. `from` is the path where the question starts.
+    func witness(path: CasePath, from: CasePath, isForConflict: int) -> Witness {
+        let about: IdSet = IdSet();
+        var i: int = from.rows.length;
+        while (i < path.rows.length) { about.addTerms(path.rows[i]); i = i + 1; }
+        i = from.different.length;
+        while (i < path.different.length) { about.addTerms(path.different[i]); i = i + 1; }
+        let solution: Solution = this.solution(path, about);
+        if (this.work.isTooComplex || solution.answer == impossible()) { return Witness(noInput(), ""); }
+        var reason: string = path.vague;
+        i = 0;
+        while (i < solution.used.size()) {
+            let atom: CaseAtom = this.atoms[solution.used.at(i)];
+            if (reason == "") { reason = atom.tag; }
+            if (reason == "" && isForConflict && atom.isLoose) { reason = changing(atom.text); }
+            i = i + 1;
+        }
+        if (reason == "" && solution.answer == unsure()) { reason = "the condition is too complex"; }
+        var found: int = hasInput();
+        if (reason != "") { found = maybeInput(); }
+        let witness: Witness = Witness(found, reason);
+        i = 0;
+        while (i < solution.used.size()) { this.addValue(witness, solution.used.at(i), solution.example); i = i + 1; }
+        return witness;
+    }
+    func addValue(witness: Witness, id: int, example: IdMap) {
+        let atom: CaseAtom = this.atoms[id];
+        if (atom.text == "" || atom.kind == isRealValue() || atom.text == "this") { return 0; }
+        var name: string = atom.text;
+        if (atom.isOld || (!atom.isLoose && !atom.isOutput && this.ids.has(keyOf(atom.text, 1)))) { name = "old(" + name + ")"; }
+        witness.add(name, this.shown(atom, example.get(id, 0)));
+    }
+    func shown(atom: CaseAtom, value: long) -> string {
+        let flow: Flow? = this.contract.program.flow(atom.flow);
+        if (atom.kind == isObjectValue()) {
+            if (value == 0) { return "null"; }
+            return "not null";
+        }
+        if (atom.kind == isTextValue()) {
+            if (value >= firstText() && value < firstText() + this.texts.length) { return "\"" + this.texts[value - firstText()] + "\""; }
+            if (value == 0) { return "null"; }
+            return "another string";
+        }
+        if (atom.flow != "" && flow != null && value >= 0 && value < flow.states.length) { return flow.states[value].text; }
+        return fromLong(value);
+    }
+    func diagnostic(code: string, clause: CaseClause, message: string) -> Diagnostic {
+        var severity: string = "warning";
+        if (code == "contract.conflict") { severity = "error"; }
+        let found: Diagnostic = Diagnostic(severity, clause.location, code, message);
+        found.setTarget(this.contract.target());
+        found.setClause(clause.text, "");
+        return found;
+    }
+}
+
+func changing(text: string) -> string { return "the call may change '" + text + "'"; }
+func addValues(found: Diagnostic, witness: Witness) {
+    var i: int = 0;
+    while (i < witness.names.length) { found.addValue(witness.names[i], witness.values[i]); i = i + 1; }
+}

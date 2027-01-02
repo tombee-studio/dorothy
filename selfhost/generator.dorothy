@@ -13,6 +13,7 @@
 //     generate_structs.dorothy       structs, and their constructors and methods
 //     generate_arrays.dorothy        arrays, and structs in them
 //     generate_classes.dorothy       classes: their vtables, objects, fields and methods, and `as`
+//     generate_contracts.dorothy     contracts that are checked while the program runs
 //     generate_references.dorothy    who owns a reference, and when it is released
 //     generate_types.dorothy         how values are stored and computed
 //     code.dorothy, frame.dorothy, layouts.dorothy, literals.dorothy, runtime.dorothy
@@ -40,6 +41,7 @@ import "generate_calls.dorothy";
 import "generate_structs.dorothy";
 import "generate_arrays.dorothy";
 import "generate_classes.dorothy";
+import "generate_contracts.dorothy";
 import "generator.spec.dorothy";
 
 class Generator {
@@ -85,7 +87,7 @@ impl Generator {
         }
         if (this.lookups.length > 0) { addOpenGLLookup(this.code.module, this.declared, this.lookups); }
     }
-    // For the expressions that only a contract can have (#320). tests/language_test.sh looks for the end of this message.
+    // For an expression without IR. tests/language_test.sh looks for the end of this message.
     func refuse() { this.errors.fail("", "", "the LLVM IR of this expression is not supported yet"); }
 
     // --- Internal: declarations ---
@@ -98,6 +100,7 @@ impl Generator {
         addStringRuntime(this.code.module, this.declared);
         addArrayRuntime(this.code.module, this.declared);
         this.declareClassLiterals(classes);
+        if (this.program.isChecked) { addContractRuntime(this.code.module, this.declared, this.functions.find("write")); }
         addObjectRuntime(this.code.module);
         this.writeClasses(classes);
         // Their constructors are functions, which come here.
@@ -269,7 +272,9 @@ impl Generator {
             this.declareLiteralsIn(counted.condition);
             this.declareLiteralsIn(counted.next);
             this.declareLiterals(counted.body);
+            return 0;
         }
+        this.declareReports(node);
     }
     func declareInitial(node: Declare) {
         let value: any Expression? = node.value;
@@ -283,6 +288,7 @@ impl Generator {
         if (literal != null) { this.literals.declare(literal, this.code.module); return 0; }
         let parts: Array<any Expression> = node.parts();
         var i: int = 0;
+        this.declareMark(node);
         while (i < parts.length) { this.declareLiteralsIn(parts[i]); i = i + 1; }
     }
 }

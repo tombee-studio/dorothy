@@ -1,0 +1,33 @@
+// The design of the nodes that check contracts while the program runs. See #320.
+
+spec class Check {
+    var at: Token;
+    var kind: int;
+    var value: any Expression;
+    var text: string;
+    var target: string;
+    var related: string;
+    var values: Array<ShownValue>;
+
+    func setValues(values: Array<ShownValue>);
+    func report() -> Array<ReportPart> { writes none; }
+}
+spec class ShownValue {
+    var name: string;
+    var value: any Expression;
+}
+spec class ReportPart {
+    var text: string;
+    var value: any Expression?;
+}
+spec func codeOf(kind: int) -> string;
+
+spec class Checks {
+    var at: Token;
+    var checks: Array<any Statement>;
+}
+spec class SetContract {
+    var at: Token;
+    var isInside: int;
+}
+spec class InContract { }

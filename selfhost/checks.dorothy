@@ -1,0 +1,109 @@
+// The nodes of the syntax tree that check a contract while the program runs, and what the program writes
+// when it does not hold. weave.dorothy puts them into the functions.
+//
+// Nothing that a clause calls checks its own contract. So the program remembers whether it is evaluating
+// a clause: SetContract changes that, and InContract reads it.
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "checks.spec.dorothy";
+
+// The program ends here if the clause does not hold.
+class Check {
+    var at: Token; // the word `requires`, `ensures` or `invariant`
+    var kind: int; // forRequires(), forEnsures() or forInvariant()
+    var value: any Expression;
+    var text: string; // the source of the value
+    var target: string; // what has the contract, such as "Account.withdraw"
+    var related: string; // where that is implemented
+    // The variables and fields in the value, which the type checker finds.
+    var values: Array<ShownValue>;
+
+    constructor(clause: Clause, kind: int, value: any Expression, target: string, related: string) {
+        this.at = clause.at; this.kind = kind; this.value = value; this.text = clause.text;
+        this.target = target; this.related = related; this.values = [];
+    }
+}
+impl Check {
+    func setValues(values: Array<ShownValue>) { this.values = values; }
+    // What the program writes before it ends.
+    func report() -> Array<ReportPart> {
+        let parts: Array<ReportPart> = [];
+        var i: int = 0;
+        var place: string = "  implemented at: ";
+        if (this.kind == forRequires()) { place = "  called from: "; }
+        parts.push(ReportPart(this.at.location() + ": error[" + codeOf(this.kind) + "]: " + this.target + ": '" + this.text +
+                              "' does not hold\n", null));
+        parts.push(ReportPart(place, null));
+        // The place of the call is only known while the program runs.
+        if (this.kind == forRequires()) { parts.push(ReportPart("", null)); } else { parts.push(ReportPart(this.related, null)); }
+        parts.push(ReportPart("\n", null));
+        while (i < this.values.length) {
+            let shown: ShownValue = this.values[i];
+            var quote: string = "";
+            if (typeOf(shown.value).kind == kwString()) { quote = "\""; }
+            parts.push(ReportPart("  " + shown.name + " = " + quote, null));
+            parts.push(ReportPart("", shown.value));
+            parts.push(ReportPart(quote + "\n", null));
+            i = i + 1;
+        }
+        return parts;
+    }
+}
+impl Statement for Check {
+    func start() -> Token { return this.at; }
+}
+
+// A value in a report.
+class ShownValue {
+    var name: string; // as in the clause
+    var value: any Expression;
+
+    constructor(name: string, value: any Expression) { this.name = name; this.value = value; }
+}
+// A text, or the value of an expression. Without both, it is the place of the last call.
+class ReportPart {
+    var text: string;
+    var value: any Expression?;
+
+    constructor(text: string, value: any Expression?) { this.text = text; this.value = value; }
+}
+func codeOf(kind: int) -> string {
+    if (kind == forRequires()) { return "contract.requires"; }
+    if (kind == forEnsures()) { return "contract.ensures"; }
+    return "contract.invariant";
+}
+
+// The checks at the start or the end of a constructor. What they prove is not known after them.
+class Checks {
+    var at: Token;
+    var checks: Array<any Statement>;
+
+    constructor(at: Token, checks: Array<any Statement>) { this.at = at; this.checks = checks; }
+}
+impl Statement for Checks {
+    func start() -> Token { return this.at; }
+}
+
+class SetContract {
+    var at: Token;
+    var isInside: int;
+
+    constructor(at: Token, isInside: int) { this.at = at; this.isInside = isInside; }
+}
+impl Statement for SetContract {
+    func start() -> Token { return this.at; }
+}
+
+class InContract {
+    var type: Type?;
+
+    constructor() { this.type = null; }
+}
+impl Expression for InContract {
+    func type() -> Type? { return this.type; }
+    func setType(type: Type) { this.type = type; }
+}

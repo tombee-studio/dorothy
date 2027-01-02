@@ -30,6 +30,7 @@ class Token {
 
 impl Token {
     func location() -> string { return locationOf(this.file, this.line, this.column); }
+    func setText(text: string) { this.text = text; }
     // The value of a string literal, which a string cannot hold if it has the byte 0.
     func setValue(value: Buffer) {
         let more: Array<string> = [];

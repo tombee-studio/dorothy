@@ -1,0 +1,419 @@
+// The part of the check of cases that searches for clauses that cannot hold together. See cases.dorothy.
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "ast.dorothy";
+import "wide.dorothy";
+import "linear.dorothy";
+import "case_contract.dorothy";
+import "case_conditions.dorothy";
+import "cases.dorothy";
+
+// Conditions without outputs. When they hold, some outputs satisfy the rest.
+class CaseLimits {
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var isExact: int;
+
+    constructor(different: Array<Lin>) { this.rows = []; this.different = different; this.isExact = 1; }
+}
+impl CaseLimits {
+    func setInexact() { this.isExact = 0; }
+    func isOpen() -> int { return this.rows.length + this.different.length == 0; }
+}
+
+impl CaseChecker {
+    // --- Internal: the elimination of outputs ---
+
+    func hasOutput(row: Lin) -> int {
+        var i: int = 0;
+        while (i < row.count()) {
+            if (this.atoms[row.id(i)].isOutput) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func eliminate(rows: Array<Lin>, different: Array<Lin>, out: Array<CaseLimits>) {
+        var i: int = 0;
+        while (i < different.length) {
+            if (this.hasOutput(different[i])) { this.eliminateAround(rows, different, i, out); return 0; }
+            i = i + 1;
+        }
+        let limits: CaseLimits = CaseLimits(different);
+        var left: Array<Lin> = this.withFacts(rows);
+        var output: int = this.cheapestOutput(left);
+        while (output >= 0 && !this.work.isTooComplex) {
+            left = this.withoutOutput(left, output, limits);
+            output = this.cheapestOutput(left);
+        }
+        i = 0;
+        while (i < left.length) {
+            if (!left[i].isConstant()) { limits.rows.push(left[i]); } else if (left[i].constant > 0) { return 0; } // no outputs at all
+            i = i + 1;
+        }
+        if (out.length > 200) { this.work.giveUp(); }
+        if (!this.work.isTooComplex) { out.push(limits); }
+    }
+    // With one of the differences below 0, and with it above 0.
+    func eliminateAround(rows: Array<Lin>, different: Array<Lin>, number: int, out: Array<CaseLimits>) {
+        let others: Array<Lin> = [];
+        var i: int = 0;
+        while (i < different.length) { if (i != number) { others.push(different[i]); } i = i + 1; }
+        let below: Array<Lin> = joinedRows(rows, [plusLong(this.work, different[number], 1)]);
+        let above: Array<Lin> = joinedRows(rows, [oneMinus(this.work, different[number])]);
+        if (this.work.isTooComplex) { return 0; }
+        this.eliminate(below, others, out);
+        if (this.work.isTooComplex) { return 0; }
+        this.eliminate(above, others, out);
+    }
+    // With what always holds for the outputs.
+    func withFacts(rows: Array<Lin>) -> Array<Lin> {
+        let all: Array<Lin> = joinedRows(rows, []);
+        let known: IdSet = IdSet();
+        var i: int = 0;
+        while (i < all.length) {
+            let row: Lin = all[i];
+            var j: int = 0;
+            while (j < row.count()) {
+                let atom: CaseAtom = this.atoms[row.id(j)];
+                if (atom.isOutput && known.add(row.id(j))) { addRows(all, atom.facts); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return all;
+    }
+    // The output that leaves the fewest rows, or -1 if there is none.
+    func cheapestOutput(rows: Array<Lin>) -> int {
+        let above: IdMap = IdMap();
+        let below: IdMap = IdMap();
+        var best: int = -1;
+        var least: long = 0;
+        var i: int = 0;
+        while (i < rows.length) {
+            var j: int = 0;
+            while (j < rows[i].count()) {
+                let id: int = rows[i].id(j);
+                let isAbove: int = rows[i].factor(j) > 0;
+                if (this.atoms[id].isOutput) {
+                    above.set(id, above.get(id, 0) + isAbove);
+                    below.set(id, below.get(id, 0) + !isAbove);
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < above.size()) {
+            let cost: long = above.values[i] * below.values[i];
+            if (best < 0 || cost < least) { best = above.ids[i]; least = cost; }
+            i = i + 1;
+        }
+        return best;
+    }
+    // Each row that limits the output from above, with each that limits it from below.
+    func withoutOutput(rows: Array<Lin>, output: int, limits: CaseLimits) -> Array<Lin> {
+        let next: RowSet = RowSet();
+        var i: int = 0;
+        while (i < rows.length) {
+            let p: long = rows[i].factorOf(output);
+            var j: int = 0;
+            if (p == 0) { next.add(rows[i]); }
+            while (p > 0 && j < rows.length) {
+                let n: long = rows[j].factorOf(output);
+                // There may only be a fraction in between.
+                if (p > 1 && n < -1) { limits.setInexact(); }
+                if (n < 0) { next.add(combine(this.work, scaled(this.work, rows[i], negateLong(this.work, n)), rows[j], p)); }
+                if (next.rows.length > 400) { this.work.giveUp(); }
+                if (this.work.isTooComplex) { return []; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (next.rows.length > 400) { this.work.giveUp(); }
+        this.countSolve();
+        return next.rows;
+    }
+    // Some outputs satisfy the items when one of these holds.
+    func limitsOf(region: CasePath, active: Array<CaseItem>, invariants: Array<CaseClause>) -> Array<CaseLimits> {
+        let outputs: StringMap = StringMap();
+        let limits: Array<CaseLimits> = [];
+        var satisfied: Array<CasePath> = [region];
+        var i: int = 0;
+        while (i < active.length) {
+            var j: int = 0;
+            satisfied = this.satisfying(satisfied, active[i]);
+            while (j < active[i].conditions.length) { this.addOutputs(outputs, active[i].conditions[j]); j = j + 1; }
+            this.addOutputs(outputs, active[i].value);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < invariants.length) {
+            if (this.readsOutput(invariants[i].value, 1, outputs)) { satisfied = this.whereHolds(satisfied, invariants[i].value, 1); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < satisfied.length && !this.work.isTooComplex) {
+            this.eliminate(rowsFrom(satisfied[i].rows, region.rows.length), rowsFrom(satisfied[i].different, region.different.length), limits);
+            i = i + 1;
+        }
+        return limits;
+    }
+    // A clause without conditions can restrict the input by itself, as in
+    // `old(this.state) == A && this.state == B`. So does one that only mentions the input. The rest is
+    // about the inputs that are left.
+    func accepted(inputs: Array<CasePath>, item: CaseItem) -> Array<CasePath> {
+        let out: Array<CasePath> = [];
+        var i: int = 0;
+        if (this.work.isTooComplex) { return out; }
+        if (item.conditions.length > 0 && this.outputsOf(item).size() > 0) { return inputs; }
+        while (i < inputs.length) {
+            let limits: Array<CaseLimits> = this.limitsOf(inputs[i], [item], []);
+            var isOpen: int = 0;
+            var j: int = 0;
+            while (j < limits.length) { isOpen = isOpen || limits[j].isOpen(); j = j + 1; }
+            if (isOpen) { out.push(inputs[i]); }
+            j = 0;
+            while (!isOpen && j < limits.length) {
+                let path: CasePath = inputs[i].copy();
+                if (this.assumeLimits(path, limits[j])) { out.push(path); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (out.length > 200) { this.work.giveUp(); }
+        return out;
+    }
+    func assumeLimits(path: CasePath, limits: CaseLimits) -> int {
+        var i: int = 0;
+        while (i < limits.rows.length) {
+            if (!this.assumeMost(path, limits.rows[i])) { return 0; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < limits.different.length) {
+            if (!this.assumeDifferent(path, limits.different[i])) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+
+    // --- Internal: conflicts ---
+
+    // An input in the region for which no outputs satisfy the items.
+    func conflict(region: CasePath, start: CasePath, active: Array<CaseItem>) -> Witness {
+        let limits: Array<CaseLimits> = this.limitsOf(region, active, this.invariants);
+        var failing: Array<CasePath> = [region];
+        var best: Witness = Witness(noInput(), "");
+        var isExact: int = 1;
+        var i: int = 0;
+        while (i < limits.length) {
+            isExact = isExact && limits[i].isExact;
+            failing = this.breaking(failing, limits[i]);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < failing.length && !this.work.isTooComplex) { best = best.better(this.witness(failing[i], start, 1)); i = i + 1; }
+        if (best.found == noInput() && !isExact) { return Witness(maybeInput(), "the condition is too complex"); }
+        return best;
+    }
+    // Where one of the limits does not hold, and all before it do.
+    func breaking(paths: Array<CasePath>, limits: CaseLimits) -> Array<CasePath> {
+        let out: Array<CasePath> = [];
+        var i: int = 0;
+        while (i < paths.length && !this.work.isTooComplex) {
+            let rest: CasePath = paths[i].copy();
+            var isOpen: int = 1;
+            var j: int = 0;
+            while (isOpen && j < limits.rows.length) {
+                let broken: CasePath = rest.copy();
+                if (this.assumeMost(broken, oneMinus(this.work, limits.rows[j]))) { out.push(broken); }
+                isOpen = this.assumeMost(rest, limits.rows[j]);
+                j = j + 1;
+            }
+            j = 0;
+            while (isOpen && j < limits.different.length) {
+                let broken: CasePath = rest.copy();
+                if (this.assumeEqual(broken, limits.different[j])) { out.push(broken); }
+                isOpen = this.assumeDifferent(rest, limits.different[j]);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+    func checkConflicts(inputs: Array<CasePath>) {
+        var broken: Array<int> = [];
+        var i: int = 0;
+        while (i < this.items.length) { this.outputs.push(this.outputsOf(this.items[i])); broken.push(0); i = i + 1; }
+        i = 0;
+        while (i < inputs.length) {
+            var j: int = 0;
+            while (j < this.items.length && !this.work.isTooComplex) {
+                let regions: Array<CasePath> = this.whereItApplies([inputs[i]], this.items[j]);
+                if (regions.length > 0) {
+                    if (this.examine([this.items[j]], regions, inputs[i]).found == hasInput()) { broken[j] = 1; } else { this.checkPairs(j, regions, inputs[i], broken); }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        // Three or more clauses may only be impossible together.
+        if (!this.hasConflict && this.items.length > 2 && this.checkAll(inputs)) { return 0; }
+        if (!this.hasConflict && this.undecided.length > 0 && !this.work.isTooComplex) { this.report(this.undecided, this.doubt); }
+    }
+    func checkPairs(number: int, regions: Array<CasePath>, input: CasePath, broken: Array<int>) {
+        var i: int = 0;
+        while (i < number && !this.work.isTooComplex) {
+            if (!broken[i] && hasCommon(this.outputs[number], this.outputs[i])) {
+                this.examine([this.items[i], this.items[number]], this.whereItApplies(regions, this.items[i]), input);
+            }
+            i = i + 1;
+        }
+    }
+    func examine(active: Array<CaseItem>, regions: Array<CasePath>, input: CasePath) -> Witness {
+        var best: Witness = Witness(noInput(), "");
+        var isInherited: int = 1;
+        var hasCases: int = 0;
+        var i: int = 0;
+        while (i < active.length) {
+            isInherited = isInherited && active[i].clause.isInherited;
+            hasCases = hasCases || active[i].conditions.length > 0;
+            i = i + 1;
+        }
+        if (isInherited) { return best; }
+        i = 0;
+        // Every region grew out of the input, so its first rows are those of the input.
+        while (i < regions.length) { best = best.better(this.conflict(regions[i], input, active)); i = i + 1; }
+        if (this.work.isTooComplex) { return Witness(noInput(), ""); }
+        if (best.found == hasInput()) {
+            let key: string = numbersOf(clausesOf(active));
+            this.hasConflict = 1;
+            if (!this.reported.has(key)) { this.reported.set(key, 1); this.report(active, best); }
+        }
+        if (best.found == maybeInput() && hasCases && this.undecided.length == 0) { this.undecided = active; this.doubt = best; }
+        return best;
+    }
+    // Whether all items together have a conflict, which is reported with the clauses that it needs.
+    func checkAll(inputs: Array<CasePath>) -> int {
+        // Often they can hold together whatever the conditions are.
+        let strict: Array<CaseItem> = [];
+        var i: int = 0;
+        while (i < this.items.length) { strict.push(CaseItem([], this.items[i].value, this.items[i].clause)); i = i + 1; }
+        i = 0;
+        while (i < inputs.length && !this.work.isTooComplex) {
+            if (this.conflict(inputs[i], inputs[i], strict).found != noInput()) {
+                if (this.checkTogether(inputs[i])) { return 1; }
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func checkTogether(input: CasePath) -> int {
+        let regions: Array<CasePath> = this.regionsOf(input);
+        var i: int = 0;
+        while (i < regions.length && !this.work.isTooComplex) {
+            let found: int = this.conflict(regions[i], input, this.items).found;
+            if (this.work.isTooComplex) { return 0; }
+            if (found == hasInput()) { this.examine(this.neededFor(regions[i], input), [regions[i]], input); return 1; }
+            if (found == maybeInput() && this.undecided.length == 0) { this.examine(this.items, [regions[i]], input); }
+            i = i + 1;
+        }
+        return 0;
+    }
+    // The input split by all conditions on it.
+    func regionsOf(input: CasePath) -> Array<CasePath> {
+        var regions: Array<CasePath> = [input];
+        var i: int = 0;
+        while (i < this.items.length) {
+            let item: CaseItem = this.items[i];
+            let known: Array<any Expression> = [];
+            var j: int = 0;
+            while (j < item.conditions.length) {
+                if (!this.readsOutput(item.conditions[j], 1, null)) { known.push(item.conditions[j]); }
+                j = j + 1;
+            }
+            if (known.length > 0) {
+                let part: CaseItem = CaseItem(known, item.value, item.clause);
+                let others: Array<CasePath> = this.outside(regions, part);
+                regions = this.whereItApplies(regions, part);
+                addPaths(regions, others);
+            }
+            i = i + 1;
+        }
+        return regions;
+    }
+    // Leaves out the items that have nothing to do with the conflict.
+    func neededFor(region: CasePath, input: CasePath) -> Array<CaseItem> {
+        var needed: Array<CaseItem> = this.items;
+        var i: int = 0;
+        while (i < needed.length && !this.work.isTooComplex) {
+            let fewer: Array<CaseItem> = [];
+            var j: int = 0;
+            while (j < needed.length) { if (j != i) { fewer.push(needed[j]); } j = j + 1; }
+            if (this.conflict(region, input, fewer).found == hasInput()) { needed = fewer; } else { i = i + 1; }
+        }
+        return needed;
+    }
+    func report(active: Array<CaseItem>, found: Witness) {
+        let clauses: Array<CaseClause> = clausesOf(active);
+        let last: CaseClause = clauses[clauses.length - 1];
+        let subject: string = quoted(clauses) + " of " + this.contract.target();
+        var together: string = " hold";
+        var i: int = 0;
+        if (clauses.length > 1) { together = " hold together"; }
+        var code: string = "contract.conflict";
+        var message: string = subject + " cannot" + together + found.text();
+        if (found.found != hasInput()) {
+            code = "contract.undecided";
+            message = "cannot decide whether " + subject + " can" + together + " for every input, because " + found.reason;
+        }
+        let diagnostic: Diagnostic = this.diagnostic(code, last, message);
+        if (found.found == hasInput()) { addValues(diagnostic, found); }
+        while (i < clauses.length - 1) { diagnostic.relate(clauses[i].location); i = i + 1; }
+        if (found.found == hasInput()) { this.errors.addFound(diagnostic); } else { this.warnings.addFound(diagnostic); }
+    }
+}
+
+// The clauses in the order they are written. The last one is where a conflict is reported.
+func clausesOf(items: Array<CaseItem>) -> Array<CaseClause> {
+    let clauses: Array<CaseClause> = [];
+    var i: int = 0;
+    while (i < items.length) {
+        if (clauses.length == 0 || clauses[clauses.length - 1].number != items[i].clause.number) { clauses.push(items[i].clause); }
+        i = i + 1;
+    }
+    return clauses;
+}
+func numbersOf(clauses: Array<CaseClause>) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < clauses.length) { text = text + " " + fromLong(clauses[i].number); i = i + 1; }
+    return text;
+}
+// Such as "'a', 'b' and 'c'".
+func quoted(clauses: Array<CaseClause>) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < clauses.length) {
+        if (i > 0 && i == clauses.length - 1) { text = text + " and "; } else if (i > 0) { text = text + ", "; }
+        text = text + "'" + clauses[i].text + "'";
+        i = i + 1;
+    }
+    return text;
+}
+func rowsFrom(rows: Array<Lin>, first: int) -> Array<Lin> {
+    let result: Array<Lin> = [];
+    var i: int = first;
+    while (i < rows.length) { result.push(rows[i]); i = i + 1; }
+    return result;
+}
+func hasCommon(a: StringMap, b: StringMap) -> int {
+    let names: Array<string> = a.sorted();
+    var i: int = 0;
+    while (i < names.length) {
+        if (b.has(names[i])) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}

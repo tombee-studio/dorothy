@@ -2,10 +2,14 @@
 
 spec func addStringRuntime(out: Buffer, declared: StringMap);
 spec func addArrayRuntime(out: Buffer, declared: StringMap);
+spec func addContractRuntime(out: Buffer, declared: StringMap, write: CFunction?);
 spec func addObjectRuntime(out: Buffer);
 
 spec func declareOnce(name: string, result: string, parameters: string, out: Buffer, declared: StringMap);
 
+spec func addContractState(out: Buffer);
+spec func addReports(out: Buffer, write: CFunction?);
+spec func addNumberReport(out: Buffer, name: string, type: string);
 spec func addStringJoining(out: Buffer);
 spec func addStringCounting(out: Buffer);
 spec func addStringComparison(out: Buffer);

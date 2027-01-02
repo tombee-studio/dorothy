@@ -6,6 +6,7 @@
 //     program.tests;          // the examples
 //
 // Chapter 5.12 of docs/spec/selfhost.md describes them.
+import "text.dorothy";
 import "string_map.dorothy";
 import "token.dorothy";
 import "types.dorothy";
@@ -173,28 +174,74 @@ class ClauseScope {
     var result: Type?; // null if `result` cannot be used
     // While the clause is parsed.
     var isInOld: int;
-    var bound: Array<string>; // the variables of the quantifiers around this
+    var bound: Array<Variable>; // those of the quantifiers around this
     var states: Array<State>; // without the name of their flow
+    // For the clause of a function that is checked while the program runs: the variables that the
+    // parameters stand for, and that of the result. Otherwise, the names have no variables.
+    var targets: Array<Variable>;
+    var output: Variable?;
+    // What the clauses with this scope have made, in the order of the source.
+    var olds: Array<Old>;
+    var made: Array<Variable>; // those of `olds` and of the quantifiers
 
     constructor(kind: int, self: string) {
         this.kind = kind; this.self = self; this.isTrait = 0; this.hasOld = 0; this.parameters = []; this.result = null;
         this.isInOld = 0; this.bound = []; this.states = [];
+        this.targets = []; this.output = null; this.olds = []; this.made = [];
     }
 }
 impl ClauseScope {
     func setMethod(parameters: Array<Variable>, isTrait: int) { this.parameters = parameters; this.isTrait = isTrait; }
     func setResult(result: Type?) { this.hasOld = 1; this.result = result; }
     func setInOld(isInOld: int) { this.isInOld = isInOld; }
-    func bind(name: string) { this.bound.push(name); }
-    func unbind(name: string) { this.bound.remove(name); }
+    func setTargets(targets: Array<Variable>, output: Variable?) { this.targets = targets; this.output = output; }
+    func bind(variable: Variable) { this.bound.push(variable); this.made.push(variable); }
+    func unbind(variable: Variable) { this.bound.remove(variable); }
+    func addOld(old: Old) { this.olds.push(old); this.made.push(old.variable); }
     func addState(state: State) { this.states.push(state); }
     func parameter(name: string) -> Variable? {
+        let number: int = this.parameterNumber(name);
+        if (number < 0) { return null; }
+        return this.parameters[number];
+    }
+    // The name of a parameter in a clause. A trait and its impl may use different names for it.
+    func nameOf(at: Token) -> Name {
+        let number: int = this.parameterNumber(at.text);
+        if (number < 0 || number >= this.targets.length) { return Name(at, at.text); }
+        return nameFor(at, this.targets[number]);
+    }
+    func nameOfResult(at: Token) -> Name {
+        let output: Variable? = this.output;
+        if (output == null) { return Name(at, resultName()); }
+        return nameFor(at, output);
+    }
+    func quantified(name: string) -> Variable? {
         var i: int = 0;
-        while (i < this.parameters.length) {
-            if (this.parameters[i].name == name) { return this.parameters[i]; }
+        while (i < this.bound.length) {
+            if (sourceName(this.bound[i].name) == name) { return this.bound[i]; }
             i = i + 1;
         }
         return null;
+    }
+    // The `old(...)` that a variable stands for.
+    func old(name: string) -> Old? {
+        var i: int = 0;
+        while (i < this.olds.length) {
+            if (this.olds[i].variable.name == name) { return this.olds[i]; }
+            i = i + 1;
+        }
+        return null;
+    }
+
+    // --- Internal ---
+
+    func parameterNumber(name: string) -> int {
+        var i: int = 0;
+        while (i < this.parameters.length) {
+            if (this.parameters[i].name == name) { return i; }
+            i = i + 1;
+        }
+        return -1;
     }
 }
 // What a clause of this method can use.
@@ -209,38 +256,32 @@ func scopeOf(kind: int, design: Design, method: DesignMethod) -> ClauseScope {
     return scope;
 }
 
-// The value that an expression had before the call.
+// `result` and `old(...)` are variables in the tree of a clause, which no name in the source can be.
+func resultName() -> string { return "result$"; }
+func isOldName(name: string) -> int { return startsWith(name, "old$"); }
+func isQuantifierName(name: string) -> int { return find(name, "$q", 0) >= 0; }
+// A use of the variable. The text of the token is how messages show it.
+func nameFor(at: Token, variable: Variable) -> Name {
+    let name: Name = Name(at, variable.name);
+    name.setVariable(variable);
+    return name;
+}
+
+// old(value): the value that an expression had before the call. The clause has a Name for the variable.
 class Old {
-    var at: Token; // the word
+    var at: Token; // the word, with the source as its text, such as "old(this.count)"
+    var variable: Variable;
     var value: any Expression;
-    var text: string; // the source, such as "old(this.count)"
-    var type: Type?;
 
-    constructor(at: Token, value: any Expression, text: string) {
-        this.at = at; this.value = value; this.text = text; this.type = null;
+    constructor(at: Token, variable: Variable, value: any Expression) {
+        this.at = at; this.variable = variable; this.value = value;
     }
-}
-impl Expression for Old {
-    func parts() -> Array<any Expression> { return [this.value]; }
-    func type() -> Type? { return this.type; }
-    func setType(type: Type) { this.type = type; }
-}
-// The word `result`.
-class ResultValue {
-    var at: Token;
-    var type: Type?;
-
-    constructor(at: Token) { this.at = at; this.type = null; }
-}
-impl Expression for ResultValue {
-    func type() -> Type? { return this.type; }
-    func setType(type: Type) { this.type = type; }
 }
 // forall i in low..high : body
 class Quantifier {
     var at: Token; // the word
     var isAll: int; // `forall`, not `exists`
-    var variable: Variable;
+    var variable: Variable; // its name is such as "i$q3", so no two are the same
     var low: any Expression;
     var high: any Expression; // the first number that does not count
     var body: any Expression;

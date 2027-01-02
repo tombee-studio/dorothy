@@ -3,13 +3,15 @@
 //     dorothy-selfhost --emit-tokens main.dorothy  // the tokens of a file
 //     dorothy-selfhost --emit-ast main.dorothy     // the syntax tree of a program
 //     dorothy-selfhost --emit-code-facts main.dorothy  // what the code of a program does
-//     dorothy-selfhost --no-spec --no-verify --no-contracts --emit-llvm main.dorothy
+//     dorothy-selfhost --emit-c-functions stdio.h  // the functions of a C header
+//     dorothy-selfhost --no-verify --emit-llvm main.dorothy
 //
 // The last one writes LLVM IR, or says what is not supported yet.
 import "stdio.h";
 import "string.h";
 import "text.dorothy";
 import "string_map.dorothy";
+import "command_line.dorothy";
 import "buffer.dorothy";
 import "diagnostics.dorothy";
 import "paths.dorothy";
@@ -18,38 +20,31 @@ import "load.dorothy";
 import "parser.dorothy";
 import "settings.dorothy";
 import "syntax_dump.dorothy";
+import "c_headers.dorothy";
 import "c_functions.dorothy";
 import "names.dorothy";
 import "checker.dorothy";
 import "code_facts.dorothy";
 import "check_designs.dorothy";
 import "check_invariants.dorothy";
+import "cases.dorothy";
+import "weave.dorothy";
 import "generator.dorothy";
 import "compiler.spec.dorothy";
 
 // What main() returns. The arguments are those of main().
 func run(argc: int, argv: pointer<string>, paths: any Paths) -> int {
+    let options: Options = readOptions(argc, argv, paths);
     let errors: Diagnostics = Diagnostics();
     let out: Buffer = Buffer();
-    let given: StringMap = StringMap();
-    var option: string = "";
-    var path: string = "";
-    var i: int = 1;
-    while (argv != null && i < argc) {
-        let word: string = argv[i];
-        if (startsWith(word, "--emit-")) {
-            option = word;
-        } else if (word == "--no-spec" || word == "--no-verify" || word == "--no-contracts") {
-            given.set(word, 1);
-        } else if (startsWith(word, "-")) {
-            errors.fail("", "", "unknown option '" + word + "'");
-        } else {
-            path = paths.argument(word);
-        }
-        i = i + 1;
+    if (options.option == "--help") {
+        out.add(helpText());
+    } else if (options.option == "--emit-c-functions") {
+        addFunctions(CHeaders().open(options.path, options.target), out);
+    } else {
+        if (options.target != "") { errors.fail("", "", "building a program for another system is not supported yet"); }
+        emit(options.option, options.path, paths, options.given, out, errors);
     }
-    if (path == "") { errors.fail("", "", "use --emit-tokens <file>, --emit-ast <file> or --emit-llvm <file>"); }
-    emit(option, path, paths, given, out, errors);
     printf("%s", out.bytes);
     return 0;
 }
@@ -70,10 +65,13 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     let functions: CFunctions = CFunctions(headersOf(program), "");
     let warnings: Diagnostics = Diagnostics();
     let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
+    checkCases(program, parser, errors, warnings);
     designs.checkDeclarations(given.has("--no-spec") == 0);
     errors.failIfAny();
     checkNames(program, functions, errors);
-    let invariants: StringMap = invariantFields(program, errors);
+    let invariants: StringMap = invariantFields(program, parser, errors);
+    let weaver: Weaver = Weaver(program, parser);
+    weaver.weave();
     checkTypes(program, functions, errors);
     let record: CodeRecord = codeRecord(program);
     if (option == "--emit-code-facts") { record.write(out); }
@@ -86,12 +84,12 @@ func emit(option: string, path: string, paths: any Paths, given: StringMap, out:
     errors.failIfAny();
     if (warnings.found.length > 0) { printError(warnings.text() + "\n"); }
     demandSupported(given, errors);
+    if (given.has("--no-contracts")) { weaver.undo(); } else { weaver.finish(record, invariants); }
     generate(program, functions, out, errors);
 }
-// The parts that prove contracts. tests/language_test.sh looks for the end of these messages.
+// The part that proves contracts. tests/language_test.sh looks for the end of this message.
 func demandSupported(given: StringMap, errors: Diagnostics) {
     if (given.has("--no-verify") == 0) { errors.fail("", "", "proving contracts is not supported yet"); }
-    if (given.has("--no-contracts") == 0) { errors.fail("", "", "checking contracts while the program runs is not supported yet"); }
 }
 func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostics) {
     let full: string = paths.full(path);
@@ -99,4 +97,13 @@ func printTokens(path: string, paths: any Paths, out: Buffer, errors: Diagnostic
     let file: SourceFile? = readSource(full, "", paths, errors);
     if (file == null) { errors.fail("", "", "cannot open file: " + path); return 0; }
     addTokens(file.tokens, out);
+}
+func addFunctions(header: CHeader, out: Buffer) {
+    let names: Array<string> = header.names();
+    var i: int = 0;
+    while (i < names.length) {
+        let function: CFunction? = header.get(names[i]);
+        if (function != null) { out.addFilled("$ $\n", [names[i], function.text()]); }
+        i = i + 1;
+    }
 }

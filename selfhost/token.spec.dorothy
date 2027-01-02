@@ -17,11 +17,13 @@ spec class Token {
     }
     exposes only {
         location
+        setText
         setValue
         addValue
     }
 
     func location() -> string { writes none; }
+    func setText(text: string) { writes this.text; }
     func setValue(value: Buffer) {
         writes {
             this.text

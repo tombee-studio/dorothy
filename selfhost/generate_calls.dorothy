@@ -30,6 +30,7 @@ impl Generator {
         let kind: int = resultType(function).kind;
         this.addArguments(all, node.arguments, function.parameters, "arg.ptr");
         let arguments: string = joined(all);
+        this.markCall(node.name, node.at);
         if (function.name == "main") {
             return this.code.value("sext", "sext i32 $ to i64", [this.code.value("call", "call i32 @main($)", [arguments])]);
         }
@@ -53,7 +54,7 @@ impl Generator {
         return this.functions.find(node.name);
     }
     // Another name is needed if the module declares a C function with this one. The runtime declares
-    // the last two with --contracts.
+    // the last two to check contracts.
     func symbol(name: string) -> string {
         if (name == "main") { return name; }
         if (this.functions.find(name) != null || name == "write" || name == "snprintf") { return "_dorothy_user." + name; }

@@ -34,7 +34,7 @@ impl DesignChecker {
             if (facts[i].kind == usesFunction()) { called.set(facts[i].name, 1); }
             i = i + 1;
         }
-        // #320 adds the facts about the contracts here, before the other errors.
+        this.checkContracts(sortedFacts(record.contracts));
         i = 0;
         while (i < this.program.designs.length) { this.checkRules(this.program.designs[i], called); i = i + 1; }
         i = 0;
@@ -68,6 +68,21 @@ impl DesignChecker {
     }
 
     // --- Internal: effects ---
+
+    // The clauses are not a part of the program, so the other rules are not about them.
+    func checkContracts(facts: Array<CodeFact>) {
+        var i: int = 0;
+        while (i < facts.length) {
+            this.target = facts[i].owner;
+            if (facts[i].kind == usesField()) { this.checkAccess(facts[i]); }
+            var reason: string = this.impurityOf(facts[i], StringMap());
+            if (reason != "") {
+                if (facts[i].kind == isImpure()) { reason = "it " + reason; }
+                this.error(facts[i].at.location(), "contract.impure", "a contract cannot have effects: " + reason);
+            }
+            i = i + 1;
+        }
+    }
 
     func impurity(type: string, name: string, visited: StringMap) -> string {
         let units: Array<string> = this.unitsOf(type, name);

@@ -1,0 +1,16 @@
+// The design of the arguments of the compiler. See #318.
+
+spec class Options {
+    var option: string;
+    var path: string;
+    var target: string;
+    var given: StringMap;
+
+    func setOption(option: string) { ensures this.option == option; }
+    func setTarget(target: string) { ensures this.target == target; }
+    func addPath(path: string);
+}
+spec func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options;
+spec func helpText() -> string;
+spec func failUsage(message: string);
+spec func targetTriple(name: string) -> string;

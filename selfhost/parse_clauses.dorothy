@@ -1,7 +1,8 @@
 // The part of the parser for the expressions of contracts. See parser.dorothy.
 //
 // They are parsed like any other expression, with a ClauseScope that gives some names another
-// meaning. This only reads them: that they have no effects and the right types is checked in #320.
+// meaning. This only reads them. That they have the right types is checked when they are a part of the
+// functions (weave.dorothy), and that they have no effects in check_design_code.dorothy.
 import "string.h";
 import "text.dorothy";
 import "buffer.dorothy";
@@ -57,10 +58,11 @@ impl Parser {
         if (this.kind == kwThis()) { this.checkSelf(scope); return null; }
         if (this.kind != tkId()) { return null; }
         if (this.atQuantifier()) { return this.parseQuantifier(scope); }
-        if (!isCall && hasText(scope.bound, name)) {
+        let bound: Variable? = scope.quantified(name);
+        if (!isCall && bound != null) {
             if (scope.isInOld) { this.failName(at, "'" + name + "' cannot be used in 'old', whose value is saved once before the call"); }
             this.advance();
-            return Name(at, name);
+            return nameFor(at, bound);
         }
         let parameter: Variable? = scope.parameter(name);
         if (parameter == null && (name != "result" || scope.result == null)) {
@@ -72,10 +74,10 @@ impl Parser {
         }
         if (isCall) { return this.parseClauseCall(scope); }
         this.advance();
-        if (parameter != null) { return Name(at, name); }
+        if (parameter != null) { return scope.nameOf(at); }
         if (name != "result") { this.failName(at, "'" + name + "' is not a parameter"); }
         if (scope.result == null || scope.isInOld) { this.failName(at, "'result' cannot be used here"); }
-        return ResultValue(at);
+        return scope.nameOfResult(at);
     }
     func failName(at: Token, message: string) { this.failWithCode(at, "contract.name", message); }
     func checkSelf(scope: ClauseScope) {
@@ -99,7 +101,11 @@ impl Parser {
         let value: any Expression? = this.parseExpression();
         scope.setInOld(0);
         if (value == null || !this.accept(')')) { this.fail("expected one expression in 'old'"); return null; }
-        return Old(at, value, sourceText(this.tokens, first, this.at));
+        let text: Token = Token(tkId(), at.file, at.line, at.column);
+        text.setText(sourceText(this.tokens, first, this.at));
+        let variable: Variable = Variable("old$" + fromLong(this.program.nextOld()), simpleType(tyAuto()), 1);
+        scope.addOld(Old(text, variable, value));
+        return nameFor(text, variable);
     }
 
     // --- Internal: quantifiers ---
@@ -119,7 +125,7 @@ impl Parser {
             this.failWithCode(word, "invariant.expression", "an invariant cannot use '" + word.text + "'");
         }
         if (scope.isInOld) { this.failName(word, "'" + word.text + "' cannot be used in 'old'"); }
-        if (scope.parameter(name.text) != null || hasText(scope.bound, name.text) || name.text == "result" || name.text == "old") {
+        if (scope.parameter(name.text) != null || scope.quantified(name.text) != null || name.text == "result" || name.text == "old") {
             this.failName(name, "'" + name.text + "' already has a meaning here; use another name");
         }
         this.advance();
@@ -130,11 +136,13 @@ impl Parser {
         let high: any Expression? = this.parseSum();
         if (high == null) { this.fail("expected the end of the range" + form); return null; }
         this.expect(':', "expected ':'" + form);
-        scope.bind(name.text);
+        let number: string = fromLong(this.program.nextQuantifier());
+        let variable: Variable = Variable(name.text + "$q" + number, simpleType(kwLong()), 1);
+        scope.bind(variable);
         let body: any Expression? = this.parseExpression();
         if (body == null) { this.fail("expected a condition" + form); return null; }
-        scope.unbind(name.text);
-        return Quantifier(word, Variable(name.text, simpleType(kwLong()), 1), low, high, body);
+        scope.unbind(variable);
+        return Quantifier(word, variable, low, high, body);
     }
 
     // --- Internal: states ---
@@ -202,14 +210,14 @@ impl Parser {
         if ((node as This) != null) { return scope.self; }
         let name: Name? = node as Name;
         if (name != null) {
-            let parameter: Variable? = scope.parameter(name.name);
+            let old: Old? = scope.old(name.name);
+            let result: Type? = scope.result;
+            let parameter: Variable? = scope.parameter(name.at.text);
+            if (old != null) { return this.typeInClause(scope, old.value); }
+            if (name.name == resultName() && result != null) { return result.name; }
             if (parameter == null) { return ""; }
             return parameter.type.name;
         }
-        let result: Type? = scope.result;
-        if ((node as ResultValue) != null && result != null) { return result.name; }
-        let old: Old? = node as Old;
-        if (old != null) { return this.typeInClause(scope, old.value); }
         let member: Member? = node as Member;
         if (member == null) { return ""; }
         let owner: string = this.typeInClause(scope, member.object);

@@ -292,8 +292,8 @@ impl Condition {
     // Adds the facts that have something to do with the atoms in ids to the two lists, and their
     // atoms and the factors of products to ids.
     func relevant(work: Work, ids: IdSet, rows: Array<Lin>, different: Array<Lin>) {
-        let le: Array<Lin> = joined(this.known.le, this.against.le);
-        let ne: Array<Lin> = joined(this.known.ne, this.against.ne);
+        let le: Array<Lin> = joinedRows(this.known.le, this.against.le);
+        let ne: Array<Lin> = joinedRows(this.known.ne, this.against.ne);
         let leDone: Array<int> = zeros(le.length);
         let neDone: Array<int> = zeros(ne.length);
         let start: IdSet = ids.copy();

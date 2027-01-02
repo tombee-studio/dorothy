@@ -4,8 +4,12 @@ spec class Literals {
     exposes only {
         declare
         address
+        declareReport
+        report
     }
 
     func declare(literal: StringLiteral, out: Buffer);
     func address(literal: StringLiteral) -> string;
+    func declareReport(text: string, out: Buffer);
+    func report(text: string) -> string;
 }

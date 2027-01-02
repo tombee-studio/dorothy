@@ -4,6 +4,8 @@ import "text.dorothy";
 import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
 import "value.dorothy";
 import "code.dorothy";
 import "frame.dorothy";
@@ -47,6 +49,9 @@ impl Generator {
         if (real != null) { return this.code.value("flit", "fadd double 0.0, $", [hexOf(real.value)]); }
         let state: State? = node as State;
         if (state != null) { return fromLong(state.value); }
+        let quantifier: Quantifier? = node as Quantifier;
+        if (quantifier != null) { return this.quantifier(quantifier); }
+        if ((node as InContract) != null) { return this.code.value("in.contract", "load i64, ptr @_dorothy_in_contract", []); }
         if ((node as NullLiteral) == null) { this.refuse(); }
         return "0";
     }

@@ -104,6 +104,12 @@ func fromDouble(value: double, digits: int) -> string {
     snprintf(text, 32, "%.*g", digits, value);
     return "" + text;
 }
+// With 6 digits after the point, like std::to_string().
+func toDecimal(value: double) -> string {
+    var text: char[330];
+    snprintf(text, 330, "%f", value);
+    return "" + text;
+}
 // The 64 bits of the number.
 func bitsOf(value: double) -> long {
     var number: double = value;

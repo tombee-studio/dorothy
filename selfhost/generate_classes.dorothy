@@ -23,6 +23,7 @@ impl Generator {
         var i: int = 0;
         while (i < types.length) {
             let maker: Function? = types[i].maker;
+            let methods: Array<Function> = sortedMethods(types[i]);
             var j: int = 0;
             if (maker != null) { this.declareLiteralsOf(maker); }
             while (j < types[i].slots.length) {
@@ -30,6 +31,9 @@ impl Generator {
                 if (method != null) { this.declareLiteralsOf(method); }
                 j = j + 1;
             }
+            j = 0;
+            // Those that only contracts add have no place in the vtable.
+            while (j < methods.length) { this.declareLiteralsOf(methods[j]); j = j + 1; }
             i = i + 1;
         }
     }
@@ -131,6 +135,7 @@ impl Generator {
         if (maker != null) {
             let all: Array<string> = ["ptr " + object];
             this.addArguments(all, node.arguments, maker.parameters, "ctor.ptr");
+            this.markCall(node.name, node.at);
             this.code.line("call void @$.constructor($)", [node.name, joined(all)]);
         }
         return this.addressValue(object, "inst.i64");
@@ -265,7 +270,9 @@ impl Generator {
         let method: Function? = type.method(node.at.text);
         if (method == null) { return "0"; }
         let result: Type = resultType(method);
-        let address: string = this.addressOfMethod(object, type, node.at.text);
+        var address: string = "@" + method.owner + "." + node.name;
+        // Another name is that of a method that contracts add, which is in no vtable. See weave.dorothy.
+        if (node.name == node.at.text) { address = this.addressOfMethod(object, type, node.name); }
         let owners: Array<string> = [];
         let all: Array<string> = ["ptr " + object];
         let owned: int = this.frame.owned.count;
@@ -278,6 +285,7 @@ impl Generator {
         }
         let called: string = returnType(result.kind) + " (" + this.typesOfMethod(all.length, method) + ") " + address;
         this.addArguments(all, node.arguments, method.parameters, "arg.ptr");
+        this.markCall(node.at.text, node.at);
         var value: string = "0";
         if (result.kind == kwStruct()) {
             this.code.line("call $($)", [called, joined(all)]);

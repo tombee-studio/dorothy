@@ -1,0 +1,717 @@
+// The part of the check of cases that follows the conditions of a contract. See cases.dorothy.
+//
+// Every value that a contract reads is an unknown number (CaseAtom) in a linear expression. A path is
+// what holds where the conditions have one result each, so a condition with `||` leads to several.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "wide.dorothy";
+import "linear.dorothy";
+import "parse_expressions.dorothy";
+import "case_contract.dorothy";
+import "cases.dorothy";
+
+class CaseAtom {
+    var text: string; // as in the source, or "" for what only the solver uses
+    var kind: int; // such as isNumberValue()
+    var tag: string; // why the value is not known, or "". What depends on it is not decided.
+    var flow: string; // the value is a state of it, or ""
+    var isOld: int; // can only be written with `old`
+    var isOutput: int; // the call decides it
+    var isLoose: int; // not an output, but the call may change it
+    var facts: Array<Lin>; // each is always <= 0
+
+    constructor(text: string, kind: int, tag: string, flow: string) {
+        this.text = text; this.kind = kind; this.tag = tag; this.flow = flow;
+        this.isOld = 0; this.isOutput = 0; this.isLoose = 0; this.facts = [];
+    }
+}
+impl CaseAtom {
+    func setKind(kind: int) { this.kind = kind; }
+    func setUse(isOld: int, isOutput: int, isLoose: int) { this.isOld = isOld; this.isOutput = isOutput; this.isLoose = isLoose; }
+    func addFact(row: Lin) { this.facts.push(row); }
+}
+
+class CasePath {
+    var rows: Array<Lin>; // each is <= 0
+    var different: Array<Lin>; // each is not 0
+    var vague: string; // why this may not be what happens, or ""
+
+    constructor() { this.rows = []; this.different = []; this.vague = ""; }
+}
+impl CasePath {
+    func copy() -> CasePath {
+        let path: CasePath = CasePath();
+        addRows(path.rows, this.rows);
+        addRows(path.different, this.different);
+        path.setVague(this.vague);
+        return path;
+    }
+    func setVague(vague: string) { this.vague = vague; }
+}
+// Where a condition holds, and where not.
+class CaseBranches {
+    var yes: Array<CasePath>;
+    var no: Array<CasePath>;
+
+    constructor() { this.yes = []; this.no = []; }
+}
+// What an expression is on a path.
+class CaseValue {
+    var path: CasePath;
+    var kind: int;
+    var value: Lin;
+
+    constructor(path: CasePath, kind: int, value: Lin) { this.path = path; this.kind = kind; this.value = value; }
+}
+class Solution {
+    var answer: int;
+    var used: IdSet; // the atoms that have to do with the question
+    var example: IdMap;
+
+    constructor(answer: int, used: IdSet, example: IdMap) { this.answer = answer; this.used = used; this.example = example; }
+}
+
+impl CaseChecker {
+    // --- Internal: atoms ---
+
+    // The phase only matters when the value may differ.
+    func isReadAfter(node: any Expression, isAfter: int) -> int {
+        if (!isAfter) { return 0; }
+        let places: Array<Place> = this.contract.places(node, isAfter);
+        var i: int = 0;
+        while (i < places.length) {
+            let use: PlaceUse = this.useOf(places[i]);
+            if (places[i].isAfter && (use.isWritable || this.isOutput(use))) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    func addAtom(key: string, atom: CaseAtom) -> int {
+        let id: int = this.atoms.length;
+        this.ids.set(key, id);
+        this.atoms.push(atom);
+        return id;
+    }
+    // Adds that the number is in this range. noLow() and noHigh() are no limits.
+    func limit(id: int, low: long, high: long) {
+        if (low > noLow()) { this.atoms[id].addFact(combine(this.work, number(low), atomOf(id), -1)); }
+        if (high < noHigh()) { this.atoms[id].addFact(combine(this.work, number(0 - high), atomOf(id), 1)); }
+    }
+    // The atom for a value that depends on these expressions.
+    func atomFor(read: Array<any Expression>, text: string, isAfter: int, type: Type, tag: string) -> int {
+        var isChanged: int = 0;
+        var isOutput: int = 0;
+        var hasPlace: int = 0;
+        var isInOld: int = 0;
+        var i: int = 0;
+        while (i < read.length) {
+            let places: Array<Place> = this.contract.places(read[i], isAfter);
+            var j: int = 0;
+            isChanged = isChanged || this.isReadAfter(read[i], isAfter);
+            isOutput = isOutput || this.readsOutput(read[i], isAfter, null);
+            hasPlace = hasPlace || places.length > 0;
+            while (j < places.length) {
+                isInOld = isInOld || (this.uses.has(places[j].text) && this.useOf(places[j]).isInOld);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        let key: string = keyOf(text, isChanged);
+        if (this.ids.has(key) || this.work.isTooComplex) { return this.ids.get(key, 0); }
+        var flow: string = "";
+        if (type.kind == kwInt()) { flow = type.name; }
+        let atom: CaseAtom = CaseAtom(text, valueKind(type), tag, flow);
+        atom.setUse(!isChanged && hasPlace && isInOld, isOutput, isChanged && !isOutput);
+        let id: int = this.addAtom(key, atom);
+        this.limitByType(id, type, read);
+        return id;
+    }
+    func limitByType(id: int, type: Type, read: Array<any Expression>) {
+        let atom: CaseAtom = this.atoms[id];
+        let flow: Flow? = this.contract.program.flow(atom.flow);
+        var low: long = noLow();
+        var high: long = noHigh();
+        if (type.kind == kwInt()) { low = -2147483648; high = 2147483647; }
+        if (type.kind == kwChar()) { low = -128; high = 127; }
+        // What the call decides is not too large for its type.
+        if (atom.isOutput && atom.kind == isNumberValue()) { low = noLow(); high = noHigh(); }
+        if (atom.flow != "" && flow != null) { low = 0; high = flow.states.length - 1; }
+        if (atom.kind == isObjectValue() || atom.kind == isTextValue()) { low = !type.isNullable; }
+        if (read.length == 1) {
+            let member: Member? = read[0] as Member;
+            if (member != null && this.contract.typeOfValue(member.object).kind == tyArray()) { low = 0; } // the length
+        }
+        this.limit(id, low, high);
+    }
+    // Why the value is not known exactly, or "".
+    func tagOf(node: any Expression) -> string {
+        let member: Member? = node as Member;
+        if (member != null) {
+            let owner: Type = this.contract.typeOfValue(member.object);
+            let field: Field? = this.contract.field(owner.name, member.name);
+            if (owner.kind != tyArray() && field != null && field.isWeak) {
+                return "the weak reference '" + this.contract.textOf(node) + "' can become null";
+            }
+            return this.tagOf(member.object);
+        }
+        if ((node as Index) != null) { return "the elements of arrays are not followed"; }
+        if ((node as As) != null) { return "it depends on the type of an object"; }
+        if ((node as CallMethod) != null || (node as Call) != null) { return "it depends on the result of '" + this.contract.textOf(node) + "'"; }
+        if ((node as Quantifier) != null) { return "it depends on '" + this.contract.textOf(node) + "'"; }
+        return "";
+    }
+
+    // --- Internal: the solver ---
+
+    // Counts the work, and gives up when it is too much.
+    func countSolve() {
+        this.solves = this.solves + 1;
+        if (this.solves > 20000) { this.work.giveUp(); }
+    }
+    // `about` is what the question is about. What has nothing to do with it is left out.
+    func solution(path: CasePath, about: IdSet) -> Solution {
+        let used: IdSet = about.copy();
+        let needed: CasePath = CasePath();
+        let known: IdSet = IdSet();
+        var taken: Array<int> = [];
+        let count: int = path.rows.length + path.different.length;
+        var isGrowing: int = 1;
+        var i: int = 0;
+        this.countSolve();
+        while (i < count) { taken.push(0); i = i + 1; }
+        while (isGrowing && !this.work.isTooComplex) {
+            isGrowing = 0;
+            i = 0;
+            while (i < count) {
+                var row: Lin = number(0);
+                if (i < path.rows.length) { row = path.rows[i]; } else { row = path.different[i - path.rows.length]; }
+                if (!taken[i] && (row.isConstant() || touches(row, used))) {
+                    taken[i] = 1;
+                    isGrowing = 1;
+                    used.addTerms(row);
+                    if (i < path.rows.length) { needed.rows.push(row); } else { needed.different.push(row); }
+                }
+                i = i + 1;
+            }
+            isGrowing = this.addFacts(needed, used, known) || isGrowing;
+        }
+        let example: IdMap = IdMap();
+        if (this.work.isTooComplex) { return Solution(impossible(), used, example); }
+        let answer: int = this.solveEqual(needed, example);
+        if (this.work.isTooComplex) { return Solution(impossible(), used, example); }
+        return Solution(answer, used, example);
+    }
+    // Adds what always holds for the atoms, and returns whether there were new ones.
+    func addFacts(needed: CasePath, used: IdSet, known: IdSet) -> int {
+        let ids: IdSet = used.copy();
+        var isNew: int = 0;
+        var i: int = 0;
+        while (i < ids.size()) {
+            if (known.add(ids.at(i))) {
+                let facts: Array<Lin> = this.atoms[ids.at(i)].facts;
+                var j: int = 0;
+                isNew = 1;
+                while (j < facts.length) { needed.rows.push(facts[j]); used.addTerms(facts[j]); j = j + 1; }
+            }
+            i = i + 1;
+        }
+        return isNew;
+    }
+    // Uses the equations among the rows first. Without this, the solver can only tell that a remainder
+    // exists as a fraction.
+    func solveEqual(path: CasePath, example: IdMap) -> int {
+        let chosen: Array<int> = [];
+        let values: Array<Lin> = [];
+        var rows: Array<Lin> = path.rows;
+        var different: Array<Lin> = path.different;
+        var equation: Lin? = this.equationIn(rows);
+        var i: int = 0;
+        while (equation != null && !this.work.isTooComplex) {
+            let id: int = this.chosenIn(equation);
+            let value: Lin = scaled(this.work, equation.without(id), 0 - equation.factorOf(id));
+            rows = this.replaced(rows, id, value);
+            different = this.replaced(different, id, value);
+            chosen.push(id);
+            values.push(value);
+            equation = this.equationIn(rows);
+        }
+        while (i < different.length) {
+            if (different[i].isConstant() && different[i].constant == 0) { return impossible(); }
+            i = i + 1;
+        }
+        let ranges: Ranges = Ranges(this.work);
+        if (!ranges.tighten(rows, different)) { return impossible(); }
+        let answer: int = solve(this.work, ranges.rows, ranges.different, example, 0);
+        i = chosen.length - 1;
+        while (answer == possible() && i >= 0) { example.set(chosen[i], valueIn(this.work, values[i], example)); i = i - 1; }
+        return answer;
+    }
+    // The first row that is also there with the opposite sign, and that says what an atom is.
+    func equationIn(rows: Array<Lin>) -> Lin? {
+        let all: RowSet = RowSet();
+        var i: int = 0;
+        while (i < rows.length) { all.add(rows[i]); i = i + 1; }
+        i = 0;
+        while (i < all.rows.length) {
+            let row: Lin = all.rows[i];
+            if (!row.isConstant() && all.has(scaled(this.work, row, -1)) && this.chosenIn(row) >= 0) { return row; }
+            i = i + 1;
+        }
+        return null;
+    }
+    // An atom that the row gives without a fraction, or -1. One that the source has is better.
+    func chosenIn(row: Lin) -> int {
+        var chosen: int = -1;
+        var i: int = 0;
+        while (i < row.count()) {
+            let isUnit: int = row.factor(i) == 1 || row.factor(i) == -1;
+            if (isUnit && (chosen < 0 || this.atoms[chosen].text == "")) { chosen = row.id(i); }
+            i = i + 1;
+        }
+        return chosen;
+    }
+    func replaced(rows: Array<Lin>, id: int, value: Lin) -> Array<Lin> {
+        let result: Array<Lin> = [];
+        var i: int = 0;
+        while (i < rows.length) {
+            let factor: long = rows[i].factorOf(id);
+            if (factor == 0) { result.push(rows[i]); } else { result.push(combine(this.work, rows[i].without(id), value, factor)); }
+            i = i + 1;
+        }
+        return result;
+    }
+
+    // --- Internal: what holds on a path ---
+
+    // These add a condition to the path, and return 0 when it becomes impossible.
+    func assumeMost(path: CasePath, row: Lin) -> int {
+        if (row.isConstant()) { return row.constant <= 0; }
+        path.rows.push(row);
+        return this.isPossible(path, row);
+    }
+    func assumeDifferent(path: CasePath, row: Lin) -> int {
+        if (row.isConstant()) { return row.constant != 0; }
+        path.different.push(row);
+        return this.isPossible(path, row);
+    }
+    func assumeEqual(path: CasePath, row: Lin) -> int {
+        if (row.isConstant()) { return row.constant == 0; }
+        path.rows.push(row);
+        path.rows.push(scaled(this.work, row, -1));
+        return this.isPossible(path, row);
+    }
+    func isPossible(path: CasePath, row: Lin) -> int { return this.solution(path, atomsIn(row)).answer != impossible(); }
+
+    // The value on each path that this one leads to. There is none when the work is too complex.
+    func evaluate(node: any Expression, isAfter: int, path: CasePath) -> Array<CaseValue> {
+        let integer: IntLiteral? = node as IntLiteral;
+        let state: State? = node as State;
+        let name: Name? = node as Name;
+        let text: StringLiteral? = node as StringLiteral;
+        if (this.work.isTooComplex) { return []; }
+        if (integer != null) { return [CaseValue(path, isNumberValue(), number(integer.value))]; }
+        if (state != null) { return [CaseValue(path, isNumberValue(), number(state.value))]; }
+        if ((node as NullLiteral) != null) { return [CaseValue(path, isObjectValue(), number(0))]; }
+        if ((node as RealLiteral) != null) { return [CaseValue(path, isRealValue(), number(0))]; }
+        if (text != null) { return [CaseValue(path, isTextValue(), number(this.textNumber(text.at.text)))]; }
+        if (name != null) {
+            let old: Old? = this.contract.old(name.name);
+            if (old != null) { return this.evaluate(old.value, 0, path); }
+        }
+        let binary: Binary? = node as Binary;
+        if (binary != null && isArithmetic(binary.operator)) { return this.calculate(binary, isAfter, path); }
+        if (binary == null && (node as Unary) == null) { return this.unknown(node, isAfter, path, this.tagOf(node)); }
+        let branches: CaseBranches = CaseBranches();
+        let values: Array<CaseValue> = [];
+        var i: int = 0;
+        this.branch(node, isAfter, path, branches);
+        while (i < branches.yes.length) { values.push(CaseValue(branches.yes[i], isNumberValue(), number(1))); i = i + 1; }
+        i = 0;
+        while (i < branches.no.length) { values.push(CaseValue(branches.no[i], isNumberValue(), number(0))); i = i + 1; }
+        return values;
+    }
+    func unknown(node: any Expression, isAfter: int, path: CasePath, tag: string) -> Array<CaseValue> {
+        let type: Type = this.contract.typeOfValue(node);
+        let id: int = this.atomFor([node], this.contract.textOf(node), isAfter, type, tag);
+        return [CaseValue(path, valueKind(type), atomOf(id))];
+    }
+    // Each text has its own number, far from that of any address in an example.
+    func textNumber(text: string) -> long {
+        if (!this.textNumbers.has(text)) { this.textNumbers.set(text, this.texts.length); this.texts.push(text); }
+        return firstText() + this.textNumbers.get(text, 0);
+    }
+    func calculate(node: Binary, isAfter: int, path: CasePath) -> Array<CaseValue> {
+        let kind: int = valueKind(this.contract.typeOfValue(node));
+        let values: Array<CaseValue> = [];
+        if (kind == isRealValue()) { return [CaseValue(path, kind, number(0))]; } // compared by its text
+        if (kind == isTextValue()) { return this.unknown(node, isAfter, path, "the contents of strings are not followed"); }
+        let left: Array<CaseValue> = this.evaluate(node.left, isAfter, path);
+        var i: int = 0;
+        while (i < left.length) {
+            let right: Array<CaseValue> = this.evaluate(node.right, isAfter, left[i].path);
+            var j: int = 0;
+            while (j < right.length) {
+                if (left[i].kind != isNumberValue() || right[j].kind != isNumberValue()) { this.work.giveUp(); return []; }
+                this.apply(values, node, isAfter, left[i].value, right[j]);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return values;
+    }
+    func apply(out: Array<CaseValue>, node: Binary, isAfter: int, left: Lin, last: CaseValue) {
+        let right: Lin = last.value;
+        let isDivision: int = node.operator == '/' || node.operator == '%';
+        var value: Lin = number(0);
+        if (this.work.isTooComplex) { return 0; }
+        if (node.operator == '+') {
+            value = combine(this.work, left, right, 1);
+        } else if (node.operator == '-') {
+            value = combine(this.work, left, right, -1);
+        } else if (node.operator == '*' && left.isConstant()) {
+            value = scaled(this.work, right, left.constant);
+        } else if (node.operator == '*' && right.isConstant()) {
+            value = scaled(this.work, left, right.constant);
+        } else if (isDivision && right.isConstant() && right.constant > 0) {
+            this.divide(out, node, isAfter, left, last);
+            return 0;
+        } else {
+            var tag: string = "it multiplies two values that are not constant";
+            if (isDivision) { tag = "it divides by a value that is not a positive constant"; }
+            value = atomOf(this.atomFor([node], this.contract.textOf(node), isAfter, this.contract.typeOfValue(node), tag));
+        }
+        out.push(CaseValue(last.path, isNumberValue(), value));
+    }
+    // The quotient is rounded towards 0, so it depends on the sign.
+    func divide(out: Array<CaseValue>, node: Binary, isAfter: int, left: Lin, last: CaseValue) {
+        let by: long = last.value.constant;
+        let isRemainder: int = node.operator == '%';
+        var sign: int = 1;
+        if (left.isConstant()) {
+            var result: long = left.constant / by;
+            if (isRemainder) { result = left.constant % by; }
+            out.push(CaseValue(last.path, isNumberValue(), number(result)));
+            return 0;
+        }
+        while (sign >= -1) {
+            let path: CasePath = last.path.copy();
+            var row: Lin = combine(this.work, left, number(1), 1);
+            if (sign > 0) { row = scaled(this.work, left, -1); }
+            if (this.assumeMost(path, row) && !this.work.isTooComplex) {
+                let key: string = fromLong(sign) + " " + fromLong(by) + " " + rowText(left);
+                if (!this.ids.has("quotient " + key)) { this.addQuotient(key, left, by, sign, this.readsOutput(node, isAfter, null)); }
+                var id: int = this.ids.get("quotient " + key, 0);
+                if (isRemainder) { id = this.ids.get("remainder " + key, 0); }
+                out.push(CaseValue(path, isNumberValue(), atomOf(id)));
+            }
+            sign = sign - 2;
+        }
+    }
+    // left == by * quotient + remainder
+    func addQuotient(key: string, left: Lin, by: long, sign: int, isOutput: int) {
+        let quotient: int = this.addAtom("quotient " + key, CaseAtom("", isNumberValue(), "", ""));
+        let remainder: int = this.addAtom("remainder " + key, CaseAtom("", isNumberValue(), "", ""));
+        let rest: Lin = combine(this.work, combine(this.work, left, atomOf(quotient), 0 - by), atomOf(remainder), -1);
+        let opposite: Lin = scaled(this.work, rest, -1);
+        this.atoms[quotient].setUse(0, isOutput, 0);
+        this.atoms[remainder].setUse(0, isOutput, 0);
+        if (sign > 0) { this.limit(remainder, 0, by - 1); } else { this.limit(remainder, 1 - by, 0); }
+        this.atoms[quotient].addFact(rest);
+        this.atoms[quotient].addFact(opposite);
+        this.atoms[remainder].addFact(rest);
+        this.atoms[remainder].addFact(opposite);
+    }
+
+    // --- Internal: branches ---
+
+    // Adds the paths where the condition holds to out.yes, and the others to out.no.
+    func branch(node: any Expression, isAfter: int, path: CasePath, out: CaseBranches) {
+        let unary: Unary? = node as Unary;
+        let binary: Binary? = node as Binary;
+        if (this.work.isTooComplex) { return 0; }
+        if (unary != null && unary.operator == '!') {
+            let inner: CaseBranches = CaseBranches();
+            this.branch(unary.operand, isAfter, path, inner);
+            addPaths(out.yes, inner.no);
+            addPaths(out.no, inner.yes);
+            return 0;
+        }
+        if (binary != null && isComparison(binary.operator)) { this.branchComparison(binary, isAfter, path, out); return 0; }
+        if (unary == null && (binary == null || isArithmetic(binary.operator))) {
+            let values: Array<CaseValue> = this.evaluate(node, isAfter, path);
+            var i: int = 0;
+            while (i < values.length) {
+                if (values[i].kind != isNumberValue()) { this.work.giveUp(); return 0; } // an error of the type checker
+                this.compare(values[i].path, values[i].value, tkNe(), out);
+                i = i + 1;
+            }
+            return 0;
+        }
+        if (binary == null) { this.work.giveUp(); return 0; }
+        let first: CaseBranches = CaseBranches();
+        var open: Array<CasePath> = first.no;
+        var i: int = 0;
+        this.branch(binary.left, isAfter, path, first);
+        if (binary.operator == tkAnd()) { open = first.yes; addPaths(out.no, first.no); } else { addPaths(out.yes, first.yes); }
+        while (i < open.length) { this.branch(binary.right, isAfter, open[i], out); i = i + 1; }
+    }
+    func branchComparison(node: Binary, isAfter: int, path: CasePath, out: CaseBranches) {
+        var left: any Expression = node.left;
+        var right: any Expression = node.right;
+        var operator: int = node.operator;
+        if (operator == '>' || operator == tkGe()) {
+            left = node.right;
+            right = node.left;
+            if (operator == '>') { operator = '<'; } else { operator = tkLe(); }
+        }
+        if (this.isReal(left) || this.isReal(right)) { this.branchReal(left, right, operator, isAfter, path, out); return 0; }
+        let first: Array<CaseValue> = this.evaluate(left, isAfter, path);
+        var i: int = 0;
+        while (i < first.length) {
+            let second: Array<CaseValue> = this.evaluate(right, isAfter, first[i].path);
+            var j: int = 0;
+            while (j < second.length) {
+                let difference: Lin = combine(this.work, first[i].value, second[j].value, -1);
+                let yes: int = out.yes.length;
+                let no: int = out.no.length;
+                this.compare(second[j].path, difference, operator, out);
+                if (first[i].kind == isObjectValue() && difference.count() >= 2) {
+                    if (operator == tkEq()) { markVague(out.yes, yes); } else { markVague(out.no, no); }
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    func isReal(node: any Expression) -> int { return valueKind(this.contract.typeOfValue(node)) == isRealValue(); }
+    // Whether such a comparison holds is one unknown, which has the same value for the same text.
+    func branchReal(left: any Expression, right: any Expression, operator: int, isAfter: int, path: CasePath, out: CaseBranches) {
+        var a: string = this.contract.textOf(left);
+        var b: string = this.contract.textOf(right);
+        var word: string = spellingOf(operator);
+        var test: int = tkNe();
+        if (operator == tkNe()) { word = spellingOf(tkEq()); test = tkEq(); }
+        if (word == spellingOf(tkEq()) && b < a) { let first: string = a; a = b; b = first; }
+        let id: int = this.atomFor([left, right], a + " " + word + " " + b, isAfter, simpleType(kwLong()), "it uses floating-point numbers");
+        if (this.work.isTooComplex) { return 0; }
+        if (this.atoms[id].facts.length == 0) { this.limit(id, 0, 1); }
+        this.atoms[id].setKind(isRealValue());
+        this.compare(path, atomOf(id), test, out);
+    }
+    // The row compared with 0. The operator is tkEq(), tkNe(), '<' or tkLe().
+    func compare(path: CasePath, row: Lin, operator: int, out: CaseBranches) {
+        let yes: CasePath = path.copy();
+        let no: CasePath = path.copy();
+        var canHold: int = 0;
+        var canFail: int = 0;
+        if (operator == tkEq()) {
+            canHold = this.assumeEqual(yes, row);
+            canFail = this.assumeDifferent(no, row);
+        } else if (operator == tkNe()) {
+            canHold = this.assumeDifferent(yes, row);
+            canFail = this.assumeEqual(no, row);
+        } else {
+            let strict: int = operator == '<';
+            canHold = this.assumeMost(yes, combine(this.work, row, number(strict), 1));
+            canFail = this.assumeMost(no, combine(this.work, number(1 - strict), row, -1));
+        }
+        if (this.work.isTooComplex) { return 0; }
+        if (canHold) { out.yes.push(yes); }
+        if (canFail) { out.no.push(no); }
+    }
+    func whereHolds(paths: Array<CasePath>, node: any Expression, isAfter: int) -> Array<CasePath> {
+        let branches: CaseBranches = CaseBranches();
+        var i: int = 0;
+        while (i < paths.length) { this.branch(node, isAfter, paths[i], branches); i = i + 1; }
+        return branches.yes;
+    }
+}
+
+// --- Ranges ---
+
+// Far enough from the limits of a long to calculate with them.
+func noLow() -> long { return longLeast() / 4; }
+func noHigh() -> long { return longMost() / 4; }
+// The numbers that one atom can be.
+class Range {
+    var id: int;
+    var low: long;
+    var high: long;
+    var excluded: Array<long>; // in ascending order
+
+    constructor(id: int) { this.id = id; this.low = noLow(); this.high = noHigh(); this.excluded = []; }
+}
+impl Range {
+    func exclude(value: long) {
+        var excluded: Array<long> = this.excluded;
+        var i: int = excluded.length;
+        if (this.has(value)) { return 0; }
+        excluded.push(value);
+        while (i > 0 && excluded[i - 1] > value) { excluded[i] = excluded[i - 1]; i = i - 1; }
+        excluded[i] = value;
+    }
+    func limit(row: Lin) {
+        if (row.factor(0) > 0) {
+            if (0 - row.constant < this.high) { this.high = 0 - row.constant; }
+        } else if (row.constant > this.low) {
+            this.low = row.constant;
+        }
+    }
+    // Moves the limits over what is excluded. Returns 0 when no number is left.
+    func shrink() -> int {
+        while (this.has(this.low)) { this.excluded.remove(this.low); this.low = this.low + 1; }
+        while (this.has(this.high)) { this.excluded.remove(this.high); this.high = this.high - 1; }
+        return this.low <= this.high;
+    }
+
+    // --- Internal ---
+
+    func has(value: long) -> int {
+        var i: int = 0;
+        while (i < this.excluded.length) {
+            if (this.excluded[i] == value) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+// Rows where `n >= 0 && n != 0 && n != 1` has become `n >= 2`. The solver gives up when it has to try many
+// values one by one.
+class Ranges {
+    var work: Work;
+    var rows: Array<Lin>;
+    var different: Array<Lin>;
+    var places: IdMap; // the atoms that are different from a number -> their place in `ranges`
+    var ranges: Array<Range>;
+
+    constructor(work: Work) { this.work = work; this.rows = []; this.different = []; this.places = IdMap(); this.ranges = []; }
+}
+impl Ranges {
+    // Returns 0 when it is impossible.
+    func tighten(rows: Array<Lin>, different: Array<Lin>) -> int {
+        var i: int = 0;
+        addRows(this.rows, rows);
+        while (i < different.length) { this.exclude(different[i]); i = i + 1; }
+        i = 0;
+        while (i < rows.length) {
+            if (isLimit(rows[i]) && this.places.has(rows[i].id(0))) { this.ranges[this.places.get(rows[i].id(0), 0)].limit(rows[i]); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.places.size()) {
+            if (!this.add(this.ranges[this.places.values[i]])) { return 0; }
+            i = i + 1;
+        }
+        return 1;
+    }
+
+    // --- Internal ---
+
+    func exclude(row: Lin) {
+        if (!isLimit(row)) { this.different.push(row); return 0; }
+        let id: int = row.id(0);
+        if (!this.places.has(id)) { this.places.set(id, this.ranges.length); this.ranges.push(Range(id)); }
+        this.ranges[this.places.get(id, 0)].exclude(0 - (row.constant * row.factor(0)));
+    }
+    func add(range: Range) -> int {
+        let atom: Lin = atomOf(range.id);
+        var i: int = 0;
+        if (!range.shrink()) { return 0; }
+        if (range.low > noLow()) { this.rows.push(combine(this.work, number(range.low), atom, -1)); }
+        if (range.high < noHigh()) { this.rows.push(combine(this.work, number(0 - range.high), atom, 1)); }
+        while (i < range.excluded.length) {
+            let value: long = range.excluded[i];
+            if (value > range.low && value < range.high) { this.different.push(combine(this.work, number(0 - value), atom, 1)); }
+            i = i + 1;
+        }
+        return 1;
+    }
+}
+
+// --- Rows ---
+
+// In the order of the C++ version, which the solver depends on: by the constants, and then the atoms.
+class RowSet {
+    var rows: Array<Lin>;
+
+    constructor() { this.rows = []; }
+}
+impl RowSet {
+    func add(row: Lin) {
+        var rows: Array<Lin> = this.rows;
+        let place: int = this.placeOf(row);
+        var i: int = rows.length;
+        if (place < i && rows[place].equals(row)) { return 0; }
+        rows.push(row);
+        while (i > place) { rows[i] = rows[i - 1]; i = i - 1; }
+        rows[place] = row;
+    }
+    func has(row: Lin) -> int {
+        let place: int = this.placeOf(row);
+        return place < this.rows.length && this.rows[place].equals(row);
+    }
+
+    // --- Internal ---
+
+    func placeOf(row: Lin) -> int {
+        var low: int = 0;
+        var high: int = this.rows.length;
+        while (low < high) {
+            let middle: int = (low + high) / 2;
+            if (isBefore(this.rows[middle], row)) { low = middle + 1; } else { high = middle; }
+        }
+        return low;
+    }
+}
+func isBefore(a: Lin, b: Lin) -> int {
+    var i: int = 0;
+    if (a.constant != b.constant) { return a.constant < b.constant; }
+    while (i < a.terms.length && i < b.terms.length) {
+        if (a.terms[i] != b.terms[i]) { return a.terms[i] < b.terms[i]; }
+        i = i + 1;
+    }
+    return a.terms.length < b.terms.length;
+}
+// Whether the row says how large or how small one atom can be.
+func isLimit(row: Lin) -> int { return row.count() == 1 && (row.factor(0) == 1 || row.factor(0) == -1); }
+func touches(row: Lin, ids: IdSet) -> int {
+    var i: int = 0;
+    while (i < row.count()) {
+        if (ids.has(row.id(i))) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func atomsIn(row: Lin) -> IdSet {
+    let ids: IdSet = IdSet();
+    ids.addTerms(row);
+    return ids;
+}
+func rowText(row: Lin) -> string {
+    var text: string = fromLong(row.constant);
+    var i: int = 0;
+    while (i < row.count()) { text = text + " " + fromLong(row.id(i)) + ":" + fromLong(row.factor(i)); i = i + 1; }
+    return text;
+}
+
+// --- Paths and atoms ---
+
+func addPaths(out: Array<CasePath>, paths: Array<CasePath>) {
+    var i: int = 0;
+    while (i < paths.length) { out.push(paths[i]); i = i + 1; }
+}
+func markVague(paths: Array<CasePath>, first: int) {
+    var i: int = first;
+    while (i < paths.length) { paths[i].setVague("two references are to the same object"); i = i + 1; }
+}
+func keyOf(text: string, isAfter: int) -> string {
+    if (isAfter) { return "after " + text; }
+    return "before " + text;
+}
+// 2^50
+func firstText() -> long { return 1125899906842624; }

@@ -295,7 +295,7 @@ class Verifier {
     string statement;      // the location of the one that is executed
     map<string, VarType> narrow; // the units that return an int, a char or a floating-point number
     bool relating = false, simple = false; // what loop_invariants() looks for in inner loops
-    bool loops = false;    // the unit has a loop
+    bool loops = false;    // the unit has a loop, or a call that tell_all_apart() is for; a second look may prove more
     std::set<string> following; // the methods being followed
     map<string, std::set<string>> mentions; // what assigned() finds in a unit
     Universal *describing = nullptr; // see universal()
@@ -1053,6 +1053,16 @@ class Verifier {
                 may_be_same(s, arrays[i].first, arrays[j].first);
                 --questions;
             }
+    }
+    // The same before a loop or a call, which may change all lengths. This takes time, so it is
+    // left for when something is not proved without it; see check_unit().
+    void tell_all_apart(State &s) {
+        vector<pair<Lin, Lin>> arrays;
+        for (auto &entry : s.heap)
+            if (entry.first.owner == "Array" && entry.first.path == "length") arrays.push_back({entry.first.object, entry.second.e});
+        if (arrays.size() < 2) return;
+        loops = true;
+        if (thorough) tell_apart(s, arrays);
     }
     // Adds `change` to the length of the array, and to those of others if they are the same one.
     void resize(State &s, const Value &array, const Lin &change) {
@@ -2175,6 +2185,7 @@ class Verifier {
                 Written w;
                 for (auto &u : units) w.add(written(u));
                 string text = "'" + name + "'";
+                if (w.arrays && !quiet) tell_all_apart(before); // loop() has done it for what it looks for
                 forget(before, w, self, text + " may change a value and its contract does not say how");
                 Value result = rounded_unknown(unknown(type, open_end.empty() ? "the contract of " + text + " does not say enough about its result" : open_end));
                 before.vars.change()["result$"] = result;
@@ -3071,22 +3082,19 @@ class Verifier {
     void add_lengths(Loop &l, State &s) {
         if (!thorough || !written_in_loop(l.names).arrays) return;
         map<string, Value> added;
-        vector<pair<Lin, Lin>> arrays;
         vector<Value> used; // some may not have been asked for their length yet
         for (auto &v : s.vars) if (v.second.base == VarType::ARRAY) used.push_back(v.second);
         for (auto &v : s.heap) if (v.second.base == VarType::ARRAY) used.push_back(v.second);
         for (size_t i = 0; i < used.size() && i < kMostRelated; ++i) if (!(used[i].e == Lin())) read_length(s, used[i]);
         for (auto &entry : s.heap) {
-            if (entry.first.owner != "Array" || entry.first.path != "length") continue;
-            arrays.push_back({entry.first.object, entry.second.e});
-            if (l.numbers.size() >= kMostRelated) continue;
+            if (entry.first.owner != "Array" || entry.first.path != "length" || l.numbers.size() >= kMostRelated) continue;
             Value array = integer(entry.first.object);
             array.base = VarType::ARRAY;
             l.numbers.push_back("#" + std::to_string(s.vars.size() + added.size()));
             added[l.numbers.back()] = array;
         }
         for (auto &array : added) s.vars.change().insert(array);
-        tell_apart(s, arrays);
+        tell_all_apart(s);
     }
     // Simple facts that may hold in every iteration: a variable only grows or
     // only shrinks, two variables change together, and `i <= n` for `i < n`.

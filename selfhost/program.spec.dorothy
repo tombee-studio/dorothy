@@ -27,13 +27,18 @@ spec class Function {
     var parameters: Array<Variable>;
     var result: Type?;
     var body: any Statement?;
+    var variables: int;
+    var isGenerated: int;
 
     func setBody(body: any Statement?);
     func setTrait(name: string);
+    func setVariables(count: int);
+    func setGenerated(isGenerated: int);
     func signature() -> string { writes none; }
     func parametersText() -> string { writes none; }
     func matches(other: Function) -> int { writes none; }
 }
+spec func sourceName(name: string) -> string;
 spec class ImportFunction {
     var at: Token;
 }
@@ -62,8 +67,10 @@ spec class Definition {
     func field(name: string) -> Field? { writes none; }
     func method(name: string) -> Function? { writes none; }
     func addField(field: Field);
-    func setMaker(maker: Function);
+    func setMaker(maker: Function?);
+    func hasLabels() -> int { writes none; }
     func addMethod(method: Function);
+    func setMethods(methods: Array<Function>);
     func addDeclaration(method: Function, body: Slice?);
     func addTrait(name: Token);
     func addSlot(method: Function?);
@@ -108,16 +115,24 @@ spec class Program {
     var designs: Array<Design>;
     var designFields: DesignFields;
     var tests: Array<Function>;
+    var oldCount: int;
+    var quantifierCount: int;
+    var isChecked: int;
+    var required: StringMap;
 
     func definition(name: string) -> Definition? { writes none; }
     func add(item: any Item);
     func addFunction(function: Function);
+    func setItems(items: Array<any Item>);
+    func setChecked(isChecked: int);
+    func require(name: string);
+    func nextOld() -> int { ensures result == old(this.oldCount); }
+    func nextQuantifier() -> int { ensures result == old(this.quantifierCount); }
     func addFile(file: SourceFile, full: string);
     func addImplementation(implementation: Implementation);
     func addSpec(spec: Slice);
     func addExample(example: Slice);
     func addDesign(design: Design);
-    func isMakerChecked(type: string) -> int { writes none; }
     func addTest(example: Function);
     func addFlow(flow: Flow);
     func define(type: Definition);

@@ -57,10 +57,15 @@ class Function {
     var parameters: Array<Variable>;
     var result: Type?; // null if the source does not have it, which means `long`
     var body: any Statement?; // null for a method that a trait only declares
+    var variables: int; // how many it has with its parameters, after the names are checked
+    // Not written by the user: the code around it checks the contract of another function. See
+    // weave.dorothy.
+    var isGenerated: int;
 
     constructor(at: Token, name: string, owner: string, parameters: Array<Variable>, result: Type?) {
         this.at = at; this.name = name; this.owner = owner; this.fromTrait = "";
         this.parameters = parameters; this.result = result; this.body = null;
+        this.variables = 0; this.isGenerated = 0;
     }
 }
 impl Item for Function {
@@ -69,6 +74,8 @@ impl Item for Function {
 impl Function {
     func setBody(body: any Statement?) { this.body = body; }
     func setTrait(name: string) { this.fromTrait = name; }
+    func setVariables(count: int) { this.variables = count; }
+    func setGenerated(isGenerated: int) { this.isGenerated = isGenerated; }
     // For messages, such as "func add(a: int, b: pointer) -> long".
     func signature() -> string {
         return "func " + this.name + this.parametersText() + " -> " + this.resultText();
@@ -103,6 +110,13 @@ impl Function {
         if (result == null) { return "long"; }
         return result.shortText();
     }
+}
+
+// `name$body` is what the source calls `name`.
+func sourceName(name: string) -> string {
+    let end: long = find(name, "$", 0);
+    if (end < 0) { return name; }
+    return substr(name, 0, end);
 }
 
 // `import puts;`
@@ -177,10 +191,20 @@ impl Definition {
         return this.methods[number];
     }
     func addField(field: Field) { this.fields.push(field); }
-    func setMaker(maker: Function) { this.maker = maker; }
+    func setMaker(maker: Function?) { this.maker = maker; }
+    // Whether its values are written as `Point(x=1)`. A maker may only be there to check the contract.
+    func hasLabels() -> int {
+        let maker: Function? = this.maker;
+        return maker == null || maker.isGenerated;
+    }
     func addMethod(method: Function) {
         this.numbers.set(method.name, this.methods.length);
         this.methods.push(method);
+    }
+    func setMethods(methods: Array<Function>) {
+        var i: int = 0;
+        this.methods = []; this.numbers = StringMap();
+        while (i < methods.length) { this.addMethod(methods[i]); i = i + 1; }
     }
     // A method of a trait, with the tokens of its default or null.
     func addDeclaration(method: Function, body: Slice?) {
@@ -273,6 +297,13 @@ class Program {
     var designs: Array<Design>;
     var designFields: DesignFields;
     var tests: Array<Function>; // each example
+    // How many `old(...)` and quantifiers have a name, because no two have the same.
+    var oldCount: int;
+    var quantifierCount: int;
+    // Whether the functions check their contracts, and the functions, methods and types whose calls
+    // have to say where they are because of a `requires`. See weave.dorothy.
+    var isChecked: int;
+    var required: StringMap;
 
     constructor() {
         this.items = []; this.functions = StringMap();
@@ -280,6 +311,7 @@ class Program {
         this.definitions = []; this.defined = StringMap(); this.flows = []; this.implementations = [];
         this.files = []; this.loaded = StringMap(); this.specs = []; this.examples = [];
         this.designs = []; this.designFields = DesignFields(); this.tests = [];
+        this.oldCount = 0; this.quantifierCount = 0; this.isChecked = 0; this.required = StringMap();
     }
 }
 impl Program {
@@ -293,6 +325,20 @@ impl Program {
         this.functions.set(function.name, this.items.length);
         this.add(function);
     }
+    func setItems(items: Array<any Item>) {
+        var i: int = 0;
+        this.items = items;
+        this.functions = StringMap();
+        while (i < items.length) {
+            let function: Function? = items[i] as Function;
+            if (function != null && function.owner == "") { this.functions.set(function.name, i); }
+            i = i + 1;
+        }
+    }
+    func setChecked(isChecked: int) { this.isChecked = isChecked; }
+    func require(name: string) { this.required.set(name, 1); }
+    func nextOld() -> int { this.oldCount = this.oldCount + 1; return this.oldCount - 1; }
+    func nextQuantifier() -> int { this.quantifierCount = this.quantifierCount + 1; return this.quantifierCount - 1; }
     func addFile(file: SourceFile, full: string) {
         this.loaded.set(full, 1);
         this.files.push(file);
@@ -301,20 +347,6 @@ impl Program {
     func addSpec(spec: Slice) { this.specs.push(spec); }
     func addExample(example: Slice) { this.examples.push(example); }
     func addDesign(design: Design) { this.designs.push(design); }
-    // Whether something in the design of a type has to hold after its constructor or before it.
-    func isMakerChecked(type: string) -> int {
-        var i: int = 0;
-        while (i < this.designs.length) {
-            let design: Design = this.designs[i];
-            let maker: DesignMethod? = design.maker;
-            if (design.kind == dsType() && design.name == type) {
-                if (design.invariants.length > 0) { return 1; }
-                if (maker != null && maker.requires.length + maker.ensures.length > 0) { return 1; }
-            }
-            i = i + 1;
-        }
-        return 0;
-    }
     func addTest(example: Function) { this.tests.push(example); }
     func addFlow(flow: Flow) {
         this.types.set(flow.name, tyFlow());

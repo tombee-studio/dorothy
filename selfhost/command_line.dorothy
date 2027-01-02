@@ -1,0 +1,76 @@
+// The arguments of the compiler written in Dorothy. A mistake in them ends the program.
+//
+//     let options: Options = readOptions(argc, argv, paths);
+//     if (options.option == "--emit-llvm") { ... options.path ... }
+//
+// The options have the names of the version in C++ (cli/main.cpp), and so have the errors.
+import "string.h";
+import "text.dorothy";
+import "string_map.dorothy";
+import "diagnostics.dorothy";
+import "paths.dorothy";
+import "command_line.spec.dorothy";
+
+class Options {
+    var option: string; // what to write, such as "--emit-llvm", or "--help"
+    var path: string;   // the file, or the name of a C header
+    var target: string; // the system of a C header as clang names it, or "" for this computer
+    var given: StringMap; // has the other options, such as "--no-spec"
+
+    constructor() { this.option = ""; this.path = ""; this.target = ""; this.given = StringMap(); }
+}
+impl Options {
+    func setOption(option: string) { this.option = option; }
+    func setTarget(target: string) { this.target = target; }
+    func addPath(path: string) {
+        if (this.path != "") { failUsage("more than one input file: '" + this.path + "' and '" + path + "'"); }
+        this.path = path;
+    }
+}
+
+// The arguments are those of main().
+func readOptions(argc: int, argv: pointer<string>, paths: any Paths) -> Options {
+    let options: Options = Options();
+    var i: int = 1;
+    while (argv != null && i < argc) {
+        let word: string = argv[i];
+        if (word == "--help" || word == "-h") { options.setOption("--help"); return options; }
+        if (startsWith(word, "--emit-")) {
+            options.setOption(word);
+        } else if (word == "--no-spec" || word == "--no-verify" || word == "--no-contracts") {
+            options.given.set(word, 1);
+        } else if (word == "--target" || word == "-t") {
+            i = i + 1;
+            if (i >= argc) { failUsage("--target requires an argument (win|linux|macos)"); }
+            options.setTarget(targetTriple(argv[i]));
+        } else if (startsWith(word, "-")) {
+            failUsage("unknown option '" + word + "'");
+        } else {
+            options.addPath(paths.argument(word));
+        }
+        i = i + 1;
+    }
+    if (options.path == "") { failUsage("no input file"); }
+    return options;
+}
+
+func helpText() -> string {
+    return "Usage:\n" +
+        "  dorothy --no-verify [--no-contracts] --emit-llvm <file>\n\n" +
+        "Options:\n" +
+        "  -h, --help      Show this help\n" +
+        "  --emit-llvm     Print LLVM IR\n" +
+        "  --no-contracts  Leave out the contract checks made at run time\n" +
+        "  --no-verify     Prove nothing at compile time\n\n" +
+        "This version, which is written in Dorothy, cannot do the rest yet, so it needs\n" +
+        "--emit-llvm and --no-verify.\n";
+}
+func failUsage(message: string) {
+    Diagnostics().fail("", "", message + "\nRun 'dorothy --help' for usage.");
+}
+func targetTriple(name: string) -> string {
+    if (name == "win") { return "x86_64-w64-mingw32"; }
+    if (name == "linux") { return "x86_64-pc-linux-gnu"; }
+    if (name != "macos") { failUsage("unknown target '" + name + "' (use: win, linux, macos)"); }
+    return "arm64-apple-macosx12.0";
+}

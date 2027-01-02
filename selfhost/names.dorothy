@@ -108,6 +108,7 @@ impl Names {
         this.variables = [];
         while (i < function.parameters.length) { this.declare(function.parameters[i]); i = i + 1; }
         this.statement(body);
+        function.setVariables(this.variables.length);
     }
 
     // --- Internal: statements ---

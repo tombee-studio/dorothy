@@ -659,7 +659,7 @@ func grow() { this.b.push(1); }                                                 
 main.spec.dorothy:4:5: warning[contract.unproved]: 'this.a.length == 3' in C.grow will be checked when the program runs, because two references may be to the same object, unless a contract requires 'this.a != this.b'
 ```
 
-- 長さが違うと分かっている配列は、違う配列である。`requires a.length > b.length;` があれば、`b.push(1);` の後も `a` の長さは変わらない。ただし、契約のある関数に渡して長さが変わった後は、違う配列だと分からない（#413）。`a != b` を `requires` に書く。
+- 長さが違うと分かっている配列は、違う配列である。`requires a.length > b.length;` があれば、`b.push(1);` の後も `a` の長さは変わらない。契約のある関数に渡した後も、違う配列だと分かる。
 - いつも違う配列なら、警告が示すとおり、`this.a != this.b` を `invariant` に（引数なら `a != b` を `requires` に）書く。
 - 3つ以上の配列の長さが等しいことは、すべてに1つずつ `push` しても、そのうちの2つだけが同じ配列なら成り立たない。どの2つも違うことを、`this.a != this.b && this.a != this.c && this.b != this.c` のように書く。
 - ループの中の `push` と `remove` も同じように調べる（4.6 の「ループ」）。`while (i < n) { a.push(0); b.push(0); i = i + 1; }` の後も、2つの長さは等しい。

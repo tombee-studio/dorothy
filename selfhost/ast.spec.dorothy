@@ -60,6 +60,8 @@ spec class CallMethod {
     var object: any Expression;
     var name: string;
     var arguments: Array<any Expression>;
+
+    func setName(name: string);
 }
 spec class Member {
     var object: any Expression;
