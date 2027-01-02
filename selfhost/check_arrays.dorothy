@@ -191,9 +191,14 @@ impl Checker {
     }
     func removed(node: any Expression, type: Type, untyped: Variable?) {
         let value: Value = this.value(node, null);
+        let element: Value = valueOf(type);
         this.demandNoStruct(node, value, "argument to remove");
         if (value.type.kind == kwString() || type.kind == kwString()) {
             this.convert(value, withNullable(type, 1), "argument to remove", "");
+        } else {
+            // It is compared with the elements, as by `==`.
+            this.demandSameTrait(element, value);
+            this.demandEquality(element, value, null, node);
         }
         this.demandRange(node, type, "argument to remove", untyped);
     }

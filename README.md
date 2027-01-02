@@ -736,7 +736,7 @@ Dorothy supports dynamically sized arrays with generic type parameters (`Array<T
 - **Dynamic Resizing**: Arrays automatically expand on heap memory as elements are added.
 - **Methods and Properties**:
   - `arr.push(elem)`: Appends an element to the end of the array.
-  - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, the same text for `string`, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise. `null` only matches `null`, not `""`.
+  - `arr.remove(elem)`: Removes the first matching element (value equality for primitive types, the same text for `string`, instance reference equality for objects). Returns `1` if an element was removed, `0` otherwise. `null` only matches `null`, not `""`. An argument that `==` cannot compare with an element is a compile error (`operand.type`), such as a position in an array of objects: `players.remove(0)`.
   - `arr[index]`: Reads or writes (`arr[index] = val`) the element at `index` (0-indexed). Bounds checking is enforced at runtime, raising an `IndexOutOfBoundsException` if violated.
   - `&arr[index]` is a compile error (`array.address`) for every element type and index. `push` can move
     the elements, which would leave the pointer dangling, and each element is kept in an 8-byte slot whose

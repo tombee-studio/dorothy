@@ -44,7 +44,7 @@ run: 1981 programs, 1980 passed, 1 failed
 
 ### まだ対応していないとき
 
-**まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。C++ 版にこの文のエラーはない。エラーを期待するテストが未対応になったときは、`UNSUPPORTED:` の行と、期待するエラーを表示する。
+**まだ対応していない機能に出会ったコンパイラは、`is not supported yet` で終わるエラーを出す**（例: `error: main.dorothy:4:1: 'trait' is not supported yet`）。そのプログラムは「未対応」（`unsupported`）と数え、成功にも失敗にも含めない。`dorothy check` のエラーは標準出力に出るので、`--- command` のテストではその中からも探す。C++ 版にこの文のエラーはない。エラーを期待するテストが未対応になったときは、`UNSUPPORTED:` の行と、期待するエラーを表示する。
 
 Dorothy 版では、構文（`--stage syntax`）に未対応のものはない（#311）。`--stage run` では、名前、型、null 安全性のエラーが出て（#312、#313）、プログラムが動く（#315、#316、#317）。契約の実行時の検査も動く（#320）。Dorothy 版は VM を持たないので、`--- vm` の結果は確かめない。
 

@@ -101,14 +101,22 @@ impl Checker {
     // --- Internal: comparisons ---
 
     func demandComparable(node: Binary, left: Value, right: Value) {
+        if (isEquality(node.operator) == 0 && !left.isNull && !right.isNull) {
+            if (left.isObject()) { this.failOrder(left.type); }
+            if (right.isObject()) { this.failOrder(right.type); }
+        }
+        this.demandEquality(left, right, node.left, node.right);
+    }
+    // `first` and `second` are the expressions of the values, or null for an element of an array.
+    func demandEquality(left: Value, right: Value, first: any Expression?, second: any Expression?) {
         if (left.isNull || right.isNull) {
             if (isReal(left.type) || isReal(right.type)) {
                 this.failType("operand.type", "a real number cannot be compared with null");
             }
         } else if (left.isObject()) {
-            this.demandSameObject(node, left, right, node.right);
+            this.demandSameObject(left, right, second);
         } else if (right.isObject()) {
-            this.demandSameObject(node, right, left, node.left);
+            this.demandSameObject(right, left, first);
         } else if (left.type.kind == kwPointer() || right.type.kind == kwPointer()) {
             if (isReal(left.type) || isReal(right.type)) {
                 this.failType("operand.type", "a pointer cannot be compared with a real number");
@@ -116,20 +124,21 @@ impl Checker {
         }
     }
     // Arrays and objects are compared by their addresses, which says nothing about their order, or
-    // about another value. `source` is the expression of the other value.
-    func demandSameObject(node: Binary, object: Value, other: Value, source: any Expression) {
+    // about another value. `source` is the expression of the other value, as above.
+    func demandSameObject(object: Value, other: Value, source: any Expression?) {
         let isArray: int = object.type.kind == tyArray();
         var advice: string = "";
         var kind: string = description(other.type);
-        if (isEquality(node.operator) == 0) { this.failOrder(object.type); }
         if (canBeSame(object.type, other.type) || other.isAddress()) { return 0; }
         // Any `long` can keep the address of an object, but not the one of an array.
-        if (!isArray && other.type.kind == kwLong() && other.source == fromProgram() && canKeepAddress(source)) { return 0; }
+        if (!isArray && other.type.kind == kwLong() && other.source == fromProgram() && (source == null || canKeepAddress(source))) {
+            return 0;
+        }
         if (isArray && other.type.kind == tyArray()) {
             this.failType("operand.type", "two arrays with different types of elements cannot be compared; they are never the same array");
         }
         if (other.type.kind == kwPointer()) { kind = "a pointer to something else"; }
-        if (isArray && other.type.kind == kwLong() && isConstant(source) == 0) {
+        if (isArray && other.type.kind == kwLong() && (source == null || isConstant(source) == 0)) {
             advice = "; use its length or an element. If it is an address from C, declare it as 'pointer'";
         }
         this.failType("operand.type", description(object.type) + " cannot be compared with " + kind + advice);
