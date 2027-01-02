@@ -177,9 +177,10 @@ func addNullCheck(out: Buffer) {
 // An index outside an array, and a division by 0. The header of an array comes first:
 //     0: ptr data, 1: i64 size, 2: i64 capacity, 3: i64 reference count, 4: i64 kind of the elements
 // Elements are untyped i64 slots. Their kind says which of them are references that the array owns:
-// 1 for strings, 2 for objects, 3 for arrays, and 0 for the others. An array starts with the kind
-// of its static element type when it is known, and otherwise takes that of the first push or set
-// that knows it.
+// 1 for strings, 2 for objects, 3 for arrays, and 0 while it is not known. An array starts with the
+// kind of the elements of its literal when it is known, and otherwise takes that of the first push
+// or set that knows it. An array that gets a number has the kind 4 from then on, and owns none of
+// its elements, because the type `Array` does not say which of them are references.
 func addPanics(out: Buffer) {
     out.add("%struct._dorothy_array = type { ptr, i64, i64, i64, i64 }\n\n");
     out.add("@.str.bounds_err = private unnamed_addr constant [38 x i8] c\"IndexOutOfBoundsException: index %ld\\0A\\00\", align 1\n\n");
@@ -213,15 +214,24 @@ func addElementCounting(out: Buffer, name: string) {
     out.add("}\n\n");
 }
 
-// The first function returns the kind of the elements, after giving it to an array that had none.
+// The first function updates the kind of the elements for a value that the array gets, and returns
+// the kind by which the value is retained. It is given 0 if the program does not say what the value
+// is. Then it is like the other elements, and in an array without a kind it can be a number.
 // An array without capacity has no buffer until the first push.
 func addArrayCreation(out: Buffer) {
-    out.add("define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind) {\nentry:\n");
+    out.add("define i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %kind, i64 %val) {\nentry:\n");
     out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
     out.add("  %cur = load i64, ptr %kind_ptr\n");
     out.add("  %unset = icmp eq i64 %cur, 0\n");
-    out.add("  %res = select i1 %unset, i64 %kind, i64 %cur\n");
-    out.add("  store i64 %res, ptr %kind_ptr\n");
+    out.add("  %unknown = icmp eq i64 %kind, 0\n");
+    out.add("  %none = icmp eq i64 %val, 0\n");
+    out.add("  %guess = select i1 %none, i64 0, i64 4\n");
+    out.add("  %given = select i1 %unknown, i64 %guess, i64 %kind\n");
+    out.add("  %number = icmp eq i64 %kind, 4\n");
+    out.add("  %change = or i1 %unset, %number\n");
+    out.add("  %next = select i1 %change, i64 %given, i64 %cur\n");
+    out.add("  store i64 %next, ptr %kind_ptr\n");
+    out.add("  %res = select i1 %unknown, i64 %cur, i64 %kind\n");
     out.add("  ret i64 %res\n");
     out.add("}\n\n");
     out.add("define ptr @_dorothy_array_new(i64 %cap, i64 %kind) {\nentry:\n");
@@ -273,7 +283,8 @@ func addArrayCounting(out: Buffer) {
     out.add("  %size = load i64, ptr %size_ptr\n");
     out.add("  %data_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 0\n");
     out.add("  %buf = load ptr, ptr %data_ptr\n");
-    out.add("  %owns = icmp ne i64 %kind, 0\n");
+    out.add("  %owned = and i64 %kind, 3\n");
+    out.add("  %owns = icmp ne i64 %owned, 0\n");
     out.add("  br i1 %owns, label %loop, label %free_buf\nloop:\n");
     out.add("  %i = phi i64 [ 0, %destroy ], [ %next_i, %body ]\n");
     out.add("  %more = icmp slt i64 %i, %size\n");
@@ -290,8 +301,8 @@ func addArrayCounting(out: Buffer) {
     out.add("}\n\n");
 }
 
-// The array takes its own reference to the value. Nothing has to be counted if neither the array nor
-// the type of the value has a kind. The first function makes room for more elements.
+// The array takes its own reference to the value. Nothing has to be counted if both the array and the
+// value are of the kind 4. The first function makes room for more elements.
 func addArrayPush(out: Buffer) {
     out.add("define void @_dorothy_array_grow(ptr %arr) {\nentry:\n");
     out.add("  %cap_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 2\n");
@@ -311,10 +322,10 @@ func addArrayPush(out: Buffer) {
     out.add("  call void @_dorothy_check_null(ptr %arr)\n");
     out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
     out.add("  %cur = load i64, ptr %kind_ptr\n");
-    out.add("  %any_kind = or i64 %cur, %static_kind\n");
-    out.add("  %plain = icmp eq i64 %any_kind, 0\n");
+    out.add("  %both = and i64 %cur, %static_kind\n");
+    out.add("  %plain = icmp eq i64 %both, 4\n");
     out.add("  br i1 %plain, label %add, label %own\nown:\n");
-    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n");
+    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind, i64 %val)\n");
     out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
     out.add("  br label %add\nadd:\n");
     out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
@@ -375,16 +386,16 @@ func addArrayAccess(out: Buffer) {
     out.add("  %slot = getelementptr i64, ptr %buf, i64 %idx\n");
     out.add("  %kind_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 4\n");
     out.add("  %cur = load i64, ptr %kind_ptr\n");
-    out.add("  %any_kind = or i64 %cur, %static_kind\n");
-    out.add("  %plain = icmp eq i64 %any_kind, 0\n");
+    out.add("  %both = and i64 %cur, %static_kind\n");
+    out.add("  %plain = icmp eq i64 %both, 4\n");
     out.add("  br i1 %plain, label %store, label %own\nstore:\n");
     out.add("  store i64 %val, ptr %slot\n");
     out.add("  ret void\nown:\n");
-    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind)\n");
+    out.add("  %kind = call i64 @_dorothy_array_adopt_kind(ptr %arr, i64 %static_kind, i64 %val)\n");
     out.add("  call void @_dorothy_array_retain_elem(i64 %kind, i64 %val)\n");
     out.add("  %old = load i64, ptr %slot\n");
     out.add("  store i64 %val, ptr %slot\n");
-    out.add("  call void @_dorothy_array_release_elem(i64 %kind, i64 %old)\n");
+    out.add("  call void @_dorothy_array_release_elem(i64 %cur, i64 %old)\n");
     out.add("  ret void\n");
     out.add("}\n\n");
 }
@@ -392,7 +403,7 @@ func addArrayAccess(out: Buffer) {
 // Removes the first element that is equal to the value, and releases the reference to it. Strings are
 // compared by their contents; null is only equal to null. addArrayShift() adds the rest of it.
 func addArrayRemoval(out: Buffer) {
-    out.add("define i64 @_dorothy_array_remove(ptr %arr, i64 %val) {\nentry:\n");
+    out.add("define i64 @_dorothy_array_remove(ptr %arr, i64 %val, i64 %static_kind) {\nentry:\n");
     out.add("  call void @_dorothy_check_null(ptr %arr)\n");
     out.add("  %size_ptr = getelementptr %struct._dorothy_array, ptr %arr, i32 0, i32 1\n");
     out.add("  %size = load i64, ptr %size_ptr\n");
@@ -400,7 +411,9 @@ func addArrayRemoval(out: Buffer) {
     out.add("  %kind = load i64, ptr %kind_ptr\n");
     out.add("  %strings = icmp eq i64 %kind, 1\n");
     out.add("  %given = icmp ne i64 %val, 0\n");
-    out.add("  %by_text = and i1 %strings, %given\n");
+    out.add("  %text = icmp ne i64 %static_kind, 4\n");
+    out.add("  %maybe_text = and i1 %given, %text\n");
+    out.add("  %by_text = and i1 %strings, %maybe_text\n");
     out.add("  br label %loop_cond\nloop_cond:\n");
     out.add("  %i = phi i64 [ 0, %entry ], [ %next_i, %loop_step ]\n");
     out.add("  %has_more = icmp slt i64 %i, %size\n");

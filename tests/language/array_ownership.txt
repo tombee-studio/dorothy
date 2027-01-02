@@ -1488,7 +1488,7 @@ func main() -> int {
 --- ir
 call ptr @_dorothy_array_new(i64 0, i64 0)
 call ptr @_dorothy_array_new(i64 4, i64 1)
-call ptr @_dorothy_array_new(i64 5, i64 0)
+call ptr @_dorothy_array_new(i64 5, i64 4)
 
 ### #358: the type `Array` does not say whether the array owns its elements, but the array knows it.
 === arrays used without an element type own their elements
@@ -1504,4 +1504,45 @@ func main() -> int {
 --- @ var a: Array<string> = []; add(a, text("x")); a[1] = text("z"); first(a, a[1]); a[1] = ""; if (a.length == 2 && a[0] == "z" && a[1] == "") { return 7; }
 --- @ var a: Array<string> = [text("x"), text("y")]; first(a, a[1]); a.remove("y"); if (a.length == 1 && a[0] == "y") { return 7; }
 --- @ var a: Array = []; count(a, 9); a.push(20); if (a.length == 10 && a[0] == 9 && a[8] == 8 && a[9] == 20) { return 7; }
+--- exit 7
+
+### #399: a string that gets into the array this way is released with it.
+=== arrays used without an element type release their strings
+func text(s: string) -> string { return s + ""; }
+func add(a: Array, s: string) { a.push(s); }
+func first(a: Array, s: string) { a[0] = s; }
+func drop(a: Array, s: string) -> int { return a.remove(s); }
+func main() -> int {
+    @
+    return 1;
+}
+--- @ var a: Array<string> = []; add(a, text("x")); add(a, text("y")); if (a.length == 2 && a[0] == "x") { return 7; }
+--- @ var a: Array<string> = [text("x")]; add(a, text("y")); first(a, text("z")); first(a, a[1]); if (a[0] == "y") { return 7; }
+--- @ var a: Array<string?> = [null, null]; add(a, text("x")); a.push(text("y")); a[0] = text("z"); a[1] = null; if (a.length == 4) { return 7; }
+--- @ var a: Array = []; add(a, text("x")); a.push(text("y")); first(a, text("z")); if (a.length == 2) { return 7; }
+--- @ var a: Array = []; add(a, text("x")); add(a, text("y")); if (drop(a, text("y")) == 1 && drop(a, text("y")) == 0 && a.length == 1) { return 7; }
+--- exit 7
+--- memory
+
+### #399: these numbers look like the address of a string, and nothing is at it.
+=== arrays used without an element type never release a number
+func text(s: string) -> string { return s + ""; }
+func add(a: Array, s: string) { a.push(s); }
+func number(a: Array, n: long) { a.push(n); }
+func first(a: Array, n: long) { a[0] = n; }
+func drop(a: Array, n: long) -> int { return a.remove(n); }
+func strings(a: Array, s: string) { var typed: Array<string> = a; typed.push(s); }
+func longs(a: Array, n: long) { var typed: Array<long> = a; typed.push(n); }
+func main() -> int {
+    @
+    return 1;
+}
+--- @ var a: Array = []; number(a, 4104); add(a, text("x")); number(a, 65544); first(a, 24); if (a.length == 3 && a[0] == 24 && a[2] == 65544) { return 7; }
+--- @ var a: Array = []; add(a, text("x")); number(a, 4104); add(a, text("y")); if (a.length == 3 && a[1] == 4104) { return 7; }
+--- @ var a: Array<long> = [4104]; add(a, text("x")); a.push(24); a[1] = 40; if (a[0] == 4104 && a[1] == 40 && a[2] == 24) { return 7; }
+--- @ var a: Array<long> = []; number(a, 4104); strings(a, text("x")); a[1] = 24; if (a[0] == 4104 && a.length == 2) { return 7; }
+--- @ var a: Array<string> = [text("x"), text("y")]; number(a, 4104); longs(a, 24); a[0] = text("z"); add(a, text("w")); if (a[0] == "z" && a[1] == "y" && a[4] == "w") { return 7; }
+--- @ var a: Array<string> = [text("x"), text("y")]; first(a, 4104); a[0] = text("z"); if (a[0] == "z" && a[1] == "y") { return 7; }
+--- @ var a: Array<string> = [text("x")]; if (drop(a, 4104) == 0) { number(a, 4104); if (drop(a, 4104) == 1 && a.length == 1 && a[0] == "x") { return 7; } }
+--- @ var a: Array = []; a.push(4104.5); add(a, text("x")); a.push(0); a.remove(0); if (a.length == 2) { return 7; }
 --- exit 7
