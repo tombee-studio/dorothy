@@ -357,10 +357,6 @@ OS による違いは、trait の `Paths`（`selfhost/paths.dorothy`）にまと
 | 型を書かない参照の変数 | `null` を持てるかどうかも、`Variable.type` に入っている |
 | `Point(x=1)` の `x` | 変数ではないので、`Name.variable` は `null`。型はフィールドの型 |
 
-**C++ 版と違うところ**
-
-- 本体が必ず `return` する `for` の、更新の式も調べる。C++ 版は調べず、不正な IR を作る（#382）。
-
 ### 5.10 コードがすることの記録（#313）
 
 `spec` の検査（5.12）は、`uses only` や `writes` を確かめるために、コードが使う型、関数、フィールドを知る必要がある。C++ 版では、型の検査が `CodeRecord` に書き込む。Dorothy 版では、型の検査の後の、別の工程にした。
@@ -476,7 +472,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - フィールドへの代入とメソッドの呼び出しでは、途中で対象が解放されないように、対象を `owners` に入れて保持する（`keep()`）。配列の中の `struct` と同じ仕組みである。
 - `weak` のフィールドは弱い参照の数だけを増やし、読むときに、もう破棄されたものを `null` にする（`isWeakField()`）。
 - `as` は、vtable のアドレスを比べる。`class` ごとに vtable が 1 つなので、型が分かる。
-- `this` は、いつも `%this` である。型の外では使えない。その誤りは型の検査を通り、ここでエラーになる（C++ 版と同じ。#383）。
+- `this` は、いつも `%this` である。型の外で使う誤りは、名前の検査（`names.dorothy`）が見つける。
 - メソッドも `function()` が書く。違うのは、最初の引数の `%this` と、コンストラクタの `void` だけである。コンストラクタの `return` は、値を解放して `ret void` で終わる（#411）。
 
 ### 5.12 設計と設定（#319）

@@ -183,16 +183,11 @@ func main() -> int {
 }
 --- exit 42
 
-=== pointer abi cannot be changed by impl or main (1)
+=== pointer abi cannot be changed by impl
 trait Base { func get() -> pointer; } class Child { } impl Base for Child { func get() -> long { return 0; } }
 func main() -> int { return 0; }
 --- syntax error
 1:77: error[impl.signature]: 'func get() -> long' differs from 'func get() -> pointer' at main.dorothy:1:14
-
-=== pointer abi cannot be changed by impl or main (2)
-func main() -> pointer { return pointer.null; }
---- syntax error
-1:6: main must return an integer, not pointer
 
 ### #214: `*p` has the width and the kind of the type `p` points to
 === reads the pointee
@@ -1389,3 +1384,94 @@ func main() -> int {
 --- @ var x = plain - p;
 --- error
 7:5: error[pointer.arithmetic]: pointers to different types cannot be subtracted (in main)
+
+### #381: whether a C function returns a real number was only known after the check.
+=== a real number from C is not an address
+import "math.h";
+func read(p: pointer) -> int { return p == null; }
+func main() -> int {
+    var p: pointer<int> = pointer.null;
+    @
+    return 0;
+}
+--- @ let a = sqrt(2.0)[0];
+--- @ sqrt(2.0)[0] = 1;
+--- error
+5:5: error[array.receiver]: a real number has no elements to use with '[ ]' (in main)
+--- @ let a = *sqrt(2.0);
+--- @ *(sqrt(2.0) + 1) = 1;
+--- error
+5:5: error[pointer.dereference]: a real number cannot be dereferenced with '*' (in main)
+--- @ let q: pointer = sqrt(2.0);
+--- error
+5:5: null safety in main: non-reference value cannot be used as variable 'q'; use null for nullable references
+--- @ p = sqrt(2.0);
+--- error
+5:5: null safety in main: non-reference value cannot be used as assignment target; use null for nullable references
+--- @ read(sqrt(2.0));
+--- error
+5:5: null safety in main: non-reference value cannot be used as argument 'p' to read; use null for nullable references
+
+=== an address from C can be used directly
+import "math.h";
+import "stdlib.h";
+func make() -> pointer { return calloc(1, 8); }
+func main() -> int {
+    let p: pointer = calloc(1, 8);
+    let q: pointer<int> = malloc(8);
+    let m = make();
+    if (p == null || q == null || m == null) { return 1; }
+    *q = 2;
+    return calloc(1, 8)[0] + *calloc(1, 8) + *q + *m + sqrt(4.0);
+}
+--- exit 4
+
+### #371: a struct has no address, as its fields are stored apart from each other.
+=== the address of a struct
+struct P { var n: int; }
+struct Q { var p: P; }
+class C { var p: P; constructor() { this.p = P(n=3); } }
+func use(p: pointer) { }
+func main() -> int {
+    var x = P(n=1);
+    var q = Q(p=P(n=2));
+    var c = C();
+    var l: P[] = [P(n=4)];
+    @
+    return 0;
+}
+--- @A &x &q.p &c.p
+--- @ let a = @A;
+--- @ use(@A);
+--- @ if (@A == null) { }
+--- @ let a: pointer = @A;
+--- @ *@A = x;
+--- @ @A;
+--- error
+10:5: error[struct.type]: struct P cannot be used as the operand of '&'; use the address of one of its fields (in main)
+--- @ let a = &q;
+--- error
+10:5: error[struct.type]: struct Q cannot be used as the operand of '&'; use the address of one of its fields (in main)
+--- @ use(&l[0]);
+--- error
+10:5: error[struct.element]: struct P in an array cannot be used as the operand of '&'; copy it to a variable, or use its fields (in main)
+
+=== the address of a field of a struct
+struct P { var n: int; }
+struct Q { var p: P; }
+impl P { func at() -> pointer<int> { return &this.n; } }
+class C { var p: P; constructor() { this.p = P(n=3); } }
+func main() -> int {
+    var x = P(n=1);
+    var q = Q(p=P(n=2));
+    var c = C();
+    let a = &x.n;
+    let b = &q.p.n;
+    let d = &c.p.n;
+    *a = 10;
+    *b = 20;
+    *d = 30;
+    let e = &c;
+    return x.n + q.p.n + c.p.n + (x.at() == a) + (e != null);
+}
+--- exit 62

@@ -80,7 +80,9 @@ The release holds only the compiler. To use the Glinda or Munchkin framework, cl
 dorothy script.txt
 ```
 
-The exit code of the process is the return value of `main()`.
+The exit code of the process is the return value of `main()`, which must be a number. To read the
+arguments of the command line, write `func main(argc: int, argv: pointer<string>) -> int`; `main()` cannot
+have other parameters.
 
 ### Emit LLVM IR & Compile to Native Binary
 
@@ -296,6 +298,10 @@ array, `*xs` is the first element.
 Writing a class, string, or array through a `pointer<T>` releases the old value, as
 an assignment to the variable does, so memory from C must be zeroed first. A pointer
 to a struct cannot be dereferenced; point to one of its fields.
+
+A struct has no address, because its fields are stored apart from each other. `&p` and `&line.start`
+are compile errors for a struct (`struct.type`); take the address of a field that is not a struct,
+such as `&p.x` or `&line.start.x`.
 
 An unchecked nullable pointer dereference is rejected by static null analysis, but a
 pointer that is itself read through a pointer (`**ptr`) counts as checked.

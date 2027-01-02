@@ -72,6 +72,7 @@ class NullChecker {
     string location; // of the statement or method being checked
     TypeInfo result;
     bool constructor = false, struct_constructor = false;
+    bool reached = true; // false for code that never runs, where a null is not a mistake
     CodeRecord *record_ = nullptr;
     std::set<CodeFact> *facts = nullptr;
     string unit; // the method or function being checked, or "" when it is not part of the program
@@ -113,6 +114,7 @@ class NullChecker {
         return t;
     }
     void demand(const Value &v, const string &where) const {
+        if (!reached) return;
         if (v.null_literal || (reference(v.type.base_type) && !v.nonnull))
             error("possibly null " + where + "; check against null first");
     }
@@ -130,6 +132,7 @@ class NullChecker {
         }
     }
     void initialized(const Flow &f) const {
+        if (!reached) return;
         for (auto &name : required)
             if (!f.initialized.count(name)) error("non-null field '" + name + "' is not initialized");
     }
@@ -289,7 +292,7 @@ class NullChecker {
             auto a = target.get_element_type(), b = v.type.get_element_type();
             if (reference(a.base_type) != reference(b.base_type))
                 error("array reference element types differ in " + where);
-            if (reference(a.base_type) && a.is_nullable != b.is_nullable)
+            if (reached && reference(a.base_type) && a.is_nullable != b.is_nullable)
                 error("array element nullability differs in " + where);
             // The array could receive an instance of another class through the new type.
             if ((is_any(a) || is_any(b)) && a.type_name != b.type_name)
@@ -343,7 +346,7 @@ class NullChecker {
         TypeInfo t = field_type(*info);
         string key = path(m);
         string leaf = key.compare(0, 5, "this.") == 0 ? key.substr(5) : "";
-        if (!writing && constructor && required.count(leaf) && !f.initialized.count(leaf))
+        if (reached && !writing && constructor && required.count(leaf) && !f.initialized.count(leaf))
             error("field '" + leaf + "' is read before initialization");
         return {t, !t.is_nullable || (!key.empty() && f.fields.count(key))};
     }
@@ -458,9 +461,10 @@ class NullChecker {
         return t.base_type == VarType::ARRAY || t.base_type == VarType::STRING || t.base_type == VarType::CLASS;
     }
     // `[ ]` needs an array, a string or an address.
-    void indexed(const Expression *e, const Value &v, const Flow &f) const {
+    void indexed(const Expression *e, Value &v, const Flow &f) const {
         auto variable = binding(e, f);
         if (variable && variable->fixed_array) return;
+        settle(v);
         if (v.type.base_type == VarType::CLASS || is_float(v.type.base_type))
             type_error("array.receiver", description(v.type) + " has no elements to use with '[ ]'");
     }
@@ -468,8 +472,7 @@ class NullChecker {
     // because that runs clang.
     void settle(Value &v) const {
         for (auto &name : v.c_calls)
-            for (auto &header : c_headers)
-                if (c_function_returns_real(header, name)) v.type = type(VarType::DOUBLE);
+            if (c_function_result(c_headers, name) == CResult::REAL) v.type = type(VarType::DOUBLE);
         v.c_calls.clear();
     }
     // A string or an object is not a number. Its address would be stored instead.
@@ -575,8 +578,9 @@ class NullChecker {
     }
     // What the address `v` points to. An address that does
     // not say so (`pointer`, a C result, a number) is used as one of a `long`.
-    TypeInfo pointee(const Value &v) const {
+    TypeInfo pointee(Value v) const {
         auto result = type(VarType::LONG);
+        settle(v);
         if (v.type.base_type == VarType::POINTER) result = v.type.get_element_type();
         if (managed(v.type) || is_float(v.type.base_type))
             type_error("pointer.dereference", description(v.type) + " cannot be dereferenced with '*'" +
@@ -586,13 +590,18 @@ class NullChecker {
             error("a pointer to struct " + result.type_name + " cannot be dereferenced; point to one of its fields");
         return result;
     }
+    // A struct has no address, as its fields are stored apart from each other.
+    TypeInfo field_address(const Expression *target, const TypeInfo &t) const {
+        not_struct(target, {t}, in_element(target) ? "the operand of '&'" : "the operand of '&'; use the address of one of its fields");
+        return t;
+    }
     // The type of the storage whose address is `&target`.
     TypeInfo addressed(const Expression *target, Flow &f) {
         if (!has_place(target))
             type_error("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
-        if (auto m = dynamic_cast<const MemberAccess *>(target)) return member(m, f, true).type;
+        if (auto m = dynamic_cast<const MemberAccess *>(target)) return field_address(target, member(m, f, true).type);
         if (auto variable = binding(target, f))
-            return variable->fixed_array ? type(VarType::LONG) : variable->type;
+            return variable->fixed_array ? type(VarType::LONG) : field_address(target, variable->type);
         if (dynamic_cast<const Variable *>(target)) return type(VarType::LONG);
         auto value = expr(target, f);
         not_struct(target, value, "the operand of '&'");
@@ -694,7 +703,7 @@ class NullChecker {
         if (dynamic_cast<const ThisExpr *>(e)) {
             if (constructor) {
                 initialized(f);
-                if (!struct_constructor) error("constructors cannot expose this or call virtual methods");
+                if (reached && !struct_constructor) error("constructors cannot expose this or call virtual methods");
             }
             return {type(struct_constructor ? VarType::STRUCT : VarType::CLASS, owner)};
         }
@@ -717,7 +726,7 @@ class NullChecker {
         if (auto m = dynamic_cast<const MemberAccess *>(e)) {
             auto value = member(m, f, false);
             string prefix = path(m);
-            if (constructor && value.type.base_type == VarType::STRUCT && prefix.compare(0, 5, "this.") == 0) {
+            if (reached && constructor && value.type.base_type == VarType::STRUCT && prefix.compare(0, 5, "this.") == 0) {
                 prefix = prefix.substr(5) + ".";
                 for (auto &name : required)
                     if (name.compare(0, prefix.size(), prefix) == 0 && !f.initialized.count(name))
@@ -819,6 +828,7 @@ class NullChecker {
                 auto fn = it->second;
                 TypeInfo t = fn->getReturnTypeInfo();
                 t.base_type = fn->getRetType(); t.type_name = fn->getRetStructName(); t.is_nullable = fn->isRetNullable();
+                if (c->getId() == "main") t = type(VarType::LONG); // it returns an `int` to C, also if it is written with a real type
                 return {t, !t.is_nullable};
             }
             auto callee = c_function(c_headers, c->getId());
@@ -834,9 +844,12 @@ class NullChecker {
                 if (callee && i < callee->param_types.size()) c_argument(c, *callee, i, v);
             }
             invalidate(f);
-            if (expected && expected->base_type == VarType::POINTER)
-                return {type(VarType::POINTER), false}; // foreign return may be a null address
-            return {type(VarType::LONG), true, false, {c->getId()}, "", {c->getId()}};
+            Value result{type(VarType::LONG), true, false, {c->getId()}, "", {c->getId()}};
+            if (expected && expected->base_type == VarType::POINTER) {
+                settle(result);
+                if (!is_float(result.type.base_type)) return {type(VarType::POINTER), false}; // it may be a null address
+            }
+            return result;
         }
         if (auto c = dynamic_cast<const CallMethodExp *>(e)) {
             auto obj = expr(c->getObject(), f);
@@ -846,7 +859,7 @@ class NullChecker {
                 record(CodeFact::CALL_METHOD, obj.type.type_name, c->getMethodName(), is_this(c->getObject()));
             if (obj.type.base_type == VarType::STRUCT)
                 record_write(c->getObject(), f, false, obj.type.type_name + "." + c->getMethodName());
-            if (record_ && !unit.empty() && is_this(c->getObject()))
+            if (record_ && reached && !unit.empty() && is_this(c->getObject()))
                 record_->self_calls.push_back({owner, const_cast<CallMethodExp *>(c)});
             if (obj.type.base_type == VarType::ARRAY) {
                 array_method(c);
@@ -1153,6 +1166,15 @@ class NullChecker {
         }
         return true;
     }
+    // Code is generated for the last part of a `for` also when the body always returns.
+    void unreached(const Expression *step, Flow f) {
+        auto saved = facts;
+        facts = nullptr; // it does nothing in the program
+        reached = false;
+        unused(step, f);
+        reached = true;
+        facts = saved;
+    }
     Flow loop(const Expression *cond, const Statement *body, const Expression *step, Flow entry) {
         Flow head = entry;
         const string start = location;
@@ -1166,6 +1188,7 @@ class NullChecker {
             iteration = stmt(body, iteration);
             location = start;
             if (step && iteration.live) unused(step, iteration);
+            else if (step) unreached(step, iteration);
             Flow next = join(entry, iteration);
             if (same(head, next)) return exit;
             head = next;

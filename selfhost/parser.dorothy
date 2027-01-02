@@ -23,6 +23,7 @@ import "token.dorothy";
 import "types.dorothy";
 import "ast.dorothy";
 import "program.dorothy";
+import "value.dorothy";
 import "designs.dorothy";
 import "parse_expressions.dorothy";
 import "parse_statements.dorothy";
@@ -207,15 +208,21 @@ impl Parser {
         let name: Token = this.token();
         this.expectAt(tkId(), "position: ");
         let function: Function = this.parseSignature(name, name.text, "");
-        let result: Type? = function.result;
         let body: any Statement? = this.parseBlock();
-        if (result != null && name.text == "main" && result.kind == kwPointer()) {
-            this.failAt(name, "main must return an integer, not pointer");
-        }
+        if (name.text == "main") { this.checkMain(function); }
         if (body == null) { this.fail("expected function body"); }
         function.setBody(body);
         if (this.program.functions.has(name.text)) { this.failRepeated(name.text); }
         this.program.addFunction(function);
+    }
+    func checkMain(function: Function) {
+        let result: Type? = function.result;
+        if (result != null && isNumber(result) == 0) {
+            this.failAt(function.at, "main must return an integer, not " + result.shortText());
+        }
+        if (takesArgumentsOfC(function.parameters) == 0) {
+            this.failAt(function.at, "main can only have the parameters that C gives it: 'argc: int' and 'argv: pointer<string>'");
+        }
     }
     func failRepeated(name: string) {
         if (name == "main") { this.fail("multiple definition of 'main' function"); }
@@ -246,4 +253,14 @@ impl Parser {
         this.expect(':', "expected ':' after parameter name");
         return Variable(name.text, this.parseType(), isConstant);
     }
+}
+
+// Whether main() can have these parameters. The second one is an array of texts.
+func takesArgumentsOfC(parameters: Array<Variable>) -> int {
+    if (parameters.length == 0) { return 1; }
+    if (parameters.length > 2 || parameters[0].written.kind != kwInt()) { return 0; }
+    if (parameters.length == 1) { return 1; }
+    let type: Type = parameters[1].written;
+    let element: int = type.element().kind;
+    return type.kind == kwPointer() && (hasElement(type) == 0 || element == kwString() || element == kwPointer());
 }

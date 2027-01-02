@@ -16,6 +16,7 @@ spec class Parser {
     func parseClause(slice: Slice, scope: ClauseScope) -> any Expression;
 }
 
+spec func takesArgumentsOfC(parameters: Array<Variable>) -> int;
 spec func missingValue(type: Type) -> string;
 spec func typeOfValue(value: any Expression) -> Type;
 spec func bytesOf(literal: Token, areChars: int) -> Array<any Expression>;

@@ -55,9 +55,8 @@ impl Generator {
         if ((node as NullLiteral) == null) { this.refuse(); }
         return "0";
     }
-    // Outside of a type, `this` has a type without a name.
     func valueOfThis(type: Type) -> string {
-        if (type.kind == kwStruct() || type.name == "") {
+        if (type.kind == kwStruct()) {
             this.errors.fail("", "", "'this' cannot be used as a standalone rvalue in this context");
         }
         return this.addressValue("%this", "this.i64");

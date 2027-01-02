@@ -48,12 +48,12 @@ main.spec.dorothy:1:47: warning[contract.unproved]: 'result == 1' in f will be c
 --- @SPEC: requires x == 1; ensures result == x;
 --- @ *p = 5; return 1;
 
-### A struct, one of its fields, and a reference.
+### A field of a struct, and a reference.
 === variables behind pointers (3)
 import "main.spec.dorothy";
 func f(n: int) -> int {
     var x: P = P(0);
-    let p: pointer = &x;
+    let p: pointer = &x.n;
     x.n = 1;
     *p = 5;
     return x.n;

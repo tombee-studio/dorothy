@@ -1219,6 +1219,7 @@ public:
 
 class ThisExpr : public Expression {
 public:
+  string location; // "file:line:column", or ""
   virtual void print(ostream &, int tab);
   virtual void compile(vector<Code> &, map<string, int> &, map<string, int> &,
                        int);

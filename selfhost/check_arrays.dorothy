@@ -67,8 +67,8 @@ impl Checker {
         if (hasPlace(target) == 0) {
             this.failType("address.target", "'&' needs a variable, a field, an element or '*p'; this value is not stored");
         }
-        if (member != null) { return this.member(member, 1).type; }
-        if (name != null) { return addressedName(name); }
+        if (member != null) { return this.demandFieldAddress(target, this.member(member, 1).type); }
+        if (name != null) { return this.demandFieldAddress(target, addressedName(name)); }
         let value: Value = this.value(target, null);
         this.demandNoStruct(target, value, "the operand of '&'");
         if (element != null) {
@@ -79,6 +79,13 @@ impl Checker {
             }
         }
         return value.type;
+    }
+    // A struct has no address, as its fields are stored apart from each other.
+    func demandFieldAddress(target: any Expression, type: Type) -> Type {
+        var place: string = "the operand of '&'";
+        if (isInElement(target) == 0) { place = place + "; use the address of one of its fields"; }
+        this.demandNoStruct(target, Value(type), place);
+        return type;
     }
 
     // --- Internal: array literals ---

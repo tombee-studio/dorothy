@@ -96,6 +96,8 @@ impl Checker {
         if (function == null) { return Value(simpleType(kwLong())); }
         this.arguments(node.arguments, function.parameters, node.name);
         this.forgetFields();
+        // It returns an `int` to C, also if it is written with a real type.
+        if (node.name == "main") { return Value(simpleType(kwLong())); }
         return valueOf(resultType(function));
     }
     func callC(node: Call, expected: Type?) -> Value {
@@ -194,7 +196,9 @@ impl Checker {
 
 func resultC(function: CFunction?, expected: Type?) -> Value {
     // It may be a null address.
-    if (expected != null && expected.kind == kwPointer()) { return valueOf(simpleType(kwPointer())); }
+    if (expected != null && expected.kind == kwPointer() && (function == null || function.returnsReal() == 0)) {
+        return valueOf(simpleType(kwPointer()));
+    }
     let value: Value = Value(simpleType(kwLong()));
     if (function == null || function.result == "ptr") {
         value.setSource(maybeAddress(), 0);

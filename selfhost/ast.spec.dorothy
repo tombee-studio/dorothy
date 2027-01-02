@@ -19,6 +19,7 @@ spec class NullLiteral {
     var isPointer: int;
 }
 spec class This {
+    var at: Token;
 }
 spec class Name {
     var at: Token;

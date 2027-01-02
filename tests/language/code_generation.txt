@@ -248,6 +248,61 @@ func main(count: int) -> int {
 --- output
 -7 1 -7
 
+### #401: C gets an `int` from main(), and gives it two arguments.
+=== the result of main is a number
+struct P { var x: int; }
+class C { }
+trait T { }
+impl T for C { }
+func main() -> @ { }
+--- @T string string? pointer P C C? Array<int> Array<C>
+--- @ @T
+--- syntax error
+5:6: main must return an integer, not @T
+--- @ any T
+--- syntax error
+5:6: main must return an integer, not any T
+--- @ pointer<int>
+--- syntax error
+5:6: main must return an integer, not pointer
+--- @ string[]
+--- syntax error
+5:6: main must return an integer, not Array<string>
+
+=== the parameters of main are those of C
+func main(@) -> int { return 7; }
+--- @ s: string
+--- @ n: double
+--- @ n: long
+--- @ n: int[]
+--- @ argv: pointer<string>
+--- @ argc: int, argv: string
+--- @ argc: int, argv: pointer<int>
+--- @ argc: int, argv: string[]
+--- @ argc: int, argv: pointer<string>, more: int
+--- syntax error
+1:6: main can only have the parameters that C gives it: 'argc: int' and 'argv: pointer<string>'
+--- @ argc: int
+--- @ let argc: int, var argv: pointer
+--- @ argc: int, argv: pointer<string>
+--- @ argc: int, argv: pointer<pointer<char>>
+--- exit 7
+
+### A call gives the integer that C gets.
+=== main can be called when it returns a real number
+import "stdio.h";
+func half() -> double { return main(2) / 2.0; }
+func main(count: int) -> @T {
+    if (count == 2) { return 5.75; }
+    let result = main(2);
+    printf("%lld %g\n", result / 2, half());
+    return main(2) + 1.5;
+}
+--- @T float double
+--- exit 6
+--- output
+2 2.5
+
 ### #276: a function of the program comes before the C function with its name.
 === the program can define a function of a header (1)
 import "stdlib.h";
