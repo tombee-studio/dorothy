@@ -3156,6 +3156,30 @@ prepareCallArgs(LLVMGenCtx& ctx, const std::string& id,
     return result;
 }
 
+// The LLVM type that a function of the program returns. It is the one of C for main().
+static string program_result_type(const LLVMGenCtx& ctx, const string& id) {
+    if (id == "main") return "i32";
+    return ctx.func_return_pointer.count(id) ? "ptr" : ctx.func_return_float.count(id) ? "double" : "i64";
+}
+
+// Call a function that returns no struct, of the program or from `import name;`. Returns
+// its result, where the one of main() is widened to an i64.
+static string emit_program_call(LLVMGenCtx& ctx, const string& id, const string& return_type,
+                                const vector<Expression*>& args, const string& location) {
+    // Prepare all args (emit conversions) before the call instruction
+    auto prepared = prepareCallArgs(ctx, id, args);
+    emit_call_site(ctx, id, location);
+    string reg = ctx.fresh("call");
+    ctx.out << "  " << reg << " = call " << return_type << (ctx.defined_funcs.count(id) ? " @" : " (...) @")
+            << function_symbol(ctx, id) << "(";
+    for (int i = 0; i < (int)prepared.size(); i++) {
+        if (i > 0) ctx.out << ", ";
+        ctx.out << prepared[i].first << " " << prepared[i].second;
+    }
+    ctx.out << ")\n";
+    return return_type == "i32" ? llvm_to_canonical(ctx, reg, VarType::INT) : reg;
+}
+
 // ===== CallFuncSt =====
 
 void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
@@ -3168,23 +3192,8 @@ void CallFuncSt::llvm_emit(LLVMGenCtx& ctx) {
         temps.flush();
         return;
     }
-    // Prepare all args (emit conversions) before the call instruction
-    auto prepared = prepareCallArgs(ctx, _id, _args);
-    emit_call_site(ctx, _id, location);
-    string reg = ctx.fresh("call");
-    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
-                         (ctx.func_return_float.count(_id) ? "double" : "i64");
-    bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
-    if (is_imported) {
-        ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
-    } else {
-        ctx.out << "  " << reg << " = call " << return_type << " @" << function_symbol(ctx, _id) << "(";
-    }
-    for (int i = 0; i < (int)prepared.size(); i++) {
-        if (i > 0) ctx.out << ", ";
-        ctx.out << prepared[i].first << " " << prepared[i].second;
-    }
-    ctx.out << ")\n";
+    string return_type = program_result_type(ctx, _id);
+    string reg = emit_program_call(ctx, _id, return_type, _args, location);
 
     if (ctx.func_return_class.count(_id)) {
         string ret_ptr = ctx.fresh("unused.class.ptr");
@@ -4209,23 +4218,8 @@ string CallFuncExp::llvm_rval(LLVMGenCtx& ctx) {
     // C-imported function: use correct signature with C arg promotions
     if (auto c_function = called_c_function(ctx, _id))
         return emitCImportedCall(ctx, _id, *c_function, _args, location);
-    // Prepare all args (emit conversions) before the call instruction
-    auto prepared = prepareCallArgs(ctx, _id, _args);
-    emit_call_site(ctx, _id, location);
-    string reg = ctx.fresh("call");
-    string return_type = ctx.func_return_pointer.count(_id) ? "ptr" :
-                         (ctx.func_return_float.count(_id) ? "double" : "i64");
-    bool is_imported = ctx.defined_funcs.find(_id) == ctx.defined_funcs.end();
-    if (is_imported) {
-        ctx.out << "  " << reg << " = call " << return_type << " (...) @" << _id << "(";
-    } else {
-        ctx.out << "  " << reg << " = call " << return_type << " @" << function_symbol(ctx, _id) << "(";
-    }
-    for (int i = 0; i < (int)prepared.size(); i++) {
-        if (i > 0) ctx.out << ", ";
-        ctx.out << prepared[i].first << " " << prepared[i].second;
-    }
-    ctx.out << ")\n";
+    string return_type = program_result_type(ctx, _id);
+    string reg = emit_program_call(ctx, _id, return_type, _args, location);
     if (return_type == "ptr") return llvm_to_canonical(ctx, reg, VarType::POINTER);
     if (ctx.func_return_string.count(_id)) track_str_temp_i64(ctx, reg);
     if (ctx.func_return_array.count(_id)) track_temp_i64(ctx, reg, VarType::ARRAY);
