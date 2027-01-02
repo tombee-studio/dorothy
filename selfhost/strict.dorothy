@@ -1,0 +1,59 @@
+// Where a contract that is not proved is an error, for the compiler written in Dorothy.
+//
+//     let strict: StrictContracts = StrictContracts(settings, path, isGiven, errors);
+//     strict.judgeFlows(warnings);  // moves what is an error now to the errors
+//
+// `verify.strict` in the settings counts for the files that the settings apply to, and `--strict` for
+// those with the same settings as the main file.
+import "text.dorothy";
+import "diagnostics.dorothy";
+import "settings.dorothy";
+import "strict.spec.dorothy";
+
+class StrictContracts {
+    var finder: SettingsFinder;
+    var main: Settings?;
+    var isGiven: int; // `--strict`
+    var errors: Diagnostics;
+
+    constructor(finder: SettingsFinder, main: string, isGiven: int, errors: Diagnostics) {
+        this.finder = finder; this.main = finder.find(main); this.isGiven = isGiven; this.errors = errors;
+    }
+}
+impl StrictContracts {
+    func judgeFlows(warnings: Diagnostics) {
+        let found: Array<Diagnostic> = warnings.found;
+        var i: int = 0;
+        warnings.clear();
+        while (i < found.length) {
+            if (found[i].code == "flow.unproved") { this.judge(found[i], found[i].location); }
+            if (found[i].severity == "error") { this.errors.addFound(found[i]); } else { warnings.addFound(found[i]); }
+            i = i + 1;
+        }
+    }
+    // Makes it an error if the contract at the location must be proved.
+    func judge(found: Diagnostic, location: string) {
+        let settings: Settings? = this.finder.find(fileOf(location));
+        if (this.isStrict(settings) || (this.isGiven && settings == this.main)) { found.setSeverity("error"); return 0; }
+        if (found.severity == "error" || (!this.isGiven && !this.isStrict(this.main))) { return 0; }
+        var why: string = "no settings apply to this file";
+        if (settings != null) { why = settings.file + " does not set 'verify.strict'"; }
+        found.setSeverity("warning");
+        found.setMessage(found.message + "; not an error, because " + why);
+    }
+
+    // --- Internal ---
+
+    func isStrict(settings: Settings?) -> int { return settings != null && strictSetting(settings, this.errors); }
+}
+
+// The file of a location such as "main.dorothy:3:5", or "". See locationOf().
+func fileOf(location: string) -> string {
+    var end: long = strlen(location);
+    var colons: int = 0;
+    while (end > 0 && colons < 2) {
+        end = end - 1;
+        if (location[end] == ':') { colons = colons + 1; }
+    }
+    return substr(location, 0, end);
+}

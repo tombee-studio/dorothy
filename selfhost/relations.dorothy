@@ -1,0 +1,102 @@
+// The nodes for `spec relation`, for the compiler written in Dorothy: how many objects of one type
+// belong to an object of another, and which properties are unique.
+//
+//     program.relations;  // from parse_relations.dorothy, in the order of the source
+//
+// check_relations.dorothy compares them with the designs of the types, and graph.dorothy draws them.
+import "text.dorothy";
+import "token.dorothy";
+import "relations.spec.dorothy";
+
+// Type.property
+class PropertyName {
+    var at: Token; // the type
+    var name: string;
+
+    constructor(at: Token, name: string) { this.at = at; this.name = name; }
+}
+impl PropertyName {
+    func type() -> string { return this.at.text; }
+    func text() -> string { return this.at.text + "." + this.name; }
+}
+
+// `1`, `0..1` or `1..*`.
+class Multiplicity {
+    var low: long;
+    var high: long; // not used if it is unbounded
+    var isUnbounded: int; // `*`
+
+    constructor(low: long, high: long, isUnbounded: int) { this.low = low; this.high = high; this.isUnbounded = isUnbounded; }
+}
+impl Multiplicity {
+    func allows(count: long) -> int { return count >= this.low && (this.isUnbounded || count <= this.high); }
+    func isMany() -> int { return this.isUnbounded || this.high > 1; }
+    func matches(other: Multiplicity) -> int {
+        return this.low == other.low && this.isUnbounded == other.isUnbounded && (this.isUnbounded || this.high == other.high);
+    }
+    func text() -> string {
+        if (this.isUnbounded) { return fromLong(this.low) + "..*"; }
+        if (this.low == this.high) { return fromLong(this.low); }
+        return fromLong(this.low) + ".." + fromLong(this.high);
+    }
+}
+
+// Every object at the other end has `count` objects of this type.
+class RelationEnd {
+    var type: Token;
+    var count: Multiplicity;
+
+    constructor(type: Token, count: Multiplicity) { this.type = type; this.count = count; }
+}
+impl RelationEnd {
+    func name() -> string { return this.type.text; }
+}
+
+// A 1 -> 0..* B by B.a;
+class Relation {
+    var left: RelationEnd;
+    var right: RelationEnd;
+    var by: Array<PropertyName>; // the properties that hold the references, if they are written
+
+    constructor(left: RelationEnd, right: RelationEnd) { this.left = left; this.right = right; this.by = []; }
+}
+impl Relation {
+    func addProperty(name: PropertyName) { this.by.push(name); }
+    func location() -> string { return this.left.type.location(); }
+    func text() -> string {
+        return this.left.name() + " " + this.left.count.text() + " -> " + this.right.count.text() + " " + this.right.name();
+    }
+}
+
+// invariant unique Type.property in Type.array;
+class UniqueProperty {
+    var at: Token; // the word `invariant`
+    var key: PropertyName;
+    var set: PropertyName?;
+
+    constructor(at: Token, key: PropertyName, set: PropertyName?) { this.at = at; this.key = key; this.set = set; }
+}
+impl UniqueProperty {
+    func matches(other: UniqueProperty) -> int {
+        let a: PropertyName? = this.set;
+        let b: PropertyName? = other.set;
+        if (this.key.text() != other.key.text()) { return 0; }
+        if (a == null || b == null) { return a == null && b == null; }
+        return a.text() == b.text();
+    }
+}
+
+// A whole `spec relation`.
+class RelationDesign {
+    var at: Token; // the word `spec`
+    var name: string;
+    var relations: Array<Relation>;
+    var uniques: Array<UniqueProperty>;
+
+    constructor(at: Token, name: string) { this.at = at; this.name = name; this.relations = []; this.uniques = []; }
+}
+impl RelationDesign {
+    func addRelation(relation: Relation) { this.relations.push(relation); }
+    func addUnique(unique: UniqueProperty) { this.uniques.push(unique); }
+    func location() -> string { return this.at.location(); }
+}

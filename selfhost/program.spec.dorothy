@@ -107,6 +107,7 @@ spec class Program {
     var definitions: Array<Definition>;
     var defined: StringMap;
     var flows: Array<Flow>;
+    var relations: Array<RelationDesign>;
     var implementations: Array<Implementation>;
     var files: Array<SourceFile>;
     var loaded: StringMap;
@@ -135,6 +136,10 @@ spec class Program {
     func addDesign(design: Design);
     func addTest(example: Function);
     func addFlow(flow: Flow);
+    func addRelation(relation: RelationDesign);
+    func relation(name: string) -> RelationDesign? { writes none; }
+    func design(kind: int, name: string) -> Design? { writes none; }
+    func typeNameOf(owner: string, field: string) -> string { writes none; }
     func define(type: Definition);
     func flow(name: string) -> Flow? { writes none; }
 }

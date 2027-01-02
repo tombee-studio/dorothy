@@ -1,0 +1,72 @@
+// The design of the diagrams. See #321.
+
+spec class GraphNode {
+    var name: string;
+    var kind: int;
+    var stereotype: string;
+    var isUnrestricted: int;
+
+    func setKind(kind: int);
+    func setStereotype(stereotype: string);
+    func setUnrestricted(isUnrestricted: int);
+    func text() -> string { writes none; }
+
+    example "each kind has its shape" {
+        expect GraphNode("A", dsType()).text() == "n_A[\"A\"]";
+        expect GraphNode("T", dsTrait()).text() == "n_T{{\"T\"}}";
+        expect GraphNode("f", dsFunction()).text() == "n_f([\"f\"])";
+    }
+}
+spec func idOf(name: string) -> string;
+spec class GraphEdge {
+    var from: string;
+    var to: string;
+    var fields: string;
+
+    func addField(name: string);
+}
+spec class GraphEdges {
+    exposes only {
+        edge
+        sorted
+        around
+    }
+
+    func edge(from: string, to: string) -> GraphEdge;
+    func sorted() -> Array<GraphEdge> { writes none; }
+    func around(names: StringMap, kept: StringMap) -> GraphEdges;
+}
+spec class Graph {
+    exposes only {
+        has
+        keepAround
+        write
+        addNodes
+        addEdges
+    }
+
+    func has(name: string) -> int { writes none; }
+    func keepAround(names: StringMap);
+    func write(out: Buffer);
+    func addNodes();
+    func addEdges();
+}
+spec func graphOf(program: Program) -> Graph;
+spec func writeFlow(flow: Flow, out: Buffer);
+spec func writeRelations(design: RelationDesign, program: Program, out: Buffer);
+spec class NameOrder {
+    var names: Array<string>;
+
+    exposes only add;
+
+    func add(name: string);
+}
+spec func keysOf(design: RelationDesign, type: string, table: TypeTable) -> Array<string>;
+spec func lettersOf(text: string) -> string {
+    writes none;
+}
+spec func writeRelation(relation: Relation, out: Buffer);
+
+example "a type without what Mermaid does not allow" {
+    expect lettersOf("any Shape?") == "anyShape";
+}

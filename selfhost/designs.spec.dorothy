@@ -135,8 +135,10 @@ spec class DesignFields {
     exposes only {
         set
         get
+        fieldsOf
     }
 
     func set(owner: string, field: string, type: string);
     func get(owner: string, field: string) -> string { writes none; }
+    func fieldsOf(owner: string) -> Array<string> { writes none; }
 }

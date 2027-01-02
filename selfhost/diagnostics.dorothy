@@ -73,6 +73,8 @@ impl Diagnostic {
     func setClause(clause: string, blame: string) { this.clause = clause; this.blame = blame; }
     func setExample(example: string) { this.example = example; }
     func addValue(name: string, value: string) { this.names.push(name); this.values.push(value); }
+    func setSeverity(severity: string) { this.severity = severity; }
+    func setMessage(message: string) { this.message = message; }
     func relate(location: string) { this.related.push(location); }
     func continueWith(line: string) { this.message = this.message + "\n" + line; }
 
@@ -220,6 +222,7 @@ impl Diagnostics {
         this.found.push(Diagnostic(severity, location, code, message));
     }
     func addFound(found: Diagnostic) { this.found.push(found); }
+    func clear() { this.found = []; }
     // One line for each diagnostic, without a line break at the end.
     func text() -> string {
         var text: string = "";

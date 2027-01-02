@@ -1,7 +1,7 @@
 # セルフホストの調査と方針
 
 - 対象: Dorothy のコンパイラを Dorothy で書き直す計画（#293）
-- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）を移した。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
+- 状態: 字句解析（#309）、構文解析（#310、#311）、名前と型の検査（#312）、null 安全性の検査（#313）、設計との照合（#319）、LLVM IR の生成（#315、#316、#317）、契約の実行時の検査と条件の表の検査（#320）、`spec flow`、`spec relation`、図（#321）を移した。自分自身をコンパイルでき、次の世代も同じ IR を出力する（#318、6.7）。コンパイラ本体の入口は `selfhost/main.dorothy`（Windows では `selfhost/main_windows.dorothy`）で、工程を移すたびに `selfhost/compiler.dorothy` を広げる
 - 調べた版: v0.0.10（`develop-llvm` の fef6faa）
 
 ## 1. 結論
@@ -241,7 +241,8 @@ impl Evaluator {
 | `parse_expressions.dorothy`、`parse_statements.dorothy` | 式、文 |
 | `parse_types.dorothy` | 型の書き方、`class`、`struct`、`trait` |
 | `parse_impls.dorothy` | `impl`。全ファイルを読んだ後に、メソッドを型に加え、vtable の順番を決める |
-| `parse_specs.dorothy` | `spec flow` と `Flow.State`。ほかの `spec` は範囲だけを残す |
+| `parse_specs.dorothy` | `spec flow` と `Flow.State`。`spec relation` のほかの `spec` は範囲だけを残す |
+| `parse_relations.dorothy` | `spec relation`。名前しか使わないので、その場で読む |
 | `parse_designs.dorothy`、`parse_clauses.dorothy` | 残した範囲の `spec`、`stereotype`、`example` と、契約の節（5.12） |
 | `load.dorothy` | ファイルの読み込みと `import` |
 
@@ -260,6 +261,7 @@ impl Evaluator {
 | `onlySpecs` | `types` のうち、`spec` にしかない名前 |
 | `definitions`、`defined` | `class`、`struct`、`trait` の定義と、名前から番号を引く表。`definition(name)` で引く |
 | `flows` | `spec flow`。状態は値として式に書けるので、`spec` の中でこれだけを先に読む |
+| `relations` | `spec relation`（`relations.dorothy`）。名前は `defined` にも -1 で入り、同じ名前の型は作れない |
 | `files`、`loaded` | 読んだファイル（`.spec.dorothy` も含む、読んだ順）と、その絶対パス |
 | `specs`、`examples` | `spec`、`stereotype`、`example` の範囲。読んだ順 |
 | `designs`、`designFields`、`tests` | 上の範囲から読んだ設計、そのプロパティの型、`example`（5.12） |
@@ -269,7 +271,6 @@ impl Evaluator {
 - **vtable の順番は `Definition.slots` にある。** 先頭は、すべての trait（名前順）のメソッドで、どの class でも同じ位置になる。採用していない trait の位置は `null` である。
 - **default のメソッドは、採用した型ごとに別の木を持つ。** 型の検査（#312）が、型ごとに違う結果を木に書けるようにするためである。trait の `defaults` にも木があるが、構文を確かめるためのもので、コードにはならない。
 - フィールドの書き換えは、その型のメソッド（`addField()` など）で行う。ほかの型のフィールドを直接書くと、`spec` に `writes` が要るためである。
-- `spec relation` の中は、まだ読まない。構文の誤りは #321 で報告する。
 
 ### 5.7 パス（#311）
 
@@ -486,17 +487,18 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 |---|---|---|---|
 | 1 | `loadProgram`（`load.dorothy`） | すべてのファイルの構文。`spec` は範囲だけを残す | 最初の 1 つで終わる |
 | 2 | `checkSettings`（`settings.dorothy`） | 読んだファイルの設定の誤り。ファイルの絶対パスの順 | 同じ |
-| 3 | `parser.addMethods()`、`parser.parseDesigns()` | `impl`、`spec`、契約の節、`example` の構文 | 同じ |
-| 4 | `checkCases`（`cases.dorothy`） | 契約の節どうしの矛盾と、場合分けの漏れ（5.14） | 5 と一緒に出す |
-| 5 | `DesignChecker.checkDeclarations()`（`check_designs.dorothy`） | 設計とプログラムの宣言が同じか、`stereotype`、`spec.required` | まとめて出す |
-| 6 | `checkNames` | 名前。関数の後に `example` | まとめて出す |
-| 7 | `invariantFields`（`check_invariants.dorothy`） | `invariant` が使ってよい式か。使うフィールドを集める | 最初の 1 つで終わる |
-| 8 | `checkTypes` | 契約を組み込んだ関数（5.13）の型と null 安全性。関数の後に `example` | 同じ |
-| 9 | `DesignChecker.checkCode()`（`check_design_code.dorothy`） | 節の中の副作用（`contract.impure`）と、節が読むプロパティ（`property.access`）、`uses only`、`writes`、`exposes only`、`used only by`、設計にないプロパティ、`invariant` のフィールドの書き換え | まとめて出す |
+| 3 | `parser.addMethods()`、`parser.parseDesigns()`、`parser.parseExamples()` | `impl`、`spec`、契約の節、`example` の構文 | 同じ |
+| 4 | `checkFlows`、`StrictContracts.judgeFlows()`、`checkRelations` | フローと関係を、設計だけと照合する（5.15） | 6 と一緒に出す |
+| 5 | `checkCases`（`cases.dorothy`） | 契約の節どうしの矛盾と、場合分けの漏れ（5.14） | 同じ |
+| 6 | `DesignChecker.checkDeclarations()`（`check_designs.dorothy`） | 設計とプログラムの宣言が同じか、`stereotype`、`spec.required` | まとめて出す |
+| 7 | `checkNames` | 名前。関数の後に `example` | まとめて出す |
+| 8 | `invariantFields`（`check_invariants.dorothy`） | `invariant` が使ってよい式か。使うフィールドを集める | 最初の 1 つで終わる |
+| 9 | `checkTypes` | 契約を組み込んだ関数（5.13）の型と null 安全性。関数の後に `example` | 同じ |
+| 10 | `DesignChecker.checkCode()`（`check_design_code.dorothy`） | 節の中の副作用（`contract.impure`）と、節が読むプロパティ（`property.access`）、`uses only`、`writes`、`exposes only`、`used only by`、設計にないプロパティ、`invariant` のフィールドの書き換え | まとめて出す |
 
 - `--emit-ast` は、2 と、3 の `addMethods()` 以外を行わない。
 - `--no-spec` が省くのは `spec.required` だけで、書いてある設計は調べる。
-- 警告は、エラーがなければ 9 の後に、標準エラーへまとめて出す。
+- 警告は、エラーがなければ 10 の後に、標準エラーへまとめて出す。
 
 **設計（`designs.dorothy`）**
 
@@ -512,7 +514,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 
 - `Program.designs` に、ファイルを読んだ順で入る。`example` は `Program.tests` に、`example "名前"` という名前の関数として入る。プログラムの関数ではないので、`items` には入れない。
 - 構文解析は `Parser` の続きで、`parse_designs.dorothy` と `parse_clauses.dorothy` にある。節の中だけの書き方は、`Parser.clause` が `null` でないときに読む。
-- `spec flow` は 1 のときに読み終えている。`spec relation` はまだ読まない（#321）。
+- `spec flow` と `spec relation` は 1 のときに読み終えている。
 - 署名の比較は `Function.matches()`、表示は `signature()` を使う。
 
 **コードの検査**
@@ -526,16 +528,6 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - `verifyRules()` と `strictSetting()` は、正しいかどうかだけを今は使う。警告の重さを決めるのは `severityOf()` で、検証器（#324）と `dorothy check`（#326）が使う。
 - `Diagnostic` は、`dorothy check --json` に要るもの（`target`、`clause`、`blame`、`values`、`example`、`related`）も持つ。`json()` が 1 行を作る。
 - C++ 版の正規表現 2 つは、`parseDiagnostics()` が手で読む。例外の文から、`Diagnostic` の列に戻すものである。
-
-**#321 で加えるもの**
-
-- フローと関係の検査も 4 の直前で、順番はフロー、関係、契約の場合分け（4）、宣言（5）である。`DesignChecker` と同じ `Diagnostics` に加えれば、一緒に出る。
-- フローの状態は、契約の節の中で `State` になっている。型の分からない状態は、比べる相手の型で決まる（`resolveStates()`）。
-- `spec relation` と、ほかの `spec` の名前の重複（`spec.duplicate`）も、まだ報告しない。
-
-**C++ 版と違うところ**
-
-- 節の中に、どのフローのものか分からない状態が 2 つ以上あれば、最初に書いたものを報告する。C++ 版が報告するものは、メモリの割り当て方で変わる（#407）。
 
 ### 5.13 契約の実行時の検査（#320）
 
@@ -566,7 +558,7 @@ ensures; invariant; return result$;
 **節の中の式**
 
 - `old(e)` は変数 `old$N` を読む `Name` に、`result` は `result$` に、`forall`、`exists` の変数は `i$qN` になる。元の文字列は `at.text` に残る。
-- **`N` は、節を構文解析するたびに増える。** 条件の表の検査（5.14）と `invariantFields` も節を読み直すので、その回数も C++ 版と同じにする。同じ節を 1 度だけ読んで使い回すと、IR の名前が変わる。
+- **`N` は、節を構文解析するたびに増える。** 条件の表の検査（5.14）、フローと関係の照合（5.15）、`invariantFields` も節を読み直すので、その回数も C++ 版と同じにする。同じ節を 1 度だけ読んで使い回すと、IR の名前が変わる。
 
 **成り立たないとき**
 
@@ -598,6 +590,27 @@ ensures; invariant; return result$;
 - C++ 版は、複雑すぎると例外（`TooComplex`）で終わる。Dorothy 版は `work.giveUp()` を呼び、その後の計算は何も変えない。`work.recovers()` で受け止めた場所が、`contract.undecided` を報告する。
 - C++ 版が `Path` をコピーする場所では、`path.copy()` を呼ぶ。一覧の中の `CasePath` は共有しているので、書き換えない。
 - アトムの番号と、表示する値の順番は、最初に読んだ順で決まる。`std::map` と `std::set` を順にたどる場所は、`sorted()` と `RowSet` が同じ順にする。
+
+### 5.15 フロー、関係、図（#321）
+
+`spec flow` と `spec relation` を、型と関数の設計だけと照合する。プログラムの本体は見ないので、実装する前でも調べられる。何を報告するかは [spec flow](spec-flow.md) と [spec relation](spec-relation.md) に書いてある。C++ 版の `flow.cpp`、`relation.cpp`、`graph.cpp` に当たる。
+
+| ファイル | 内容 |
+|---|---|
+| `relations.dorothy`、`parse_relations.dorothy` | `spec relation` の木と構文解析 |
+| `operations.dorothy` | 設計にある操作（コンストラクター、メソッド、関数）の一覧と、その契約の式。フローと関係の照合が一緒に使う |
+| `check_flows.dorothy` | フローだけの誤りと、契約が許す遷移（`flow.*`） |
+| `relation_contracts.dorothy` | 契約が許す参照の数。節を「成り立ち方」（`Outcome`）に分けて、数を 1 つずつ当てはめる |
+| `check_relations.dorothy` | 関係だけの誤り、参照を持つプロパティ、参照の数、共有、`invariant unique`（`relation.*`） |
+| `strict.dorothy` | `verify.strict` の設定で、警告をエラーにするかどうか |
+| `graph.dorothy` | `graph` コマンドの 3 つの図 |
+
+- **検証器（#323）に残すものはない。** `flow.unproved` と `relation.unproved` も、証明を試した結果ではない。C++ 版でも、契約の式を状態や数ごとに評価して、決まらないときに出す警告である。証明器は使わない。
+- `StrictContracts.judge()` は、検証器が `contract.unproved` などの重さを決めるときにも使う。今はフローだけが使う。`--strict` は `dorothy check` の引数なので、`check` を移すとき（#326）に渡す。
+- **操作の一覧は、フローと関係のために 1 回ずつ作る。** C++ 版がそうしていて、節を読む回数で `old$N` の番号が変わるためである（5.13）。フローがなければフローの分は作らず、関係も同じである。
+- 節の中の型は、型の検査の前なので、設計のプロパティ、プログラムのフィールドの順に探す。
+- 配列の添字の中は調べない（`Operation.visits()`）。C++ 版の `walk()` と同じにしている。
+- `graph` は、構文解析と設計の読み取りだけをして、設定と `example` は読まない。
 
 ## 6. 検討事項の推奨案
 
@@ -744,7 +757,7 @@ LLVM IR の生成（#315）までの全体も目標を満たした。`class` を
 - **時間とメモリは、clang を除いて測る。** どちらの版も、C ヘッダーを読むために clang を動かす。clang は、コンパイラ本体より多くのメモリを使うので、そのまま測ると差が見えない。そこで、clang の出力を 1 度だけ保存し、それを返すスクリプトを `PATH` の先頭に置く。Windows ではスクリプトを実行ファイルの代わりにできないので、時間は clang を含み、メモリは測らない。
 - C++ 版は `-O2` でビルドして渡す。最適化しないと、Dorothy 版がいつも速く見える。
 
-Dorothy 版の使い方は、C++ 版と同じ名前のオプションで IR を出力する形だけである。まだ対応していない検証（#323）のために、`--no-verify` が要る。
+Dorothy 版ができるのは、C++ 版と同じ名前のオプションで IR を出力することと、`graph` コマンドである。`check` と `lint`（#326）は、未対応のエラーで終わる。まだ対応していない検証（#323）のために、`--no-verify` が要る。
 
 ```sh
 dist/dorothy-selfhost --no-verify --emit-llvm main.dorothy > main.ll

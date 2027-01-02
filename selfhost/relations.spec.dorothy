@@ -1,0 +1,74 @@
+// The design of the nodes for `spec relation`. See #321.
+
+spec class PropertyName {
+    var at: Token;
+    var name: string;
+
+    func type() -> string { writes none; }
+    func text() -> string { writes none; }
+}
+
+spec class Multiplicity {
+    var low: long;
+    var high: long;
+    var isUnbounded: int;
+
+    uses only fromLong;
+    exposes only {
+        allows
+        isMany
+        matches
+        text
+    }
+
+    func allows(count: long) -> int {
+        writes none;
+        ensures count < this.low ==> result == 0;
+    }
+    func isMany() -> int { writes none; }
+    func matches(other: Multiplicity) -> int { writes none; }
+    func text() -> string { writes none; }
+
+    example "the numbers of objects" {
+        expect Multiplicity(1, 1, 0).text() == "1" && Multiplicity(0, 1, 0).text() == "0..1" && Multiplicity(2, 0, 1).text() == "2..*";
+        expect Multiplicity(2, 0, 1).allows(9) && !Multiplicity(2, 0, 1).allows(1) && !Multiplicity(0, 1, 0).allows(2);
+        expect Multiplicity(0, 0, 1).isMany() && !Multiplicity(0, 1, 0).isMany();
+        expect Multiplicity(1, 5, 1).matches(Multiplicity(1, 7, 1)) && !Multiplicity(1, 5, 0).matches(Multiplicity(1, 7, 0));
+    }
+}
+
+spec class RelationEnd {
+    var type: Token;
+    var count: Multiplicity;
+
+    func name() -> string { writes none; }
+}
+
+spec class Relation {
+    var left: RelationEnd;
+    var right: RelationEnd;
+    var by: Array<PropertyName>;
+
+    func addProperty(name: PropertyName);
+    func location() -> string { writes none; }
+    func text() -> string { writes none; }
+}
+
+spec class UniqueProperty {
+    var at: Token;
+    var key: PropertyName;
+    var set: PropertyName?;
+
+    func matches(other: UniqueProperty) -> int { writes none; }
+}
+
+spec class RelationDesign {
+    var at: Token;
+    var name: string;
+    var relations: Array<Relation>;
+    var uniques: Array<UniqueProperty>;
+
+    func addRelation(relation: Relation);
+    func addUnique(unique: UniqueProperty);
+    func location() -> string { writes none; }
+}

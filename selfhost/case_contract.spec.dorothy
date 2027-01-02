@@ -39,7 +39,6 @@ spec class CaseContract {
         isOfResult
         decision
         old
-        designOf
     }
 
     func addClauses(parser: Parser, from: Design, declared: DesignMethod, isInherited: int);
@@ -54,7 +53,6 @@ spec class CaseContract {
     func isOfResult(node: any Expression) -> int;
     func decision(node: any Expression) -> Decision?;
     func old(name: string) -> Old?;
-    func designOf(kind: int, name: string) -> Design?;
 }
 spec func fieldIn(design: Design, name: string) -> Field?;
 spec func isResult(node: any Expression) -> int;

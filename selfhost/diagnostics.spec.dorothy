@@ -22,6 +22,8 @@ spec class Diagnostic {
         setClause
         setExample
         addValue
+        setSeverity
+        setMessage
         relate
         continueWith
     }
@@ -32,6 +34,8 @@ spec class Diagnostic {
     func setClause(clause: string, blame: string);
     func setExample(example: string);
     func addValue(name: string, value: string);
+    func setSeverity(severity: string) { ensures this.severity == severity; }
+    func setMessage(message: string) { ensures this.message == message; }
     func relate(location: string);
     func continueWith(line: string);
 
@@ -69,6 +73,7 @@ spec class Diagnostics {
     exposes only {
         add
         addFound
+        clear
         text
         fail
         failIfAny
@@ -76,6 +81,7 @@ spec class Diagnostics {
 
     func add(severity: string, location: string, code: string, message: string);
     func addFound(found: Diagnostic);
+    func clear() { ensures this.found.length == 0; }
     func text() -> string { writes none; }
     func fail(location: string, code: string, message: string) { writes none; }
     func failIfAny() { writes none; }

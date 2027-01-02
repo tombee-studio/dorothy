@@ -12,6 +12,7 @@
 //     parse_types.dorothy         the names of types, and classes, structs and traits
 //     parse_impls.dorothy         the methods in an impl
 //     parse_specs.dorothy         which designs a .spec.dorothy file has, and the flows
+//     parse_relations.dorothy     how many objects belong to each other
 //     parse_designs.dorothy       the other designs, and the examples
 //     parse_clauses.dorothy       the expressions of contracts
 //     load.dorothy                files and imports
@@ -28,6 +29,7 @@ import "parse_statements.dorothy";
 import "parse_types.dorothy";
 import "parse_impls.dorothy";
 import "parse_specs.dorothy";
+import "parse_relations.dorothy";
 import "parse_designs.dorothy";
 import "parse_clauses.dorothy";
 import "load.dorothy";

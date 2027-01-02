@@ -1,0 +1,51 @@
+// The design of what the designs say about each operation. See #321.
+
+spec class Operation {
+    var design: Design;
+    var type: Design?;
+    var method: DesignMethod?;
+    var isMaker: int;
+    var requires: Array<any Expression>;
+    var ensures: Array<any Expression>;
+    var invariants: Array<any Expression>;
+    var olds: Array<Old>;
+
+    exposes only {
+        target
+        location
+        self
+        parameters
+        typeOf
+        old
+        visits
+        addClauses
+        addInvariants
+    }
+
+    func target() -> string;
+    func location() -> string;
+    func self() -> string { writes none; }
+    func parameters() -> Array<Variable> { writes none; }
+    func typeOf(name: string) -> Type? { writes none; }
+    func old(node: any Expression) -> any Expression? { writes none; }
+    func visits(node: any Expression, isOld: int) -> Array<Visit>;
+    func addClauses(parser: Parser, method: DesignMethod);
+    func addInvariants(parser: Parser, type: Design);
+}
+spec class Visit {
+    var node: any Expression;
+    var isOld: int;
+}
+spec func operations(program: Program, parser: Parser) -> Array<Operation>;
+spec func operation(program: Program, parser: Parser, design: Design, method: DesignMethod?) -> Operation;
+spec func addParsed(out: Array<any Expression>, parser: Parser, clauses: Array<Clause>, scope: ClauseScope);
+
+spec class KnownValue {
+    var isKnown: int;
+    var number: long;
+    var isReference: int;
+}
+spec func unknownValue() -> KnownValue { ensures !result.isKnown; }
+spec func knownNumber(number: long) -> KnownValue { ensures result.isKnown && result.number == number; }
+spec func statedValue(node: any Expression) -> KnownValue?;
+spec func holdsBetween(a: long, operator: int, b: long) -> int;

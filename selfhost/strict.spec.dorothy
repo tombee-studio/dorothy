@@ -1,0 +1,17 @@
+// The design of where a contract that is not proved is an error. See #321.
+
+spec class StrictContracts {
+    exposes only {
+        judgeFlows
+        judge
+    }
+
+    func judgeFlows(warnings: Diagnostics);
+    func judge(found: Diagnostic, location: string);
+}
+spec func fileOf(location: string) -> string;
+
+example "the path of a file can have a colon too" {
+    expect fileOf("C:\\a\\main.dorothy:3:5") == "C:\\a\\main.dorothy";
+    expect fileOf("main.dorothy:3:5") == "main.dorothy" && fileOf("") == "";
+}
