@@ -472,7 +472,7 @@ let record: CodeRecord = codeRecord(program);   // selfhost/code_facts.dorothy
 - フィールドへの代入とメソッドの呼び出しでは、途中で対象が解放されないように、対象を `owners` に入れて保持する（`keep()`）。配列の中の `struct` と同じ仕組みである。
 - `weak` のフィールドは弱い参照の数だけを増やし、読むときに、もう破棄されたものを `null` にする（`isWeakField()`）。
 - `as` は、vtable のアドレスを比べる。`class` ごとに vtable が 1 つなので、型が分かる。
-- `this` は、いつも `%this` である。型の外では使えない。その誤りは型の検査を通り、ここでエラーになる（C++ 版と同じ。#383）。
+- `this` は、いつも `%this` である。型の外で使う誤りは、名前の検査（`names.dorothy`）が見つける。
 - メソッドも `function()` が書く。違うのは、最初の引数の `%this` と、コンストラクタの `void` だけである。コンストラクタの `return` は、値を解放して `ret void` で終わる（#411）。
 
 ### 5.12 設計と設定（#319）

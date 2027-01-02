@@ -74,9 +74,10 @@ impl Expression for NullLiteral {
 }
 
 class This {
+    var at: Token;
     var type: Type?;
 
-    constructor() { this.type = null; }
+    constructor(at: Token) { this.at = at; this.type = null; }
 }
 impl Expression for This {
     func type() -> Type? { return this.type; }

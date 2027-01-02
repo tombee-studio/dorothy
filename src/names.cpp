@@ -1,6 +1,6 @@
 /* Copyright 2027(Tomoya Bansho@tomoya-kwansei) */
-// Reports the names that the code uses but nothing declares, and assignments to
-// constants. This runs on what the user wrote, before the code for the contracts
+// Reports the names that the code uses but nothing declares, `this` outside of a type,
+// and assignments to constants. This runs on what the user wrote, before the code for the contracts
 // is added to it.
 #include <map>
 #include <set>
@@ -16,6 +16,7 @@ class NameChecker {
     // The variables that the code can use here.
     std::map<string, const DeclVar *> _variables;
     string _target; // what is being checked
+    bool _in_type = false; // whether that is a constructor or a method
     vector<Diagnostic> _errors;
     // The methods that come from one default method share its positions.
     std::set<pair<string, string>> _reported;
@@ -98,6 +99,10 @@ class NameChecker {
             expr(assign->getExpr());
             return;
         }
+        if (auto self = dynamic_cast<const ThisExpr *>(e)) {
+            if (!_in_type) error(self->location, "undefined.this", "'this' can only be used in a constructor or a method");
+            return;
+        }
         if (auto init = dynamic_cast<const StructInit *>(e)) return struct_init(init);
         if (auto call = dynamic_cast<const CallFuncExp *>(e)) function(call->getId(), call->location);
         for (auto part : parts_of(e)) expr(part);
@@ -167,8 +172,9 @@ class NameChecker {
         }
     }
 
-    void unit(const string &target, const Statement *code, const vector<DeclVar *> &params) {
+    void unit(const string &target, const Statement *code, const vector<DeclVar *> &params, bool in_type = true) {
         _target = target;
+        _in_type = in_type;
         _variables.clear();
         for (auto param : params) _variables[param->getId()] = param;
         stmt(code);
@@ -205,7 +211,8 @@ public:
         }
         // This includes the methods of the structs.
         for (auto f : program)
-            if (!f->isImport()) unit(f->label.empty() ? f->getName() : f->label, f->getBody(), f->getArgs());
+            if (!f->isImport())
+                unit(f->label.empty() ? f->getName() : f->label, f->getBody(), f->getArgs(), !f->getReceiverStruct().empty());
         if (!_errors.empty()) throw SpecError(_errors);
     }
 };

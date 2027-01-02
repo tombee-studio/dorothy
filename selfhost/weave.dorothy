@@ -396,7 +396,7 @@ func innerCall(function: Function, inner: string) -> any Expression {
         i = i + 1;
     }
     if (function.owner == "") { return Call(name, inner, arguments); }
-    return CallMethod(name, This(), inner, arguments);
+    return CallMethod(name, This(name), inner, arguments);
 }
 // Calls the method without the checks of the invariants.
 func redirect(call: CallMethod, type: Definition) {

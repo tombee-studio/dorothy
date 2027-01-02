@@ -1,5 +1,5 @@
 // Finds the variable of each name, for the compiler written in Dorothy, and reports the names that
-// nothing declares and the assignments to constants.
+// nothing declares, `this` outside of a type, and the assignments to constants.
 //
 //     checkNames(program, functions, errors);  // all errors end the program together
 //     name.variable;                           // is known from here on
@@ -21,6 +21,7 @@ class Names {
     var functions: CFunctions;
     var errors: Diagnostics;
     var imported: StringMap; // the names in `import puts;`
+    var isInType: int; // whether the function is a constructor or a method
     // The variables of the function so far.
     var visible: StringMap; // the name -> its number in variables, or -1 after its block
     var variables: Array<Variable>;
@@ -29,6 +30,7 @@ class Names {
 
     constructor(program: Program, functions: CFunctions, errors: Diagnostics) {
         this.program = program; this.functions = functions; this.errors = errors;
+        this.isInType = 0;
         this.imported = StringMap(); this.visible = StringMap(); this.variables = []; this.reported = StringMap();
     }
 }
@@ -104,6 +106,7 @@ impl Names {
         let body: any Statement? = function.body;
         var i: int = 0;
         if (body == null) { return 0; }
+        this.isInType = function.owner != "";
         this.visible = StringMap();
         this.variables = [];
         while (i < function.parameters.length) { this.declare(function.parameters[i]); i = i + 1; }
@@ -203,6 +206,10 @@ impl Names {
         }
         let record: NewStruct? = node as NewStruct;
         if (record != null) { this.newStruct(record); return 0; }
+        let self: This? = node as This;
+        if (self != null && !this.isInType) {
+            this.report(self.at, "undefined.this", "'this' can only be used in a constructor or a method");
+        }
         let call: Call? = node as Call;
         if (call != null) { this.checkCalled(call); }
         this.expressions(node.parts());

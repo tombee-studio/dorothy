@@ -496,3 +496,45 @@ spec func lib() -> int;
 {"code":"undefined.variable","severity":"error","target":"lib","message":"undefined variable 'missing'","location":"lib.dorothy:2:28"}
 {"code":"undefined.function","severity":"error","target":"main","message":"undefined function 'none'","location":"main.dorothy:3:5"}
 2 errors, 0 of 0 examples passed
+
+### #383: this had a type without a name there, or the error had no position.
+=== this outside of a type
+func f(n: int) -> int { return n; }
+class C { var n: int; constructor() { this.n = 1; } }
+func main() -> int {
+    var i: int = 0;
+    @
+    return 0;
+}
+--- @ this;
+--- error
+5:5: error[undefined.this]: 'this' can only be used in a constructor or a method
+--- @ this.x = 1;
+--- error
+5:5: error[undefined.this]: 'this' can only be used in a constructor or a method
+--- @ let a = this;
+--- error
+5:13: error[undefined.this]: 'this' can only be used in a constructor or a method
+--- @ f(this.n);
+--- error
+5:7: error[undefined.this]: 'this' can only be used in a constructor or a method
+--- @ if (this == null) { i = this.f(2); }
+--- error
+5:9: error[undefined.this]: 'this' can only be used in a constructor or a method
+5:29: error[undefined.this]: 'this' can only be used in a constructor or a method
+
+=== this in an example
+example "a" { expect this.n == 1; }
+func main() -> int { return 0; }
+--- error
+1:22: error[undefined.this]: 'this' can only be used in a constructor or a method
+
+=== this in every part of a type
+trait T { func n() -> int; func twice() -> int { return this.n() * 2; } }
+struct S { var n: int; constructor(n: int) { this.n = n; } }
+impl S { func add(m: int) -> int { this.n = this.n + m; return this.n; } }
+class C { var n: int; constructor(n: int) { this.n = n; } }
+impl C { func self() -> C { return this; } }
+impl T for C { func n() -> int { return this.n; } }
+func main() -> int { var s = S(1); return s.add(2) + C(4).self().twice(); }
+--- exit 11

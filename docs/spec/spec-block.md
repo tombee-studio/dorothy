@@ -1254,6 +1254,7 @@ game.spec.dorothy:15:1: error[stereotype.required]: class Enemy requires a stere
 - 生成するコードが自分で宣言する C 関数（`malloc`、`realloc`、`free`、`strlen`、`strcpy`、`strcat`、`strcmp`、`puts`、`printf`、`exit`）は、import しなくても呼べる。ただし、VM では呼べない。
 - C ヘッダーの関数は、ヘッダーを clang で読んで調べる。`check` は動かしているコンピューターの、`-t` を付けたビルドはその対象のヘッダーを読む。import したファイルのどれか1つに C ヘッダーがあれば、その関数はプログラム全体で使える。clang で読めないヘッダーが1つでもあれば、そこで宣言しているかもしれないので、見つからない関数を報告しない。
 - **C の定数、変数、マクロは使えない。** `EOF` や `stdout` などの名前はコードを生成できないので、ヘッダーを import していても `undefined.variable` にする。引数のあるマクロの呼び出しは `undefined.function` になる。
+- `this` は、コンストラクタとメソッドの中だけで使える。関数と `example` の中で使うと、`undefined.this` にする。
 - `break` と `continue` は実装していない。文として書くと、同じ名前の変数があっても `unsupported.statement` にする。予約語ではないので、変数の名前には使える。
 
 同じ検査で、`let` の変数（定数）への代入も `constant.assign` にする。定数のフィールドと要素への代入（`k.n = 2`、`xs[0] = 2`）も含む。長さを決めて宣言した配列は値がその配列のアドレスなので、`*xs = 2` や `*(xs + 1) = 2` も要素への代入である。変数に入れたポインタを通した代入（`*p = 2`）は、定数の変更とみなさない。内側のブロックで同じ名前の変数を宣言した場合は、そのブロックの中だけ、内側の宣言に従う。
@@ -1356,6 +1357,7 @@ example "Player は位置を持つ" {
 | `constraint.unknown` | `uses only`、`used only by`、`writes` の名前が見つからない。C 関数の可能性があれば警告にする（5.1） |
 | `undefined.variable` | 宣言のない変数を使った（5.6） |
 | `undefined.function` | 宣言のない関数を呼んだ（5.6） |
+| `undefined.this` | コンストラクタとメソッドの外で `this` を使った（5.6） |
 | `argument.count` | C 関数の引数の数が、ヘッダーの宣言と違う（5.7） |
 | `function.duplicate` | `import 名前;` で C 関数として宣言した名前の関数を、プログラムでも定義した |
 | `array.method` | 動的配列にないメソッドを呼んだ。または引数の個数が違う |

@@ -151,7 +151,7 @@ impl Parser {
         }
         if (this.kind == tkId()) { return this.parseNamed(at); }
         if (this.accept(tkInt())) { return IntLiteral(at.number); }
-        if (this.accept(kwThis())) { return This(); }
+        if (this.accept(kwThis())) { return This(at); }
         if (this.accept(tkString())) { return StringLiteral(at); }
         if (this.accept(kwNull())) { return NullLiteral(0); }
         if (this.accept(tkFloat())) { return RealLiteral(at.real); }

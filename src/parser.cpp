@@ -1897,7 +1897,11 @@ Expression *Parser::parse_term(vector<Token> &tokens) {
     if ((exp = parse_struct_init(tokens))) return exp;
     if ((exp = parse_call(tokens))) return exp;
     if ((exp = parse_integer(tokens))) return exp;
-    if (consume(tokens, Token::KW_THIS).type != Token::NONE) return new ThisExpr();
+    if ((token = consume(tokens, Token::KW_THIS)).type != Token::NONE) {
+        auto self = new ThisExpr();
+        self->location = token.location();
+        return self;
+    }
     if ((token = consume(tokens, Token::TK_ID)).type != Token::NONE) {
         auto variable = new Variable(token.id);
         variable->location = token.location();
