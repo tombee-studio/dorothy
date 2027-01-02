@@ -1,0 +1,146 @@
+// The part of the verifier for the elements of arrays. See verifier.dorothy.
+//
+// Facts.elements lists what was read and written. A value that the code reads is taken from there if it is
+// certainly the same element. Otherwise it is a new atom, and the list lets the prover tell the cases apart.
+import "verifier.dorothy";
+import "verify_elements.spec.dorothy";
+
+func areSame() -> int { return 0; }
+func areDifferent() -> int { return 1; }
+func areUnclear() -> int { return 2; }
+
+impl Verifier {
+    func readValue(path: Path, array: Symbolic, index: Symbolic, type: Type, text: string) -> Symbolic {
+        let memory: int = memoryOf(array);
+        if (array.kind != tyArray() || !isFollowed(type) || memory == 0 || index.isReference() || index.isNoInteger()) {
+            return this.atoms.unknown(type, "the elements of arrays are not followed");
+        }
+        let width: int = widthOf(type);
+        var origin: int = array.overflow;
+        if (origin == 0) { origin = index.overflow; }
+        let elements: Array<ElementAccess> = path.facts.elements;
+        var tag: string = "";
+        var isMixed: int = 0;
+        var questions: int = mostCompared();
+        var i: int = elements.length - 1;
+        while (i >= 0) {
+            let access: ElementAccess = elements[i];
+            if (access.memory == memory) {
+                if (tag != "") { questions = 0; } // the value is not known anyway
+                let place: int = this.compareAccess(path, access, array.e, index.e, questions);
+                if (this.hasAsked) { questions = questions - 1; }
+                let isFound: int = place == areSame() && access.kind != loseAll() && access.width == width && tag == "" && !isMixed;
+                // Without a limit for integers, it may have been another element.
+                if (path.overflow == 0) {
+                    if (origin != 0 || isFound) { path.setOverflow(origin); } else { path.setOverflow(access.overflow); }
+                }
+                if (isFound) { return Symbolic(access.value, type.kind, type.name, type).withOverflow(access.overflow); }
+                // Through a pointer, `int[]` may be used as `long[]`, with values that do not fit in an `int`.
+                if (place != areDifferent() && access.kind != loseAll() && access.width != width) { isMixed = 1; }
+                else if (place != areDifferent() && tag == "") { tag = reasonFor(access, array.e); }
+            }
+            i = i - 1;
+        }
+        if (isMixed) { tag = "the array is also used with elements of another type"; }
+        if (tag == "") { tag = path.lost.get("Array.[]"); }
+        if (tag == "" && text == "") { tag = "the value of an element is not known"; }
+        if (tag == "") { tag = "the value of '" + text + "' is not known"; }
+        let value: Symbolic = this.atoms.unknown(type, tag);
+        if (isMixed) { this.atoms.list[value.atom()].setLimits(noLow(), noHigh()); return value; } // it may not even fit in the type
+        this.remember(path, ElementAccess(readElement(), memory, array.e, index.e, value.e).from(width, origin));
+        return value;
+    }
+    func writeValue(path: Path, array: Symbolic, index: Symbolic, value: Symbolic, type: Type, from: any Expression?) {
+        if (isRealKind(type.kind) || type.kind == kwStruct()) { return 0; }
+        if (!isFollowed(type) || memoryOf(array) == 0) { this.forgetElements(path, "the type of the elements of an array is not known"); return 0; }
+        if (index.isReference() || index.isNoInteger()) { this.forgetElements(path, "the index of an element is not known"); return 0; }
+        let stored: Symbolic = this.converted(path, value, type, from);
+        var origin: int = array.overflow;
+        if (origin == 0) { origin = index.overflow; }
+        if (origin == 0) { origin = stored.overflow; }
+        this.remember(path, ElementAccess(writeElement(), memoryOf(array), array.e, index.e, stored.e).from(widthOf(type), origin));
+    }
+    // `remove` may have moved all elements of the array.
+    func loseArray(path: Path, array: Symbolic, tag: string) {
+        let none: Lin = number(0);
+        if (memoryOf(array) == 0) { this.forgetElements(path, tag); return 0; }
+        this.remember(path, ElementAccess(loseAll(), memoryOf(array), array.e, none, none).from(0, array.overflow));
+    }
+    // Nothing is known about any element, for the reason in the tag.
+    func forgetElements(path: Path, tag: string) {
+        if (path.facts.elements.length > 0) { path.setElements([]); }
+        path.lose("Array.[]", tag);
+    }
+
+    // --- Internal ---
+
+    // Nothing is known from before the first one.
+    func remember(path: Path, access: ElementAccess) {
+        if (path.facts.elements.length >= mostAccesses()) { path.setElements(accessesFrom(path.facts.elements, 1)); }
+        path.addElement(access);
+    }
+    // Sets hasAsked if this was a question to the prover.
+    func compareAccess(path: Path, access: ElementAccess, array: Lin, index: Lin, questions: int) -> int {
+        if (this.work.isTooComplex) { return areUnclear(); }
+        let result: int = this.compareOnce(path, access, array, index, questions);
+        if (this.work.recovers()) { return areUnclear(); }
+        return result;
+    }
+    func compareOnce(path: Path, access: ElementAccess, array: Lin, index: Lin, questions: int) -> int {
+        this.hasAsked = 0;
+        let a: Lin = combine(this.work, array, access.array, -1);
+        var i: Lin = number(0);
+        if (access.kind != loseAll()) { i = combine(this.work, index, access.index, -1); }
+        if (this.work.isTooComplex) { return areUnclear(); }
+        if ((a.isConstant() && a.constant != 0) || (i.isConstant() && i.constant != 0)) { return areDifferent(); }
+        if (a.isConstant() && i.isConstant()) { return areSame(); }
+        if (questions == 0) { return areUnclear(); }
+        this.hasAsked = 1;
+        // Another read only matters if it is certainly the same element.
+        if (access.kind != readElement()) {
+            let question: Condition = this.question(path);
+            question.against.addLe(a);
+            question.against.addLe(scaled(this.work, a, -1));
+            question.against.addLe(i);
+            question.against.addLe(scaled(this.work, i, -1));
+            if (this.ask(question).kind == proved()) { return areDifferent(); }
+        }
+        if (this.isAlwaysZero(path, a) && this.isAlwaysZero(path, i)) { return areSame(); }
+        return areUnclear();
+    }
+}
+
+// Fractions and structs in arrays are not followed.
+func isFollowed(element: Type) -> int {
+    return element.kind == kwChar() || element.kind == kwInt() || element.kind == kwLong() || isReferenceKind(element.kind);
+}
+// Arrays of references and of numbers cannot be converted into each other, and neither can those of other
+// kinds of references. Those of different integers can only be the same through a pointer, such as a
+// `pointer<long[]>` to a variable of type `int[]`. Returns 0 if it is not known which elements the array has.
+// The numbers are those of the C++ version, because they are in the questions that it writes.
+func memoryOf(array: Symbolic) -> int {
+    let type: Type? = array.info;
+    if (type == null || !hasElementType(type)) { return 0; }
+    let kind: int = type.element().kind;
+    if (kind == kwString()) { return 7; }
+    if (kind == kwPointer()) { return 11; }
+    if (kind == kwClass()) { return 9; }
+    if (kind == tyArray()) { return 10; }
+    return 1;
+}
+func hasElementType(type: Type) -> int {
+    let arguments: Array<Type>? = type.arguments;
+    return arguments != null && arguments.length > 0;
+}
+func widthOf(element: Type) -> int {
+    if (element.kind == kwChar()) { return 1; }
+    if (element.kind == kwInt()) { return 4; }
+    return 8;
+}
+// Why the value is not known after this access, or "".
+func reasonFor(access: ElementAccess, array: Lin) -> string {
+    if (access.kind == loseAll()) { return "'remove' may have moved the elements of an array"; }
+    if (access.kind == readElement()) { return ""; }
+    if (array.equals(access.array)) { return "two indices of an array may be the same"; }
+    return "two references may be to the same array";
+}

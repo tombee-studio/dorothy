@@ -1,0 +1,39 @@
+// The design of the questions of the verifier to the provers. See #323.
+spec func mostNumbers() -> long;
+spec func mostQuantified() -> int;
+
+spec class Questions {
+    var linear: LinearProver;
+    var z3: ProverPair?;
+    var solver: Z3Prover?;
+    var log: Buffer?;
+    var isUnaided: int;
+    var asked: long;
+    var reported: long;
+    var quantified: int;
+
+    exposes only {
+        start
+        setUnaided
+        ask
+        report
+        decide
+        reportQuickly
+    }
+
+    func start();
+    func setUnaided(isUnaided: int);
+    func ask(question: Condition) -> Verdict;
+    func report(question: Condition) -> Verdict;
+    func decide(question: Condition) -> Verdict;
+    func reportQuickly(question: Condition) -> Verdict;
+}
+
+// --- Examples ---
+
+example "the built-in prover answers without Z3" {
+    let questions: Questions = Questions(null, null);
+    let question: Condition = Condition([integerAtom("", 1, 9)], someFacts());
+    question.setRange(atomOf(0), 0, 9);
+    expect questions.ask(question).kind == proved();
+}

@@ -1,0 +1,262 @@
+// What the verifier finds about the units. See verifier.dorothy.
+import "text.dorothy";
+import "string_map.dorothy";
+import "linear.dorothy";
+import "diagnostics.dorothy";
+import "checks.dorothy";
+import "contracts.dorothy";
+import "findings.spec.dorothy";
+
+// A calculation whose result may not fit in its type, where it wraps around.
+class Site {
+    var location: string;
+    var target: string; // the unit
+    var text: string;
+    var type: string;
+    // Whether there are values for which it certainly does not fit, or else the reason.
+    var isDescribed: int;
+    var isCertain: int;
+    var reason: string;
+    var names: Array<string>;
+    var values: Array<string>;
+
+    constructor(location: string, target: string, text: string, type: string) {
+        this.location = location; this.target = target; this.text = text; this.type = type;
+        this.isDescribed = 0; this.isCertain = 0; this.reason = ""; this.names = []; this.values = [];
+    }
+}
+impl Site {
+    func matches(other: Site) -> int {
+        return this.location == other.location && this.text == other.text && this.type == other.type &&
+               (this.target == other.target || this.location != "");
+    }
+    func setReason(reason: string) { this.reason = reason; }
+    func setDescribed() { this.isDescribed = 1; }
+    func setCertain() { this.isCertain = 1; }
+    func addValue(name: string, value: string) { this.names.push(name); this.values.push(value); }
+}
+
+// What is found about a unit, or about all of them.
+class Findings {
+    var errors: Array<Diagnostic>;
+    var warnings: Array<Diagnostic>;
+    var risks: Array<Diagnostic>; // indices, divisors and integers that do not fit
+    var reported: StringMap;
+    // The numbers of the checks that the program needs.
+    var kept: IdSet;
+    var keptRequires: StringMap; // by the location of the clause
+    var keptInvariants: StringMap; // by the type
+    // For the number of a check: the calculations whose results it depends on, see Symbolic.overflow.
+    var assumed: Array<IdSet?>;
+    // For the number of a calculation: the checks. This is only for all units together.
+    var overflows: Array<Array<int>>;
+
+    constructor() {
+        this.errors = []; this.warnings = []; this.risks = []; this.reported = StringMap();
+        this.kept = IdSet(); this.keptRequires = StringMap(); this.keptInvariants = StringMap();
+        this.assumed = []; this.overflows = [];
+    }
+}
+
+impl Findings {
+    func addError(found: Diagnostic) { this.errors.push(found); }
+    func addWarning(found: Diagnostic) { this.warnings.push(found); }
+    func addRisk(found: Diagnostic) { this.risks.push(found); }
+    // Whether there is no such message yet.
+    func isNew(diagnostic: Diagnostic) -> int {
+        let key: string = keyOfDiagnostic(diagnostic);
+        if (this.reported.has(key)) { return 0; }
+        this.reported.set(key, 1);
+        return 1;
+    }
+    // The check depends on the calculation, or only on one of them if the number is 0.
+    func assume(check: int, site: int) {
+        while (this.assumed.length <= check) { this.assumed.push(null); }
+        var sites: IdSet? = this.assumed[check];
+        if (sites == null) { sites = IdSet(); this.assumed[check] = sites; }
+        if (sites != null && site != 0) { sites.add(site); }
+    }
+
+    // That of one unit, without its risks.
+    func addAll(unit: Findings) {
+        var i: int = 0;
+        while (i < unit.assumed.length) {
+            let sites: IdSet? = unit.assumed[i];
+            var j: int = 0;
+            while (sites != null && j < sites.size()) { this.addOverflow(sites.at(j), i); j = j + 1; }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < unit.errors.length) { if (this.isNew(unit.errors[i])) { this.errors.push(unit.errors[i]); } i = i + 1; }
+        i = 0;
+        while (i < unit.warnings.length) { if (this.isNew(unit.warnings[i])) { this.warnings.push(unit.warnings[i]); } i = i + 1; }
+        this.addKept(unit);
+    }
+    // Leaves only what is also in the other ones, which come from another way to look at the unit.
+    func narrowTo(other: Findings) {
+        let open: StringMap = StringMap();
+        let risky: StringMap = StringMap();
+        var i: int = 0;
+        addPlaces(open, this.errors);
+        addPlaces(open, this.warnings);
+        while (i < this.risks.length) { risky.set(this.risks[i].location + this.risks[i].clause, 1); i = i + 1; }
+        this.errors = atPlaces(other.errors, open);
+        this.warnings = atPlaces(other.warnings, open);
+        this.risks = [];
+        i = 0;
+        while (i < other.risks.length) {
+            if (risky.has(other.risks[i].location + other.risks[i].clause)) { this.risks.push(other.risks[i]); }
+            i = i + 1;
+        }
+        this.kept = commonIds(this.kept, other.kept);
+        this.keptRequires = commonNames(this.keptRequires, other.keptRequires);
+        this.keptInvariants = commonNames(this.keptInvariants, other.keptInvariants);
+        i = 0;
+        while (i < other.assumed.length) {
+            let sites: IdSet? = other.assumed[i];
+            var j: int = 0;
+            while (sites != null && j < sites.size()) { this.assume(i, sites.at(j)); j = j + 1; }
+            i = i + 1;
+        }
+    }
+    // These are certain, so they replace the warnings about the same clauses.
+    func confirmErrors(errors: Array<Diagnostic>) {
+        var i: int = 0;
+        while (i < errors.length) {
+            let left: Array<Diagnostic> = [];
+            var j: int = 0;
+            while (j < this.warnings.length) { if (placeKey(this.warnings[j]) != placeKey(errors[i])) { left.push(this.warnings[j]); } j = j + 1; }
+            if (left.length < this.warnings.length) { this.warnings = left; this.errors.push(errors[i]); }
+            i = i + 1;
+        }
+    }
+    func confirmRisks(risks: Array<Diagnostic>) {
+        var i: int = 0;
+        while (i < risks.length) {
+            var j: int = 0;
+            while (j < this.risks.length && isCertainRisk(risks[i])) {
+                if (this.risks[j].location == risks[i].location && this.risks[j].clause == risks[i].clause) { this.risks[j] = risks[i]; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    // `strict` is what is not proved if numbers may wrap around. What is not proved without that either has
+    // a message already, so only the rest depends on a calculation.
+    func keepStrictly(strict: Findings, contracts: Contracts, site: int) {
+        let reported: IdSet = IdSet();
+        var i: int = 0;
+        while (i < this.kept.size()) {
+            if (this.hasMessageFor(contracts.checks[this.kept.at(i)])) { reported.add(this.kept.at(i)); }
+            i = i + 1;
+        }
+        this.assumed = []; this.kept = IdSet(); this.keptRequires = StringMap(); this.keptInvariants = StringMap();
+        this.addKept(strict);
+        i = 0;
+        while (i < strict.kept.size()) {
+            let check: int = strict.kept.at(i);
+            if (!reported.has(check)) { this.assumeAll(check, strict.sitesOf(check), site); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < reported.size()) {
+            let clause: Check = contracts.checks[reported.at(i)];
+            this.kept.add(clause.number);
+            if (clause.kind == forRequires()) { this.keptRequires.set(clause.at.location(), 1); }
+            if (clause.kind == forInvariant()) { this.keptInvariants.set(typeOfUnit(clause.target), 1); }
+            i = i + 1;
+        }
+    }
+    // For a unit that was too complex in the strict way.
+    func keepAll(strict: Findings) {
+        this.addKept(strict);
+        if (!this.hasAssumed() && this.warnings.length == 0) { this.warnings = strict.warnings; }
+    }
+
+    // --- Internal ---
+
+    func addKept(other: Findings) {
+        this.kept.addAll(other.kept);
+        addNames(this.keptRequires, other.keptRequires);
+        addNames(this.keptInvariants, other.keptInvariants);
+    }
+    func addOverflow(site: int, check: int) {
+        var i: int = 0;
+        while (this.overflows.length <= site) { this.overflows.push([]); }
+        let checks: Array<int> = this.overflows[site];
+        while (i < checks.length) {
+            if (checks[i] == check) { return 0; }
+            i = i + 1;
+        }
+        checks.push(check);
+    }
+    func hasMessageFor(clause: Check) -> int { return hasMessageAbout(this.errors, clause) || hasMessageAbout(this.warnings, clause); }
+    func sitesOf(check: int) -> IdSet {
+        var sites: IdSet? = null;
+        if (check < this.assumed.length) { sites = this.assumed[check]; }
+        if (sites == null) { return IdSet(); }
+        return sites;
+    }
+    func assumeAll(check: int, sites: IdSet, other: int) {
+        var i: int = 0;
+        if (sites.size() == 0) { this.assume(check, other); }
+        while (i < sites.size()) { this.assume(check, sites.at(i)); i = i + 1; }
+    }
+    func hasAssumed() -> int {
+        var i: int = 0;
+        while (i < this.assumed.length) {
+            if (this.assumed[i] != null) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+func keyOfDiagnostic(diagnostic: Diagnostic) -> string {
+    return diagnostic.code + diagnostic.location + diagnostic.clause + diagnostic.target;
+}
+func isCertainRisk(risk: Diagnostic) -> int { return find(risk.code, ".unproved", 0) < 0; }
+func placeKey(finding: Diagnostic) -> string { return finding.location + finding.clause + finding.target; }
+func addPlaces(to: StringMap, findings: Array<Diagnostic>) {
+    var i: int = 0;
+    while (i < findings.length) { to.set(placeKey(findings[i]), 1); i = i + 1; }
+}
+func atPlaces(findings: Array<Diagnostic>, places: StringMap) -> Array<Diagnostic> {
+    let result: Array<Diagnostic> = [];
+    var i: int = 0;
+    while (i < findings.length) { if (places.has(placeKey(findings[i]))) { result.push(findings[i]); } i = i + 1; }
+    return result;
+}
+func hasMessageAbout(findings: Array<Diagnostic>, clause: Check) -> int {
+    var i: int = 0;
+    while (i < findings.length) {
+        if (findings[i].clause == "" || (findings[i].clause == clause.text && findings[i].target == clause.target)) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func commonIds(a: IdSet, b: IdSet) -> IdSet {
+    let common: IdSet = IdSet();
+    var i: int = 0;
+    while (i < a.size()) { if (b.has(a.at(i))) { common.add(a.at(i)); } i = i + 1; }
+    return common;
+}
+func commonNames(a: StringMap, b: StringMap) -> StringMap {
+    let names: Array<string> = a.sorted();
+    let common: StringMap = StringMap();
+    var i: int = 0;
+    while (i < names.length) { if (b.has(names[i])) { common.set(names[i], 1); } i = i + 1; }
+    return common;
+}
+func addNames(to: StringMap, from: StringMap) {
+    let names: Array<string> = from.sorted();
+    var i: int = 0;
+    while (i < names.length) { to.set(names[i], 1); i = i + 1; }
+}
+func copyOfNames(map: StringMap) -> StringMap {
+    let names: Array<string> = map.sorted();
+    let copy: StringMap = StringMap();
+    var i: int = 0;
+    while (i < names.length) { copy.set(names[i], map.get(names[i], 0)); i = i + 1; }
+    return copy;
+}

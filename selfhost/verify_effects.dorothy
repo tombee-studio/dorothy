@@ -1,0 +1,155 @@
+// The part of the verifier for what a call may change. See verifier.dorothy.
+import "string_map.dorothy";
+import "verifier.dorothy";
+import "verify_effects.spec.dorothy";
+
+impl Verifier {
+    func hasUnit(name: string) -> int { return this.places.has(name); }
+    func unitNamed(name: string) -> Unit? {
+        let place: int = this.places.get(name, -1);
+        if (place < 0) { return null; }
+        return this.units[place];
+    }
+    func labelOf(name: string) -> string {
+        let unit: Unit? = this.unitNamed(name);
+        if (unit == null) { return name; }
+        return unit.label;
+    }
+    // The units that a call may run. The type is that of the object, or "" for a function.
+    func unitsBehind(type: string, name: string) -> Array<string> {
+        let found: Array<string> = [];
+        let own: Definition? = this.program.definition(type);
+        var i: int = 0;
+        if (type == "") { return [name]; }
+        if (own == null || own.kind == kwStruct()) { return [type + "." + name]; }
+        if (own.kind != kwTrait()) { return methodIn(own, name); }
+        while (i < this.classes.length) {
+            if (this.classes[i].implementation(type) != null) { addTexts(found, methodIn(this.classes[i], name)); }
+            i = i + 1;
+        }
+        return found;
+    }
+    func mentioned(name: string) -> Mentions {
+        let unit: Unit? = this.unitNamed(name);
+        let place: int = this.mentionPlaces.get(name, -1);
+        if (place >= 0) { return this.mentions[place]; }
+        let found: Mentions = Mentions();
+        if (unit != null) { found.addStatement(unit.body); }
+        this.mentionPlaces.set(name, this.mentions.length);
+        this.mentions.push(found);
+        return found;
+    }
+    func mayDivide(name: string) -> int {
+        let unit: Unit? = this.unitNamed(name);
+        return unit != null && this.mentioned(name).mayDivide(unit.parameters);
+    }
+    func factsOf(label: string) -> Array<CodeFact> {
+        let place: int = this.factPlaces.get(label, -1);
+        if (place < 0) { return []; }
+        return this.facts[place].facts;
+    }
+    // What the unit and all that it calls may write.
+    func writtenBy(start: string) -> Written {
+        let place: int = this.writtenPlaces.get(start, -1);
+        let seen: StringMap = StringMap();
+        let pending: Array<string> = [start];
+        var done: int = 0;
+        if (place >= 0) { return this.written[place]; }
+        let found: Written = Written();
+        seen.set(start, 1);
+        while (done < pending.length) {
+            let name: string = pending[done];
+            let facts: Array<CodeFact> = this.factsOf(name);
+            var i: int = 0;
+            while (i < facts.length) {
+                let next: Array<string> = this.writtenIn(found, name, facts[i]);
+                var j: int = 0;
+                while (j < next.length) {
+                    if (!seen.has(next[j])) { seen.set(next[j], 1); pending.push(next[j]); }
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+            done = done + 1;
+        }
+        this.writtenPlaces.set(start, this.written.length);
+        this.written.push(found);
+        return found;
+    }
+    // Nothing is known about what the call may have written, for the reason in the tag.
+    func forget(path: Path, written: Written, receiver: Symbolic?, tag: string) {
+        let fields: Array<string> = written.fields.sorted();
+        let heap: Heap = path.heap;
+        let count: int = heap.size();
+        let slots: Array<Slot> = [];
+        let values: Array<Symbolic> = [];
+        var i: int = 0;
+        while (i < count) {
+            let slot: Slot = heap.slots[i];
+            let old: Symbolic = heap.values[i];
+            if (slot.path != "[size]" && (isWritten(written, slot) || isInReceiver(fields, slot, receiver))) {
+                let value: Symbolic = this.atoms.unknownOf(old.kind, old.name, 1, tag, old.info);
+                slots.push(slot);
+                values.push(value);
+                if (slot.owner == "Array") { path.addLe(scaled(this.work, value.e, -1)); }
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < slots.length) { path.setField(slots[i], values[i]); i = i + 1; }
+        i = 0;
+        while (i < fields.length) { path.lose(fields[i], tag); i = i + 1; }
+        if (written.hasLengths) { path.lose("Array.length", tag); }
+        if (written.hasElements) { this.forgetElements(path, tag); }
+        path.clearValid();
+    }
+
+    // --- Internal ---
+
+    // Adds what one fact about the unit says. Returns what it calls.
+    func writtenIn(found: Written, name: string, fact: CodeFact) -> Array<string> {
+        let isKnown: int = this.hasUnit(name);
+        if (fact.kind == writesField() || fact.kind == changesField()) { found.addField(fact.type + "." + fact.name); }
+        if (fact.kind == isImpure() && fact.name == "changes a field or an array") {
+            if (!isKnown || this.mentioned(name).resizes()) { found.setLengths(); }
+            if (!isKnown || this.mentioned(name).stores()) { found.setElements(); }
+        }
+        if (fact.kind == usesFunction()) {
+            if (!this.hasUnit(fact.name)) { found.setElements(); } // a C function may have a pointer to an element
+            return [fact.name];
+        }
+        if (fact.kind == callsMethod()) { return this.unitsBehind(fact.type, fact.name); }
+        if (fact.kind == usesType() && this.constructs(name, fact.type)) { return [fact.type + ".constructor"]; }
+        return [];
+    }
+    // Using an object is not the same as making one.
+    func constructs(name: string, type: string) -> int {
+        let definition: Definition? = this.program.definition(type);
+        if (!this.hasUnit(name) || (definition != null && definition.kind == kwStruct())) { return 1; }
+        return this.mentioned(name).calls.has(type);
+    }
+}
+func methodIn(type: Definition, name: string) -> Array<string> {
+    let method: Function? = type.method(name);
+    if (method == null) { return []; }
+    return [method.owner + "." + name];
+}
+func addTexts(to: Array<string>, texts: Array<string>) {
+    var i: int = 0;
+    while (i < texts.length) { to.push(texts[i]); i = i + 1; }
+}
+func isWritten(written: Written, slot: Slot) -> int {
+    if (slot.owner == "Array") { return written.hasLengths; }
+    return slot.owner != "" && written.fields.has(slot.owner + "." + slot.top());
+}
+// Whether this is a field of the struct value whose method is called.
+func isInReceiver(fields: Array<string>, slot: Slot, receiver: Symbolic?) -> int {
+    var i: int = 0;
+    if (receiver == null || receiver.kind != kwStruct() || !slot.object.equals(receiver.e)) { return 0; }
+    while (i < fields.length) {
+        let type: string = receiver.name + ".";
+        if (startsWith(fields[i], type) && startsWith(slot.path, receiver.prefix + substr(fields[i], strlen(type), strlen(fields[i])))) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}

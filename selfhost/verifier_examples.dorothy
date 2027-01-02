@@ -1,0 +1,73 @@
+// Proves the contracts of short programs for the examples in verifier_examples.spec.dorothy. The
+// compiler does not import this file. It imports the other examples, so that checking it checks
+// everything.
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "string_map.dorothy";
+import "text.dorothy";
+import "lexer.dorothy";
+import "program.dorothy";
+import "parser.dorothy";
+import "settings.dorothy";
+import "c_functions.dorothy";
+import "names.dorothy";
+import "checker.dorothy";
+import "code_facts.dorothy";
+import "check_designs.dorothy";
+import "check_invariants.dorothy";
+import "weave.dorothy";
+import "questions.dorothy";
+import "verifier.dorothy";
+import "verify_reports.dorothy";
+import "contract_summary.dorothy";
+import "parser_examples.dorothy";
+import "generator_examples.dorothy";
+import "verifier_examples.spec.dorothy";
+
+// What the built-in prover finds out about a program and its designs, which have no other mistakes.
+func verified(text: string, designs: string) -> Verifier {
+    let source: Buffer = Buffer();
+    let program: Program = parsedFile("a.dorothy", text);
+    let errors: Diagnostics = Diagnostics();
+    let functions: CFunctions = CFunctions([], "");
+    source.add(designs);
+    let file: SourceFile = SourceFile("a.spec.dorothy", "", Lexer(source, "a.spec.dorothy", errors).lex());
+    source.release();
+    program.addFile(file, file.name);
+    let parser: Parser = Parser(file, NoPaths(), program, errors);
+    parser.parseFile();
+    parser.parseDesigns();
+    let checker: DesignChecker = DesignChecker(program, SettingsFinder(NoPaths(), errors), errors, Diagnostics());
+    checker.checkDeclarations(0);
+    checkNames(program, functions, errors);
+    let invariants: StringMap = invariantFields(program, parser, errors);
+    let weaver: Weaver = Weaver(program, parser);
+    weaver.weave();
+    checkTypes(program, functions, errors);
+    let record: CodeRecord = codeRecord(program);
+    checker.checkCode(record, invariants);
+    errors.failIfAny();
+    let verifier: Verifier = Verifier(program, weaver.contracts, checker, functions, Questions(null, null));
+    verifier.followAll(record);
+    verifier.decideChecks();
+    return verifier;
+}
+// How many clauses are proved, and the codes of the messages.
+func outcome(text: string, designs: string) -> string {
+    let verifier: Verifier = verified(text, designs);
+    let counts: ContractCounts = ContractCounts();
+    let places: Array<string> = verifier.proofs.sorted();
+    var codes: string = "";
+    var i: int = 0;
+    while (i < places.length) {
+        counts.addClause(verifier.proofs.get(places[i], isOpenClause()));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < verifier.found.errors.length) { codes = codes + " " + verifier.found.errors[i].code; i = i + 1; }
+    i = 0;
+    while (i < verifier.found.warnings.length) { codes = codes + " " + verifier.found.warnings[i].code; i = i + 1; }
+    i = 0;
+    while (i < verifier.found.risks.length) { codes = codes + " " + verifier.found.risks[i].code; i = i + 1; }
+    return fromLong(counts.proved) + " of " + fromLong(counts.clauses()) + codes;
+}

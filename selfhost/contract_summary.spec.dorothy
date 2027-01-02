@@ -1,0 +1,49 @@
+// The design of counting what is proved. See #323.
+
+spec class ContractCounts {
+    var proved: int;
+    var overflow: int;
+    var unproved: int;
+    var violated: int;
+    var functions: int;
+    var without: int;
+
+    func addClause(proof: int);
+    func addFunction(hasContract: int);
+    func add(more: ContractCounts);
+    func clauses() -> int;
+    func percent() -> long;
+    func text() -> string;
+    func json() -> string;
+}
+
+spec class ContractSummary {
+    var places: StringMap;
+    var counts: Array<ContractCounts>;
+
+    exposes only {
+        addClauses
+        addUnits
+        text
+        lines
+        json
+    }
+
+    func addClauses(designs: Array<Design>, proofs: StringMap);
+    func addUnits(program: Program, units: Array<Unit>, contracts: Contracts);
+    func text() -> string;
+    func lines() -> Array<string>;
+    func json() -> string;
+}
+spec func isMadeUp(program: Program, unit: Unit) -> int;
+
+// --- Examples ---
+
+example "all clauses are 100 percent" {
+    let counts: ContractCounts = ContractCounts();
+    counts.addClause(isProvedClause());
+    counts.addClause(isProvedClause());
+    counts.addClause(isOpenClause());
+    counts.addFunction(0);
+    expect counts.text() == "2 proved, 1 unproved, 0 may overflow, 0 violated (66% proved); 1 of 1 function without a contract";
+}

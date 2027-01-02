@@ -1,7 +1,7 @@
 // The design of the check of cases. See #320.
 
-spec func checkCases(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics);
-spec func checkContract(program: Program, parser: Parser, design: Design, method: DesignMethod, errors: Diagnostics, warnings: Diagnostics);
+spec func checkCases(program: Program, parser: Parser, errors: Diagnostics, warnings: Diagnostics, log: Buffer?);
+spec func checkContract(program: Program, parser: Parser, design: Design, method: DesignMethod, errors: Diagnostics, warnings: Diagnostics, log: Buffer?);
 
 spec class CaseItem {
     var conditions: Array<any Expression>;
@@ -93,8 +93,8 @@ spec class Solution {
     var used: IdSet;
     var example: IdMap;
 }
-spec func noLow() -> long;
-spec func noHigh() -> long;
+spec func noLeast() -> long;
+spec func noMost() -> long;
 
 spec class Range {
     var id: int;
@@ -140,10 +140,10 @@ spec func isLimit(row: Lin) -> int;
 spec func touches(row: Lin, ids: IdSet) -> int;
 spec func atomsIn(row: Lin) -> IdSet;
 spec func rowText(row: Lin) -> string;
-spec func addPaths(out: Array<CasePath>, paths: Array<CasePath>);
+spec func addCasePaths(out: Array<CasePath>, paths: Array<CasePath>);
 spec func markVague(paths: Array<CasePath>, first: int);
-spec func keyOf(text: string, isAfter: int) -> string;
-spec func firstText() -> long;
+spec func atomKey(text: string, isAfter: int) -> string;
+spec func firstCaseText() -> long;
 
 // case_conflicts.dorothy
 spec class CaseLimits {
@@ -156,7 +156,7 @@ spec class CaseLimits {
 }
 spec func clausesOf(items: Array<CaseItem>) -> Array<CaseClause>;
 spec func numbersOf(clauses: Array<CaseClause>) -> string;
-spec func quoted(clauses: Array<CaseClause>) -> string;
+spec func quotedClauses(clauses: Array<CaseClause>) -> string;
 spec func rowsFrom(rows: Array<Lin>, first: int) -> Array<Lin>;
 spec func hasCommon(a: StringMap, b: StringMap) -> int;
 

@@ -1,0 +1,3 @@
+// The design of statements, for the verifier. See #323.
+spec func declaredNames(block: Block) -> Array<string>;
+spec func showAgain(path: Path, name: string, hiddenName: string);

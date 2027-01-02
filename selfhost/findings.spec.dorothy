@@ -1,0 +1,83 @@
+// The design of what the verifier finds. See #323.
+
+spec class Site {
+    var location: string;
+    var target: string;
+    var text: string;
+    var type: string;
+    var isDescribed: int;
+    var isCertain: int;
+    var reason: string;
+    var names: Array<string>;
+    var values: Array<string>;
+
+    func matches(other: Site) -> int;
+    func setReason(reason: string);
+    func setDescribed();
+    func setCertain();
+    func addValue(name: string, value: string);
+}
+
+spec class Findings {
+    var errors: Array<Diagnostic>;
+    var warnings: Array<Diagnostic>;
+    var risks: Array<Diagnostic>;
+    var reported: StringMap;
+    var kept: IdSet;
+    var keptRequires: StringMap;
+    var keptInvariants: StringMap;
+    var assumed: Array<IdSet?>;
+    var overflows: Array<Array<int>>;
+
+    exposes only {
+        addError
+        addWarning
+        addRisk
+        isNew
+        assume
+        addAll
+        narrowTo
+        confirmErrors
+        confirmRisks
+        keepStrictly
+        keepAll
+    }
+
+    func addError(found: Diagnostic);
+    func addWarning(found: Diagnostic);
+    func addRisk(found: Diagnostic);
+    func isNew(diagnostic: Diagnostic) -> int;
+    func assume(check: int, site: int);
+    func addAll(unit: Findings);
+    func narrowTo(other: Findings);
+    func confirmErrors(errors: Array<Diagnostic>);
+    func confirmRisks(risks: Array<Diagnostic>);
+    func keepStrictly(strict: Findings, contracts: Contracts, site: int);
+    func keepAll(strict: Findings);
+}
+spec func keyOfDiagnostic(diagnostic: Diagnostic) -> string;
+spec func isCertainRisk(risk: Diagnostic) -> int;
+spec func placeKey(finding: Diagnostic) -> string;
+spec func addPlaces(to: StringMap, findings: Array<Diagnostic>);
+spec func atPlaces(findings: Array<Diagnostic>, places: StringMap) -> Array<Diagnostic>;
+spec func hasMessageAbout(findings: Array<Diagnostic>, clause: Check) -> int;
+spec func commonIds(a: IdSet, b: IdSet) -> IdSet;
+spec func commonNames(a: StringMap, b: StringMap) -> StringMap;
+spec func addNames(to: StringMap, from: StringMap);
+spec func copyOfNames(map: StringMap) -> StringMap;
+
+// --- Examples ---
+
+example "a message is only new once" {
+    let found: Findings = Findings();
+    expect found.isNew(Diagnostic("error", "a:1:2", "contract.ensures", "wrong"));
+    expect found.isNew(Diagnostic("error", "a:1:2", "contract.ensures", "wrong")) == 0;
+    expect found.isNew(Diagnostic("error", "a:1:3", "contract.ensures", "wrong"));
+}
+example "only what both sets have is common" {
+    let a: IdSet = IdSet();
+    let b: IdSet = IdSet();
+    a.add(1); a.add(2); b.add(2); b.add(3);
+    expect commonIds(a, b).size() == 1;
+    expect commonIds(a, b).at(0) == 2;
+}

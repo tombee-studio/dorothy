@@ -1,0 +1,33 @@
+// The design of the messages and the result of the verifier. See #323.
+spec func isProvedClause() -> int;
+spec func isOpenClause() -> int;
+spec func mayOverflow() -> int;
+spec func isWrongClause() -> int;
+
+spec class KnownClauses {
+    var violated: StringMap;
+    var unproved: StringMap;
+    var overflow: StringMap;
+    var kept: StringMap;
+}
+
+spec class SilentChecks {
+    var strict: StrictContracts;
+    var found: Findings;
+    var known: StringMap;
+    var kept: StringMap;
+    var hasLost: int;
+
+    func report(clause: Check, reason: string);
+    func addKnown(list: Array<Diagnostic>);
+}
+spec func severityFor(finder: SettingsFinder, finding: Diagnostic, errors: Diagnostics) -> string;
+spec func isExample(unit: Unit) -> int;
+spec func titleOf(unit: Unit) -> string;
+spec func isCheckedOnEntry(invariant: Check) -> int;
+spec func hasLoopReason(risks: Array<Diagnostic>) -> int;
+spec func overflowText(site: Site) -> string;
+spec func uncheckedText(checked: Array<Check>, unchecked: Array<Check>) -> string;
+spec func listOf(clauses: Array<Check>) -> string;
+spec func clausePlaces(findings: Array<Diagnostic>) -> StringMap;
+spec func addCheckPlaces(to: StringMap, contracts: Contracts, checks: Array<int>);

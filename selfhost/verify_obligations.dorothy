@@ -1,0 +1,455 @@
+// The part of the verifier for what has to hold: clauses, indices of arrays and divisors. See
+// verifier.dorothy.
+import "string_map.dorothy";
+import "wide.dorothy";
+import "diagnostics.dorothy";
+import "parser.dorothy";
+import "verifier.dorothy";
+import "verify_sizes.dorothy";
+import "verify_obligations.spec.dorothy";
+
+// Something that goes wrong in the program if all facts of one of the failures hold.
+class Risk {
+    var kind: string; // "array" or "division"
+    var location: string;
+    var target: string;
+    var text: string;
+    var failures: Array<Facts>;
+    var values: Array<Named>;
+
+    constructor(kind: string, location: string, target: string, text: string) {
+        this.kind = kind; this.location = location; this.target = target; this.text = text; this.failures = []; this.values = [];
+    }
+}
+impl Risk {
+    // It goes wrong if all rows are <= 0. That is left out if one of them never is.
+    func addFailure(rows: Array<Lin>) {
+        let facts: Facts = someFacts();
+        var i: int = 0;
+        while (i < rows.length) {
+            if (rows[i].isConstant() && rows[i].constant > 0) { return 0; }
+            facts.addLe(rows[i]);
+            i = i + 1;
+        }
+        this.failures.push(facts);
+    }
+    func addValue(name: string, value: Symbolic) { this.values.push(Named(name, value)); }
+    func isArray() -> int { return this.kind == "array"; }
+}
+
+impl Verifier {
+    // --- Clauses ---
+
+    // Checks that a clause holds, and continues as if it did. `whose` is inOwnClause() or inOtherClause(). The
+    // paths where it may not hold go to `astray`, for when nothing checks it in the program.
+    func demand(paths: Array<Path>, clause: Check, scope: Bindings, site: string, whose: int, astray: Array<Path>?) -> Array<Path> {
+        let evaluating: int = this.evaluating;
+        let out: Array<Path> = [];
+        var i: int = 0;
+        this.evaluating = whose;
+        while (i < paths.length && !this.work.isTooComplex) {
+            let path: Path = paths[i];
+            let inner: Path = path.copy();
+            let yes: Array<Path> = [];
+            let no: Array<Path> = [];
+            var j: int = 0;
+            this.enter(inner, scope);
+            this.branch(clause.value, inner.copy(), yes, no);
+            while (j < no.length && !this.work.isTooComplex) {
+                let isHolding: int = this.quiet == 0 && this.judge(inner, no[j], clause, site, astray != null);
+                if (!isHolding && astray != null) {
+                    let stray: Path = no[j].copy();
+                    leave(stray);
+                    stray.setDoubt(path.doubt);
+                    astray.push(stray);
+                }
+                j = j + 1;
+            }
+            if (this.quiet == 0 && !this.work.isTooComplex) { this.assumeNumbers(clause, path, yes, no); }
+            j = 0;
+            while (j < yes.length) { leave(yes[j]); yes[j].setDoubt(path.doubt); out.push(yes[j]); j = j + 1; }
+            i = i + 1;
+        }
+        this.evaluating = evaluating;
+        this.limit(out.length);
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func keep(clause: Check) {
+        this.found.kept.add(clause.number);
+        if (clause.kind == forRequires()) { this.found.keptRequires.set(clause.at.location(), 1); }
+        if (clause.kind == forInvariant()) { this.found.keptInvariants.set(typeOfUnit(clause.target), 1); }
+    }
+    // Whether the program certainly does not get to the path, because of numbers with a fraction.
+    func isNeverTaken(path: Path) -> int {
+        if (path.facts.reals.length == 0) { return 0; }
+        let question: Condition = this.question(path);
+        addPath(question, path);
+        return this.report(question).kind == proved();
+    }
+
+    // --- Indices and divisors ---
+
+    // Checks the index of an array. Returns 0 if it is always wrong, which ends the program.
+    func inside(path: Path, node: Index, array: Symbolic, index: Symbolic) -> int {
+        if (this.quiet || this.evaluating == inOtherClause() || this.work.isTooComplex) { return 1; }
+        let fixed: Symbolic? = path.field(sizeSlot(array.e));
+        var length: Lin = number(0);
+        if (array.kind == tyArray()) { length = this.readLength(path, array).e; }
+        else if (fixed != null) { length = fixed.e; }
+        else { return 1; } // nothing is known about the size of a pointer or string
+        if (index.isReference() || index.isNoInteger()) { return 1; }
+        let beyond: Lin = combine(this.work, length, index.e, -1);
+        let object: string = this.textBetween(node.at, node.start, node.center);
+        let risk: Risk = Risk("array", node.at.location(), this.labelOf(this.unit), this.textBetween(node.at, node.start, node.end));
+        risk.addFailure([plusLong(this.work, index.e, 1)]);
+        risk.addFailure([beyond]);
+        if ((node.index as IntLiteral) == null) { risk.addValue(this.textBetween(node.at, node.center + 1, node.end - 1), index); }
+        if (array.kind == tyArray()) { risk.addValue(object + ".length", integerOf(length)); }
+        else { risk.addValue("the size of " + object, integerOf(length)); }
+        this.addNamed(path, risk.values, node.index);
+        // Only dynamic arrays are checked when the program runs.
+        if (!this.canFail(path, risk) || this.evaluating != inCode() || array.kind != tyArray()) { return 1; }
+        path.rely(index);
+        return this.assumeLe(path, scaled(this.work, index.e, -1)) && this.assumeLe(path, oneMinus(this.work, beyond));
+    }
+    func divides(path: Path, node: Binary, divisor: Lin) {
+        if (this.quiet || this.evaluating == inOtherClause() || (divisor.isConstant() && divisor.constant != 0)) { return 0; }
+        if ((node.operator != '/' && node.operator != '%') || this.work.isTooComplex) { return 0; }
+        let risk: Risk = Risk("division", node.at.location(), this.labelOf(this.unit), this.textBetween(node.at, node.start, node.end));
+        risk.addFailure([divisor, scaled(this.work, divisor, -1)]);
+        if ((node.right as IntLiteral) == null) { risk.addValue(this.textBetween(node.at, node.center + 1, node.end), integerOf(divisor)); }
+        this.addNamed(path, risk.values, node.right);
+        if (this.canFail(path, risk) && this.evaluating == inCode() && !divisor.isConstant()) { path.addNe(divisor); }
+    }
+    // Adds the variables and fields in the expression that are not there yet.
+    func addNamed(path: Path, values: Array<Named>, node: any Expression) {
+        let parts: Array<any Expression> = [];
+        var i: int = 0;
+        addNamedParts(node, parts);
+        while (i < parts.length && !this.work.isTooComplex) {
+            let name: string = placeName(parts[i]);
+            if (name != "this" && !hasName(values, name)) { this.addOneNamed(path, values, name, parts[i]); }
+            i = i + 1;
+        }
+    }
+
+    // --- Counterexamples ---
+
+    // The source of some tokens, for messages.
+    func textBetween(at: Token, first: int, end: int) -> string {
+        let file: int = this.files.get(at.file, -1);
+        if (file < 0) { return ""; }
+        return sourceText(this.program.files[file].tokens, first, end);
+    }
+    // The number in a counterexample, or "" when it does not fit in a `long`.
+    func numberIn(value: Symbolic, example: IdMap) -> string {
+        let work: Work = Work();
+        var e: Lin = value.e;
+        var i: int = 0;
+        while (i < value.e.count()) {
+            let id: int = value.e.id(i);
+            let factors: Array<int> = this.atoms.list[id].factors;
+            var product: Lin = number(1);
+            var j: int = 0;
+            while (j < factors.length) { product = scaled(work, product, valueIn(work, atomOf(factors[j]), example)); j = j + 1; }
+            if (factors.length > 0) { e = combine(work, e.without(id), product, e.factorOf(id)); }
+            i = i + 1;
+        }
+        let result: long = valueIn(work, e, example);
+        if (work.isTooComplex) { return ""; }
+        return fromLong(result);
+    }
+    // Whether this unit does not assume the invariants, so that what goes wrong may only do so in an object
+    // that never exists. confirm() assumes them.
+    func isWithoutInvariants() -> int { return !this.isExact && this.onThis.has(this.unit); }
+    // Why a counterexample on this path may not be real.
+    func describe(question: Condition, path: Path) {
+        question.setVague(path.vague);
+        question.setDoubt(path.doubt); // the path itself may be impossible
+        if (path.doubt == "" && this.isWithoutInvariants()) {
+            question.setDoubt("an invariant of " + this.unitType + " may not hold when '" + this.unit + "' is called");
+        }
+        question.setReplaced(path.replaced);
+    }
+    // What the answer means where the facts are those of the path. A prover only looks at the facts that have
+    // something to do with the question, so a counterexample does not show that the program can get there.
+    func concluded(question: Condition, path: Path, answer: Verdict) -> Verdict {
+        let doubt: string = question.doubt;
+        var i: int = 0;
+        this.hasDoubt = 0;
+        question.setDoubt("");
+        if (conclude(question, answer).kind == violated()) {
+            let whole: Condition = question.copy();
+            addPath(whole, path);
+            let taken: Verdict = this.report(whole);
+            if (taken.kind == proved()) { return taken; }
+            if (taken.kind == unproved()) { question.setDoubt(taken.reason); }
+            else if (doubt != "") { this.hasDoubt = 1; }
+            while (i < answer.involved.size()) {
+                if (path.unclear.has(answer.involved.at(i))) { question.setDoubt(unclearReason()); }
+                i = i + 1;
+            }
+        }
+        if (doubt != "") { question.setDoubt(doubt); }
+        return conclude(question, answer);
+    }
+
+    // --- Internal: clauses ---
+
+    // The clause may only be true for numbers without a limit.
+    func assumeNumbers(clause: Check, path: Path, yes: Array<Path>, no: Array<Path>) {
+        var site: int = path.overflow;
+        var i: int = 0;
+        while (i < yes.length) { if (site == 0) { site = yes[i].overflow; } i = i + 1; }
+        i = 0;
+        while (i < no.length) { if (site == 0) { site = no[i].overflow; } i = i + 1; }
+        if (site == 0) { return 0; }
+        this.keep(clause);
+        this.found.assume(clause.number, site);
+        if (this.relied == 0) { this.relied = site; }
+    }
+    // Returns whether it is proved. `isUnchecked`: nothing checks it when the program runs.
+    func judge(before: Path, failing: Path, clause: Check, site: string, isUnchecked: int) -> int {
+        let question: Condition = this.question(failing);
+        let values: Array<Named> = this.valuesIn(clause, failing, question);
+        let isCaller: int = clause.kind == forRequires();
+        var location: string = clause.at.location();
+        if (isCaller) { location = site; }
+        this.addAssumed(question, before, failing);
+        this.describe(question, before);
+        question.setVague(failing.vague);
+        // What the clause itself assumed about an unknown value is no knowledge, so `replaced` is of `before`.
+        if (before.doubt == "" && clause.kind == forInvariant() && this.isWithoutInvariants()) {
+            question.setDoubt("it may not hold when '" + this.unit + "' is called");
+        }
+        question.setOrigin(location, clause.target, clause.text);
+        if (this.work.isTooComplex) { return 0; }
+        let verdict: Verdict = this.concluded(question, failing, this.report(question));
+        if (this.hasDoubt) { this.isDoubted = 1; }
+        if (verdict.kind == proved() || this.isNeverTaken(failing)) { return 1; }
+        this.keep(clause);
+        if (this.isStrict) {
+            if (isUnchecked) { this.blame(question, clause, verdict.involved, this.inContracts); }
+            else { this.blame(question, clause, verdict.involved, this.inCalls); }
+            return 0;
+        }
+        if (verdict.kind == unproved()) { this.warn(clause, location, isUnchecked, verdict.reason); }
+        else { this.fail(clause, location, values, verdict.example); }
+        return 0;
+    }
+    // The values of the variables and fields in the clause, which the counterexample shows.
+    func valuesIn(clause: Check, path: Path, question: Condition) -> Array<Named> {
+        let values: Array<Named> = [];
+        var shown: Array<ShownValue> = clause.values;
+        var i: int = 0;
+        if (shown.length == 0) { shown = clause.names; }
+        while (i < shown.length && !this.work.isTooComplex) {
+            this.quiet = this.quiet + 1;
+            let results: Array<Result> = this.eval(shown[i].value, path.copy());
+            this.quiet = this.quiet - 1;
+            if (!this.work.recovers() && results.length == 1) {
+                let value: Symbolic = results[0].value;
+                if (!value.isNoInteger()) { question.shown.addTerms(value.e); }
+                values.push(Named(shown[i].name, value));
+            }
+            i = i + 1;
+        }
+        return values;
+    }
+    // The question is about what the clause assumed, and not about what was known before.
+    func addAssumed(question: Condition, before: Path, failing: Path) {
+        addAssumedRows(question.subject, before, failing, failing.facts.le, before.facts.le.length);
+        addAssumedRows(question.subject, before, failing, failing.facts.ne, before.facts.ne.length);
+        var i: int = 0;
+        while (i < failing.facts.reals.length) {
+            let fact: RealFact = failing.facts.reals[i];
+            if (!hasRealFact(before.facts.reals, fact)) { question.subject.add(fact.a); question.subject.add(fact.b); }
+            i = i + 1;
+        }
+    }
+    func warn(clause: Check, location: string, isUnchecked: int, reason: string) {
+        let subject: string = subjectOf(clause);
+        var message: string = subject + " will be checked when the program runs, because " + reason;
+        if (isUnchecked) {
+            message = subject + " is not proved for this call in a contract, because " + reason + ", and it is not checked when the program runs";
+        }
+        let diagnostic: Diagnostic = clauseDiagnostic("warning", location, "contract.unproved", message, clause);
+        if (this.found.isNew(diagnostic)) { this.found.addWarning(diagnostic); }
+    }
+    func fail(clause: Check, location: string, values: Array<Named>, example: IdMap) {
+        let names: Array<string> = [];
+        let texts: Array<string> = [];
+        var i: int = 0;
+        while (i < values.length) {
+            let text: string = this.shownText(values[i].value, example);
+            if (text != "") { names.push(values[i].name); texts.push(text); }
+            i = i + 1;
+        }
+        var message: string = subjectOf(clause) + " does not hold" + exampleText(names, texts);
+        if (clause.kind != forRequires() && clause.related != "") { message = message + " (implemented at " + clause.related + ")"; }
+        let diagnostic: Diagnostic = clauseDiagnostic("error", location, codeOf(clause.kind), message, clause);
+        i = 0;
+        while (i < names.length) { diagnostic.addValue(names[i], texts[i]); i = i + 1; }
+        if (this.found.isNew(diagnostic)) { this.found.addError(diagnostic); }
+    }
+    func shownText(value: Symbolic, example: IdMap) -> string {
+        if (value.isNoInteger()) { return ""; }
+        let text: string = this.numberIn(value, example);
+        if (!value.isReference()) { return text; }
+        if (text == "0") { return "null"; }
+        return "";
+    }
+    // Remembers the calculations whose results the clause depends on.
+    func blame(question: Condition, clause: Check, involved: IdSet, calls: StringMap) {
+        let path: IdSet = IdSet();
+        addRowTerms(path, question.known.le);
+        addRowTerms(path, question.known.ne);
+        this.found.assume(clause.number, 0);
+        if (this.blameSites(question.subject, clause, calls) || this.blameSites(involved, clause, calls) || this.blameSites(path, clause, calls)) { return 0; }
+        calls.set(callKey(0, clause.number), 1);
+    }
+    // Returns whether there was one.
+    func blameSites(atoms: IdSet, clause: Check, calls: StringMap) -> int {
+        var isFound: int = 0;
+        var i: int = 0;
+        while (i < atoms.size()) {
+            let site: int = this.atoms.sites[atoms.at(i)];
+            if (site != 0) { this.found.assume(clause.number, site); calls.set(callKey(site, clause.number), 1); isFound = 1; }
+            i = i + 1;
+        }
+        return isFound;
+    }
+
+    // --- Internal: risks ---
+
+    func addOneNamed(path: Path, values: Array<Named>, name: string, node: any Expression) {
+        let evaluating: int = this.evaluating;
+        let steps: long = this.steps; // a message must not make the code too complex
+        this.evaluating = inOtherClause();
+        let results: Array<Result> = this.eval(node, path.copy());
+        this.evaluating = evaluating;
+        this.steps = steps;
+        if (this.work.recovers()) { return 0; }
+        if (results.length == 1 && results[0].value.kind != kwStruct()) { values.push(Named(name, results[0].value)); }
+    }
+    // Returns whether the program can go wrong here.
+    func canFail(path: Path, risk: Risk) -> int {
+        var worst: Diagnostic? = null;
+        var isCertain: int = 0;
+        var i: int = 0;
+        while (i < risk.failures.length && !isCertain && !this.work.isTooComplex) {
+            let question: Condition = this.question(path);
+            question.setAgainst(risk.failures[i]);
+            question.setOrigin(risk.location, risk.target, risk.text);
+            this.describe(question, path);
+            let verdict: Verdict = this.concluded(question, path, this.report(question));
+            if (this.hasDoubt && this.isWithoutInvariants()) { this.isDoubted = 1; }
+            isCertain = verdict.kind == violated();
+            if (isCertain) { worst = this.certainRisk(risk, verdict.example); }
+            else if (verdict.kind == unproved() && worst == null) { worst = openRisk(risk, verdict.reason); }
+            i = i + 1;
+        }
+        if (worst == null) { return 0; }
+        if (!this.work.isTooComplex && this.found.isNew(worst)) { this.found.addRisk(worst); }
+        return 1;
+    }
+    func certainRisk(risk: Risk, example: IdMap) -> Diagnostic {
+        let names: Array<string> = [];
+        let texts: Array<string> = [];
+        var code: string = risk.kind + ".zero";
+        var message: string = "'" + risk.text + "' in " + risk.target + " divides by zero";
+        var i: int = 0;
+        if (risk.isArray()) { code = risk.kind + ".bounds"; message = "'" + risk.text + "' in " + risk.target + " is out of bounds"; }
+        while (i < risk.values.length) {
+            let value: Symbolic = risk.values[i].value;
+            if (!value.isNoInteger() && !value.isReference()) {
+                let text: string = this.numberIn(value, example);
+                if (text != "") { names.push(risk.values[i].name); texts.push(text); }
+            }
+            i = i + 1;
+        }
+        let diagnostic: Diagnostic = riskDiagnostic(risk, code, message + exampleText(names, texts));
+        i = 0;
+        while (i < names.length) { diagnostic.addValue(names[i], texts[i]); i = i + 1; }
+        return diagnostic;
+    }
+}
+
+// Makes the question depend on everything that is known on the path.
+func addPath(question: Condition, path: Path) {
+    let facts: Facts = path.facts;
+    var i: int = 0;
+    addRowTerms(question.subject, facts.le);
+    addRowTerms(question.subject, facts.ne);
+    while (i < facts.reals.length) { question.subject.add(facts.reals[i].a); question.subject.add(facts.reals[i].b); i = i + 1; }
+    i = 0;
+    while (i < facts.elements.length) { facts.elements[i].addTerms(question.subject); i = i + 1; }
+}
+func addRowTerms(to: IdSet, rows: Array<Lin>) {
+    var i: int = 0;
+    while (i < rows.length) { to.addTerms(rows[i]); i = i + 1; }
+}
+// The first facts are those of `before`, which may be written in another way now.
+func addAssumedRows(to: IdSet, before: Path, failing: Path, rows: Array<Lin>, first: int) {
+    var i: int = first;
+    while (i < rows.length) {
+        if (!hasLin(before.facts.le, rows[i]) && !hasLin(before.facts.ne, rows[i]) && !hasLin(failing.implied, rows[i])) { to.addTerms(rows[i]); }
+        i = i + 1;
+    }
+}
+// The variables and fields in an expression. What is called or indexed is left out.
+func addNamedParts(node: any Expression, out: Array<any Expression>) {
+    let binary: Binary? = node as Binary;
+    let unary: Unary? = node as Unary;
+    let cast: As? = node as As;
+    if (placeName(node) != "") { out.push(node); }
+    else if (binary != null) { addNamedParts(binary.left, out); addNamedParts(binary.right, out); }
+    else if (unary != null) { addNamedParts(unary.operand, out); }
+    else if (cast != null) { addNamedParts(cast.value, out); }
+}
+func hasName(values: Array<Named>, name: string) -> int {
+    var i: int = 0;
+    while (i < values.length) {
+        if (values[i].name == name) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func subjectOf(clause: Check) -> string {
+    if (clause.kind == forRequires()) { return "'" + clause.text + "' of " + clause.target; }
+    return "'" + clause.text + "' in " + clause.target;
+}
+// " when x = 1, y = 2", or "".
+func exampleText(names: Array<string>, values: Array<string>) -> string {
+    var text: string = "";
+    var i: int = 0;
+    while (i < names.length) {
+        if (i == 0) { text = " when "; } else { text = text + ", "; }
+        text = text + names[i] + " = " + values[i];
+        i = i + 1;
+    }
+    return text;
+}
+func clauseDiagnostic(severity: string, location: string, code: string, message: string, clause: Check) -> Diagnostic {
+    let diagnostic: Diagnostic = Diagnostic(severity, location, code, message);
+    diagnostic.setTarget(clause.target);
+    if (clause.kind == forRequires()) { diagnostic.setClause(clause.text, "caller"); diagnostic.relate(clause.at.location()); }
+    else {
+        diagnostic.setClause(clause.text, "implementation");
+        if (clause.related != "") { diagnostic.relate(clause.related); }
+    }
+    return diagnostic;
+}
+func riskDiagnostic(risk: Risk, code: string, message: string) -> Diagnostic {
+    let diagnostic: Diagnostic = Diagnostic("", risk.location, code, message);
+    diagnostic.setTarget(risk.target);
+    diagnostic.setClause(risk.text, "");
+    return diagnostic;
+}
+func openRisk(risk: Risk, reason: string) -> Diagnostic {
+    var text: string = " may divide by zero, because ";
+    if (risk.isArray()) { text = " may be out of bounds, because "; }
+    return riskDiagnostic(risk, risk.kind + ".unproved", "'" + risk.text + "' in " + risk.target + text + reason);
+}
+func callKey(site: int, check: int) -> string { return fromLong(site) + " " + fromLong(check); }

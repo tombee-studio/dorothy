@@ -73,7 +73,7 @@ func valueOf(type: Type) -> Value {
 // --- Variables ---
 
 // Some fields of variables, such as "player.weapon" or "this.name". A set does not change after it is
-// made, so several Facts can share one.
+// made, so several FlowFacts can share one.
 class FieldSet {
     var paths: Array<string>;
 
@@ -139,7 +139,7 @@ impl FieldSet {
 // A copy shares the arrays until one of both changes: own() has to come before each change of an
 // array. Most parts of a program change little, so most copies cost the same for any number of
 // variables.
-class Facts {
+class FlowFacts {
     var isLive: int; // 0 after a `return`
     // For each Variable.number, where its number comes from, and whether the variable cannot be null.
     var sources: Array<int>;
@@ -155,11 +155,11 @@ class Facts {
         this.checked = checked; this.assigned = assigned;
     }
 }
-func noFacts() -> Facts { return Facts([], [], FieldSet([]), FieldSet([])); }
+func noFacts() -> FlowFacts { return FlowFacts([], [], FieldSet([]), FieldSet([])); }
 
-impl Facts {
-    func copy() -> Facts {
-        let copy: Facts = Facts(this.sources, this.nonNull, this.checked, this.assigned);
+impl FlowFacts {
+    func copy() -> FlowFacts {
+        let copy: FlowFacts = FlowFacts(this.sources, this.nonNull, this.checked, this.assigned);
         copy.setLive(this.isLive);
         copy.share();
         this.share();
@@ -196,17 +196,17 @@ impl Facts {
     func assign(field: string) { this.assigned = this.assigned.with(field); }
 
     // The variables are those of this one.
-    func joined(other: Facts) -> Facts {
+    func joined(other: FlowFacts) -> FlowFacts {
         if (this.isLive == 0) { return other; }
         if (other.isLive == 0) { return this; }
-        let result: Facts = this.copy();
+        let result: FlowFacts = this.copy();
         result.setChecked(this.checked.common(other.checked));
         result.keepAssigned(other.assigned);
         if (this.sources != other.sources) { result.joinVariables(other); }
         return result;
     }
     // Whether both say the same, so that a loop has been followed often enough.
-    func matches(other: Facts) -> int {
+    func matches(other: FlowFacts) -> int {
         if (!this.checked.matches(other.checked) || !this.assigned.matches(other.assigned)) { return 0; }
         return this.sources == other.sources ||
                (areEqual(this.sources, other.sources) && areEqual(this.nonNull, other.nonNull));
@@ -215,7 +215,7 @@ impl Facts {
     // --- Internal ---
 
     func keepAssigned(other: FieldSet) { this.assigned = this.assigned.common(other); }
-    func joinVariables(other: Facts) {
+    func joinVariables(other: FlowFacts) {
         var i: int = 0;
         this.own();
         while (i < this.sources.length) {

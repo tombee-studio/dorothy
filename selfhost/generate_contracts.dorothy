@@ -17,7 +17,9 @@ import "generator.dorothy";
 impl Generator {
     // --- Internal: checks ---
 
-    func check(node: Check) { this.checkValue(node.value, node.report(this.program.isRecorded), 1); }
+    func check(node: Check) {
+        if (node.isNeeded) { this.checkValue(node.value, node.report(this.program.isRecorded), 1); }
+    }
     // Nothing that a contract calls checks another one, but what an example calls does.
     func checkValue(node: any Expression, report: Array<ReportPart>, isContract: int) {
         let temporaries: int = this.frame.temporaries.count;
@@ -99,7 +101,7 @@ impl Generator {
         let checks: Checks? = node as Checks;
         var i: int = 0;
         while (checks != null && i < checks.checks.length) { this.declareReports(checks.checks[i]); i = i + 1; }
-        if (check != null) { this.declareReport(check.value, check.report(this.program.isRecorded)); }
+        if (check != null && check.isNeeded) { this.declareReport(check.value, check.report(this.program.isRecorded)); }
         let expect: Expect? = node as Expect;
         if (expect != null) { this.declareReport(expect.value, expect.report()); }
     }

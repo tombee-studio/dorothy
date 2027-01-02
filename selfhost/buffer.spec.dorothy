@@ -86,3 +86,4 @@ spec class Buffer {
         out.release();
     }
 }
+spec func filled(template: string, values: Array<string>) -> string;

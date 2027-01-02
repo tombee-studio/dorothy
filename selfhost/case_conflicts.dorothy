@@ -337,7 +337,7 @@ impl CaseChecker {
                 let part: CaseItem = CaseItem(known, item.value, item.clause);
                 let others: Array<CasePath> = this.outside(regions, part);
                 regions = this.whereItApplies(regions, part);
-                addPaths(regions, others);
+                addCasePaths(regions, others);
             }
             i = i + 1;
         }
@@ -358,7 +358,7 @@ impl CaseChecker {
     func report(active: Array<CaseItem>, found: Witness) {
         let clauses: Array<CaseClause> = clausesOf(active);
         let last: CaseClause = clauses[clauses.length - 1];
-        let subject: string = quoted(clauses) + " of " + this.contract.target();
+        let subject: string = quotedClauses(clauses) + " of " + this.contract.target();
         var together: string = " hold";
         var i: int = 0;
         if (clauses.length > 1) { together = " hold together"; }
@@ -392,7 +392,7 @@ func numbersOf(clauses: Array<CaseClause>) -> string {
     return text;
 }
 // Such as "'a', 'b' and 'c'".
-func quoted(clauses: Array<CaseClause>) -> string {
+func quotedClauses(clauses: Array<CaseClause>) -> string {
     var text: string = "";
     var i: int = 0;
     while (i < clauses.length) {

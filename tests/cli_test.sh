@@ -4,7 +4,7 @@
 #   sh tests/cli_test.sh dist/dorothy
 # For a build with DOROTHY_VERSION set, give that version as a second argument.
 #
-# The version in Dorothy (selfhost/) cannot prove contracts yet. A test that fails with its error '... is not
+# The version in Dorothy (selfhost/) cannot prove everything yet: see #324. A test that fails with its error '... is not
 # supported yet' counts as unsupported, and when there is no other failure, the exit code is 3.
 . tests/shard.sh
 only_in_shard 0

@@ -32,13 +32,7 @@ spec func readAccess(line: Fields, kind: int) -> ElementAccess;
 spec func nameOfVerdict(kind: int) -> string;
 spec func printExample(example: IdMap);
 spec func printInvolved(ids: IdSet);
-spec func quoted(text: string) -> string;
 spec class Answers { exposes only toAll; }
 spec func proveConditions(file: pointer);
 spec func writeSmt(file: pointer);
 spec func askZ3(file: pointer, processes: any Processes, seconds: double);
-
-example "a text has no special characters" {
-    expect quoted("a 'b'") == "\"a 'b'\"";
-    expect quoted("\"\\\n") == "\"\\22\\5C\\0A\"";
-}

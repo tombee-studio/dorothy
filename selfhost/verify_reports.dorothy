@@ -1,0 +1,361 @@
+// The part of the verifier for the messages, and for the result for the program. See verifier.dorothy.
+//
+//     verifier.followAll(record);
+//     verifier.decideChecks();  // which checks the program still needs
+//     verifier.reportAll(strict, settings, errors, warnings);
+import "string_map.dorothy";
+import "text.dorothy";
+import "diagnostics.dorothy";
+import "settings.dorothy";
+import "strict.dorothy";
+import "verifier.dorothy";
+import "verify_reports.spec.dorothy";
+
+// What is known about a clause, by its location in Verifier.proofs.
+func isProvedClause() -> int { return 0; }
+func isOpenClause() -> int { return 1; }
+func mayOverflow() -> int { return 2; }
+func isWrongClause() -> int { return 3; }
+
+impl Verifier {
+    func followAll(record: CodeRecord) {
+        var known: int = -1;
+        var i: int = 0;
+        this.findUnits(record);
+        while (this.onThis.size() != known) { // what a method can rely on depends on how others call it
+            known = this.onThis.size();
+            this.found = Findings();
+            this.visited = StringMap(); this.open = StringMap(); this.inCalls = StringMap(); this.inContracts = StringMap();
+            i = 0;
+            while (i < this.units.length) { this.visit(this.units[i]); i = i + 1; }
+        }
+        i = 0;
+        while (i < this.units.length) {
+            let unit: Unit = this.units[i];
+            let hasRisk: int = this.mentioned(unit.name).readsElements || this.mayDivide(unit.name) || this.mayRepeat(unit.name);
+            if (hasRisk && !this.isConcerned(unit.label)) {
+                let before: StringMap = copyOfNames(this.onThis);
+                this.checkUnit(unit, 1);
+                this.onThis = before;
+            }
+            i = i + 1;
+        }
+        this.reportOverflows();
+    }
+    // Sets Check.isNeeded, and records what is known about each clause.
+    func decideChecks() {
+        let names: Array<string> = this.contracts.names();
+        let known: KnownClauses = KnownClauses(this.found, this.contracts);
+        var i: int = 0;
+        while (i < names.length) {
+            let info: ContractInfo = this.infoOf(names[i]);
+            let isMain: int = names[i] == "main"; // nothing in the program calls it
+            var j: int = 0;
+            while (j < info.requires_.length) {
+                let clause: Check = info.requires_[j];
+                clause.setNeeded(isMain || this.found.keptRequires.has(clause.at.location()));
+                this.record(known, clause, isMain);
+                j = j + 1;
+            }
+            j = 0;
+            while (j < info.ensures.length) {
+                info.ensures[j].setNeeded(this.found.kept.has(info.ensures[j].number));
+                // Nothing implements the contract of the trait itself; see its types.
+                if (!this.isTrait(info.self)) { this.record(known, info.ensures[j], 0); }
+                j = j + 1;
+            }
+            j = 0;
+            while (j < info.exit.length) {
+                info.exit[j].setNeeded(this.found.kept.has(info.exit[j].number));
+                this.record(known, info.exit[j], isCheckedOnEntry(info.exit[j]));
+                j = j + 1;
+            }
+            j = 0;
+            while (j < info.entry.length) {
+                info.entry[j].setNeeded(this.found.keptInvariants.has(info.self) || isCheckedOnEntry(info.entry[j]));
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    func reportAll(strict: StrictContracts, settings: SettingsFinder, errors: Diagnostics, warnings: Diagnostics) {
+        var i: int = 0;
+        this.reportSilentChecks(strict);
+        while (i < this.found.errors.length) { errors.addFound(this.found.errors[i]); i = i + 1; }
+        i = 0;
+        while (i < this.found.warnings.length) {
+            let one: Diagnostic = this.found.warnings[i];
+            var location: string = one.location;
+            if (location == "") { location = this.placeOf(one.target); }
+            strict.judge(one, location);
+            if (one.severity == "error") { errors.addFound(one); } else { warnings.addFound(one); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < this.found.risks.length) {
+            let one: Diagnostic = this.found.risks[i];
+            one.setSeverity(severityFor(settings, one, errors));
+            if (startsWith(one.code, "overflow.")) { strict.judge(one, one.location); }
+            if (one.severity == "error") { errors.addFound(one); } else if (one.severity != "off") { warnings.addFound(one); }
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: one unit ---
+
+    func placeOf(name: string) -> string {
+        let unit: Unit? = this.unitNamed(name);
+        if (unit == null || isExample(unit)) { return ""; }
+        return unit.location;
+    }
+    func addRisks(unit: Unit, risks: Array<Diagnostic>, isComplete: int) {
+        let wrong: StringMap = StringMap(); // there is no doubt about these
+        var i: int = 0;
+        while (i < risks.length) { if (isCertainRisk(risks[i])) { wrong.set(risks[i].location + risks[i].clause, 1); } i = i + 1; }
+        i = 0;
+        while (i < risks.length) {
+            if (isCertainRisk(risks[i]) || !wrong.has(risks[i].location + risks[i].clause)) { this.addRisk(risks[i]); }
+            i = i + 1;
+        }
+        if (isComplete) { return 0; }
+        if (this.mentioned(unit.name).readsElements) { this.addUnchecked(unit, "array", "array indices"); }
+        if (this.mayDivide(unit.name)) { this.addUnchecked(unit, "division", "divisors"); }
+    }
+    func addRisk(risk: Diagnostic) { if (this.found.isNew(risk)) { this.found.addRisk(risk); } }
+    func addUnchecked(unit: Unit, kind: string, what: string) {
+        let message: string = titleOf(unit) + " is too complex to follow, so its " + what + " are not checked at compile time";
+        let risk: Diagnostic = Diagnostic("", this.placeOf(unit.name), kind + ".unproved", message);
+        risk.setTarget(unit.label);
+        this.found.addRisk(risk);
+    }
+    // The program has to check the contract of a unit that is too complex, and those of all that it calls.
+    func reportTooComplex(unit: Unit, info: ContractInfo) {
+        let clauses: Array<Check> = info.atEnd();
+        let facts: Array<CodeFact> = this.factsOf(unit.label);
+        var isRelevant: int = clauses.length > 0;
+        var location: string = unit.location;
+        var i: int = 0;
+        while (i < clauses.length) { this.keep(clauses[i]); i = i + 1; }
+        i = 0;
+        while (i < facts.length) { if (this.keepCalled(unit, facts[i])) { isRelevant = 1; } i = i + 1; }
+        if (!isRelevant) { return 0; }
+        if (unit.type != "" && !this.isStructMethod(unit)) { location = ""; }
+        let warning: Diagnostic = Diagnostic("warning", location, "contract.unproved", titleOf(unit) +
+                                             " is too complex to follow, so the contracts it uses will be checked when the program runs");
+        warning.setTarget(unit.name);
+        this.found.addWarning(warning);
+    }
+    func isStructMethod(unit: Unit) -> int {
+        let type: Definition? = this.program.definition(unit.type);
+        return type != null && type.kind == kwStruct() && unit.name != unit.type + ".constructor";
+    }
+    // Returns whether the fact is a call of something with a `requires`.
+    func keepCalled(unit: Unit, fact: CodeFact) -> int {
+        var name: string = "";
+        var i: int = 0;
+        if (fact.kind == usesFunction()) { name = fact.name; }
+        if (fact.kind == callsMethod()) { name = fact.type + "." + fact.name; }
+        if (fact.kind == usesType() && this.constructs(unit.name, fact.type)) { name = fact.type + ".constructor"; }
+        let info: ContractInfo? = this.contracts.get(name);
+        if (name == "" || info == null) { return 0; }
+        // An invariant may not hold in the middle of this unit.
+        if (fact.kind == callsMethod() && fact.onThis && fact.type == unit.type && info.entry.length > 0) { this.onThis.set(name, 1); }
+        while (i < info.requires_.length) {
+            this.keep(info.requires_[i]);
+            this.inCalls.set(callKey(0, info.requires_[i].number), 1);
+            i = i + 1;
+        }
+        return info.requires_.length > 0;
+    }
+
+    // --- Internal: the whole program ---
+
+    func reportOverflows() {
+        var i: int = 1;
+        while (i < this.found.overflows.length) {
+            if (this.found.overflows[i].length > 0) { this.reportOverflow(i, this.sites[i - 1], this.found.overflows[i]); }
+            i = i + 1;
+        }
+    }
+    func reportOverflow(number: int, site: Site, clauses: Array<int>) {
+        let checked: Array<Check> = [];
+        let unchecked: Array<Check> = [];
+        var location: string = site.location;
+        var i: int = 0;
+        while (i < clauses.length) {
+            let clause: Check = this.contracts.checks[clauses[i]];
+            var at: int = 0;
+            if (this.inCalls.has(callKey(number, clause.number)) || this.inContracts.has(callKey(number, clause.number))) { at = number; }
+            if (this.inContracts.has(callKey(at, clause.number)) && !this.inCalls.has(callKey(at, clause.number))) { unchecked.push(clause); }
+            else { checked.push(clause); }
+            i = i + 1;
+        }
+        if (location == "") { location = this.contracts.checks[clauses[0]].at.location(); }
+        var code: string = "overflow.unproved";
+        if (site.isCertain) { code = "overflow.range"; }
+        let risk: Diagnostic = Diagnostic("", location, code, overflowText(site) + uncheckedText(checked, unchecked));
+        risk.setTarget(site.target);
+        risk.setClause(site.text, "");
+        i = 0;
+        while (site.isCertain && i < site.names.length) { risk.addValue(site.names[i], site.values[i]); i = i + 1; }
+        i = 0;
+        while (i < clauses.length) { risk.relate(this.contracts.checks[clauses[i]].at.location()); i = i + 1; }
+        this.found.addRisk(risk);
+    }
+    func record(known: KnownClauses, clause: Check, isChecked: int) {
+        let at: string = clause.at.location();
+        var proof: int = isProvedClause();
+        if (isChecked || known.kept.has(at)) { proof = isOpenClause(); }
+        if (proof == isOpenClause() && known.overflow.has(at) && !known.unproved.has(at)) { proof = mayOverflow(); }
+        if (known.violated.has(at)) { proof = isWrongClause(); }
+        this.proofs.set(at, proof);
+    }
+    // The clauses that are checked when the program runs although nothing was said about them. Only strict
+    // contracts ask for this.
+    func reportSilentChecks(strict: StrictContracts) {
+        let silent: SilentChecks = SilentChecks(strict, this.found, this.contracts);
+        let names: Array<string> = this.contracts.names();
+        var i: int = 0;
+        silent.addKnown(this.found.errors);
+        silent.addKnown(this.found.warnings);
+        while (i < names.length) {
+            let info: ContractInfo = this.infoOf(names[i]);
+            var j: int = 0;
+            while (j < info.requires_.length) {
+                let clause: Check = info.requires_[j];
+                if (names[i] == "main") { silent.report(clause, "nothing in the program calls 'main'"); }
+                else if (!silent.hasLost && this.found.keptRequires.has(clause.at.location())) {
+                    silent.report(clause, "a function in the program is too complex to follow");
+                }
+                j = j + 1;
+            }
+            j = 0;
+            while (j < info.entry.length) {
+                if (isCheckedOnEntry(info.entry[j]) && !silent.kept.has(info.entry[j].at.location())) {
+                    silent.report(info.entry[j], "other code may share the array and change its length");
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+}
+
+// The places of the clauses that something was found about.
+class KnownClauses {
+    var violated: StringMap;
+    var unproved: StringMap;
+    var overflow: StringMap;
+    var kept: StringMap;
+
+    constructor(found: Findings, contracts: Contracts) {
+        this.violated = clausePlaces(found.errors); this.unproved = clausePlaces(found.warnings);
+        this.overflow = StringMap(); this.kept = copyOfNames(found.keptRequires);
+        var i: int = 0;
+        while (i < found.overflows.length) { addCheckPlaces(this.overflow, contracts, found.overflows[i]); i = i + 1; }
+        addCheckPlaces(this.kept, contracts, found.kept.ids);
+    }
+}
+class SilentChecks {
+    var strict: StrictContracts;
+    var found: Findings;
+    var known: StringMap;
+    var kept: StringMap;
+    var hasLost: int; // a function that is too complex may break the requirements of others
+
+    constructor(strict: StrictContracts, found: Findings, contracts: Contracts) {
+        this.strict = strict; this.found = found; this.known = StringMap(); this.kept = StringMap(); this.hasLost = 0;
+        var i: int = 0;
+        while (i < found.overflows.length) { addCheckPlaces(this.known, contracts, found.overflows[i]); i = i + 1; }
+        addCheckPlaces(this.kept, contracts, found.kept.ids);
+    }
+}
+impl SilentChecks {
+    func report(clause: Check, reason: string) {
+        let at: string = clause.at.location();
+        if (!this.strict.applies(at) || this.known.has(at)) { return 0; }
+        let warning: Diagnostic = Diagnostic("warning", at, "contract.unproved",
+                                             "'" + clause.text + "' in " + clause.target + " will be checked when the program runs, because " + reason);
+        warning.setTarget(clause.target);
+        warning.setClause(clause.text, "");
+        this.known.set(at, 1);
+        this.found.addWarning(warning);
+    }
+    func addKnown(list: Array<Diagnostic>) {
+        var i: int = 0;
+        while (i < list.length) {
+            var j: int = 0;
+            this.known.set(list[i].location, 1);
+            while (j < list[i].related.length) { this.known.set(list[i].related[j], 1); j = j + 1; }
+            if (list[i].clause == "") { this.hasLost = 1; }
+            i = i + 1;
+        }
+    }
+}
+
+// Of what is found about indices, divisors and integers: "off", "warning" or "error".
+func severityFor(finder: SettingsFinder, finding: Diagnostic, errors: Diagnostics) -> string {
+    let settings: Settings? = finder.find(fileOf(finding.location));
+    if (settings == null) { return "warning"; }
+    let severity: long = verifyRules(settings, errors).get(finding.code, severityWarning());
+    if (severity == severityOff()) { return "off"; }
+    if (severity == severityError()) { return "error"; }
+    return "warning";
+}
+
+// --- Texts and lists ---
+
+func isExample(unit: Unit) -> int { return unit.label != unit.name; }
+// As in the messages: "'main'", or "example \"two items\"".
+func titleOf(unit: Unit) -> string {
+    if (isExample(unit)) { return unit.label; }
+    return "'" + unit.name + "'";
+}
+// Nothing else changes the fields, except arrays that are shared.
+func isCheckedOnEntry(invariant: Check) -> int { return find(invariant.text, ".length", 0) >= 0; }
+func hasLoopReason(risks: Array<Diagnostic>) -> int {
+    var i: int = 0;
+    while (i < risks.length) {
+        if (find(risks[i].message, " loop", 0) >= 0) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+func overflowText(site: Site) -> string {
+    var text: string = "'" + site.text + "'";
+    if (site.text == "") { text = "a number"; }
+    text = text + " in " + site.target;
+    if (site.isCertain) { return text + " does not fit in " + site.type + exampleText(site.names, site.values); }
+    text = text + " may not fit in " + site.type;
+    if (site.reason == "") { return text; }
+    return text + ", because " + site.reason;
+}
+func uncheckedText(checked: Array<Check>, unchecked: Array<Check>) -> string {
+    var text: string = "";
+    if (checked.length > 0) { text = ", so " + listOf(checked) + " will be checked when the program runs"; }
+    if (unchecked.length == 0) { return text; }
+    if (checked.length > 0) { text = text + ", and "; } else { text = ", so "; }
+    return text + listOf(unchecked) + " may not hold for a call in a contract, which is not checked when the program runs";
+}
+func listOf(clauses: Array<Check>) -> string {
+    var text: string = "'" + clauses[0].text + "' of " + clauses[0].target;
+    if (clauses.length > 1) { text = text + " and '" + clauses[1].text + "' of " + clauses[1].target; }
+    if (clauses.length > 2) { text = text + " and " + fromLong(clauses.length - 2) + " more"; }
+    return text;
+}
+// The locations of the clauses that the messages are about.
+func clausePlaces(findings: Array<Diagnostic>) -> StringMap {
+    let places: StringMap = StringMap();
+    var i: int = 0;
+    while (i < findings.length) {
+        if (findings[i].clause != "") {
+            if (findings[i].blame == "caller") { places.set(findings[i].related[0], 1); } else { places.set(findings[i].location, 1); }
+        }
+        i = i + 1;
+    }
+    return places;
+}
+func addCheckPlaces(to: StringMap, contracts: Contracts, checks: Array<int>) {
+    var i: int = 0;
+    while (i < checks.length) { to.set(contracts.checks[checks[i]].at.location(), 1); i = i + 1; }
+}

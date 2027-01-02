@@ -1,0 +1,236 @@
+// The part of the verifier for conditions, and for the clauses that it can rely on. See verifier.dorothy.
+import "real_prover.dorothy";
+import "verifier.dorothy";
+import "verify_branches.spec.dorothy";
+
+func unclearReason() -> string { return "it depends on a contract with several cases"; }
+
+impl Verifier {
+    // Follows a condition. `yes` gets the paths where it holds, and `no` the others.
+    func branch(node: any Expression, path: Path, yes: Array<Path>, no: Array<Path>) {
+        let binary: Binary? = node as Binary;
+        let unary: Unary? = node as Unary;
+        var i: int = 0;
+        if (this.work.isTooComplex) { return 0; }
+        if ((node as Quantifier) != null) { this.giveUpUnsupported(); return 0; }
+        if (unary != null && unary.operator == '!') { this.branch(unary.operand, path, no, yes); return 0; }
+        if (binary != null && isLogical(binary.operator)) { this.branchBoth(binary, path, yes, no); return 0; }
+        if (binary != null && isComparison(binary.operator)) { this.compare(binary, path, yes, no); return 0; }
+        let results: Array<Result> = this.eval(node, path);
+        while (i < results.length) {
+            this.split(results[i].path, results[i].value, integerOf(number(0)), tkNe(), yes, no);
+            i = i + 1;
+        }
+        this.limit(yes.length + no.length);
+    }
+    // The paths after assuming something, which may have several cases. If some of them may be impossible, a
+    // violation in one is not certain. But all values that the cases are not about are certain, so confirm()
+    // goes on without the cases.
+    func assumed(before: Path, yes: Array<Path>) -> Array<Path> {
+        var paths: Array<Path> = yes;
+        var isCertain: int = 1;
+        var i: int = 0;
+        if (this.work.isTooComplex) { return []; }
+        while (i < yes.length) { if (yes[i].doubt != before.doubt) { isCertain = 0; } i = i + 1; }
+        if (yes.length == 1) { yes[0].setDoubt(before.doubt); } // it is a fact, not a choice
+        else if (this.isExact && !isCertain) { paths = [this.withoutCases(before, yes)]; }
+        i = 0;
+        while (i < paths.length) {
+            let path: Path = paths[i];
+            if (path.unclear.size() > 0) { path.addUnclear(this.allAbout(before, path)); }
+            i = i + 1;
+        }
+        return paths;
+    }
+    // The paths where the clauses hold, for the names in the scope. `whose` is inOwnClause() or inOtherClause().
+    func assuming(paths: Array<Path>, clauses: Array<Check>, scope: Bindings, whose: int) -> Array<Path> {
+        let evaluating: int = this.evaluating;
+        var now: Array<Path> = paths;
+        var i: int = 0;
+        this.evaluating = whose;
+        while (i < clauses.length && !this.work.isTooComplex) {
+            let next: Array<Path> = [];
+            var j: int = 0;
+            while (j < now.length) {
+                let inner: Path = now[j].copy();
+                let yes: Array<Path> = [];
+                this.enter(inner, scope);
+                this.branch(clauses[i].value, inner.copy(), yes, []);
+                let holding: Array<Path> = this.assumed(inner, yes);
+                var k: int = 0;
+                while (k < holding.length) { leave(holding[k]); next.push(holding[k]); k = k + 1; }
+                j = j + 1;
+            }
+            now = next;
+            this.limit(now.length);
+            i = i + 1;
+        }
+        this.evaluating = evaluating;
+        if (this.work.isTooComplex) { return []; }
+        return now;
+    }
+    // The names of a clause replace those of the code. The old ones are kept under other names so that
+    // substitutions still reach them. They may not have reached the scope, which is used for several clauses,
+    // but canBeZero() adds an equation for each of them.
+    func enter(path: Path, scope: Bindings) {
+        let variables: Bindings = Bindings();
+        var i: int = 0;
+        while (i < scope.size()) { variables.append(scope.names[i], this.upToDate(path, scope.values[i])); i = i + 1; }
+        i = 0;
+        while (i < path.variables.size()) { variables.append("|" + path.variables.names[i], path.variables.values[i]); i = i + 1; }
+        path.setVariables(variables);
+    }
+
+    // --- Internal ---
+
+    // `a && b`, `a || b` and `a ==> b`, whose left side is `!a` already.
+    func branchBoth(node: Binary, path: Path, yes: Array<Path>, no: Array<Path>) {
+        let holds: Array<Path> = [];
+        let fails: Array<Path> = [];
+        var open: Array<Path> = holds; // where the right side decides
+        var i: int = 0;
+        this.branch(node.left, path, holds, fails);
+        if (node.operator == tkAnd()) { addPaths(no, fails); } else { addPaths(yes, holds); open = fails; }
+        while (i < open.length) { this.branch(node.right, open[i], yes, no); i = i + 1; }
+        this.limit(yes.length + no.length);
+    }
+    // `a > b` is `b < a`, whose left side is evaluated first.
+    func compare(node: Binary, path: Path, yes: Array<Path>, no: Array<Path>) {
+        var left: any Expression = node.left;
+        var right: any Expression = node.right;
+        var operator: int = node.operator;
+        var i: int = 0;
+        if (operator == '>' || operator == tkGe()) { left = node.right; right = node.left; }
+        if (operator == '>') { operator = '<'; }
+        if (operator == tkGe()) { operator = tkLe(); }
+        let values: Array<Both> = this.evalBoth(left, right, path);
+        while (i < values.length) { this.split(values[i].path, values[i].left, values[i].right, operator, yes, no); i = i + 1; }
+        this.limit(yes.length + no.length);
+    }
+    // The operator is tkEq(), tkNe(), '<' or tkLe().
+    func split(path: Path, a: Symbolic, b: Symbolic, operator: int, yes: Array<Path>, no: Array<Path>) {
+        if (this.work.isTooComplex) { return 0; }
+        if (a.isNoInteger() || b.isNoInteger()) { this.splitReal(path, a, b, operator, yes, no); return 0; }
+        let difference: Lin = combine(this.work, a.e, b.e, -1);
+        let holds: Path = path.copy();
+        var canHold: int = 1;
+        var canFail: int = 1;
+        holds.rely(a);
+        holds.rely(b);
+        let fails: Path = holds.copy();
+        if (this.work.isTooComplex) { return 0; }
+        if (operator == tkEq()) {
+            canHold = this.assumeSame(holds, difference, 1);
+            canFail = this.assumeSame(fails, difference, 0);
+        } else if (operator == tkNe()) {
+            canFail = this.assumeSame(fails, difference, 1);
+            canHold = this.assumeSame(holds, difference, 0);
+        } else {
+            let isLess: int = operator == '<';
+            canHold = this.assumeOrder(holds, difference, 1, isLess);
+            canFail = this.assumeOrder(fails, difference, -1, !isLess);
+        }
+        if (this.work.isTooComplex) { return 0; }
+        if (canHold && canFail && holds.doubt == "") {
+            let reason: string = this.choiceReason(path, difference);
+            holds.setDoubt(reason);
+            fails.setDoubt(reason);
+        }
+        if (canHold) { yes.push(holds); }
+        if (canFail) { no.push(fails); }
+    }
+    // That difference * sign + more <= 0. A number that is too large for the prover makes a path unknown.
+    func assumeOrder(path: Path, difference: Lin, sign: int, more: int) -> int {
+        let row: Lin = combine(this.work, number(more), difference, sign);
+        if (this.work.recovers()) { path.blur("the condition is too complex"); return 1; }
+        return this.assumeLe(path, row);
+    }
+    // Why it is not known which case the program takes, or "".
+    func choiceReason(path: Path, difference: Lin) -> string {
+        var i: int = 0;
+        while (i < difference.count()) {
+            let id: int = difference.id(i);
+            if (path.unclear.has(id)) { return unclearReason(); }
+            if (this.atoms.list[id].tag != "") { return this.atoms.list[id].tag; }
+            i = i + 1;
+        }
+        return "";
+    }
+    func withoutCases(before: Path, cases: Array<Path>) -> Path {
+        let open: Path = before.copy();
+        let about: IdSet = IdSet();
+        var i: int = 0;
+        while (i < cases.length) {
+            addNewTerms(about, before, cases[i].facts.le);
+            addNewTerms(about, before, cases[i].facts.ne);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < cases.length) { this.addNewReals(about, before, cases[i]); i = i + 1; }
+        open.addUnclear(about);
+        return open;
+    }
+    func addNewReals(about: IdSet, before: Path, path: Path) {
+        var i: int = before.facts.reals.length;
+        while (i < path.facts.reals.length) {
+            addParts(this.atoms.list, path.facts.reals[i].a, about);
+            addParts(this.atoms.list, path.facts.reals[i].b, about);
+            i = i + 1;
+        }
+    }
+    // All atoms that have something to do with the unclear ones.
+    func allAbout(before: Path, path: Path) -> IdSet {
+        let ids: IdSet = path.unclear.copy();
+        let question: Condition = this.question(path);
+        this.addNewReals(ids, before, path);
+        question.relevant(this.work, ids, [], []);
+        if (question.relevantAccesses(ids).length > 0) { question.relevant(this.work, ids, [], []); }
+        return ids;
+    }
+    // The value without the atoms that are now written as others.
+    func upToDate(path: Path, value: Symbolic) -> Symbolic {
+        let given: Lin = value.e;
+        let rows: Array<Lin> = path.facts.le;
+        var e: Lin = given;
+        var i: int = 0;
+        while (i < given.count()) {
+            let id: int = given.id(i);
+            var j: int = 0;
+            while (path.replaced.has(id) && j + 1 < rows.length) {
+                if (rows[j].factorOf(id) == 1 && rows[j + 1].equals(scaled(this.work, rows[j], -1))) {
+                    e = this.atoms.rewritten(e, id, combine(this.work, atomOf(id), rows[j], -1));
+                    j = rows.length;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (e.equals(given)) { return value; }
+        return value.withLin(e);
+    }
+}
+
+func isLogical(operator: int) -> int { return operator == tkAnd() || operator == tkOr() || operator == tkImplies(); }
+func addPaths(to: Array<Path>, paths: Array<Path>) {
+    var i: int = 0;
+    while (i < paths.length) { to.push(paths[i]); i = i + 1; }
+}
+// The opposite of Verifier.enter().
+func leave(path: Path) {
+    let variables: Bindings = Bindings();
+    var i: int = 0;
+    while (i < path.variables.size()) {
+        let name: string = path.variables.names[i];
+        if (name[0] == '|') { variables.append(substr(name, 1, strlen(name)), path.variables.values[i]); }
+        i = i + 1;
+    }
+    path.setVariables(variables);
+}
+// The atoms in the rows that are not known before.
+func addNewTerms(to: IdSet, before: Path, rows: Array<Lin>) {
+    var i: int = 0;
+    while (i < rows.length) {
+        if (!hasLin(before.facts.le, rows[i]) && !hasLin(before.facts.ne, rows[i])) { to.addTerms(rows[i]); }
+        i = i + 1;
+    }
+}

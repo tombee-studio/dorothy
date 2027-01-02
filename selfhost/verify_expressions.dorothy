@@ -1,0 +1,553 @@
+// The part of the verifier for expressions. See verifier.dorothy.
+//
+// eval() gives one Result for each way through an expression. It may change the path that it gets, so a
+// caller that still needs it gives a copy.
+import "string_map.dorothy";
+import "wide.dorothy";
+import "verifier.dorothy";
+import "verify_expressions.spec.dorothy";
+
+func pointerReason() -> string { return "it depends on a pointer"; }
+
+impl Verifier {
+    func eval(node: any Expression, path: Path) -> Array<Result> {
+        // Counted instead of timed, so that the outcome is always the same.
+        this.steps = this.steps + 1 + (path.heap.size() + path.variables.size() + path.facts.le.length) / 8;
+        if (this.steps > mostWork()) { this.work.giveUp(); }
+        if (this.work.isTooComplex) { return []; }
+        let name: Name? = node as Name;
+        if (name != null) { return [Result(path, this.readName(path, name.name))]; }
+        let integer: IntLiteral? = node as IntLiteral;
+        if (integer != null) { return [Result(path, integerOf(number(integer.value)))]; }
+        let binary: Binary? = node as Binary;
+        if (binary != null) {
+            if (isArithmetic(binary.operator)) { return this.calculate(binary, path); }
+            return this.decide(node, path);
+        }
+        let member: Member? = node as Member;
+        if (member != null) { return this.evalMember(member, path); }
+        if ((node as This) != null) { return [Result(path, this.self(path))]; }
+        let call: Call? = node as Call;
+        if (call != null) { return this.callFunction(call, path); }
+        let method: CallMethod? = node as CallMethod;
+        if (method != null) { return this.callMethod(method, path); }
+        let assign: Assign? = node as Assign;
+        if (assign != null) { return this.assign(assign, path); }
+        let element: Index? = node as Index;
+        if (element != null) { return this.evalElement(element, path); }
+        return this.evalOther(node, path);
+    }
+    func evalBoth(left: any Expression, right: any Expression, path: Path) -> Array<Both> {
+        let out: Array<Both> = [];
+        let lefts: Array<Result> = this.eval(left, path);
+        var i: int = 0;
+        while (i < lefts.length && !this.work.isTooComplex) {
+            let name: string = pin(lefts[i].path, lefts[i].value);
+            let rights: Array<Result> = this.eval(right, lefts[i].path);
+            var j: int = 0;
+            while (j < rights.length) {
+                let value: Symbolic = unpin(rights[j].path, name);
+                out.push(Both(rights[j].path, value, rights[j].value));
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func evalAll(nodes: Array<any Expression>, path: Path) -> Array<Listed> {
+        let out: Array<Listed> = [];
+        var partial: Array<Pinned> = [Pinned(path, [])];
+        var i: int = 0;
+        while (i < nodes.length && !this.work.isTooComplex) {
+            let next: Array<Pinned> = [];
+            var j: int = 0;
+            while (j < partial.length) {
+                let results: Array<Result> = this.eval(nodes[i], partial[j].path);
+                var k: int = 0;
+                while (k < results.length) {
+                    next.push(Pinned(results[k].path, withText(partial[j].names, pin(results[k].path, results[k].value))));
+                    k = k + 1;
+                }
+                j = j + 1;
+            }
+            partial = next;
+            this.limit(partial.length);
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        i = 0;
+        while (i < partial.length) {
+            let values: Array<Symbolic> = [];
+            var j: int = 0;
+            while (j < partial[i].names.length) { values.push(unpin(partial[i].path, partial[i].names[j])); j = j + 1; }
+            out.push(Listed(partial[i].path, values));
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // --- Internal: names and objects ---
+
+    func self(path: Path) -> Symbolic {
+        let self: Symbolic? = path.variable("this");
+        if (self == null) { this.giveUp(); return integerOf(number(0)); }
+        return self;
+    }
+    func readName(path: Path, name: string) -> Symbolic {
+        let value: Symbolic? = path.variable(name);
+        if (value == null) { // a function
+            this.keepFunction(name);
+            return this.atoms.unknownOf(tyAuto(), "", 1, "'" + name + "' is not known", null);
+        }
+        if (!value.isShared) { return value; }
+        let reason: string = "'" + name + "' is changed through a pointer";
+        path.blur(reason);
+        return this.atoms.unknownOf(value.kind, value.name, 1, reason, value.info);
+    }
+    func unknownPointer() -> Symbolic { return this.atoms.unknownOf(kwPointer(), "", 1, pointerReason(), null); }
+    func evalMember(node: Member, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let objects: Array<Result> = this.eval(node.object, path);
+        var i: int = 0;
+        while (i < objects.length && !this.work.isTooComplex) {
+            let now: Path = objects[i].path;
+            let object: Symbolic = objects[i].value;
+            if (object.kind == tyArray()) {
+                let length: Symbolic = this.usedLength(now, object);
+                out.push(Result(now, length));
+            } else if (object.kind != kwClass() || this.assumeNe(now, object.e)) {
+                let name: string = pin(now, object);
+                let separated: Array<Path> = [];
+                let ready: Array<Path> = this.withInvariants(now, object);
+                var j: int = 0;
+                while (j < ready.length) { this.separate(ready[j], name, node.name, separated); j = j + 1; }
+                j = 0;
+                while (j < separated.length && !this.work.isTooComplex) {
+                    let current: Symbolic = unpin(separated[j], name);
+                    let value: Symbolic = this.readField(separated[j], current, node.name);
+                    out.push(Result(separated[j], value));
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func evalElement(node: Index, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let both: Array<Both> = this.evalBoth(node.object, node.index, path);
+        var i: int = 0;
+        while (i < both.length && !this.work.isTooComplex) {
+            let now: Path = both[i].path;
+            let type: Type = elementTypeOf(both[i].left, node);
+            let index: Symbolic = this.whole(both[i].right);
+            if (this.inside(now, node, both[i].left, index)) {
+                let value: Symbolic = this.readValue(now, both[i].left, index, type, this.textBetween(node.at, node.start, node.end));
+                if (type.kind == kwStruct()) { this.forgetFields(now, value, "the elements of arrays are not followed"); }
+                out.push(Result(now, value));
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func evalOther(node: any Expression, path: Path) -> Array<Result> {
+        let unary: Unary? = node as Unary;
+        if (unary != null) {
+            if (unary.operator == '!') { return this.decide(node, path); }
+            if (unary.operator == '&') { return this.evalAddress(unary.operand, path); }
+            let out: Array<Result> = [];
+            let results: Array<Result> = this.eval(unary.operand, path);
+            var i: int = 0;
+            while (i < results.length) { out.push(Result(results[i].path, this.atoms.unknown(typeOf(node), pointerReason()))); i = i + 1; }
+            return out;
+        }
+        if ((node as Quantifier) != null) { return this.decide(node, path); }
+        if ((node as NullLiteral) != null) { return [Result(path, Symbolic(number(0), kwPointer(), "", null))]; }
+        let text: StringLiteral? = node as StringLiteral;
+        if (text != null) { return [Result(path, this.atoms.text(contentsOf(text.at)))]; }
+        let real: RealLiteral? = node as RealLiteral;
+        if (real != null) { return [Result(path, realOf(this.atoms.constantReal(real.value), kwDouble(), 0))]; }
+        let state: State? = node as State;
+        if (state != null) { return [Result(path, integerOf(number(state.value)))]; }
+        let list: ArrayLiteral? = node as ArrayLiteral;
+        if (list != null) { return this.evalList(list, path); }
+        let object: NewClass? = node as NewClass;
+        if (object != null) { return this.create(object.name, kwClass(), object.arguments, [], object.at, path); }
+        let record: NewStruct? = node as NewStruct;
+        if (record != null) { return this.createStruct(record, path); }
+        let cast: As? = node as As;
+        if (cast != null) { return this.evalCast(cast, path); }
+        this.giveUp();
+        return [];
+    }
+    func evalAddress(target: any Expression, path: Path) -> Array<Result> {
+        let name: Name? = target as Name;
+        let element: Index? = target as Index;
+        let member: Member? = target as Member;
+        let out: Array<Result> = [];
+        var i: int = 0;
+        if (name != null) { // see local() for variables
+            if (path.variable(name.name) == null) { this.keepFunction(name.name); }
+            return [Result(path, this.unknownPointer())];
+        }
+        if (element != null) {
+            let both: Array<Both> = this.evalBoth(element.object, element.index, path);
+            while (i < both.length) { both[i].path.blur(pointerReason()); out.push(Result(both[i].path, this.unknownPointer())); i = i + 1; }
+            return out;
+        }
+        if (member == null) { path.blur(pointerReason()); return [Result(path, this.unknownPointer())]; }
+        let results: Array<Result> = this.eval(member.object, path);
+        while (i < results.length) { results[i].path.blur(pointerReason()); out.push(Result(results[i].path, this.unknownPointer())); i = i + 1; }
+        return out;
+    }
+    func evalList(node: ArrayLiteral, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let type: Type = typeOf(node);
+        let lists: Array<Listed> = this.evalAll(node.elements, path);
+        var i: int = 0;
+        while (i < lists.length) {
+            let now: Path = lists[i].path;
+            let array: Symbolic = Symbolic(this.atoms.nextObject(), tyArray(), "", type);
+            var j: int = 0;
+            now.setField(lengthOf(array.e), integerOf(number(node.elements.length)).withKind(kwInt()));
+            while (j < node.elements.length && j < mostAccesses() / 2) {
+                this.writeValue(now, array, integerOf(number(j)), lists[i].values[j], type.element(), node.elements[j]);
+                j = j + 1;
+            }
+            out.push(Result(now, array));
+            i = i + 1;
+        }
+        return out;
+    }
+    func evalCast(node: As, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let results: Array<Result> = this.eval(node.value, path);
+        var i: int = 0;
+        while (i < results.length) {
+            let found: Path = results[i].path;
+            let value: Symbolic = results[i].value;
+            let other: Path = found.copy();
+            other.blur("it depends on the type of an object");
+            out.push(Result(other, Symbolic(number(0), kwClass(), node.name, null)));
+            if (this.assumeNe(found, value.e)) { out.push(Result(found, Symbolic(value.e, kwClass(), node.name, value.info).withOverflow(value.overflow))); }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // --- Internal: calculations ---
+
+    // A condition is 1 or 0.
+    func decide(node: any Expression, path: Path) -> Array<Result> {
+        let yes: Array<Path> = [];
+        let no: Array<Path> = [];
+        let out: Array<Result> = [];
+        var i: int = 0;
+        this.branch(node, path, yes, no);
+        if (this.work.isTooComplex) { return []; }
+        while (i < yes.length) { out.push(Result(yes[i], integerOf(number(1)))); i = i + 1; }
+        i = 0;
+        while (i < no.length) { out.push(Result(no[i], integerOf(number(0)))); i = i + 1; }
+        return out;
+    }
+    func calculate(node: Binary, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let isDivision: int = node.operator == '/' || node.operator == '%';
+        let isAlone: int = isDivision && isReadOnce(node.left, path);
+        let both: Array<Both> = this.evalBoth(node.left, node.right, path);
+        var i: int = 0;
+        while (i < both.length && !this.work.isTooComplex) {
+            let left: Symbolic = both[i].left;
+            let divisor: Lin = both[i].right.e;
+            if (isAlone && !left.isNoInteger() && !left.isReference() && divisor.isConstant() && divisor.constant > 0) {
+                out.push(Result(both[i].path, this.quotient(node.operator == '%', left.e, divisor.constant)));
+            } else {
+                this.operate(node, both[i].path, left, both[i].right, out);
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    func operate(node: Binary, path: Path, a: Symbolic, b: Symbolic, out: Array<Result>) {
+        let operator: int = node.operator;
+        if (a.isReal() || b.isReal()) { out.push(Result(path, this.atoms.calculated(realKindOf(operator), node.negates, a, b))); return 0; }
+        if (a.kind == tyAuto() || b.kind == tyAuto()) {
+            var unknown: Symbolic = b;
+            if (a.kind == tyAuto()) { unknown = a; }
+            if (!b.isReference()) { this.divides(path, node, this.whole(b).e); } // it may be an integer
+            out.push(Result(path, this.atoms.unknownOf(tyAuto(), "", 1, this.atoms.tagOf(unknown), null)));
+            return 0;
+        }
+        if (a.isReference() || b.isReference()) {
+            if (a.kind == kwString() || b.kind == kwString()) {
+                out.push(Result(path, this.atoms.unknownOf(kwString(), "", 0, "the contents of strings are not followed", null)));
+            } else {
+                out.push(Result(path, this.unknownPointer()));
+            }
+            return 0;
+        }
+        if (operator == '+') { out.push(Result(path, this.arithmetic(path, a, b, combine(this.work, a.e, b.e, 1), node))); return 0; }
+        if (operator == '-') { out.push(Result(path, this.arithmetic(path, a, b, combine(this.work, a.e, b.e, -1), node))); return 0; }
+        if (operator == '*') { out.push(Result(path, this.multiplied(node, path, a, b))); return 0; }
+        path.rely(a);
+        path.rely(b);
+        this.divides(path, node, b.e);
+        if (b.e.isConstant() && b.e.constant > 0) {
+            this.divide(path, a.e, b.e.constant, operator == '%', out);
+        } else {
+            out.push(Result(path, this.divideByUnknown(path, a.e, b.e, operator == '%')));
+        }
+    }
+    func multiplied(node: Binary, path: Path, a: Symbolic, b: Symbolic) -> Symbolic {
+        if (a.e.isConstant()) { return this.arithmetic(path, a, b, scaled(this.work, b.e, a.e.constant), node); }
+        if (b.e.isConstant()) { return this.arithmetic(path, a, b, scaled(this.work, a.e, b.e.constant), node); }
+        let product: Lin? = this.atoms.multiply(a.e, b.e);
+        if (product != null) { return this.arithmetic(path, a, b, product, node); }
+        return this.atoms.unknownLong("it multiplies two values that are not constant");
+    }
+    // value = divisor * q + r, where r has the sign of the value.
+    func divide(path: Path, value: Lin, divisor: long, isRemainder: int, out: Array<Result>) {
+        var sign: int = 1;
+        if (value.isConstant()) {
+            if (isRemainder) { out.push(Result(path, integerOf(number(value.constant % divisor)))); }
+            else { out.push(Result(path, integerOf(number(value.constant / divisor)))); }
+            return 0;
+        }
+        while (sign >= -1 && !this.work.isTooComplex) {
+            let next: Path = path.copy();
+            var row: Lin = scaled(this.work, value, -1);
+            if (sign < 0) { row = plusLong(this.work, value, 1); }
+            if (this.assumeLe(next, row)) {
+                let q: Lin = atomOf(this.quotientAtom("", value, divisor));
+                let r: Lin = combine(this.work, value, q, 0 - divisor);
+                next.addLe(scaled(this.work, r, 0 - sign));
+                next.addLe(plusLong(this.work, scaled(this.work, r, sign), 1 - divisor));
+                if (isRemainder) { out.push(Result(next, integerOf(r))); } else { out.push(Result(next, integerOf(q))); }
+            }
+            sign = sign - 2;
+        }
+    }
+    func divideByUnknown(path: Path, value: Lin, divisor: Lin, isRemainder: int) -> Symbolic {
+        let result: Symbolic = this.atoms.unknownLong("it divides by a value that is not a positive constant");
+        if (!isRemainder || this.work.isTooComplex) { return result; }
+        let beyond: Lin = oneMinus(this.work, divisor);
+        if (this.isNeverMore(path, beyond)) { // as in `a[i % a.length]`
+            path.addLe(combine(this.work, beyond, result.e, 1));
+            if (this.isNeverMore(path, scaled(this.work, value, -1))) { path.addLe(scaled(this.work, result.e, -1)); }
+            else { path.addLe(combine(this.work, beyond, result.e, -1)); }
+        }
+        return result;
+    }
+    // A value that nothing else can refer to, divided by a positive constant. Two cases for its sign would tell
+    // no more, but double the paths with every division.
+    func quotient(isRemainder: int, value: Lin, divisor: long) -> Symbolic {
+        let reason: string = "it depends on a variable that is changed through a pointer";
+        if (isRemainder) { return integerOf(atomOf(this.atoms.addInteger(reason, 1 - divisor, divisor - 1))); }
+        return integerOf(atomOf(this.quotientAtom(reason, value, divisor)));
+    }
+    // An atom with the limits of value / divisor, where the divisor is positive.
+    func quotientAtom(tag: string, value: Lin, divisor: long) -> int {
+        let most: Wide = unlimited();
+        let none: Work = Work();
+        var low: Wide = wide(value.constant);
+        var high: Wide = low;
+        var isLimited: int = 1;
+        var i: int = 0;
+        while (i < value.count()) {
+            let known: Limits = this.limitsOf(value.id(i));
+            let a: Wide = multiplyWide(none, wide(value.factor(i)), known.low);
+            let b: Wide = multiplyWide(none, wide(value.factor(i)), known.high);
+            if (!isLess(opposite(most), known.low) || !isLess(known.high, most)) { isLimited = 0; }
+            low = addWide(none, low, smaller(a, b));
+            high = addWide(none, high, larger(a, b));
+            i = i + 1;
+        }
+        if (!isLimited) { low = wide(longLeast()); high = wide(longMost()); }
+        let id: int = this.atoms.addInteger(tag, noLow(), noHigh());
+        low = larger(quotientOf(low, divisor), wide(longLeast()));
+        high = smaller(quotientOf(high, divisor), wide(longMost()));
+        this.atoms.list[id].setRange(toLongOr(none, low), toLongOr(none, high));
+        return id;
+    }
+    func limitsOf(id: int) -> Limits {
+        let atom: Atom = this.atoms.list[id];
+        let limits: Array<Limits> = [];
+        var i: int = 0;
+        if (!atom.isProduct()) { return Limits(wide(atom.lowest()), wide(atom.highest())); }
+        while (i < atom.factors.length) {
+            let factor: Atom = this.atoms.list[atom.factors[i]];
+            limits.push(Limits(wide(factor.lowest()), wide(factor.highest())));
+            i = i + 1;
+        }
+        return limitsOfProduct(Work(), atom.factors, limits);
+    }
+
+    // --- Internal: assignments ---
+
+    func assign(node: Assign, path: Path) -> Array<Result> {
+        let name: Name? = node.target as Name;
+        let member: Member? = node.target as Member;
+        let element: Index? = node.target as Index;
+        if (name != null) { return this.assignName(name.name, node.value, path); }
+        if (member != null) { return this.assignMember(member, node.value, path); }
+        if (element != null) { return this.assignElement(element, node.value, path); }
+        let out: Array<Result> = [];
+        let both: Array<Both> = this.evalBoth(node.target, node.value, path); // a pointer
+        var i: int = 0;
+        while (i < both.length) {
+            both[i].path.blur(pointerReason());
+            let value: Symbolic = this.atoms.stored(both[i].right, typeOf(node.target));
+            this.forgetElements(both[i].path, pointerReason());
+            out.push(Result(both[i].path, value));
+            i = i + 1;
+        }
+        return out;
+    }
+    func assignName(name: string, value: any Expression, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let results: Array<Result> = this.eval(value, path);
+        var i: int = 0;
+        while (i < results.length) {
+            let now: Path = results[i].path;
+            let old: Symbolic? = now.variable(name);
+            var result: Symbolic = results[i].value;
+            if (old != null) {
+                result = this.converted(now, result, typeOfValueIn(old), value);
+                now.setVariable(name, this.local(name, result));
+            }
+            out.push(Result(now, result));
+            i = i + 1;
+        }
+        return out;
+    }
+    func assignMember(node: Member, value: any Expression, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let both: Array<Both> = this.evalBoth(node.object, value, path);
+        var i: int = 0;
+        while (i < both.length && !this.work.isTooComplex) {
+            let now: Path = both[i].path;
+            let object: Symbolic = both[i].left;
+            if (object.kind != kwClass() || this.assumeNe(now, object.e)) {
+                let field: Field? = this.fieldOf(object.name, node.name);
+                let separated: Array<Path> = [];
+                var stored: Symbolic = both[i].right;
+                var j: int = 0;
+                if (field != null && field.type.kind != kwStruct()) { stored = this.converted(now, stored, field.type, value); }
+                let pinned: string = pin(now, object);
+                let name: string = pin(now, stored);
+                this.separate(now, pinned, node.name, separated);
+                while (j < separated.length && !this.work.isTooComplex) {
+                    let ready: Path = separated[j];
+                    stored = unpin(ready, name);
+                    this.writeField(ready, unpin(ready, pinned), node.name, stored);
+                    if (isThroughPointer(node)) { this.forgetElements(ready, pointerReason()); }
+                    out.push(Result(ready, stored));
+                    j = j + 1;
+                }
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+    // The index is checked last, as the value may change the array.
+    func assignElement(node: Index, value: any Expression, path: Path) -> Array<Result> {
+        let out: Array<Result> = [];
+        let lists: Array<Listed> = this.evalAll([node.object, node.index, value], path);
+        var i: int = 0;
+        while (i < lists.length && !this.work.isTooComplex) {
+            let now: Path = lists[i].path;
+            let array: Symbolic = lists[i].values[0];
+            let stored: Symbolic = lists[i].values[2];
+            let index: Symbolic = this.whole(lists[i].values[1]);
+            if (this.inside(now, node, array, index)) {
+                let type: Type = elementTypeOf(array, node);
+                if (array.kind == tyArray()) { this.writeValue(now, array, index, stored, type, value); }
+                else if (now.field(sizeSlot(array.e)) == null) { this.forgetElements(now, pointerReason()); } // a pointer, maybe to an element
+                out.push(Result(now, this.atoms.stored(stored, type)));
+            }
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+}
+
+// A path with the names of values that are pinned.
+class Pinned {
+    var path: Path;
+    var names: Array<string>;
+
+    constructor(path: Path, names: Array<string>) { this.path = path; this.names = names; }
+}
+func withText(texts: Array<string>, text: string) -> Array<string> {
+    let result: Array<string> = [];
+    addTexts(result, texts);
+    result.push(text);
+    return result;
+}
+// Without the rest, like `/`. The divisor is positive.
+func quotientOf(value: Wide, divisor: long) -> Wide {
+    if (isNegative(value)) { return opposite(divideWide(opposite(value), wide(divisor))); }
+    return divideWide(value, wide(divisor));
+}
+// The value of a token, also with a byte 0.
+func contentsOf(at: Token) -> string {
+    let more: Array<string>? = at.more;
+    var text: string = at.text;
+    var i: int = 0;
+    while (more != null && i < more.length) { text = text + "\n" + more[i]; i = i + 1; }
+    return text;
+}
+// That of the element, as far as it is known. The elements of a fixed array are not followed at all.
+func elementTypeOf(array: Symbolic, node: Index) -> Type {
+    let name: Name? = node.object as Name;
+    let type: Type? = array.info;
+    if (array.kind == tyArray() && type != null) { return type.element(); }
+    let variable: Variable? = variableOf(name);
+    if (variable != null && variable.type.kind == tyFixedArray()) { return simpleType(kwLong()); }
+    if (array.kind != tyArray() && typeOf(node.object).kind == kwPointer()) { return typeOf(node.object).element(); }
+    return simpleType(kwLong());
+}
+func variableOf(name: Name?) -> Variable? {
+    if (name == null) { return null; }
+    return name.variable;
+}
+// The type that a variable has because of its value.
+func typeOfValueIn(value: Symbolic) -> Type {
+    let type: Type? = value.info;
+    if (type != null && type.kind == value.kind && type.name == value.name) { return type; }
+    if (type != null) { return Type(value.kind, value.name, type.isAny, type.isNullable, type.arguments); }
+    return Type(value.kind, value.name, 0, 0, null);
+}
+func realKindOf(operator: int) -> int {
+    if (operator == '+') { return addReal(); }
+    if (operator == '-') { return subReal(); }
+    if (operator == '*') { return mulReal(); }
+    if (operator == '/') { return divReal(); }
+    return anyReal();
+}
+// Whether nothing else can refer to the value: each time that it is read, a variable behind a pointer has
+// another unknown value.
+func isReadOnce(node: any Expression, path: Path) -> int {
+    let name: Name? = node as Name;
+    let binary: Binary? = node as Binary;
+    if (name != null) {
+        let value: Symbolic? = path.variable(name.name);
+        return value != null && value.isShared;
+    }
+    if (binary == null || (binary.operator != '/' && binary.operator != '%')) { return 0; }
+    return (binary.right as IntLiteral) != null && isReadOnce(binary.left, path);
+}
+// Whether a field is in a struct that a pointer refers to.
+func isThroughPointer(node: any Expression) -> int {
+    let owner: any Expression = ownerOf(node);
+    let element: Index? = owner as Index;
+    let unary: Unary? = owner as Unary;
+    if (element != null) { return typeOf(element.object).kind == kwPointer(); }
+    return unary != null && unary.operator == '*';
+}

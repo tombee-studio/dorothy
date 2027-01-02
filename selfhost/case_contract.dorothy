@@ -1,6 +1,6 @@
 // One contract as the check of cases reads it, for the compiler written in Dorothy. See cases.dorothy.
 //
-//     let contract: CaseContract = CaseContract(program, design, method, work);
+//     let contract: CaseContract = CaseContract(program, design, method, work, null);
 //     contract.addClauses(parser, design, method, 0);
 //     contract.textOf(node);         // two values with the same text are the same
 //     contract.typeOfValue(node);    // also if the program has no implementation yet
@@ -56,6 +56,7 @@ class CaseContract {
     var design: Design;
     var method: DesignMethod;
     var work: Work;
+    var log: Buffer?; // of the questions to the solver, see condition_writer.dorothy
     var self: string; // the type of `this`, or ""
     var requires: Array<CaseClause>;
     var ensures: Array<CaseClause>;
@@ -63,8 +64,8 @@ class CaseContract {
     var olds: Array<Old>;
     var count: int; // of the clauses
 
-    constructor(program: Program, design: Design, method: DesignMethod, work: Work) {
-        this.program = program; this.design = design; this.method = method; this.work = work;
+    constructor(program: Program, design: Design, method: DesignMethod, work: Work, log: Buffer?) {
+        this.program = program; this.design = design; this.method = method; this.work = work; this.log = log;
         this.self = design.name; this.requires = []; this.ensures = []; this.invariants = []; this.olds = []; this.count = 0;
         if (design.kind == dsFunction()) { this.self = ""; }
     }

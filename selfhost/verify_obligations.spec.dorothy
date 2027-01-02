@@ -1,0 +1,25 @@
+// The design of what may be wrong in the code, for the verifier. See #323.
+
+spec class Risk {
+    var kind: string;
+    var location: string;
+    var target: string;
+    var text: string;
+    var failures: Array<Facts>;
+    var values: Array<Named>;
+
+    func addFailure(rows: Array<Lin>);
+    func addValue(name: string, value: Symbolic);
+    func isArray() -> int;
+}
+spec func addPath(question: Condition, path: Path);
+spec func addRowTerms(to: IdSet, rows: Array<Lin>);
+spec func addAssumedRows(to: IdSet, before: Path, failing: Path, rows: Array<Lin>, first: int);
+spec func addNamedParts(node: any Expression, out: Array<any Expression>);
+spec func hasName(values: Array<Named>, name: string) -> int;
+spec func subjectOf(clause: Check) -> string;
+spec func exampleText(names: Array<string>, values: Array<string>) -> string;
+spec func clauseDiagnostic(severity: string, location: string, code: string, message: string, clause: Check) -> Diagnostic;
+spec func riskDiagnostic(risk: Risk, code: string, message: string) -> Diagnostic;
+spec func openRisk(risk: Risk, reason: string) -> Diagnostic;
+spec func callKey(site: int, check: int) -> string;

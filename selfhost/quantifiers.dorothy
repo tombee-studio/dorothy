@@ -384,7 +384,7 @@ impl Grounder {
     // 1 if the case says something.
     func useCase(assumption: Assumption, one: Case, values: Values) -> int {
         let fact: Universal = assumption.fact;
-        let facts: Facts = Facts();
+        let facts: Facts = someFacts();
         var i: int = 0;
         // The bounds come first, so that no read is added for a number outside of them.
         if (this.take(fact, one.le, values, 0, null) == 0) { return 0; }
@@ -507,7 +507,7 @@ impl Grounder {
         let result: Array<Facts> = [];
         var i: int = 0;
         while (i < never.length) {
-            let facts: Facts = Facts();
+            let facts: Facts = someFacts();
             addRows(facts.le, this.renumberedRows(never[i].le));
             addRows(facts.ne, this.renumberedRows(never[i].ne));
             result.push(facts);

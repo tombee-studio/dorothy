@@ -1,0 +1,9 @@
+// The design of the elements of arrays, for the verifier. See #323.
+spec func areSame() -> int;
+spec func areDifferent() -> int;
+spec func areUnclear() -> int;
+spec func isFollowed(element: Type) -> int;
+spec func memoryOf(array: Symbolic) -> int;
+spec func hasElementType(type: Type) -> int;
+spec func widthOf(element: Type) -> int;
+spec func reasonFor(access: ElementAccess, array: Lin) -> string;

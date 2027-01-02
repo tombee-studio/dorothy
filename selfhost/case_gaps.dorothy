@@ -138,8 +138,8 @@ impl CaseChecker {
             let id: int = this.ids.get(keys[i], 0);
             let text: string = this.atoms[id].text;
             let use: int = this.uses.get(text, -1);
-            let before: int = this.ids.get(keyOf(text, 0), -1);
-            if (keys[i] == keyOf(text, 1) && use >= 0 && before >= 0 && !this.isChanged(this.useList[use])) {
+            let before: int = this.ids.get(atomKey(text, 0), -1);
+            if (keys[i] == atomKey(text, 1) && use >= 0 && before >= 0 && !this.isChanged(this.useList[use])) {
                 if (!this.assumeEqual(path, combine(this.work, atomOf(id), atomOf(before), -1))) { return text; }
             }
             i = i + 1;

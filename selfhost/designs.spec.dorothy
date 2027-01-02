@@ -92,6 +92,7 @@ spec class ClauseScope {
     var output: Variable?;
     var olds: Array<Old>;
     var made: Array<Variable>;
+    var used: StringMap;
 
     func setMethod(parameters: Array<Variable>, isTrait: int);
     func setResult(result: Type?);
@@ -102,8 +103,8 @@ spec class ClauseScope {
     func addOld(old: Old);
     func addState(state: State);
     func parameter(name: string) -> Variable? { writes none; }
-    func nameOf(at: Token) -> Name { writes none; }
-    func nameOfResult(at: Token) -> Name { writes none; }
+    func nameOf(at: Token) -> Name;
+    func nameOfResult(at: Token) -> Name;
     func quantified(name: string) -> Variable? { writes none; }
     func old(name: string) -> Old? { writes none; }
 }

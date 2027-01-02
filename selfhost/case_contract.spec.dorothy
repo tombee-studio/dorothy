@@ -22,6 +22,7 @@ spec class Decision {
 spec class CaseContract {
     var program: Program;
     var work: Work;
+    var log: Buffer?;
     var requires: Array<CaseClause>;
     var ensures: Array<CaseClause>;
     var invariants: Array<CaseClause>;

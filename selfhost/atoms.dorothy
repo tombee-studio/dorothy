@@ -1,0 +1,357 @@
+// The numbers that the verifier does not know, for the compiler written in Dorothy.
+//
+//     let atoms: Atoms = Atoms(Work());
+//     let n: Symbolic = atoms.unknown(simpleType(kwInt()), "");  // any int
+//     let product: Lin? = atoms.multiply(n.e, n.e);               // null if that is too complex
+//
+// Everything that the code calculates with is a linear expression (linear.dorothy) over such atoms.
+// The same product and the same calculation with floating-point numbers are the same atom. The atoms
+// have the same order as in src/verify.cpp, because the prover depends on it.
+//
+// After work.giveUp(), nothing that the next question could depend on changes.
+import "text.dorothy";
+import "string_map.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "condition.dorothy";
+import "quantifiers.dorothy";
+import "atoms.spec.dorothy";
+
+func floatingReason() -> string { return "it uses floating-point numbers"; }
+// The ids of the objects that the code makes, and those of the contents of strings, start here.
+func firstObject() -> long { return 1099511627776; }
+func firstText() -> long { return 1125899906842624; }
+// In one floating-point number. Z3 could not tell anything about more.
+func mostCalculated() -> int { return 16; }
+
+// --- Values ---
+
+// What is known about a value. It never changes once it is made, so that many states can have it.
+class Symbolic {
+    var e: Lin; // the number, or the id of what is referred to; null is 0
+    // As in Type. tyAuto(): a number that may be an integer or not, such as the result of a C function
+    // that no header declares.
+    var kind: int;
+    var name: string; // of the class, trait or struct
+    var info: Type?; // of an array: the type with its elements, if that is known
+    // Of a kwStruct(): the path inside of the object, such as "pos.", and the class of that or "".
+    var prefix: string;
+    var holder: string;
+    var isShared: int; // a variable that a pointer may refer to
+    // The calculation that `e` is only right for if it did not wrap around: its number in
+    // Verifier.sites from 1, or 0.
+    var overflow: int;
+
+    constructor(e: Lin, kind: int, name: string, info: Type?) {
+        this.e = e; this.kind = kind; this.name = name; this.info = info;
+        this.prefix = ""; this.holder = ""; this.isShared = 0; this.overflow = 0;
+    }
+}
+
+impl Symbolic {
+    func isReal() -> int { return isRealKind(this.kind); }
+    // Whether `e` says nothing about the number, because it may not be an integer.
+    func isNoInteger() -> int { return this.kind == tyAuto() || isRealKind(this.kind); }
+    func isReference() -> int { return isReferenceKind(this.kind); }
+    // The atom of a floating-point number, or of a value that is only an atom.
+    func atom() -> int { return this.e.id(0); }
+    // Copies with one difference.
+    func withLin(e: Lin) -> Symbolic { return this.copy(e, this.kind); }
+    func withKind(kind: int) -> Symbolic { return this.copy(this.e, kind); }
+    func withOverflow(overflow: int) -> Symbolic {
+        if (this.overflow == overflow) { return this; }
+        var result: Symbolic = this.copy(this.e, this.kind);
+        result.overflow = overflow;
+        return result;
+    }
+    func withShared(isShared: int) -> Symbolic {
+        if (this.isShared == isShared) { return this; }
+        var result: Symbolic = this.copy(this.e, this.kind);
+        result.isShared = isShared;
+        return result;
+    }
+    // A struct value inside of an object.
+    func inside(prefix: string, holder: string) -> Symbolic {
+        var result: Symbolic = this.copy(this.e, this.kind);
+        result.prefix = prefix; result.holder = holder;
+        return result;
+    }
+    // --- Internal ---
+    func copy(e: Lin, kind: int) -> Symbolic {
+        var result: Symbolic = Symbolic(e, kind, this.name, this.info);
+        result.prefix = this.prefix; result.holder = this.holder; result.isShared = this.isShared; result.overflow = this.overflow;
+        return result;
+    }
+}
+
+func isRealKind(kind: int) -> int { return kind == kwFloat() || kind == kwDouble(); }
+func isReferenceKind(kind: int) -> int { return kind == kwClass() || kind == tyArray() || kind == kwString() || kind == kwPointer(); }
+func integerOf(e: Lin) -> Symbolic { return Symbolic(e, kwLong(), "", null); }
+func realOf(id: int, kind: int, overflow: int) -> Symbolic { return Symbolic(atomOf(id), kind, "", null).withOverflow(overflow); }
+
+// --- Atoms ---
+
+class Atoms {
+    var work: Work;
+    var list: Array<Atom>;
+    // For each atom: the calculations in it, and the one that may have wrapped around to make it.
+    var sizes: Array<int>;
+    var sites: Array<int>;
+    var products: StringMap; // the factors -> the atom
+    var reals: StringMap; // how a floating-point number is made -> the atom
+    var texts: StringMap; // the contents of a string -> its id
+    var objects: long; // the id of the next object
+
+    constructor(work: Work) {
+        this.work = work; this.list = []; this.sizes = []; this.sites = [];
+        this.products = StringMap(); this.reals = StringMap(); this.texts = StringMap(); this.objects = firstObject();
+    }
+}
+
+impl Atoms {
+    func add(atom: Atom) -> int {
+        this.list.push(atom); this.sizes.push(0); this.sites.push(0);
+        return this.list.length - 1;
+    }
+    func addInteger(tag: string, low: long, high: long) -> int { return this.add(integerAtom(tag, low, high)); }
+    func setSite(id: int, site: int) { this.sites[id] = site; }
+    func nextObject() -> Lin {
+        if (this.work.isTooComplex) { return number(0); }
+        this.objects = this.objects + 1;
+        return number(this.objects - 1);
+    }
+    func text(contents: string) -> Symbolic {
+        if (!this.texts.has(contents)) { this.texts.set(contents, firstText() + this.texts.size()); }
+        return Symbolic(number(this.texts.get(contents, 0)), kwString(), "", null);
+    }
+    func tagOf(value: Symbolic) -> string {
+        if (value.e.isConstant()) { return ""; }
+        return this.list[value.atom()].tag;
+    }
+
+    // Any value of the type. The tag says why it is not known, or is "" if it can really be anything.
+    func unknown(type: Type, tag: string) -> Symbolic { return this.unknownOf(type.kind, type.name, type.isNullable, tag, type); }
+    func unknownLong(tag: string) -> Symbolic { return this.unknownOf(kwLong(), "", 1, tag, null); }
+    func unknownOf(kind: int, name: string, isNullable: int, tag: string, info: Type?) -> Symbolic {
+        var low: long = noLow();
+        var high: long = noHigh();
+        if (kind == kwStruct()) { return Symbolic(this.nextObject(), kind, name, info); }
+        if (isRealKind(kind)) {
+            let atom: Atom = integerAtom(floatingReason(), low, high);
+            atom.setReal(anyReal(), 0, 0.0, null);
+            return Symbolic(atomOf(this.add(atom)), kind, name, info);
+        }
+        if (kind == kwChar()) { low = -128; high = 127; }
+        if (kind == kwInt()) { low = -2147483648; high = 2147483647; }
+        if (isReferenceKind(kind)) {
+            low = isNullable == 0;
+            if (tag == "" && kind != kwString()) { high = firstObject() - 1; }
+        }
+        return Symbolic(atomOf(this.addInteger(tag, low, high)), kind, name, info);
+    }
+
+    // --- Products ---
+
+    func isProduct(id: int) -> int { return this.list[id].factors.length > 0; }
+    // Multiplies as if there were no limit. Null if that is too complex.
+    func multiply(x: Lin, y: Lin) -> Lin? {
+        if (this.work.isTooComplex || x.count() * y.count() > 16) { return null; }
+        var out: Lin = combine(this.work, scaled(this.work, y, x.constant), x.withConstant(0), y.constant);
+        var i: int = 0;
+        while (i < x.count() && !this.work.isTooComplex) {
+            var j: int = 0;
+            while (j < y.count() && !this.work.isTooComplex) {
+                let id: int = this.product(x.id(i), y.id(j));
+                if (id >= 0) { out = combine(this.work, out, scaled(this.work, atomOf(id), x.factor(i)), y.factor(j)); }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        if (this.work.recovers()) { return null; }
+        return out;
+    }
+    // Whether the row has the atom, also inside of a product.
+    func has(l: Lin, id: int) -> int {
+        var i: int = 0;
+        while (i < l.terms.length) {
+            let other: int = l.terms[i];
+            if (other == id || (this.list[other].factors.length > 0 && hasNumber(this.list[other].factors, id))) { return 1; }
+            i = i + 2;
+        }
+        return 0;
+    }
+    // Writes the value instead of the atom, also inside of products. Without the atom, this is the same row.
+    func rewritten(l: Lin, id: int, value: Lin) -> Lin {
+        var out: Lin = l;
+        var i: int = 0;
+        if (this.work.isTooComplex || !this.has(l, id)) { return l; }
+        if (l.factorOf(id) != 0) { out = combine(this.work, l.without(id), value, l.factorOf(id)); }
+        while (i < l.count() && !this.work.isTooComplex) {
+            let factors: Array<int> = this.list[l.id(i)].factors;
+            if (hasNumber(factors, id)) {
+                let product: Lin? = this.productWith(factors, id, value);
+                if (product != null) {
+                    let next: Lin = combine(this.work, out.without(l.id(i)), product, out.factorOf(l.id(i)));
+                    if (!this.work.recovers()) { out = next; } // otherwise, it is still true
+                }
+            }
+            i = i + 1;
+        }
+        return out;
+    }
+
+    // --- Floating-point numbers ---
+    //
+    // The value of one is always a single atom.
+
+    func constantReal(value: double) -> int {
+        return this.addReal(constantReal(), 0, value, -1, -1, null, 0);
+    }
+    // To `float`.
+    func rounded(id: int) -> int {
+        let atom: Atom = this.list[id];
+        if (atom.kind == constantReal()) { return this.constantReal(toSingle(atom.value)); }
+        if (atom.kind == roundedReal() || atom.isSingle) { return id; }
+        return this.addReal(roundedReal(), 0, 0.0, id, -1, null, this.sizes[id]);
+    }
+    // The atom for a number, which is converted if it is an integer, and rounded to `float` if isSingle
+    // is 1. Returns -1 for something that is no number.
+    func realAtom(value: Symbolic, isSingle: int) -> int {
+        if (value.isReal()) {
+            if (isSingle) { return this.rounded(value.atom()); }
+            return value.atom();
+        }
+        if (value.isReference() || value.kind == kwStruct()) { return -1; }
+        if (value.kind == tyAuto()) { return this.realAtom(this.unknownReal(), isSingle); }
+        if (value.e.isConstant()) {
+            let constant: double = value.e.constant;
+            // Not the same as with two roundings.
+            let single: float = value.e.constant;
+            if (isSingle) { return this.constantReal(single); }
+            return this.constantReal(constant);
+        }
+        return this.addReal(integerReal(), isSingle, 0.0, -1, -1, value.e, 0);
+    }
+    func unknownReal() -> Symbolic { return this.unknown(simpleType(kwDouble()), ""); }
+    // The result of addReal(), subReal(), mulReal() or divReal(), or of something else if the kind is
+    // anyReal(). `negates` is for -x, which is -0.0 - x; 0.0 - 0.0 would not change the sign.
+    func calculated(kind: int, negates: int, x: Symbolic, y: Symbolic) -> Symbolic {
+        var a: int = -1;
+        if (negates) { a = this.constantReal(-0.0); } else { a = this.realAtom(x, 0); }
+        let b: int = this.realAtom(y, 0);
+        if (a < 0 || b < 0 || kind == anyReal()) { return this.unknownReal(); }
+        let size: int = this.sizes[a] + this.sizes[b] + 1;
+        if (size > mostCalculated()) { return this.unknownReal(); }
+        var overflow: int = x.overflow;
+        if (overflow == 0) { overflow = y.overflow; }
+        if (this.list[a].kind == constantReal() && this.list[b].kind == constantReal()) {
+            return realOf(this.constantReal(calculate(kind, this.list[a].value, this.list[b].value)), kwDouble(), overflow);
+        }
+        return realOf(this.addReal(kind, 0, 0.0, a, b, null, size), kwDouble(), overflow);
+    }
+    // A floating-point number that is stored as an integer, or the opposite, or `double` as `float`.
+    func convertedReal(value: Symbolic, type: Type) -> Symbolic {
+        // What does not fit in an integer has no defined value.
+        if (!isRealKind(type.kind)) { return this.unknown(type, floatingReason()); }
+        let id: int = this.realAtom(value, type.kind == kwFloat());
+        if (id < 0) { return this.unknown(type, floatingReason()); }
+        return realOf(id, type.kind, value.overflow);
+    }
+    // One that is certainly rounded to `float` if its type is that. Memory that a pointer may refer to
+    // can hold any `double` in the VM.
+    func roundedUnknown(value: Symbolic) -> Symbolic {
+        if (value.kind == kwFloat()) { this.list[value.atom()].setReal(anyReal(), 1, 0.0, null); }
+        return value;
+    }
+    // The value of an assignment to memory that is not followed. The type is null if it is not known.
+    func stored(value: Symbolic, type: Type?) -> Symbolic {
+        var target: Type = simpleType(tyAuto());
+        if (type != null) { target = type; }
+        if (!value.isReal() && !isRealKind(target.kind)) { return value; }
+        // Any value of a `float` is one of `double`.
+        if (isRealKind(target.kind)) { target = simpleType(kwDouble()); }
+        let result: Symbolic = this.convertedReal(this.unknownReal(), target);
+        if (result.kind == kwLong()) { return result.withKind(tyAuto()); }
+        return result;
+    }
+
+    // --- Internal ---
+
+    // The atom for the product of two atoms, or -1 after giving up.
+    func product(a: int, b: int) -> int {
+        let factors: Array<int> = [];
+        addFactors(factors, this.list[a], a);
+        addFactors(factors, this.list[b], b);
+        if (this.work.isTooComplex) { return -1; }
+        if (factors.length > 4) { this.work.giveUp(); return -1; }
+        let key: string = keyOf(factors);
+        let known: int = this.products.get(key, -1);
+        if (known >= 0) { return known; }
+        var tag: string = "";
+        var i: int = 0;
+        while (i < factors.length) {
+            if (tag == "") { tag = this.list[factors[i]].tag; }
+            i = i + 1;
+        }
+        let id: int = this.add(productAtom(tag, factors));
+        this.products.set(key, id);
+        return id;
+    }
+    // The product of the factors, with the value in the place of one atom, or null.
+    func productWith(factors: Array<int>, id: int, value: Lin) -> Lin? {
+        var product: Lin = number(1);
+        var i: int = 0;
+        while (i < factors.length) {
+            var factor: Lin = value;
+            if (factors[i] != id) { factor = atomOf(factors[i]); }
+            let next: Lin? = this.multiply(product, factor);
+            if (next == null) { return null; }
+            product = next;
+            i = i + 1;
+        }
+        return product;
+    }
+    func addReal(kind: int, isSingle: int, value: double, a: int, b: int, integer: Lin?, size: int) -> int {
+        var key: string = fromLong(kind) + " " + fromLong(isSingle) + " " + fromLong(bitsOf(value)) + " " + fromLong(a) + " " + fromLong(b);
+        if (integer != null) { key = key + " " + textOf(integer); }
+        if (this.reals.has(key)) { return this.reals.get(key, 0); }
+        let atom: Atom = integerAtom(floatingReason(), noLow(), noHigh());
+        atom.setReal(kind, isSingle, value, integer);
+        atom.setOperands(a, b);
+        let id: int = this.add(atom);
+        this.sizes[id] = size;
+        this.reals.set(key, id);
+        return id;
+    }
+}
+
+func hasNumber(list: Array<int>, value: int) -> int {
+    var i: int = 0;
+    while (i < list.length) {
+        if (list[i] == value) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+// Adds the atom, or its factors if it is a product, to a list in ascending order.
+func addFactors(to: Array<int>, atom: Atom, id: int) {
+    var i: int = 0;
+    if (atom.factors.length == 0) { insertNumber(to, id); }
+    while (i < atom.factors.length) { insertNumber(to, atom.factors[i]); i = i + 1; }
+}
+func insertNumber(to: Array<int>, value: int) {
+    var i: int = to.length;
+    to.push(value);
+    while (i > 0 && to[i - 1] > value) { to[i] = to[i - 1]; i = i - 1; }
+    to[i] = value;
+}
+func toSingle(value: double) -> double {
+    let single: float = value;
+    return single;
+}
+func calculate(kind: int, a: double, b: double) -> double {
+    if (kind == addReal()) { return a + b; }
+    if (kind == subReal()) { return a - b; }
+    if (kind == mulReal()) { return a * b; }
+    return a / b;
+}

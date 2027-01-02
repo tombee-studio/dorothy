@@ -1,0 +1,13 @@
+// The design of fields and the lengths of arrays, for the verifier. See #323.
+spec func twoReferences() -> string;
+
+spec class Lengths {
+    var array: Lin;
+    var length: Lin;
+}
+spec func holderOf(object: Symbolic) -> string;
+spec func slotOf(object: Symbolic, field: string) -> Slot;
+spec func lengthOf(array: Lin) -> Slot;
+spec func sizeSlot(array: Lin) -> Slot;
+spec func canBeSameField(other: Slot, slot: Slot) -> int;
+spec func arrayName(path: Path, array: Lin) -> string;

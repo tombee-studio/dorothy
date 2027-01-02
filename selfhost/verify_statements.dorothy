@@ -1,0 +1,156 @@
+// The part of the verifier for statements. See verifier.dorothy.
+import "verifier.dorothy";
+import "verify_statements.spec.dorothy";
+
+impl Verifier {
+    // Follows the statement on each of the paths that go on. It may change them.
+    func execute(node: any Statement, paths: Array<Path>) -> Array<Path> {
+        let out: Array<Path> = [];
+        var i: int = 0;
+        while (i < paths.length && !this.work.isTooComplex) {
+            if (paths[i].hasReturned) { out.push(paths[i]); } else { addPaths(out, this.executeOne(node, paths[i])); }
+            this.limit(out.length);
+            i = i + 1;
+        }
+        if (this.work.isTooComplex) { return []; }
+        return out;
+    }
+
+    // --- Internal ---
+
+    func executeOne(node: any Statement, path: Path) -> Array<Path> {
+        let checks: Checks? = node as Checks;
+        let block: Block? = node as Block;
+        let declaration: Declare? = node as Declare;
+        let condition: If? = node as If;
+        let result: Return? = node as Return;
+        let evaluate: Evaluate? = node as Evaluate;
+        let expect: Expect? = node as Expect;
+        if (checks != null) { return [path]; } // they are checked separately
+        if (block != null) { return this.executeBlock(block, path); }
+        this.statement = node.start().location();
+        if (declaration != null) { return this.declare(declaration, path); }
+        if (condition != null) { return this.choose(condition, path); }
+        if (result != null) { return this.returnFrom(result, path); }
+        if (evaluate != null) {
+            this.ignored = evaluate.value as Call;
+            return pathsOf(this.eval(evaluate.value, path));
+        }
+        if (expect != null) {
+            let yes: Array<Path> = [];
+            this.branch(expect.value, path, yes, []);
+            return yes;
+        }
+        this.giveUpUnsupported(); // a loop
+        return [];
+    }
+    // Keeps the variables that those of the block hide.
+    func executeBlock(block: Block, path: Path) -> Array<Path> {
+        let names: Array<string> = declaredNames(block);
+        let mark: string = "^" + block.at.location() + "^";
+        var paths: Array<Path> = [path];
+        var i: int = 0;
+        while (i < names.length) {
+            let hidden: Symbolic? = path.variable(names[i]);
+            if (hidden != null) { path.setVariable(mark + names[i], hidden); }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < block.statements.length && !this.work.isTooComplex) { paths = this.execute(block.statements[i], paths); i = i + 1; }
+        i = 0;
+        while (i < paths.length) {
+            var j: int = 0;
+            while (j < names.length) { showAgain(paths[i], names[j], mark + names[j]); j = j + 1; }
+            i = i + 1;
+        }
+        return paths;
+    }
+    func declare(node: Declare, path: Path) -> Array<Path> {
+        let type: Type = declaredType(node.variable);
+        let name: string = node.variable.name;
+        let value: any Expression? = node.value;
+        if (type.kind == tyFixedArray()) { return this.declareArray(node, type, path); }
+        if (value == null) {
+            var empty: Symbolic = integerOf(number(0));
+            if (isRealKind(type.kind)) { empty = realOf(this.atoms.constantReal(0.0), type.kind, 0); }
+            path.setVariable(name, this.local(name, empty.withKind(type.kind)));
+            return [path];
+        }
+        let results: Array<Result> = this.eval(value, path);
+        var i: int = 0;
+        while (i < results.length && !this.work.isTooComplex) {
+            let now: Path = results[i].path;
+            let stored: Symbolic = this.declaredValue(now, results[i].value, type, value);
+            now.setVariable(name, this.local(name, stored));
+            i = i + 1;
+        }
+        return pathsOf(results);
+    }
+    // The variable is as wide as the value computed for it if its type is not written.
+    func declaredValue(path: Path, value: Symbolic, type: Type, from: any Expression) -> Symbolic {
+        if (type.kind != tyAuto()) { return this.converted(path, value, type, from); }
+        if (value.kind == kwStruct()) { return this.copied(path, value); }
+        if (value.kind == kwInt() || value.kind == kwChar()) { return value.withKind(kwLong()); }
+        if (value.kind == kwFloat()) { return value.withKind(kwDouble()); }
+        return value;
+    }
+    // No pointer changes where a local array is.
+    func declareArray(node: Declare, type: Type, path: Path) -> Array<Path> {
+        let values: Array<any Expression>? = node.values;
+        let array: Symbolic = this.atoms.unknownOf(kwPointer(), "", 0, "the elements of arrays are not followed", null);
+        let paths: Array<Path> = [];
+        var i: int = 0;
+        path.setVariable(node.variable.name, array);
+        path.setField(sizeSlot(array.e), integerOf(number(type.length)));
+        if (values == null) { return [path]; }
+        let lists: Array<Listed> = this.evalAll(values, path);
+        while (i < lists.length) { paths.push(lists[i].path); i = i + 1; }
+        return paths;
+    }
+    func choose(node: If, path: Path) -> Array<Path> {
+        let otherwise: any Statement? = node.otherwise;
+        let yes: Array<Path> = [];
+        let no: Array<Path> = [];
+        this.branch(node.condition, path, yes, no);
+        let out: Array<Path> = this.execute(node.body, yes);
+        if (otherwise == null) { addPaths(out, no); } else { addPaths(out, this.execute(otherwise, no)); }
+        return out;
+    }
+    func returnFrom(node: Return, path: Path) -> Array<Path> {
+        let unit: Unit? = this.unitNamed(this.unit);
+        let results: Array<Result> = this.eval(node.value, path);
+        var type: Type? = null;
+        var i: int = 0;
+        if (unit != null) { type = unit.result; }
+        while (i < results.length && !this.work.isTooComplex) {
+            let now: Path = results[i].path;
+            var value: Symbolic = results[i].value;
+            if (type != null && !value.isReference()) { value = this.converted(now, value, type, node.value); }
+            else if (value.isReal()) { value = this.atoms.unknownOf(tyAuto(), "", 0, floatingReason(), null); } // it becomes an integer
+            if (value.kind == kwStruct()) { value = this.copied(now, value); }
+            now.returnWith(value);
+            i = i + 1;
+        }
+        return pathsOf(results);
+    }
+}
+
+// The names of the variables that the block itself declares.
+func declaredNames(block: Block) -> Array<string> {
+    let names: Array<string> = [];
+    var i: int = 0;
+    while (i < block.statements.length) {
+        let node: Declare? = block.statements[i] as Declare;
+        if (node != null) { names.push(node.variable.name); }
+        i = i + 1;
+    }
+    return names;
+}
+// After the block, the name means the variable again that was hidden, if there was one.
+func showAgain(path: Path, name: string, hiddenName: string) {
+    let hidden: Symbolic? = path.variable(hiddenName);
+    path.removeVariable(name);
+    if (hidden == null) { return 0; }
+    path.setVariable(name, hidden);
+    path.removeVariable(hiddenName);
+}

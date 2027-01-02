@@ -1,0 +1,161 @@
+// How many clauses of a program are proved, for the compiler written in Dorothy.
+//
+//     let summary: ContractSummary = ContractSummary();
+//     summary.addClauses(program.designs, verifier.proofs);
+//     summary.addUnits(program, verifier.units, contracts);
+//     summary.text();  // as `dorothy check` writes it
+//     summary.json();  // and with `--json`, in one line
+import "string_map.dorothy";
+import "text.dorothy";
+import "buffer.dorothy";
+import "diagnostics.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "contracts.dorothy";
+import "verifier.dorothy";
+import "verify_reports.dorothy";
+import "contract_summary.spec.dorothy";
+
+// Of a type or a function, or of all of them.
+class ContractCounts {
+    // Clauses.
+    var proved: int;
+    var overflow: int;
+    var unproved: int;
+    var violated: int;
+    // Functions, methods and constructors, and those of them that have no contract.
+    var functions: int;
+    var without: int;
+
+    constructor() {
+        this.proved = 0; this.overflow = 0; this.unproved = 0; this.violated = 0; this.functions = 0; this.without = 0;
+    }
+}
+impl ContractCounts {
+    func addClause(proof: int) {
+        if (proof == isProvedClause()) { this.proved = this.proved + 1; }
+        else if (proof == mayOverflow()) { this.overflow = this.overflow + 1; }
+        else if (proof == isOpenClause()) { this.unproved = this.unproved + 1; }
+        else { this.violated = this.violated + 1; }
+    }
+    func addFunction(hasContract: int) {
+        this.functions = this.functions + 1;
+        if (!hasContract) { this.without = this.without + 1; }
+    }
+    func add(more: ContractCounts) {
+        this.proved = this.proved + more.proved; this.overflow = this.overflow + more.overflow;
+        this.unproved = this.unproved + more.unproved; this.violated = this.violated + more.violated;
+        this.functions = this.functions + more.functions; this.without = this.without + more.without;
+    }
+    func clauses() -> int { return this.proved + this.overflow + this.unproved + this.violated; }
+    // 100 only if all are proved.
+    func percent() -> long {
+        let proved: long = this.proved;
+        if (this.clauses() == 0) { return 0; }
+        return 100 * proved / this.clauses();
+    }
+    func text() -> string {
+        var text: string = "none";
+        if (this.clauses() > 0) {
+            text = filled("$ proved, $ unproved, $ may overflow, $ violated ($% proved)",
+                          [fromLong(this.proved), fromLong(this.unproved), fromLong(this.overflow), fromLong(this.violated), fromLong(this.percent())]);
+        }
+        if (this.functions == 0) { return text; }
+        text = text + "; " + fromLong(this.without) + " of " + fromLong(this.functions) + " function";
+        if (this.functions != 1) { text = text + "s"; }
+        return text + " without a contract";
+    }
+    // The members of an object.
+    func json() -> string {
+        var text: string = filled("\"proved\":$,\"unproved\":$,\"overflow\":$,\"violated\":$",
+                                  [fromLong(this.proved), fromLong(this.unproved), fromLong(this.overflow), fromLong(this.violated)]);
+        if (this.clauses() > 0) { text = text + ",\"percent\":" + fromLong(this.percent()); }
+        return text + filled(",\"functions\":$,\"withoutContract\":$", [fromLong(this.functions), fromLong(this.without)]);
+    }
+}
+
+class ContractSummary {
+    var places: StringMap; // the name of a type or a function -> its number in counts
+    var counts: Array<ContractCounts>;
+
+    constructor() { this.places = StringMap(); this.counts = []; }
+}
+impl ContractSummary {
+    // A clause counts once, where it is written, and only if something has to satisfy it.
+    func addClauses(designs: Array<Design>, proofs: StringMap) {
+        var i: int = 0;
+        while (i < designs.length) {
+            let design: Design = designs[i];
+            let maker: DesignMethod? = design.maker;
+            var j: int = 0;
+            this.addList(design.name, design.invariants, proofs);
+            if (maker != null) { this.addList(design.name, maker.requires, proofs); this.addList(design.name, maker.ensures, proofs); }
+            while (j < design.methods.length) {
+                this.addList(design.name, design.methods[j].requires, proofs);
+                this.addList(design.name, design.methods[j].ensures, proofs);
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    func addUnits(program: Program, units: Array<Unit>, contracts: Contracts) {
+        var i: int = 0;
+        while (i < units.length) {
+            var owner: string = units[i].type;
+            if (owner == "") { owner = units[i].name; }
+            if (!isExample(units[i]) && owner != "main" && !isMadeUp(program, units[i])) { this.of(owner).addFunction(contracts.has(units[i].name)); }
+            i = i + 1;
+        }
+    }
+    func text() -> string { return this.total().text(); }
+    // For `--stats`: one for each type and function.
+    func lines() -> Array<string> {
+        let names: Array<string> = this.places.sorted();
+        let lines: Array<string> = [];
+        var i: int = 0;
+        while (i < names.length) { lines.push(names[i] + ": " + this.of(names[i]).text()); i = i + 1; }
+        return lines;
+    }
+    func json() -> string {
+        let names: Array<string> = this.places.sorted();
+        let total: ContractCounts = this.total();
+        var list: string = "";
+        var i: int = 0;
+        while (i < names.length) {
+            let counts: ContractCounts = this.of(names[i]);
+            if (i > 0) { list = list + ","; }
+            list = list + "{\"name\":" + jsonText(names[i]) + "," + counts.json() + "}";
+            i = i + 1;
+        }
+        return "{\"code\":\"contract.summary\",\"severity\":\"info\",\"message\":\"contracts: " + total.text() + "\",\"contracts\":{" +
+               total.json() + ",\"units\":[" + list + "]}}";
+    }
+
+    // --- Internal ---
+
+    func total() -> ContractCounts {
+        let total: ContractCounts = ContractCounts();
+        var i: int = 0;
+        while (i < this.counts.length) { total.add(this.counts[i]); i = i + 1; }
+        return total;
+    }
+    func of(name: string) -> ContractCounts {
+        if (!this.places.has(name)) { this.places.set(name, this.counts.length); this.counts.push(ContractCounts()); }
+        return this.counts[this.places.get(name, 0)];
+    }
+    func addList(name: string, clauses: Array<Clause>, proofs: StringMap) {
+        var i: int = 0;
+        while (i < clauses.length) {
+            let at: string = clauses[i].at.location();
+            if (proofs.has(at)) { this.of(name).addClause(proofs.get(at, 0)); }
+            i = i + 1;
+        }
+    }
+}
+// A constructor that only checks the invariants.
+func isMadeUp(program: Program, unit: Unit) -> int {
+    let type: Definition? = program.definition(unit.type);
+    if (type == null || unit.name != unit.type + ".constructor") { return 0; }
+    let maker: Function? = type.maker;
+    return maker != null && maker.isGenerated;
+}

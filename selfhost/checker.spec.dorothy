@@ -39,7 +39,7 @@ spec func isEmptyArray(node: any Expression) -> int;
 spec func declarationOf(variable: Variable) -> string;
 
 // check_contracts.dorothy
-spec func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: Facts);
-spec func canRead(node: any Expression, facts: Facts) -> int;
-spec func isKnownNonNull(node: any Expression, facts: Facts) -> int;
+spec func addClauseValues(values: Array<ShownValue>, node: any Expression, facts: FlowFacts);
+spec func canRead(node: any Expression, facts: FlowFacts) -> int;
+spec func isKnownNonNull(node: any Expression, facts: FlowFacts) -> int;
 spec func clausePath(node: any Expression) -> string;

@@ -36,7 +36,7 @@ spec func isAbout(l: Lin, id: int) -> int;
 spec func isUsableFactor(value: Wide) -> int;
 
 example "a sum of two numbers below 10 is below 20" {
-    let facts: Facts = Facts();
+    let facts: Facts = someFacts();
     let atoms: Array<Atom> = [integerAtom("", 0, 9), integerAtom("", 0, 9)];
     let prover: LinearProver = LinearProver();
     let sum: Lin = combine(prover.work, atomOf(0), atomOf(1), 1);

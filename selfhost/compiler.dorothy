@@ -5,7 +5,8 @@
 //     dorothy-selfhost check main.dorothy    // and lint, and graph
 //     dorothy-selfhost --emit-llvm main.dorothy
 //
-// A program with contracts, loops or arithmetic needs --no-verify, until it can be proved. See proofs.dorothy.
+// What a loop, a quantifier or a recursive function does is not proved yet, so a build checks it while the program
+// runs, and `check` ends with an error. See compilation.dorothy and #324.
 import "stdio.h";
 import "text.dorothy";
 import "version.dorothy";
@@ -47,12 +48,16 @@ func run(argc: int, argv: pointer<string>, paths: any Paths, processes: any Proc
 // What a program without a command does: writes the code, makes an executable, or runs it.
 func build(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics) -> int {
     let warnings: Diagnostics = Diagnostics();
+    let isProgram: int = options.option == "" || options.option == "--emit-llvm";
     // tests/language_test.sh looks for the end of this message. selfhost/prover.dorothy has the prover.
-    if (options.option == "--emit-conditions" || isAboutConditions(options.option)) { errors.fail("", "", "proving contracts is not supported yet"); }
+    if (isAboutConditions(options.option)) { errors.fail("", "", "reading conditions is not supported yet"); }
+    // LLVM IR would not be complete after an error.
+    if (!isProgram) { errors.setEnd(WrittenFirst(out)); }
     let compilation: Compilation = compile(options, paths, processes, out, errors, warnings);
     errors.failIfAny();
     if (options.option == "--emit-code-facts") { printf("%s", out.bytes); return 0; }
     if (warnings.found.length > 0) { printError(warnings.text() + "\n"); }
+    if (!isProgram) { printf("%s", out.bytes); return 0; }
     compilation.finish(!options.given.has("--no-contracts"));
     if (options.target != "") { out.addFilled("target triple = \"$\"\n\n", [options.target]); }
     compilation.generate(out, errors);
@@ -60,6 +65,15 @@ func build(options: Options, paths: any Paths, processes: any Processes, out: Bu
     if (options.option == "") { return runCode(out, processes); }
     printf("%s", out.bytes);
     return 0;
+}
+// Prints what was written before the errors, which are about it.
+class WrittenFirst {
+    var out: Buffer;
+
+    constructor(out: Buffer) { this.out = out; }
+}
+impl ProgramEnd for WrittenFirst {
+    func end(found: Array<Diagnostic>) { printf("%s", this.out.bytes); printError("error: " + textOfAll(found) + "\n"); }
 }
 // The executable is in the current folder.
 func buildFor(options: Options, paths: any Paths, processes: any Processes, code: Buffer) -> int {

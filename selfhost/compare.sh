@@ -28,6 +28,9 @@ Options:
                                this computer and for each target of -t; needs clang
                       conditions
                                what the verifier asks the prover
+                      summary  how many clauses are proved, and the errors and warnings of that
+                      verify   the LLVM IR of a normal build, which only checks at run time what
+                               is not proved, and its errors and warnings
                       proofs   what the prover answers to the conditions of each program,
                                which are those of the reference; a file that does not end
                                with .dorothy holds the conditions themselves
@@ -60,8 +63,8 @@ while [ $# -gt 0 ]; do
     case $1 in
         --stage)
             case ${2-} in
-                tokens | ast | errors | code-facts | ir | contracts | c-functions | conditions | proofs | smt | z3) stages="$stages $2" ;;
-                *) fail "--stage needs tokens, ast, errors, code-facts, ir, contracts, c-functions, conditions, proofs, smt or z3" ;;
+                tokens | ast | errors | code-facts | ir | contracts | c-functions | conditions | summary | verify | proofs | smt | z3) stages="$stages $2" ;;
+                *) fail "--stage needs tokens, ast, errors, code-facts, ir, contracts, c-functions, conditions, summary, verify, proofs, smt or z3" ;;
             esac
             shift 2 ;;
         --missing)
@@ -148,6 +151,8 @@ run() {
             esac ;;
         code-facts) set -- --no-verify --no-contracts --emit-code-facts "$program" ;;
         conditions) set -- --emit-conditions "$program" ;;
+        summary) set -- --emit-summary "$program" ;;
+        verify) set -- --emit-llvm "$program" ;;
         proofs) set -- --prove-conditions "$conditions" ;;
         smt) set -- --emit-smt "$conditions" ;;
         z3) set -- --ask-z3 "$conditions" ;;
@@ -217,6 +222,19 @@ is_unsupported() {
     return 1
 }
 
+# verifies_less: for the stage verify, whether the other compiler cannot prove something yet. Its build does
+# not fail then, because that is the same as code that is too complex to follow.
+verifies_less() {
+    [ "$stage" = verify ] && ! { cmp -s "$a.out" "$b.out" && cmp -s "$a.err" "$b.err"; } || return 1
+    stage=summary
+    run "$other" "$work/less"
+    is_unsupported
+    less=$?
+    stage=verify
+    rm -f "$work/less.out" "$work/less.err"
+    return $less
+}
+
 # lacks_only_missing: whether the output in $a.err and $b.err is the same without the lines of --missing.
 lacks_only_missing() {
     grep -qE "$missing" "$a.err" || return 1
@@ -226,14 +244,14 @@ lacks_only_missing() {
 
 # Both compilers must know the stage. Otherwise two equal errors would count as equal output.
 echo 'func main() -> int { let n = 1; let p = &n; return 0; }' >"$work/probe.dorothy"
-echo 'func main() -> int { var n: int = 3; while (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_loop.dorothy"
+echo 'func main() -> int { var n: int = 3; if (n > 1) { n = n - 1; } return 9 / n; }' >"$work/probe_divide.dorothy"
 printf 'condition\nagainst-le 1\n' >"$work/probe.txt"
 conditions=$work/probe.txt
 [ -n "$stages" ] || stages='tokens ast ir'
 for stage in $stages; do
     program=$work/probe.dorothy
     [ "$stage" != c-functions ] || program=stdio.h
-    [ "$stage" != conditions ] || program=$work/probe_loop.dorothy
+    [ "$stage" != conditions ] || program=$work/probe_divide.dorothy
     for compiler in "$reference" "$other"; do
         run "$compiler" "$work/probe"
         [ "$stage" != errors ] || ! is_unsupported || continue
@@ -244,7 +262,7 @@ for stage in $stages; do
         fi
     done
 done
-rm -f "$work"/probe.* "$work"/probe_loop.*
+rm -f "$work"/probe.* "$work"/probe_divide.*
 
 result=0
 tab='	'
@@ -275,9 +293,11 @@ for stage in $stages; do
         run "$other" "$work/$stage/other/$name"
         echo "$stage$tab$program$tab$times$tab$seconds$tab$memory" >>"$work/times.txt"
         ! is_unsupported || code=unsupported
-        # A mistake that the other compiler does not look for yet.
         a=$work/$stage/reference/$name
         b=$work/$stage/other/$name
+        code_b=$code
+        if verifies_less; then code=unsupported; else code=$code_b; fi
+        # A mistake that the other compiler does not look for yet.
         if [ -n "$missing" ] && [ "$code" != unsupported ] && lacks_only_missing; then code=unsupported; fi
         echo "$code_a$tab$code$tab$name$tab$program" >>"$work/codes.txt"
     done <"$list"

@@ -1,0 +1,378 @@
+// The part of the verifier for the fields of objects and the lengths of arrays. See verifier.dorothy.
+//
+// The heap of a path has the value of a field of an object, which is given by a linear expression. Two
+// expressions may be the same object, which the prover has to tell.
+import "verifier.dorothy";
+import "verify_fields.spec.dorothy";
+
+func twoReferences() -> string { return "two references may be to the same object"; }
+
+// An array and its length.
+class Lengths {
+    var array: Lin;
+    var length: Lin;
+
+    constructor(array: Lin, length: Lin) { this.array = array; this.length = length; }
+}
+
+impl Verifier {
+    // --- Fields ---
+
+    func fieldsOf(type: string) -> Array<Field>? {
+        let definition: Definition? = this.program.definition(type);
+        if (definition == null) { return null; }
+        return definition.fields;
+    }
+    func fieldOf(type: string, name: string) -> Field? {
+        let definition: Definition? = this.program.definition(type);
+        if (definition == null) { return null; }
+        return definition.field(name);
+    }
+    func readField(path: Path, object: Symbolic, name: string) -> Symbolic {
+        let field: Field? = this.fieldOf(object.name, name);
+        if (field == null) { this.giveUp(); return integerOf(number(0)); }
+        if (field.type.kind == kwStruct()) {
+            return Symbolic(object.e, kwStruct(), field.type.name, null).inside(object.prefix + name + ".", holderOf(object));
+        }
+        if (field.isWeak) { return this.atoms.unknown(field.type, "a weak reference can become null"); }
+        return this.readSlot(path, slotOf(object, name), field.type);
+    }
+    func writeField(path: Path, object: Symbolic, name: string, value: Symbolic) {
+        let field: Field? = this.fieldOf(object.name, name);
+        if (field != null && field.type.kind == kwStruct()) { this.copyFields(path, value, this.readField(path, object, name)); return 0; }
+        this.writeSlot(path, slotOf(object, name), value);
+    }
+    // Nothing is known about the fields of a struct value, for the reason in the tag.
+    func forgetFields(path: Path, object: Symbolic, tag: string) {
+        let fields: Array<Field>? = this.fieldsOf(object.name);
+        var i: int = 0;
+        if (fields == null) { this.giveUp(); return 0; }
+        while (i < fields.length) {
+            let name: string = fields[i].at.text;
+            if (fields[i].type.kind == kwStruct()) {
+                this.forgetFields(path, this.readField(path, object, name), tag);
+            } else {
+                path.setField(slotOf(object, name), this.atoms.unknown(fields[i].type, tag));
+            }
+            i = i + 1;
+        }
+    }
+    // All fields of a new object are 0.
+    func clearFields(path: Path, object: Symbolic) {
+        let fields: Array<Field>? = this.fieldsOf(object.name);
+        var i: int = 0;
+        while (fields != null && i < fields.length) {
+            let type: Type = fields[i].type;
+            let name: string = fields[i].at.text;
+            if (type.kind == kwStruct()) {
+                this.clearFields(path, this.readField(path, object, name));
+            } else if (isRealKind(type.kind)) {
+                path.setField(slotOf(object, name), realOf(this.atoms.constantReal(0.0), type.kind, 0));
+            } else {
+                path.setField(slotOf(object, name), Symbolic(number(0), type.kind, type.name, type));
+            }
+            i = i + 1;
+        }
+    }
+    func copied(path: Path, value: Symbolic) -> Symbolic {
+        let copy: Symbolic = value.withLin(this.atoms.nextObject()).inside("", "");
+        this.copyFields(path, value, copy);
+        return copy;
+    }
+
+    // --- The lengths of arrays ---
+
+    func readLength(path: Path, array: Symbolic) -> Symbolic {
+        let slot: Slot = lengthOf(array.e);
+        let known: Symbolic? = path.field(slot);
+        if (known != null) { return known; }
+        let value: Symbolic = this.readSlot(path, slot, simpleType(kwInt()));
+        this.assumeLe(path, scaled(this.work, value.e, -1));
+        path.setField(slot, value);
+        return value;
+    }
+    // For code and clauses that use the length as a number. That there is no memory for more elements is only
+    // assumed here, and not when the length changes: it has to do with whether arrays are the same, and would
+    // leave violations uncertain that do not.
+    func usedLength(path: Path, array: Symbolic) -> Symbolic {
+        let value: Symbolic = this.readLength(path, array);
+        let most: Lin = plusLong(this.work, value.e, -2147483647);
+        if (!value.e.isConstant() && (value.e.constant > 0 || value.e.count() > 1) && !hasLin(path.facts.le, most)) { path.addLe(most); }
+        return value;
+    }
+    // Adds the change to the length of the array, and to those of others if they are the same one.
+    func resize(path: Path, array: Symbolic, change: Lin) {
+        let heap: Heap = path.heap;
+        let count: int = heap.size();
+        let values: Array<Symbolic> = [];
+        let others: Array<Lengths> = [];
+        let slots: Array<Slot> = [];
+        var i: int = 0;
+        while (i < count && !this.work.isTooComplex) {
+            let slot: Slot = heap.slots[i];
+            let old: Symbolic = heap.values[i];
+            var more: Lin? = change;
+            var isChanged: int = slot.isLength();
+            if (isChanged && !slot.object.equals(array.e)) {
+                isChanged = this.mayBeSame(path, slot.object, array.e);
+                if (isChanged) {
+                    more = this.atoms.multiply(this.sameArray(path, slot.object, array.e), change);
+                    others.push(Lengths(slot.object, old.e));
+                }
+            }
+            if (isChanged) {
+                if (more == null) { this.giveUp(); return 0; }
+                slots.push(slot);
+                values.push(old.withLin(combine(this.work, old.e, more, 1)));
+            }
+            i = i + 1;
+        }
+        this.tellApart(path, others);
+        i = 0;
+        while (i < slots.length) { path.setField(slots[i], values[i]); i = i + 1; }
+    }
+    // Keeps which of the arrays are not the same one, before a call that may change all lengths. This takes
+    // time, so it is left for when something is not proved without it; see checkUnit().
+    func tellAllApart(path: Path) {
+        let arrays: Array<Lengths> = [];
+        var i: int = 0;
+        while (i < path.heap.size()) {
+            if (path.heap.slots[i].isLength()) { arrays.push(Lengths(path.heap.slots[i].object, path.heap.values[i].e)); }
+            i = i + 1;
+        }
+        if (arrays.length < 2) { return 0; }
+        this.wantsThorough = 1;
+        if (this.isThorough) { this.tellApart(path, arrays); }
+    }
+
+    // --- Following both cases ---
+
+    // Follows the case where the object is one whose field is already known, and the case where it is another
+    // one. `pinned` is the variable that has it.
+    func separate(path: Path, pinned: string, member: string, out: Array<Path>) {
+        let object: Symbolic? = path.variable(pinned);
+        var i: int = 0;
+        if (this.work.isTooComplex) { return 0; }
+        if (object == null) { out.push(path); return 0; }
+        let slot: Slot = slotOf(object, member);
+        while (i < path.heap.size()) {
+            let other: Slot = path.heap.slots[i];
+            if (canBeSameField(other, slot)) {
+                let difference: Lin = combine(this.work, slot.object, other.object, -1);
+                let same: Path = path.copy();
+                let different: Path = path.copy();
+                if (this.assumeEq(same, difference)) {
+                    let reason: string = this.firstReason(same.doubt, difference);
+                    if (same.doubt == "") { same.setDoubt(reason); different.setDoubt(reason); }
+                    this.separate(same, pinned, member, out);
+                    if (this.assumeNe(different, difference)) { this.separate(different, pinned, member, out); }
+                    this.limit(out.length);
+                    return 0;
+                }
+            }
+            i = i + 1;
+        }
+        out.push(path);
+    }
+    // The paths with an object whose invariants this unit can rely on.
+    func withInvariants(path: Path, object: Symbolic) -> Array<Path> {
+        let info: ContractInfo? = this.contracts.get(object.name + ".constructor");
+        if ((object.kind != kwClass() && object.kind != kwStruct()) || info == null) { return [path]; }
+        if (info.exit.length == 0 || object.name == this.unitType || object.prefix != "" || path.isValid(object.e)) { return [path]; }
+        let scope: Bindings = Bindings();
+        scope.set("this", object);
+        path.addValid(object.e);
+        return this.assuming([path], info.exit, scope, inOtherClause());
+    }
+
+    // The path where the difference of two references is 0, or is not. Returns 0 if that is impossible.
+    func assumeSame(path: Path, difference: Lin, isSame: int) -> int {
+        let known: int = this.sameArrays.get(textOf(this.eitherWay(difference)), -1);
+        if (known >= 0) { path.substitute(this.atoms, known, number(isSame)); } // it follows, so this is no fact of its own
+        if (isSame) { return this.assumeEq(path, difference); }
+        return this.assumeNe(path, difference);
+    }
+
+    // --- Internal: fields ---
+
+    func copyFields(path: Path, from: Symbolic, to: Symbolic) {
+        let fields: Array<Field>? = this.fieldsOf(from.name);
+        var i: int = 0;
+        if (fields == null || this.work.isTooComplex) { this.giveUp(); return 0; }
+        while (i < fields.length) {
+            let name: string = fields[i].at.text;
+            this.writeField(path, to, name, this.readField(path, from, name));
+            i = i + 1;
+        }
+    }
+    func readSlot(path: Path, slot: Slot, type: Type) -> Symbolic {
+        let known: Symbolic? = path.field(slot);
+        var tag: string = "";
+        var i: int = 0;
+        if (known != null) { return known; }
+        while (i < path.heap.size()) {
+            let other: Slot = path.heap.slots[i];
+            if (other.path == slot.path && !other.object.equals(slot.object) && !(other.owner == "" && slot.owner == "") &&
+                this.canBeSameObject(path, other.object, slot.object)) { tag = twoReferences(); }
+            i = i + 1;
+        }
+        if (tag == "") { tag = path.lost.get(slot.owner + "." + slot.top()); }
+        let value: Symbolic = this.atoms.unknown(type, tag);
+        path.setField(slot, value);
+        return value;
+    }
+    func writeSlot(path: Path, slot: Slot, value: Symbolic) {
+        let heap: Heap = path.heap;
+        let count: int = heap.size();
+        let slots: Array<Slot> = [];
+        let values: Array<Symbolic> = [];
+        var i: int = 0;
+        while (i < count && (slot.object.isConstant() || slot.owner != "")) {
+            let other: Slot = heap.slots[i];
+            let old: Symbolic = heap.values[i];
+            if (other.path == slot.path && !other.object.equals(slot.object) && !(other.object.isConstant() && slot.object.isConstant()) &&
+                this.canBeSameObject(path, other.object, slot.object)) {
+                slots.push(other);
+                values.push(this.atoms.unknownOf(old.kind, old.name, 1, twoReferences(), old.info));
+            }
+            i = i + 1;
+        }
+        path.setField(slot, value);
+        i = 0;
+        while (i < slots.length) { path.setField(slots[i], values[i]); i = i + 1; }
+    }
+    func canBeSameObject(path: Path, a: Lin, b: Lin) -> int {
+        let equal: Path = path.copy();
+        // It may only be impossible without a limit for integers.
+        return this.canBeZero(equal, combine(this.work, a, b, -1)) || (equal.overflow != 0 && path.overflow == 0);
+    }
+    // The doubt, or the first tag of an atom if there is none.
+    func firstReason(doubt: string, l: Lin) -> string {
+        var i: int = 0;
+        if (doubt != "") { return doubt; }
+        while (i < l.count()) {
+            if (this.atoms.list[l.id(i)].tag != "") { return this.atoms.list[l.id(i)].tag; }
+            i = i + 1;
+        }
+        return "";
+    }
+
+    // --- Internal: arrays ---
+
+    func eitherWay(difference: Lin) -> Lin {
+        let opposite: Lin = scaled(this.work, difference, -1);
+        if (compareLin(opposite, difference) < 0) { return opposite; }
+        return difference;
+    }
+    // 1 if two arrays are the same one, and otherwise 0. The same question is the same atom, so that both cases
+    // are told apart without following each of them.
+    func sameArray(path: Path, a: Lin, b: Lin) -> Lin {
+        let key: string = textOf(this.eitherWay(combine(this.work, a, b, -1)));
+        if (!this.sameArrays.has(key) && !this.work.isTooComplex) {
+            let x: string = arrayName(path, a);
+            let y: string = arrayName(path, b);
+            var tag: string = twoReferences();
+            if (x != "" && y != "") {
+                if (strcmp(y, x) < 0) { tag = tag + ", unless a contract requires '" + y + " != " + x + "'"; }
+                else { tag = tag + ", unless a contract requires '" + x + " != " + y + "'"; }
+            }
+            this.sameArrays.set(key, this.atoms.addInteger(tag, 0, 1));
+        }
+        return atomOf(this.sameArrays.get(key, 0));
+    }
+    // Whether two arrays may be the same one. If not, their lengths may be what shows it. They may become equal
+    // later, so that is kept as a fact.
+    func mayBeSame(path: Path, a: Lin, b: Lin) -> int {
+        var i: int = 0;
+        if (a.isConstant() && b.isConstant()) { return a.equals(b); }
+        let difference: Lin = this.eitherWay(combine(this.work, a, b, -1));
+        while (i < path.facts.ne.length) {
+            if (this.eitherWay(path.facts.ne[i]).equals(difference)) { return 0; }
+            i = i + 1;
+        }
+        if (this.canBeSameObject(path, a, b)) { return 1; }
+        path.addNe(difference);
+        path.addImplied(difference);
+        return 0;
+    }
+    // Keeps which of the arrays are not the same one, before their lengths change.
+    func tellApart(path: Path, arrays: Array<Lengths>) {
+        var questions: int = mostCompared();
+        var i: int = 0;
+        while (i < arrays.length) {
+            var j: int = 0;
+            while (j < i && questions > 0) {
+                if (!(arrays[i].array.isConstant() && arrays[j].array.isConstant()) &&
+                    !this.areSurelyEqual(path, combine(this.work, arrays[i].length, arrays[j].length, -1))) {
+                    this.mayBeSame(path, arrays[i].array, arrays[j].array);
+                    questions = questions - 1;
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+    }
+    // Whether two lengths can surely be equal, as nothing is known about them but that they are not negative.
+    // Then all numbers in the difference can be 0, or one of them is the rest.
+    func areSurelyEqual(path: Path, difference: Lin) -> int {
+        let rest: long = difference.constant;
+        var isFound: int = rest == 0;
+        var size: long = rest;
+        var i: int = 0;
+        if (rest < 0) { size = 0 - rest; }
+        while (i < difference.count()) {
+            let atom: Atom = this.atoms.list[difference.id(i)];
+            let factor: long = difference.factor(i);
+            if (atom.isProduct() || atom.lowest() > 0 || atom.highest() < 0) { return 0; }
+            if ((factor == 1 || factor == -1) && (factor < 0) == (rest > 0) && atom.highest() >= size) { isFound = 1; }
+            i = i + 1;
+        }
+        return isFound && !this.isAbout(path.facts.le, difference) && !this.isAbout(path.facts.ne, difference);
+    }
+    func isAbout(rows: Array<Lin>, difference: Lin) -> int {
+        var i: int = 0;
+        while (i < rows.length) {
+            let l: Lin = rows[i];
+            var j: int = 0;
+            while (j < difference.count() && !(l.constant == 0 && l.count() == 1 && l.factor(0) < 0)) {
+                if (this.atoms.has(l, difference.id(j))) { return 1; }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return 0;
+    }
+}
+
+// A struct value has no owner type: its slots belong to the object that it is in.
+func holderOf(object: Symbolic) -> string {
+    if (object.kind == kwStruct()) { return object.holder; }
+    return object.name;
+}
+func slotOf(object: Symbolic, field: string) -> Slot { return Slot(object.e, holderOf(object), object.prefix + field); }
+func lengthOf(array: Lin) -> Slot { return Slot(array, "Array", "length"); }
+// The size of a local array such as `int[10]`, which never changes.
+func sizeSlot(array: Lin) -> Slot { return Slot(array, "Array", "[size]"); }
+// Whether `other` may be this field, or a field of the struct value in it, of the same object.
+func canBeSameField(other: Slot, slot: Slot) -> int {
+    if (other.owner != slot.owner || other.object.equals(slot.object) || (slot.object.isConstant() && other.object.isConstant())) { return 0; }
+    return other.path == slot.path || startsWith(other.path, slot.path + ".");
+}
+// How a contract can name the array: a parameter, a field of `this`, or "".
+func arrayName(path: Path, array: Lin) -> string {
+    let entry: Bindings = path.entry;
+    let self: Symbolic? = entry.get("this");
+    var i: int = 0;
+    while (i < entry.size()) {
+        if (entry.values[i].kind == tyArray() && entry.values[i].e.equals(array) && find(entry.names[i], "$", 0) < 0) { return entry.names[i]; }
+        i = i + 1;
+    }
+    i = 0;
+    while (self != null && i < path.heap.size()) {
+        let slot: Slot = path.heap.slots[i];
+        let value: Symbolic = path.heap.values[i];
+        if (value.kind == tyArray() && value.e.equals(array) && slot.object.equals(self.e) && slot.owner == self.name) { return "this." + slot.path; }
+        i = i + 1;
+    }
+    return "";
+}

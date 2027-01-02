@@ -1,0 +1,170 @@
+// The part of the verifier for integers that may not fit in their type. See verifier.dorothy.
+//
+// First, integers are treated as if they had no limit. A value remembers the calculation that may have
+// wrapped around, and a path the first one that it depends on. If a clause is only proved in this way, the
+// unit is followed again, where such a number is not known: see withoutAssuming() in verify_units.dorothy.
+import "verifier.dorothy";
+import "verify_sizes.spec.dorothy";
+
+// Near the limits of `long`, the numbers are often too large for the prover.
+func farFromLimits() -> long { return 1099511627776; }
+
+// A value with the text that names it in a message.
+class Named {
+    var name: string;
+    var value: Symbolic;
+
+    constructor(name: string, value: Symbolic) { this.name = name; this.value = value; }
+}
+
+impl Verifier {
+    // Returns 0 if the number always fits in the type. Otherwise returns the calculation: its number in
+    // `sites` from 1.
+    func mayWrap(path: Path, e: Lin, kind: int, from: any Expression?) -> int {
+        if (this.work.isTooComplex) { return 0; }
+        let question: Condition = this.question(path);
+        question.setRange(e, 0 - mostOf(kind) - 1, mostOf(kind));
+        let answer: Verdict = this.questions.decide(question);
+        if (answer.kind == proved()) {
+            if (answer.isSecond) { this.isHelped = 1; }
+            return 0;
+        }
+        if (kind == kwLong() && answer.kind == unproved()) {
+            let smaller: Condition = this.question(path);
+            smaller.setRange(e, 0 - farFromLimits(), farFromLimits());
+            if (this.ask(smaller).kind == proved()) { return 0; }
+        }
+        let number: int = this.siteOf(from, kind);
+        let site: Site = this.sites[number - 1];
+        if (!site.isCertain && !this.isExact) { this.describeSite(site, path, question, answer, from); }
+        return number;
+    }
+    // A value stored in a variable or field of a type, or returned as one.
+    func converted(path: Path, value: Symbolic, type: Type, from: any Expression?) -> Symbolic {
+        let isInteger: int = type.kind == kwInt() || type.kind == kwChar();
+        var overflow: int = value.overflow;
+        if (value.isReal() || isRealKind(type.kind)) { return this.atoms.convertedReal(value, type); }
+        if (type.kind == tyAuto()) { // the variable may hold integers only, or not
+            var reason: string = "";
+            if (value.kind == tyAuto()) { reason = this.atoms.tagOf(value); }
+            if (reason == "") { reason = "the type of the result of a C function is not known"; }
+            return this.atoms.unknown(type, reason);
+        }
+        // It is an integer from here on.
+        if (value.kind == tyAuto() && (isInteger || type.kind == kwLong())) { return this.atoms.unknown(type, this.atoms.tagOf(value)); }
+        if (isInteger) {
+            let tag: string = this.firstTagOf(path, value.e);
+            if (value.e.isAtom() && tag != "") {
+                let question: Condition = this.question(path);
+                question.setRange(value.e, 0 - mostOf(type.kind) - 1, mostOf(type.kind));
+                if (this.ask(question).kind != proved()) { return this.atoms.unknown(type, tag); }
+            } else if (overflow == 0) { // otherwise, this is not the first one
+                overflow = this.mayWrap(path, value.e, type.kind, from);
+                if (overflow != 0 && this.isStrict) { return this.wrapped(overflow, type, tag); }
+            }
+        }
+        if (type.kind == kwStruct()) { return this.copied(path, value); }
+        if (type.kind != kwClass() && type.kind != tyArray()) { return value.withKind(type.kind).withOverflow(overflow); }
+        return Symbolic(value.e, type.kind, type.name, type).withOverflow(overflow);
+    }
+    // Numbers are combined as `long`, whatever their types are.
+    func arithmetic(path: Path, a: Symbolic, b: Symbolic, e: Lin, from: any Expression) -> Symbolic {
+        let value: Symbolic = integerOf(e);
+        if (a.overflow != 0) { return value.withOverflow(a.overflow); }
+        if (b.overflow != 0) { return value.withOverflow(b.overflow); }
+        let overflow: int = this.mayWrap(path, e, kwLong(), from);
+        if (overflow != 0 && this.isStrict) { return this.wrapped(overflow, simpleType(kwLong()), ""); }
+        return value.withOverflow(overflow);
+    }
+
+    // --- Internal: calculations ---
+
+    func firstTagOf(path: Path, l: Lin) -> string {
+        var i: int = 0;
+        while (i < l.count()) {
+            let tag: string = this.atoms.list[l.id(i)].tag;
+            if (tag != "" && !path.replaced.has(l.id(i))) { return tag; }
+            i = i + 1;
+        }
+        return "";
+    }
+    // The result of such a calculation, when nothing is assumed about it.
+    func wrapped(number: int, type: Type, tag: string) -> Symbolic {
+        let site: Site = this.sites[number - 1];
+        var reason: string = tag;
+        if (reason == "" && site.text == "") { reason = "a number may not fit in " + site.type; }
+        if (reason == "") { reason = "'" + site.text + "' may not fit in " + site.type; }
+        let value: Symbolic = this.atoms.unknown(type, reason);
+        this.atoms.setSite(value.atom(), number);
+        return value;
+    }
+    func siteOf(from: any Expression?, kind: int) -> int {
+        let binary: Binary? = from as Binary;
+        var location: string = "";
+        var text: string = "";
+        var i: int = 0;
+        if (from != null) { text = this.placeText(from); }
+        if (binary != null && isArithmetic(binary.operator)) {
+            location = binary.at.location();
+            text = this.textBetween(binary.at, binary.start, binary.end);
+        }
+        if (location == "" && this.evaluating == inCode()) { location = this.statement; }
+        let site: Site = Site(location, this.labelOf(this.unit), text, spellingOf(kind));
+        while (i < this.sites.length) {
+            if (this.sites[i].matches(site)) { return i + 1; }
+            i = i + 1;
+        }
+        this.sites.push(site);
+        return this.sites.length;
+    }
+    // The name of a variable or field, or of what is called, or "".
+    func placeText(node: any Expression) -> string {
+        let call: Call? = node as Call;
+        let method: CallMethod? = node as CallMethod;
+        if (call != null) { return call.name + "()"; }
+        if (method != null) { return method.name + "()"; }
+        return placeName(node);
+    }
+    func describeSite(site: Site, path: Path, question: Condition, answer: Verdict, from: any Expression?) {
+        let values: Array<Named> = [];
+        var i: int = 0;
+        this.describe(question, path);
+        let meaning: Verdict = this.concluded(question, path, answer);
+        if (meaning.kind != violated()) {
+            if (!site.isDescribed) { site.setReason(meaning.reason); }
+            site.setDescribed();
+            return 0;
+        }
+        site.setCertain();
+        if (from != null) { this.addNamed(path, values, from); }
+        while (i < values.length) {
+            let value: Symbolic = values[i].value;
+            if (!value.isNoInteger() && !value.isReference()) {
+                let text: string = this.numberIn(value, meaning.example);
+                if (text != "") { site.addValue(values[i].name, text); }
+            }
+            i = i + 1;
+        }
+        site.setDescribed();
+    }
+}
+
+func mostOf(kind: int) -> long {
+    if (kind == kwInt()) { return 2147483647; }
+    if (kind == kwChar()) { return 127; }
+    return longMost();
+}
+// `a.b.c`, as the source has it, or "".
+func placeName(node: any Expression) -> string {
+    let name: Name? = node as Name;
+    let member: Member? = node as Member;
+    if ((node as This) != null) { return "this"; }
+    if (name != null) {
+        if (isOldName(name.name)) { return ""; }
+        return sourceName(name.name);
+    }
+    if (member == null) { return ""; }
+    let object: string = placeName(member.object);
+    if (object == "") { return ""; }
+    return object + "." + member.name;
+}

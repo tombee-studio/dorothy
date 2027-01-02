@@ -3,6 +3,8 @@ import "stdio.h";
 import "text.dorothy";
 import "diagnostics.dorothy";
 import "reports.dorothy";
+import "z3_prover.dorothy";
+import "contract_summary.dorothy";
 import "proofs.dorothy";
 import "check_result.spec.dorothy";
 
@@ -29,10 +31,10 @@ impl CheckResult {
     func finish() {
         let proofs: Proofs? = this.proofs;
         if (proofs == null && !this.report.isJson) { printError("contracts: not verified because of the errors above\n"); }
-        if (proofs != null && this.report.isJson) { printf("%s\n%s\n", proofs.solverJson(), proofs.json()); }
+        if (proofs != null && this.report.isJson) { printf("%s\n%s\n", proofs.usage.json(), proofs.summary.json()); }
         if (proofs != null && !this.report.isJson) {
-            if (this.hasStats) { printLines(proofs.lines()); }
-            printError("contracts: " + proofs.text() + "\n" + proofs.solverText() + "\n");
+            if (this.hasStats) { printLines(proofs.summary.lines()); }
+            printError("contracts: " + proofs.summary.text() + "\n" + proofs.usage.text() + "\n");
         }
         if (this.report.isJson && this.report.errors == 0) { return 0; }
         printError(counted(this.report.errors, "error") + ", " + fromLong(this.passed) + " of " +

@@ -29,6 +29,7 @@ impl DesignChecker {
         let called: StringMap = StringMap(); // the functions
         var i: int = 0;
         this.invariants = invariants;
+        this.findItems(); // weave.dorothy has added functions
         while (i < facts.length) {
             this.addToUnit(facts[i]);
             if (facts[i].kind == usesFunction()) { called.set(facts[i].name, 1); }

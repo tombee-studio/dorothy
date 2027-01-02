@@ -1,0 +1,388 @@
+// Proves the contracts of a program, for the compiler written in Dorothy. It runs each function on
+// symbolic values (atoms.dorothy) and follows every way through it (path.dorothy).
+//
+//     let verifier: Verifier = Verifier(program, contracts, designs, functions, questions);
+//     verifier.followAll(record);  // finds verifier.found
+//     verifier.decideChecks();  // and which checks the program needs
+//
+// A clause that this cannot prove is left for run time. An atom with a tag stands for something that this
+// does not know, such as the result of a C function. A counterexample with one is not reported, because
+// it may be impossible.
+//
+// The methods are in several files:
+//   verifier.dorothy             questions, and what is assumed on a path
+//   verify_sizes.dorothy         integers that may not fit in their type
+//   verify_fields.dorothy        fields of objects and the lengths of arrays
+//   verify_elements.dorothy      the elements of arrays
+//   verify_effects.dorothy       what a call may change
+//   verify_branches.dorothy      conditions, and the clauses that hold
+//   verify_expressions.dorothy   expressions
+//   verify_calls.dorothy         calls and new objects
+//   verify_obligations.dorothy   clauses, indices and divisors that may be wrong
+//   verify_statements.dorothy    statements
+//   verify_units.dorothy         functions, in the order in which they need each other
+//   verify_reports.dorothy       messages, and the result for the program
+//
+// It does not follow loops, quantifiers and recursive functions yet (#324): giveUp() says that the
+// function is too complex, as for other code that takes too long. `isUnsupported` remembers it.
+//
+// The C++ version leaves a function with an exception. Here, work.isTooComplex is set, no question is
+// asked after that, and every list of paths is empty, so that all methods end soon.
+import "string_map.dorothy";
+import "text.dorothy";
+import "token.dorothy";
+import "types.dorothy";
+import "ast.dorothy";
+import "program.dorothy";
+import "designs.dorothy";
+import "checks.dorothy";
+import "contracts.dorothy";
+import "findings.dorothy";
+import "mentions.dorothy";
+import "diagnostics.dorothy";
+import "code_facts.dorothy";
+import "check_designs.dorothy";
+import "c_functions.dorothy";
+import "condition.dorothy";
+import "questions.dorothy";
+import "atoms.dorothy";
+import "path.dorothy";
+import "verify_sizes.dorothy";
+import "verify_fields.dorothy";
+import "verify_elements.dorothy";
+import "verify_effects.dorothy";
+import "verify_branches.dorothy";
+import "verify_expressions.dorothy";
+import "verify_calls.dorothy";
+import "verify_statements.dorothy";
+import "verify_obligations.dorothy";
+import "verify_units.dorothy";
+import "verify_reports.dorothy";
+import "verifier.spec.dorothy";
+
+// For one method; well under a second.
+func mostWork() -> long { return 60000; }
+func mostPaths() -> int { return 256; }
+// Elements of arrays that a path remembers, and how many of them one access is compared with.
+func mostAccesses() -> int { return 24; }
+func mostCompared() -> int { return 6; }
+
+// What is evaluated. A clause may not be there when the program runs, so nothing can be concluded from
+// an array index or a division in it.
+func inCode() -> int { return 0; }
+func inOwnClause() -> int { return 1; }
+func inOtherClause() -> int { return 2; }
+
+// A way through an expression, and its value there.
+class Result {
+    var path: Path;
+    var value: Symbolic;
+
+    constructor(path: Path, value: Symbolic) { this.path = path; this.value = value; }
+}
+// The same for several expressions.
+class Listed {
+    var path: Path;
+    var values: Array<Symbolic>;
+
+    constructor(path: Path, values: Array<Symbolic>) { this.path = path; this.values = values; }
+}
+// For two expressions.
+class Both {
+    var path: Path;
+    var left: Symbolic;
+    var right: Symbolic;
+
+    constructor(path: Path, left: Symbolic, right: Symbolic) { this.path = path; this.left = left; this.right = right; }
+}
+
+// Code that is followed: a function, a method, a constructor or an example.
+class Unit {
+    var name: string; // "Type.method", "Type.constructor", or the name of a function
+    var type: string; // or ""
+    var label: string; // as in the messages and in CodeFact
+    var location: string;
+    var parameters: Array<Variable>;
+    var body: any Statement;
+    var result: Type?; // that the result is converted to, or null
+
+    constructor(name: string, type: string, label: string, location: string, parameters: Array<Variable>, body: any Statement, result: Type?) {
+        this.name = name; this.type = type; this.label = label; this.location = location;
+        this.parameters = parameters; this.body = body; this.result = result;
+    }
+}
+
+class Verifier {
+    var program: Program;
+    var contracts: Contracts;
+    var designs: DesignChecker;
+    var functions: CFunctions;
+    var questions: Questions;
+    var atoms: Atoms;
+    var work: Work;
+    // All code, and all facts about it by the label of the unit.
+    var places: StringMap;
+    var units: Array<Unit>;
+    var factPlaces: StringMap;
+    var facts: Array<FactList>;
+    var classes: Array<Definition>; // sorted by name, without traits
+    var files: StringMap; // the name of a file -> its number in program.files
+
+    // --- Known about units, see verify_effects.dorothy ---
+    var mentionPlaces: StringMap;
+    var mentions: Array<Mentions>;
+    var writtenPlaces: StringMap;
+    var written: Array<Written>;
+
+    // --- The unit that is followed ---
+    var unit: string;
+    var unitType: string;
+    var root: string; // the one that is checked; `unit` may be one that it calls
+    var statement: string; // the location of the one that runs
+    var ignored: Call?; // a statement whose value nothing uses
+    var evaluating: int; // inCode() or another one of these
+    var quiet: int; // not 0: nothing is reported
+    var depth: int; // of the calls that are followed
+    var following: StringMap; // the methods that are
+    var steps: long; // the work so far
+    var isUnsupported: int; // something was met that only the C++ version follows, in any unit
+    var found: Findings;
+    var proofs: StringMap; // the location of a clause -> what is known about it, see verify_reports.dorothy
+    var sameArrays: StringMap; // the difference of two references -> an atom, see sameArray()
+    var hasAsked: int; // by the last compareAccess()
+    var sites: Array<Site>; // calculations whose result may not fit, see verify_sizes.dorothy
+    var relied: int; // the calculation where a clause was proved or a path was left out; or 0
+    var isDoubted: int; // a clause does not hold on a path that may never be taken
+    var hasDoubt: int; // whether that was so for the last concluded()
+    var isHelped: int; // Z3 changed how the code is followed
+
+    // --- How it is followed ---
+    var isThorough: int; // looks for more relations, see tellAllApart()
+    var wantsThorough: int; // that may prove more
+    var isStrict: int; // a number that may wrap around is not known
+    var isExact: int; // only what certainly can happen, see confirm()
+
+    // --- The order of the units, see verify_units.dorothy ---
+    var onThis: StringMap; // methods that are called on `this` while its invariants may not hold
+    var visited: StringMap;
+    var open: StringMap; // units with a clause that is not proved
+    var callees: Array<StringMap>;
+    var contractCalls: Array<StringMap?>;
+    var reached: Array<StringMap?>;
+    var recursive: StringMap;
+    // Pairs of a calculation, or 0, and a `requires` that may not hold because of it: for calls in the code,
+    // and for calls in contracts, which nothing checks.
+    var inCalls: StringMap;
+    var inContracts: StringMap;
+
+    constructor(program: Program, contracts: Contracts, designs: DesignChecker, functions: CFunctions, questions: Questions) {
+        this.program = program; this.contracts = contracts; this.designs = designs; this.functions = functions; this.questions = questions;
+        this.work = Work(); this.atoms = Atoms(this.work);
+        this.places = StringMap(); this.units = []; this.factPlaces = StringMap(); this.facts = []; this.classes = []; this.files = StringMap();
+        this.mentionPlaces = StringMap(); this.mentions = []; this.writtenPlaces = StringMap(); this.written = [];
+        this.unit = ""; this.unitType = ""; this.root = ""; this.statement = ""; this.ignored = null; this.evaluating = inCode();
+        this.quiet = 0; this.depth = 0; this.following = StringMap(); this.steps = 0; this.isUnsupported = 0;
+        this.found = Findings(); this.proofs = StringMap(); this.sameArrays = StringMap(); this.hasAsked = 0; this.sites = []; this.relied = 0; this.isDoubted = 0; this.hasDoubt = 0; this.isHelped = 0;
+        this.isThorough = 0; this.wantsThorough = 0; this.isStrict = 0; this.isExact = 0;
+        this.onThis = StringMap(); this.visited = StringMap(); this.open = StringMap(); this.callees = []; this.contractCalls = []; this.reached = [];
+        this.recursive = StringMap(); this.inCalls = StringMap(); this.inContracts = StringMap();
+    }
+}
+
+// --- Questions ---
+
+impl Verifier {
+    // For code that this does not follow.
+    func giveUp() { this.work.giveUp(); }
+    func giveUpUnsupported() { this.isUnsupported = 1; this.work.giveUp(); }
+    func limit(paths: int) { if (paths > mostPaths()) { this.work.giveUp(); } }
+
+    func question(path: Path) -> Condition { return Condition(this.atoms.list, path.facts); }
+    func ask(question: Condition) -> Verdict {
+        if (this.work.isTooComplex) { return Verdict(unproved(), ""); }
+        return this.questions.ask(question);
+    }
+    func report(question: Condition) -> Verdict {
+        if (this.work.isTooComplex) { return Verdict(unproved(), ""); }
+        return this.questions.report(question);
+    }
+    // Whether the path is possible, as far as the facts about the atoms of `about` tell.
+    func isPossible(path: Path, about: Lin) -> int {
+        let question: Condition = this.question(path);
+        question.subject.addTerms(about);
+        question.needNoExample();
+        return this.ask(question).kind != proved();
+    }
+    // Whether the row is always <= 0. This is only a question, which does not depend on Path.overflow.
+    func isNeverMore(path: Path, l: Lin) -> int {
+        if (l.isConstant()) { return l.constant <= 0; }
+        let question: Condition = this.question(path);
+        question.against.addLe(oneMinus(this.work, l));
+        question.needNoExample();
+        return this.ask(question).kind == proved();
+    }
+    func isAlwaysZero(path: Path, l: Lin) -> int {
+        return this.isNeverMore(path, l) && this.isNeverMore(path, scaled(this.work, l, -1));
+    }
+
+    // --- Facts ---
+    //
+    // These add a fact to the path. They return 0 if that makes the path impossible.
+
+    func assumeLe(path: Path, l: Lin) -> int {
+        if (l.isConstant()) { return l.constant <= 0 || this.leftOut(path); }
+        path.addLe(l);
+        return this.isPossible(path, l) || this.leftOut(path);
+    }
+    func assumeNe(path: Path, l: Lin) -> int {
+        if (l.isConstant()) { return l.constant != 0 || this.leftOut(path); }
+        path.addNe(l);
+        return this.isPossible(path, l) || this.leftOut(path);
+    }
+    func assumeEq(path: Path, l: Lin) -> int { return this.canBeZero(path, l) || this.leftOut(path); }
+    func assumeReal(path: Path, fact: RealFact) -> int {
+        if (hasRealFact(path.facts.reals, fact)) { return 1; }
+        path.addReal(fact);
+        return this.isPossible(path, combine(this.work, atomOf(fact.a), atomOf(fact.b), 1)) || this.leftOut(path);
+    }
+    // The path is impossible. That may only be so for integers without a limit.
+    func leftOut(path: Path) -> int {
+        if (path.overflow != 0 && this.relied == 0) { this.relied = path.overflow; }
+        return 0;
+    }
+    // assumeEq() without leftOut().
+    func canBeZero(path: Path, l: Lin) -> int {
+        if (l.isConstant()) { return l.constant == 0; }
+        let chosen: int = this.chosenAtom(l);
+        if (chosen < 0) {
+            path.addLe(l);
+            return this.assumeLe(path, scaled(this.work, l, -1));
+        }
+        let atom: Atom = this.atoms.list[chosen];
+        let value: Lin = scaled(this.work, l.without(chosen), 0 - l.factorOf(chosen));
+        let twice: Array<Twice> = path.substitute(this.atoms, chosen, value);
+        // Values from before this still use the atom.
+        let same: Lin = combine(this.work, atomOf(chosen), value, -1);
+        path.addLe(same);
+        path.addLe(scaled(this.work, same, -1));
+        path.addReplaced(chosen);
+        if (atom.low > noLow()) { path.addLe(combine(this.work, number(atom.low), value, -1)); }
+        if (atom.high < noHigh()) { path.addLe(combine(this.work, number(0 - atom.high), value, 1)); }
+        if (!value.isConstant()) { return this.isPossible(path, value) && this.sameFields(path, twice); }
+        if (value.constant < atom.lowest() || value.constant > atom.highest()) { return 0; }
+        return this.isPossible(path, l) && this.sameFields(path, twice);
+    }
+    // The atom that is written as the others, or -1. It is best to get rid of what is not known, and of
+    // what is no product.
+    func chosenAtom(l: Lin) -> int {
+        let inside: IdSet = IdSet(); // factors, which cannot be written as something with themselves
+        var chosen: int = -1;
+        var isProduct: int = 0;
+        var i: int = 0;
+        while (i < l.count()) { inside.addList(this.atoms.list[l.id(i)].factors); i = i + 1; }
+        while (isProduct < 2) {
+            i = 0;
+            while (i < l.count()) {
+                let id: int = l.id(i);
+                let isUnit: int = l.factor(i) == 1 || l.factor(i) == -1;
+                if (chosen < 0 || (this.atoms.isProduct(chosen) == isProduct && this.atoms.list[chosen].tag == "")) {
+                    if (isUnit && this.atoms.isProduct(id) == isProduct && !inside.has(id)) { chosen = id; }
+                }
+                i = i + 1;
+            }
+            isProduct = isProduct + 1;
+        }
+        return chosen;
+    }
+    // Assumes that the two values of each field are the same. They are fields of one object, so this is
+    // not something that a clause assumes: judge() leaves these facts out.
+    func sameFields(path: Path, twice: Array<Twice>) -> int {
+        var i: int = 0;
+        while (i < twice.length && !this.work.isTooComplex) {
+            let one: Twice = twice[i];
+            if (!one.first.isNoInteger() && !one.second.isNoInteger()) {
+                let difference: Lin = combine(this.work, one.first.e, one.second.e, -1);
+                if (!this.work.recovers() && !(difference.isConstant() && difference.constant == 0)) {
+                    path.rely(one.first);
+                    path.rely(one.second);
+                    let before: int = path.facts.le.length;
+                    if (!this.canBeZero(path, difference)) { return 0; }
+                    this.addAllImplied(path, before);
+                }
+            }
+            i = i + 1;
+        }
+        return 1;
+    }
+    func addAllImplied(path: Path, first: int) {
+        var i: int = first;
+        while (i < path.facts.le.length) { path.addImplied(path.facts.le[i]); i = i + 1; }
+    }
+
+    // --- Floating-point numbers ---
+
+    // Follows a comparison with one. The operator is tkEq(), tkNe(), '<' or tkLe().
+    func splitReal(path: Path, a: Symbolic, b: Symbolic, operator: int, yes: Array<Path>, no: Array<Path>) {
+        let x: int = this.atoms.realAtom(a, 0);
+        let y: int = this.atoms.realAtom(b, 0);
+        var reason: string = floatingReason();
+        var op: int = equalTo();
+        var holds: int = 1;
+        if (a.kind == tyAuto()) { reason = this.atoms.tagOf(a); }
+        if (b.kind == tyAuto()) { reason = this.atoms.tagOf(b); }
+        if (operator == '<') { op = lessThan(); }
+        if (operator == tkLe()) { op = atMost(); }
+        while (holds >= 0) {
+            let next: Path = path.copy();
+            next.blur(reason); // what is found here is never certain
+            next.rely(a);
+            next.rely(b);
+            if (x < 0 || y < 0 || this.assumeReal(next, RealFact(op, x, y, holds != (operator == tkNe())))) {
+                if (holds) { yes.push(next); } else { no.push(next); }
+            }
+            holds = holds - 1;
+        }
+    }
+    // A number that is used as an integer.
+    func whole(value: Symbolic) -> Symbolic {
+        if (value.kind != tyAuto()) { return value; }
+        return this.atoms.unknownLong(this.atoms.tagOf(value));
+    }
+
+    // --- Variables ---
+
+    // What the variable of the unit holds. Writes through pointers are not followed, so one whose address is
+    // taken anywhere in the unit has another unknown value each time it is read.
+    func local(name: string, value: Symbolic) -> Symbolic {
+        let names: StringMap = this.mentioned(this.unit).names;
+        return value.withShared(names.has("&" + name) || (value.kind == kwStruct() && names.has("&" + name + ".")));
+    }
+}
+
+func hasRealFact(facts: Array<RealFact>, fact: RealFact) -> int {
+    var i: int = 0;
+    while (i < facts.length) {
+        let one: RealFact = facts[i];
+        if (one.op == fact.op && one.a == fact.a && one.b == fact.b && one.holds == fact.holds) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+// The type of a variable before its value is known, as the source has it. Without one, it is tyAuto().
+func declaredType(variable: Variable) -> Type {
+    if (variable.written.kind == tyAuto()) { return variable.written; }
+    return variable.type;
+}
+// Keep a value up to date while other expressions are evaluated.
+func pin(path: Path, value: Symbolic) -> string {
+    var name: string = "#" + fromLong(path.variables.size());
+    while (path.variable(name) != null) { name = name + "#"; }
+    path.setVariable(name, value);
+    return name;
+}
+func unpin(path: Path, name: string) -> Symbolic {
+    let value: Symbolic? = path.variable(name);
+    path.removeVariable(name);
+    if (value == null) { return integerOf(number(0)); }
+    return value;
+}

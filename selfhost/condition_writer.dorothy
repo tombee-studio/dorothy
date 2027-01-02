@@ -1,0 +1,245 @@
+// Writes the questions to the built-in prover as `dorothy --emit-conditions` does, for the compiler
+// written in Dorothy. Chapter 8 of docs/spec/selfhost-compare.md describes the lines, and
+// condition_text.dorothy reads them.
+import "buffer.dorothy";
+import "text.dorothy";
+import "linear.dorothy";
+import "condition.dorothy";
+import "condition_writer.spec.dorothy";
+
+func writeRows(rows: Array<Lin>, different: Array<Lin>, out: Buffer) { ConditionWriter([], out).writeRows(rows, different); }
+func writeCondition(question: Condition, out: Buffer) { ConditionWriter(question.atoms, out).write(question); }
+
+class ConditionWriter {
+    var atoms: Array<Atom>;
+    var out: Buffer;
+    // The atoms that are written, and their numbers.
+    var used: IdSet;
+
+    constructor(atoms: Array<Atom>, out: Buffer) { this.atoms = atoms; this.out = out; this.used = IdSet(); }
+}
+
+impl ConditionWriter {
+    func write(question: Condition) {
+        let known: Facts = question.known;
+        let range: Lin? = question.range;
+        var i: int = 0;
+        this.useAll(question);
+        this.out.add("condition");
+        this.text(question.location);
+        this.text(question.target);
+        this.text(question.clause);
+        this.out.add("\n");
+        while (i < this.used.size()) { this.atom(this.atoms[this.used.at(i)]); i = i + 1; }
+        this.rows("le", known.le);
+        this.rows("ne", known.ne);
+        i = 0;
+        while (i < known.reals.length) { this.real(known.reals[i]); i = i + 1; }
+        i = 0;
+        while (i < known.elements.length) { this.access("", known.elements[i]); i = i + 1; }
+        i = 0;
+        while (i < known.universals.length) { this.universal(known.universals[i]); i = i + 1; }
+        this.rows("against-le", question.against.le);
+        this.rows("against-ne", question.against.ne);
+        if (range != null) { this.out.addFilled("range $ $ $\n", [fromLong(question.low), fromLong(question.high), this.lin(range)]); }
+        this.ids("subject", question.subject, 1);
+        this.ids("shown", question.shown, 1);
+        this.ids("replaced", question.replaced, 0);
+        if (question.wantsExample == 0) { this.out.add("no-example\n"); }
+        if (question.ignoresUniversals) { this.out.add("ignores-universals\n"); }
+        if (question.isBrief) { this.out.add("brief\n"); }
+        if (question.vague != "") { this.out.addFilled("vague $\n", [quoted(question.vague)]); }
+        if (question.doubt != "") { this.out.addFilled("doubt $\n", [quoted(question.doubt)]); }
+    }
+
+    // A question that the checks of the contracts ask the solver, see case_conditions.dorothy.
+    func writeRows(rows: Array<Lin>, different: Array<Lin>) {
+        this.useLinear(rows);
+        this.useLinear(different);
+        this.out.add("rows\n");
+        this.rows("le", rows);
+        this.rows("ne", different);
+    }
+
+    // --- Internal: which atoms are written ---
+
+    func useLinear(rows: Array<Lin>) {
+        var i: int = 0;
+        while (i < rows.length) { this.used.addTerms(rows[i]); i = i + 1; }
+    }
+
+    func useAll(question: Condition) {
+        let known: Facts = question.known;
+        let range: Lin? = question.range;
+        var i: int = 0;
+        this.useRows(known.le); this.useRows(known.ne); this.useRows(question.against.le); this.useRows(question.against.ne);
+        while (i < known.reals.length) { this.use(known.reals[i].a); this.use(known.reals[i].b); i = i + 1; }
+        this.useAccesses(known.elements);
+        i = 0;
+        while (i < known.universals.length) { this.useUniversal(known.universals[i].fact); i = i + 1; }
+        if (range != null) { this.useLin(range); }
+        this.useIds(question.subject.ids);
+        this.useIds(question.shown.ids);
+    }
+    func use(id: int) {
+        if (id < 0 || this.used.add(id) == 0) { return 0; }
+        let atom: Atom = this.atoms[id];
+        let integer: Lin? = atom.integer;
+        this.useIds(atom.factors);
+        this.use(atom.a);
+        this.use(atom.b);
+        if (integer != null) { this.useLin(integer); }
+    }
+    func useIds(ids: Array<int>) {
+        var i: int = 0;
+        while (i < ids.length) { this.use(ids[i]); i = i + 1; }
+    }
+    func useLin(l: Lin) {
+        var i: int = 0;
+        while (i < l.count()) { this.use(l.id(i)); i = i + 1; }
+    }
+    func useRows(rows: Array<Lin>) {
+        var i: int = 0;
+        while (i < rows.length) { this.useLin(rows[i]); i = i + 1; }
+    }
+    func useAccesses(accesses: Array<ElementAccess>) {
+        var i: int = 0;
+        while (i < accesses.length) {
+            this.useLin(accesses[i].array); this.useLin(accesses[i].index); this.useLin(accesses[i].value);
+            i = i + 1;
+        }
+    }
+    func useUniversal(fact: Universal) {
+        var i: int = 0;
+        this.useIds(fact.outer.ids);
+        this.useIds(fact.bound);
+        this.useRows(fact.lows);
+        this.useRows(fact.highs);
+        while (i < fact.never.length) {
+            this.useRows(fact.never[i].le); this.useRows(fact.never[i].ne); this.useAccesses(fact.never[i].reads);
+            i = i + 1;
+        }
+    }
+
+    // --- Internal: the lines ---
+
+    func number(id: int) -> string { return fromLong(placeIn(this.used.ids, id)); }
+    func lin(l: Lin) -> string {
+        var text: string = fromLong(l.constant);
+        var i: int = 0;
+        while (i < l.count()) { text = text + "," + this.number(l.id(i)) + ":" + fromLong(l.factor(i)); i = i + 1; }
+        return text;
+    }
+    func text(text: string) { if (text != "") { this.out.addFilled(" $", [quoted(text)]); } }
+    // If `areAll` is 0, some of them may not be written.
+    func ids(name: string, ids: IdSet, areAll: int) {
+        var i: int = 0;
+        if (ids.size() == 0) { return 0; }
+        this.out.add(name);
+        while (i < ids.size()) {
+            if (areAll || this.used.has(ids.at(i))) { this.out.addFilled(" $", [this.number(ids.at(i))]); }
+            i = i + 1;
+        }
+        this.out.add("\n");
+    }
+    func rows(name: string, rows: Array<Lin>) {
+        var i: int = 0;
+        while (i < rows.length) { this.out.addFilled("$ $\n", [name, this.lin(rows[i])]); i = i + 1; }
+    }
+    func access(before: string, access: ElementAccess) {
+        let names: Array<string> = ["read", "write", "lose"];
+        this.out.addFilled("$$ $ $", [before, names[access.kind], fromLong(access.memory), this.lin(access.array)]);
+        if (access.kind != loseAll()) { this.out.addFilled(" $ $", [this.lin(access.index), this.lin(access.value)]); }
+        this.out.add("\n");
+    }
+    func real(fact: RealFact) {
+        let names: Array<string> = ["eq", "lt", "le"];
+        var word: string = "fails";
+        if (fact.holds) { word = "holds"; }
+        this.out.addFilled("$ $ $ $\n", [word, names[fact.op], this.number(fact.a), this.number(fact.b)]);
+    }
+    func atom(atom: Atom) {
+        var i: int = 0;
+        if (atom.isProduct()) {
+            this.out.add("product");
+            while (i < atom.factors.length) { this.out.addFilled(" $", [this.number(atom.factors[i])]); i = i + 1; }
+        } else if (atom.isReal()) {
+            this.realAtom(atom);
+        } else {
+            this.out.add("atom");
+            this.limit(atom.low, atom.low > noLow());
+            this.limit(atom.high, atom.high < noHigh());
+            this.limit(atom.least, atom.least != longLeast());
+            this.limit(atom.greatest, atom.greatest != longMost());
+        }
+        this.text(atom.tag);
+        this.out.add("\n");
+    }
+    func limit(value: long, isKnown: int) {
+        if (isKnown) { this.out.addFilled(" $", [fromLong(value)]); } else { this.out.add(" -"); }
+    }
+    func realAtom(atom: Atom) {
+        let names: Array<string> = ["none", "any", "constant", "integer", "rounded", "add", "sub", "mul", "div"];
+        let integer: Lin? = atom.integer;
+        this.out.addFilled("real $", [names[atom.kind]]);
+        if (atom.kind == anyReal() || atom.kind == integerReal()) {
+            if (atom.isSingle) { this.out.add(" float"); } else { this.out.add(" double"); }
+        }
+        if (atom.kind == constantReal()) { this.out.addFilled(" $", [fromReal(atom.value)]); }
+        if (atom.kind == integerReal() && integer != null) { this.out.addFilled(" $", [this.lin(integer)]); }
+        if (atom.a >= 0) { this.out.addFilled(" $", [this.number(atom.a)]); }
+        if (atom.b >= 0) { this.out.addFilled(" $", [this.number(atom.b)]); }
+    }
+    func universal(assumption: Assumption) {
+        let fact: Universal = assumption.fact;
+        var word: string = "unusable";
+        var i: int = 0;
+        if (assumption.isUsable) { word = "usable"; }
+        this.out.addFilled("universal $ $ $\n", [fromLong(assumption.position), word, this.number(fact.first)]);
+        this.ids(" outer", fact.outer, 1);
+        while (i < fact.bound.length) {
+            this.out.addFilled(" bound $ $ $\n", [this.number(fact.bound[i]), this.lin(fact.lows[i]), this.lin(fact.highs[i])]);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < fact.never.length) {
+            this.out.add(" case\n");
+            this.rows("  le", fact.never[i].le);
+            this.rows("  ne", fact.never[i].ne);
+            this.reads(fact.never[i].reads);
+            i = i + 1;
+        }
+    }
+    func reads(reads: Array<ElementAccess>) {
+        var i: int = 0;
+        while (i < reads.length) { this.access("  ", reads[i]); i = i + 1; }
+    }
+}
+
+func fromReal(value: double) -> string {
+    if (value != value) { return "nan"; }
+    if (value - value != 0.0) {
+        if (value > 0.0) { return "inf"; }
+        return "-inf";
+    }
+    return fromDouble(value, 17);
+}
+// In double quotes, with '"', '\' and bytes that are not printable ASCII as '\' and two
+// hexadecimal digits.
+func quoted(text: string) -> string {
+    let digits: string = "0123456789ABCDEF";
+    let out: Buffer = Buffer();
+    var i: long = 0;
+    out.addByte('"');
+    while (text[i] != 0) {
+        var byte: int = text[i];
+        if (byte < 0) { byte = byte + 256; }
+        if (byte >= 32 && byte <= 126 && byte != '"' && byte != 92) { out.addByte(byte); }
+        else { out.addByte(92); out.addByte(digits[byte / 16]); out.addByte(digits[byte % 16]); }
+        i = i + 1;
+    }
+    out.addByte('"');
+    let result: string = out.text();
+    out.release();
+    return result;
+}

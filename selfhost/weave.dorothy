@@ -3,7 +3,8 @@
 //     checkNames(program, functions, errors);
 //     let weaver: Weaver = Weaver(program, parser);
 //     weaver.weave();                    // before checkTypes(), which also checks the clauses
-//     weaver.finish(record, invariants); // then, to check them while the program runs
+//     ... weaver.contracts ...           // for the verifier, which sets Check.isNeeded
+//     weaver.finish(record, invariants); // then, to check the rest while the program runs
 //     weaver.undo();                     // or instead of it, with --no-contracts
 //
 // The code that the user wrote as `f` becomes `f$body`, and `f` is a new function around it:
@@ -24,6 +25,7 @@ import "ast.dorothy";
 import "program.dorothy";
 import "designs.dorothy";
 import "checks.dorothy";
+import "contracts.dorothy";
 import "names.dorothy";
 import "parser.dorothy";
 import "code_facts.dorothy";
@@ -59,7 +61,7 @@ class BodyBefore {
 class Weaver {
     var program: Program;
     var parser: Parser;
-    var hasClauses: int;
+    var contracts: Contracts;
     // Everything that changes.
     var items: Array<any Item>;
     var types: Array<TypeBefore>;
@@ -74,7 +76,7 @@ class Weaver {
     var variables: int;
 
     constructor(program: Program, parser: Parser) {
-        this.program = program; this.parser = parser; this.hasClauses = 0;
+        this.program = program; this.parser = parser; this.contracts = Contracts();
         this.items = program.items; this.types = []; this.bodies = [];
         this.inner = StringMap(); this.functions = []; this.methods = [];
         this.target = ""; this.related = ""; this.variables = 0;
@@ -94,9 +96,10 @@ impl Weaver {
         i = 0;
         while (i < designs.length) {
             if (designs[i].kind == dsFunction()) { this.weaveFunction(designs[i]); }
-            if (countClauses(designs[i]) > 0) { this.hasClauses = 1; }
             i = i + 1;
         }
+        i = 0;
+        while (i < designs.length) { if (designs[i].kind == dsTrait()) { this.addTrait(designs[i]); } i = i + 1; }
         this.program.setItems(this.newItems());
     }
     // The program will check its contracts. The record is that of the whole program.
@@ -104,7 +107,7 @@ impl Weaver {
         let fields: Array<string> = invariants.sorted();
         let owners: StringMap = StringMap(); // the types with invariants
         var i: int = 0;
-        if (!this.hasClauses) { this.undo(); return 0; }
+        if (!this.contracts.hasNeeded()) { this.undo(); return 0; }
         this.program.setChecked(1);
         while (i < fields.length) { owners.set(substr(fields[i], 0, find(fields[i], ".", 0)), 1); i = i + 1; }
         i = 0;
@@ -202,17 +205,18 @@ impl Weaver {
         this.target = type.name() + ".constructor";
         this.related = type.at.location();
         this.variables = maker.variables;
+        let info: ContractInfo = this.contracts.open(this.target, type.name(), maker.parameters);
         if (declared != null) {
             let requires_: ClauseScope = scopeOf(forRequires(), design, declared);
             let ensures: ClauseScope = scopeOf(forEnsures(), design, declared);
             let copies: Array<Variable> = this.copyParameters(type.at, maker, declared, statements);
             requires_.setTargets(maker.parameters, null);
             ensures.setTargets(copies, null);
-            this.addChecks(before, declared.requires, requires_);
-            this.addChecks(after, declared.ensures, ensures);
+            info.addRequires(this.addChecks(before, declared.requires, requires_));
+            info.addEnsures(this.addChecks(after, declared.ensures, ensures));
             if (before.length > 0) { this.program.require(type.name()); }
         }
-        this.addChecks(after, design.invariants, invariant);
+        info.addExit(this.addChecks(after, design.invariants, invariant));
         if (body != null) { statements.push(body); }
         if (after.length > 0) { statements.push(Checks(type.at, after, 1)); }
         if (before.length > 0) { maker.setBody(Block(type.at, [Checks(type.at, before, 0), Block(type.at, statements)])); }
@@ -282,22 +286,24 @@ impl Weaver {
         let early: Variable = Variable("inner$", wideResultOf(function), 1);
         var i: int = 0;
         this.variables = function.parameters.length;
+        let info: ContractInfo = this.contracts.open(this.target, function.owner, function.parameters);
         this.addVariable(result);
         this.addVariable(early);
-        this.addChecks(before, invariants, ClauseScope(forInvariant(), function.owner));
+        info.addEntry(this.addChecks(before, invariants, ClauseScope(forInvariant(), function.owner)));
         while (i < contracts.length) {
             let method: DesignMethod = contracts[i].method;
             let requires_: ClauseScope = scopeOf(forRequires(), contracts[i].design, method);
             let ensures: ClauseScope = scopeOf(forEnsures(), contracts[i].design, method);
             requires_.setTargets(function.parameters, null);
             ensures.setTargets(function.parameters, result);
-            this.addChecks(before, method.requires, requires_);
-            this.addChecks(after, method.ensures, ensures);
+            info.addRequires(this.addChecks(before, method.requires, requires_));
+            info.addEnsures(this.addChecks(after, method.ensures, ensures));
             addOlds(olds, ensures.olds);
             if (method.requires.length > 0) { this.program.require(function.name); }
             i = i + 1;
         }
-        this.addChecks(after, invariants, ClauseScope(forInvariant(), function.owner));
+        info.addExit(this.addChecks(after, invariants, ClauseScope(forInvariant(), function.owner)));
+        addAll(info.olds, olds);
         let direct: Block = Block(at, [Declare(at, early, innerCall(function, inner), null), Return(at, nameFor(hiddenToken("inner$"), early))]);
         let all: Array<any Statement> = [If(at, InContract(), direct, null)];
         addAll(all, before);
@@ -307,17 +313,40 @@ impl Weaver {
         all.push(Return(at, nameFor(hiddenToken("result"), result)));
         return Block(at, all);
     }
-    // Each function has its own tree of the clause.
-    func addChecks(out: Array<any Statement>, clauses: Array<Clause>, scope: ClauseScope) {
+    // What a call through `any Trait` relies on. No code checks it, as each type has its own.
+    func addTrait(design: Design) {
+        var i: int = 0;
+        while (i < design.methods.length) {
+            let method: DesignMethod = design.methods[i];
+            let ensures: ClauseScope = scopeOf(forEnsures(), design, method);
+            this.target = design.name + "." + method.name();
+            this.related = "";
+            if (method.requires.length + method.ensures.length > 0) {
+                let info: ContractInfo = this.contracts.open(this.target, design.name, method.signature.parameters);
+                info.addRequires(this.addChecks([], method.requires, scopeOf(forRequires(), design, method)));
+                info.addEnsures(this.addChecks([], method.ensures, ensures));
+                addOlds(info.olds, ensures.olds);
+            }
+            i = i + 1;
+        }
+    }
+    // Each function has its own tree of the clause. Returns what it adds.
+    func addChecks(out: Array<any Statement>, clauses: Array<Clause>, scope: ClauseScope) -> Array<Check> {
+        let added: Array<Check> = [];
         let known: int = scope.made.length;
         var i: int = 0;
         while (i < clauses.length) {
             let value: any Expression = this.parser.parseClause(clauses[i].slice, scope);
-            out.push(Check(clauses[i], scope.kind, value, this.target, this.related));
+            let check: Check = Check(clauses[i], scope.kind, value, this.target, this.related);
+            check.setNames(namesIn(scope));
+            this.contracts.addCheck(check);
+            added.push(check);
+            out.push(check);
             i = i + 1;
         }
         i = known;
         while (i < scope.made.length) { this.addVariable(scope.made[i]); i = i + 1; }
+        return added;
     }
     func addVariable(variable: Variable) {
         variable.setNumber(this.variables);
@@ -355,14 +384,18 @@ func countMakerClauses(design: Design) -> int {
     if (maker == null) { return design.invariants.length; }
     return design.invariants.length + maker.requires.length + maker.ensures.length;
 }
-func countClauses(design: Design) -> int {
-    var count: int = countMakerClauses(design);
+// The parameters and the result that the clauses use so far, by the names of their variables.
+func namesIn(scope: ClauseScope) -> Array<ShownValue> {
+    let names: Array<string> = scope.used.sorted();
+    let shown: Array<ShownValue> = [];
     var i: int = 0;
-    while (i < design.methods.length) {
-        count = count + design.methods[i].requires.length + design.methods[i].ensures.length;
+    while (i < names.length) {
+        var text: string = names[i];
+        if (text == resultName()) { text = "result"; }
+        shown.push(ShownValue(text, Name(hiddenToken(text), names[i])));
         i = i + 1;
     }
-    return count;
+    return shown;
 }
 
 // --- New nodes ---

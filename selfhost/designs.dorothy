@@ -183,11 +183,12 @@ class ClauseScope {
     // What the clauses with this scope have made, in the order of the source.
     var olds: Array<Old>;
     var made: Array<Variable>; // those of `olds` and of the quantifiers
+    var used: StringMap; // the names of the variables for the parameters and the result
 
     constructor(kind: int, self: string) {
         this.kind = kind; this.self = self; this.isTrait = 0; this.hasOld = 0; this.parameters = []; this.result = null;
         this.isInOld = 0; this.bound = []; this.states = [];
-        this.targets = []; this.output = null; this.olds = []; this.made = [];
+        this.targets = []; this.output = null; this.olds = []; this.made = []; this.used = StringMap();
     }
 }
 impl ClauseScope {
@@ -207,11 +208,13 @@ impl ClauseScope {
     // The name of a parameter in a clause. A trait and its impl may use different names for it.
     func nameOf(at: Token) -> Name {
         let number: int = this.parameterNumber(at.text);
-        if (number < 0 || number >= this.targets.length) { return Name(at, at.text); }
+        if (number < 0 || number >= this.targets.length) { this.used.set(at.text, 1); return Name(at, at.text); }
+        this.used.set(this.targets[number].name, 1);
         return nameFor(at, this.targets[number]);
     }
     func nameOfResult(at: Token) -> Name {
         let output: Variable? = this.output;
+        this.used.set(resultName(), 1);
         if (output == null) { return Name(at, resultName()); }
         return nameFor(at, output);
     }

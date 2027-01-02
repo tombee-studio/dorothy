@@ -7,7 +7,6 @@
 //     result.generate(out, errors);
 //
 // Every other mistake ends the program in compile().
-import "stdio.h";
 import "string_map.dorothy";
 import "buffer.dorothy";
 import "diagnostics.dorothy";
@@ -29,6 +28,9 @@ import "check_relations.dorothy";
 import "strict.dorothy";
 import "cases.dorothy";
 import "weave.dorothy";
+import "z3_prover.dorothy";
+import "verifier.dorothy";
+import "contract_summary.dorothy";
 import "proofs.dorothy";
 import "generator.dorothy";
 import "compilation.spec.dorothy";
@@ -54,7 +56,8 @@ impl Compilation {
     func generate(out: Buffer, errors: Diagnostics) { generate(this.program, this.functions, out, errors); }
 }
 
-// With --emit-code-facts, writes what the code does, and proves nothing.
+// With --emit-code-facts, writes what the code does, and proves nothing. With --emit-conditions, writes what the
+// prover is asked, and with --emit-summary how much is proved.
 func compile(options: Options, paths: any Paths, processes: any Processes, out: Buffer, errors: Diagnostics, warnings: Diagnostics) -> Compilation {
     let program: Program = Program();
     let given: StringMap = options.given;
@@ -66,12 +69,15 @@ func compile(options: Options, paths: any Paths, processes: any Processes, out: 
     parser.parseDesigns();
     parser.parseExamples();
     let functions: CFunctions = CFunctions(headersOf(program), options.target);
+    var log: Buffer? = null;
+    if (options.option == "--emit-conditions") { log = out; }
     let designs: DesignChecker = DesignChecker(program, settings, errors, warnings);
+    let strict: StrictContracts = StrictContracts(settings, options.path, given.has("--strict"), errors);
     // A design can be compared with its flows and relations before it is implemented.
     checkFlows(program, parser, errors, warnings);
-    StrictContracts(settings, options.path, given.has("--strict"), errors).judgeFlows(warnings);
+    strict.judgeFlows(warnings);
     checkRelations(program, parser, errors, warnings);
-    checkCases(program, parser, errors, warnings);
+    checkCases(program, parser, errors, warnings, log);
     designs.checkDeclarations(given.has("--no-spec") == 0);
     errors.failIfAny();
     checkNames(program, functions, errors);
@@ -80,12 +86,22 @@ func compile(options: Options, paths: any Paths, processes: any Processes, out: 
     weaver.weave();
     checkTypes(program, functions, errors);
     let result: Compilation = Compilation(program, functions, weaver, codeRecord(program), invariants);
-    let isRecordWanted: int = options.option == "--emit-code-facts";
-    if (isRecordWanted) { result.record.write(out); }
+    if (options.option == "--emit-code-facts") { result.record.write(out); }
     designs.checkCode(result.record, invariants);
-    // The errors are about the record, so it comes first.
-    if (isRecordWanted && errors.found.length > 0) { printf("%s", out.bytes); }
     errors.failIfAny();
-    if (!isRecordWanted && !given.has("--no-verify")) { result.setProofs(prove(program, result.record, processes, errors)); }
+    if (options.option == "--emit-code-facts" || given.has("--no-verify")) { return result; }
+    let usage: Z3Usage = Z3Usage(processes);
+    let verifier: Verifier = Verifier(program, weaver.contracts, designs, functions, questionsFor(usage, log));
+    let proofs: Proofs = prove(verifier, usage, result.record, strict, settings, errors, warnings);
+    if (options.option == "--emit-summary") { out.add(proofs.summary.json() + "\n"); }
+    // A build checks the rest while the program runs. For the others, it is not enough to be as careful.
+    if (!proofs.isComplete && !isBuild(options)) {
+        errors.fail("", "", "proving the contracts of loops, quantifiers and recursive functions is not supported yet");
+    }
+    result.setProofs(proofs);
     return result;
+}
+// Whether the result is a program, and not something about its contracts.
+func isBuild(options: Options) -> int {
+    return options.command == "" && options.option != "--emit-conditions" && options.option != "--emit-summary";
 }
