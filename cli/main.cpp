@@ -187,6 +187,17 @@ static bool calls_opengl(const string &ir) {
     return false;
 }
 
+// Whether the code uses a name that starts with this prefix, such as "@SDL_". A header
+// declares every function it has, and a text of the program can have the prefix too; only
+// the lines of instructions are indented.
+static bool uses_names(const string &ir, const string &prefix) {
+    for (size_t at = ir.find(prefix); at != string::npos; at = ir.find(prefix, at + 1)) {
+        size_t end = ir.rfind('\n', at);
+        if (ir.compare(end == string::npos ? 0 : end + 1, 2, "  ") == 0) return true;
+    }
+    return false;
+}
+
 // Target::NONE is the machine that runs dorothy.
 static Target actual_target(Target target) {
     if (target != Target::NONE) return target;
@@ -330,10 +341,10 @@ static int compile_windows(const string &ir_file, const string &obj_file,
     ifstream ifs(ir_file);
     string content((std::istreambuf_iterator<char>(ifs)),
                    (std::istreambuf_iterator<char>()));
-    if (content.find("@SDL_") != string::npos) {
+    if (uses_names(content, "@SDL_")) {
         extra_libs = " -lmingw32 -lSDL2main -lSDL2";
     }
-    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (uses_names(content, "@TTF_")) extra_libs += " -lSDL2_ttf";
     if (calls_opengl(content)) extra_libs += opengl_libs(Target::WIN);
 
     // Step 2: COFF object -> .exe via MinGW-w64 GCC
@@ -350,7 +361,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
     ifstream ifs(ir_file);
     string content((std::istreambuf_iterator<char>(ifs)),
                    (std::istreambuf_iterator<char>()));
-    if (content.find("@SDL_") != string::npos) {
+    if (uses_names(content, "@SDL_")) {
         FILE *fp = popen("sdl2-config --libs 2>/dev/null", "r");
         if (fp) {
             char buf[512];
@@ -365,7 +376,7 @@ static int compile_unix(const string &ir_file, const string &out_file,
             extra_libs = " -lSDL2";
         }
     }
-    if (content.find("@TTF_") != string::npos) extra_libs += " -lSDL2_ttf";
+    if (uses_names(content, "@TTF_")) extra_libs += " -lSDL2_ttf";
     if (calls_opengl(content)) extra_libs += opengl_libs(target);
     // `%` of real numbers becomes a call of fmod. Windows has it in the C library.
 #ifdef _WIN32

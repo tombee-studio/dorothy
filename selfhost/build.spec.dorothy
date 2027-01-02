@@ -19,6 +19,7 @@ spec func runCode(ir: Buffer, processes: any Processes) -> int;
 spec func librariesOf(ir: string, target: string, processes: any Processes) -> Array<string>;
 spec func addSdl(options: Array<string>, target: string, processes: any Processes);
 spec func addWords(words: Array<string>, text: string);
+spec func usesNames(ir: string, prefix: string) -> int;
 spec func callsOpenGL(ir: string) -> int;
 spec func lineBefore(text: string, at: long) -> string;
 spec func isCallee(before: string) -> int;
@@ -30,6 +31,11 @@ example "the name of the executable" {
     expect stemOf("C:\\sub\\x.y.dorothy", '\') == "x.y";
     expect stemOf("./a.b/main", '/') == "main";
     expect stemOf(".hidden", '/') == ".hidden";
+}
+example "only code that uses SDL needs its library" {
+    expect usesNames("declare i32 @SDL_Init(i32)\n  %t1 = call i32 @SDL_Init(i32 0)\n", "@SDL_");
+    expect usesNames("declare i32 @SDL_Init(i32)\n", "@SDL_") == 0;
+    expect usesNames("@.str.1 = constant [10 x i8] c\"@SDL_Init\\00\"\n", "@SDL_") == 0;
 }
 example "only calls of OpenGL need its library" {
     expect callsOpenGL("  %t1 = call i32 @glClear(i32 0)\n");
